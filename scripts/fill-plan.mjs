@@ -2,8 +2,11 @@
 // Prepares today's applications as fill plans, so filling a form needs no model call for any field the student has
 // answered before. Per ranked row: fields resolved from the answer bank and the ATS field maps, unknown questions listed
 // (the only thing the student is asked, once), a cover letter for every form with a cover slot, the per-job resume
-// rendered from the template and passed through the ATS text checks, the guarded job text saved under data/jds, and the
-// self-check result. Items that pass go into one-page apply batches; flagged items stay out and say why.
+// reworded from the bullet bank with per-bullet locked-fact checks, rendered from the template and passed through the
+// ATS text checks, the guarded job text saved under data/jds, and the self-check result (the fresh-context review reads
+// the tailored resume). A job whose resume still fails a hard check after one repair call is held: it stays in Pending
+// for the next run and the next ranked row takes its slot. Items that pass go into one-page apply batches; flagged
+// items stay out and say why.
 // Usage: fill-plan.mjs [--rows FILE] [--fields-dir DIR] [--n N] [--root R] [--data-dir D] [--today YYYY-MM-DD]
 //   --rows: JSON array of ranked rows (default: rank-queue.mjs --json); --fields-dir: the folder of <url-key-file>.json
 //   form fields per row (default data/form-fields, written by chrome.mjs read-form), each a list of fields or
@@ -13,46 +16,49 @@
 // Exit 0 for a finished run (flags are printed); 4 when the browser slot refused a resume render (the run stops there
 // and writes no batch, so a scheduled caller retries later); 2 usage.
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as yaml from 'js-yaml';
 import { UsageError, isMain, parseArgs, runCli } from '../lib/args.mjs';
 import { atsTextProblems, htmlSections } from '../lib/ats-text.mjs';
 import { EMPTY_READ_TRIES, FIELDS_DIR, SENSITIVE_KEY, atsOf, formGaveUp, mapField, mapForm, readFormDoc } from '../lib/ats-fields.mjs';
+import { loadOrSync } from '../lib/bank-store.mjs';
 import { readBatch, writeBatches, updateBatch } from '../lib/batch-file.mjs';
 import { createClock } from '../lib/clock.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { withLock } from '../lib/dir-lock.mjs';
-import { check as factCheck } from '../lib/fact-gate.mjs';
-import { runHeadless } from '../lib/headless.mjs';
+import { HeadlessError, runHeadless, usageCapStatus } from '../lib/headless.mjs';
 import { load as loadJd, save as saveJd } from '../lib/jd-store.mjs';
 import { NO_JOB_TEXT, finishGuide, planFinishReason, recordKeptOut } from '../lib/kept-out.mjs';
 import { createRobotsChecker } from '../lib/robots.mjs';
 import { defaultRunner } from '../lib/upstream.mjs';
-import { isOn, readOverrides, resolve as resolveLever } from '../lib/levers.mjs';
+import { isOn, readOverrides } from '../lib/levers.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
-import { extractPdfText } from '../lib/pdf-text.mjs';
+import { extractPdfLayout, extractPdfText } from '../lib/pdf-text.mjs';
 import { formatRow, getSection, parsePipeline, sectionRows, serializePipeline } from '../lib/pipeline-md.mjs';
 import { guardPosting } from '../lib/posting-guard.mjs';
 import { blank, matchQuestion, readProfileAnswers, valueAt } from '../lib/profile-answers.mjs';
 import { runResult } from '../lib/run.mjs';
 import { checkAndReview } from '../lib/self-check.mjs';
+import { activeBullets, cvBullets, cvVocabulary, insertBankBullets } from '../lib/shared/bullet-bank.mjs';
+import { pageFill, shortWrapLines, softChecks, FILL_MIN } from '../lib/shared/resume-checks.mjs';
+import { applyRewrites, checkRewrites, lengthenedIds, mergeRepair, namedIds, orderAndDrop, parseTailorReply, repairPrompt, restoreBullets, tailorPrompt } from '../lib/shared/resume-tailor.mjs';
+import { JOB_RESERVE_CALLS, UsageCapError, remainingCalls } from '../lib/shared/usage-cap.mjs';
 import { writeAtomic } from '../lib/tsv.mjs';
 import { urlKey } from '../lib/url-key.mjs';
 import { append, zeroRow } from '../lib/usage-ledger.mjs';
 import { effectiveLimits } from './budget.mjs';
-import { DEFAULT_ORDER, EXIT_WAIT, buildResume, parseCv } from './build-resume.mjs';
+import { DEFAULT_ORDER, EXIT_WAIT, buildResume } from './build-resume.mjs';
 import { sourceContacts, sourceWords, textLayerProblems } from './check-resume.mjs';
 import { writeCover } from './cover.mjs';
 import { createFetchGate, fetchPosting } from './daily-triage.mjs';
 import { buildReviewPrompt } from './review-app.mjs';
 
-export const FULL_PATH_SCORE = 4.0;
 export { NO_JOB_TEXT };
 const JD_CHARS = 6000;
 
 // The 0-5 fit score of a ranked row: its triage score. rank-queue's score is the weighted rank (about 40-60), which
-// would send every row down the full path, show "fit 47.0" on the batch page and never meet budget.mjs's score floor.
+// would show "fit 47.0" on the batch page and never meet budget.mjs's score floor.
 // A row without a triage score (a hand-made row list) keeps its score.
 export const fitScore = (row) => Number(row.triage ?? row.score ?? 0) || 0;
 
@@ -113,8 +119,8 @@ export function resolveFields(form, ctx) {
   return { fields, unknown, blocked };
 }
 
-// The model may only pick and order bullets that cv.md already has; any other line sends the tailoring back to the
-// untailored order.
+// tools/lever-ab.mjs (the T4 measurement arm and its token estimates) imports REUSE_THRESHOLD, jaccard and
+// tailoringPrompt; fill-plan itself never calls them, because per-job tailoring replaced near-identical posting reuse.
 export function tailoringPrompt(cv, posting) {
   return [
     'Reorder the bullets of this resume so the ones that matter most for the posting come first in each section, and drop at most two bullets that do not fit.',
@@ -128,23 +134,6 @@ export function tailoringPrompt(cv, posting) {
   ].join('\n');
 }
 
-const keptOnlyOriginal = (tailored, cv) => {
-  const original = new Set(cv.split('\n').map((l) => l.trim()).filter(Boolean));
-  return tailored.split('\n').map((l) => l.trim()).filter(Boolean).every((l) => original.has(l));
-};
-
-// Default resume checker: the check-resume text-layer checks plus the lib/ats-text.mjs checks on the rendered PDF.
-// Returns { ok, problems }.
-export async function atsCheck({ pdf, html }) {
-  const source = readFileSync(html, 'utf8');
-  const text = await extractPdfText(readFileSync(pdf));
-  const problems = [...textLayerProblems(text, sourceContacts(source), sourceWords(source)), ...atsTextProblems(text, { sections: htmlSections(source), sourceText: source, words: sourceWords(source), glued: false })];
-  return { ok: problems.length === 0, problems };
-}
-
-// T4 (off until its A/B verdict): a tailored resume that passed the ATS check is reused for a posting whose job-text word
-// overlap (Jaccard) with the posting it was tailored for is at or above the tested threshold, so near-identical postings
-// do not each cost a tailoring call. Off, every full-path row is tailored as before.
 export const REUSE_THRESHOLD = 0.85;
 const wordSet = (text) => new Set(String(text ?? '').toLowerCase().match(/[a-z][a-z0-9+#]{2,}/g) ?? []);
 // Jaccard similarity of the word sets of a and b.
@@ -154,60 +143,144 @@ export function jaccard(a, b) {
   return x.size + y.size ? inter / (x.size + y.size - inter) : 0;
 }
 
-const REUSE_INDEX_MAX = 200;
-const reuseIndexFile = (dataDir) => join(dataDir, 'fill-plans', 'tailored-index.json');
-const readReuseIndex = (dataDir) => (existsSync(reuseIndexFile(dataDir)) ? JSON.parse(readFileSync(reuseIndexFile(dataDir), 'utf8')) : []);
-function findReusable(dataDir, jobText, threshold) {
-  return readReuseIndex(dataDir).find((e) => e.pdf && existsSync(e.pdf) && jaccard(e.jobText, jobText) >= threshold) ?? null;
-}
-function rememberTailored(dataDir, jobText, pdf) {
-  const index = [...readReuseIndex(dataDir), { jobText: String(jobText).slice(0, JD_CHARS), pdf }].slice(-REUSE_INDEX_MAX);
-  writeAtomic(reuseIndexFile(dataDir), `${JSON.stringify(index)}\n`);
+// Default resume checker: the check-resume text-layer checks plus the lib/ats-text.mjs checks on the rendered PDF, and
+// the page fill and short wrap lines the soft notes report. Returns { ok, problems, fill, wraps }; a PDF whose layout
+// cannot be read gives fill null (reported as not measured), never a failure.
+export async function atsCheck({ pdf, html }) {
+  const source = readFileSync(html, 'utf8');
+  const buffer = readFileSync(pdf);
+  const text = await extractPdfText(buffer);
+  const problems = [...textLayerProblems(text, sourceContacts(source), sourceWords(source)), ...atsTextProblems(text, { sections: htmlSections(source), sourceText: source, words: sourceWords(source), glued: false })];
+  let fill = null;
+  try {
+    fill = pageFill(await extractPdfLayout(buffer));
+  } catch {
+    fill = null;
+  }
+  return { ok: problems.length === 0, problems, fill, wraps: shortWrapLines(text, source) };
 }
 
-// Renders and checks one resume; a failed tailored build retries once from the untailored cv and section order, a
-// second failure flags the item naming the failed check. build(opts) and checker({ pdf, html }) may be sync or async.
-// reuseAt is the T4 threshold, or null while T4 is off.
-async function resumeFor({ row, cv, outDir, root, full, deps, date, dataDir, agent, reuseAt = null }) {
-  const build = deps.buildResume ?? buildResume;
-  const checker = deps.atsCheck ?? atsCheck;
-  const reuse = full && reuseAt ? findReusable(dataDir, row.jobText, reuseAt) : null;
-  if (reuse) return { ok: true, path: reuse.pdf, tailored: true, reused: true };
-  let text = cv;
-  let order = DEFAULT_ORDER;
-  if (full) {
-    const res = await (deps.headless ?? runHeadless)({ agent, prompt: tailoringPrompt(cv, row.jobText), step: 'tailor-resume', feature: 'G7', dataDir, date });
-    const tailored = String(res?.text ?? '').trim();
-    const sections = sectionOrder(tailored);
-    if (sections) order = sections;
-    else if (tailored && keptOnlyOriginal(tailored, cv) && !factCheck(tailored, { cv }).length) text = tailored;
+// The resume settings (config resume.*) with the shipped defaults for a config that predates them.
+const RESUME_DEFAULTS = Object.freeze({ wording: 'technical', verb_repeat_max: 2, gpa_min: 3.0, max_drops: 2, links: ['linkedin'] });
+const resumeSettings = (config) => ({ ...RESUME_DEFAULTS, ...(config?.resume ?? {}) });
+
+// A job that cannot finish is held, never sent with the untailored cv: it keeps its Pending row for the next run.
+class HeldError extends Error {
+  constructor(reason) {
+    super(reason);
+    this.name = 'HeldError';
   }
-  let lastProblems = [];
-  const attempts = [{ text, order }, { text: cv, order: DEFAULT_ORDER }];
-  for (const [i, attempt] of attempts.entries()) {
-    mkdirSync(outDir, { recursive: true });
-    const cvFile = join(outDir, 'cv.md');
-    writeFileSync(cvFile, attempt.text);
-    const built = await build({ root, cvFile, outDir, order: attempt.order, runner: deps.runner, config: deps.config ?? null });
-    // A refused browser slot is not a resume fault: nothing was rendered, so there is nothing to rebuild.
-    if (built?.code === EXIT_WAIT) return { ok: false, wait: true, flags: [`resume not rendered: ${built.error}`] };
-    if (built?.pdf && (built.code ?? 0) === 0) {
-      const res = await checker(built);
-      lastProblems = Array.isArray(res) ? res : res?.problems ?? [];
-      const tailored = i === 0 && (attempt.text !== cv || attempt.order !== DEFAULT_ORDER);
-      if (!lastProblems.length && tailored && reuseAt) rememberTailored(dataDir, row.jobText, built.pdf);
-      if (!lastProblems.length) return { ok: true, path: built.pdf, tailored };
-    } else lastProblems = [`render: ${built?.error ?? 'PDF render failed'}`];
-    if (i === 0 && !full) break;
-  }
-  return { ok: false, flags: lastProblems.map((p) => `resume failed ATS check ${p}`) };
 }
 
-// A tailoring reply that is only a reordering of the template's section names, one per line, or null.
-function sectionOrder(text) {
-  const lines = text.split('\n').map((l) => l.replace(/^[#\s*-]+/, '').trim()).filter(Boolean);
-  const known = new Set(DEFAULT_ORDER);
-  return lines.length === DEFAULT_ORDER.length && lines.every((l) => known.has(l)) && new Set(lines).size === lines.length ? lines : null;
+// One model call of the tailoring flow. A cap stop holds the job; any other failure is returned for the caller's one retry.
+async function tailorCall(ctx, prompt, step) {
+  try {
+    return { text: String((await ctx.headless({ agent: ctx.agent, prompt, step, feature: 'G7', dataDir: ctx.dataDir, date: ctx.date }))?.text ?? '') };
+  } catch (err) {
+    if (err instanceof UsageCapError) throw new HeldError(`usage cap reached (${err.message})`);
+    if (err instanceof HeadlessError) return { error: err.message };
+    throw err;
+  }
+}
+
+// Renders one resume text and checks it. { wait } when the browser slot refused; else { built, problems, res }.
+async function renderAndCheck(ctx, text) {
+  mkdirSync(ctx.outDir, { recursive: true });
+  const cvFile = join(ctx.outDir, 'cv.md');
+  writeFileSync(cvFile, text);
+  const built = await ctx.build({ root: ctx.root, cvFile, outDir: ctx.outDir, order: DEFAULT_ORDER, runner: ctx.deps.runner, config: ctx.deps.config ?? null });
+  // A refused browser slot is not a resume fault: nothing was rendered, so there is nothing to repair.
+  if (built?.code === EXIT_WAIT) return { wait: true, error: built.error };
+  if (!built?.pdf || (built.code ?? 0) !== 0) return { built, problems: [`render: ${built?.error ?? 'PDF render failed'}`], res: {} };
+  const res = await ctx.checker(built);
+  return { built, problems: Array.isArray(res) ? res : res?.problems ?? [], res: Array.isArray(res) ? {} : res ?? {} };
+}
+
+// The writing call, retried once in the repair slot when the call fails or its reply cannot be parsed.
+async function writeRewrites(ctx, prompt, known) {
+  const first = await tailorCall(ctx, prompt, 'tailor-resume');
+  const parsed = first.error ? null : parseTailorReply(first.text, known);
+  if (parsed?.ok) return { parsed, slotUsed: false };
+  const retry = await tailorCall(ctx, prompt, 'tailor-resume');
+  const again = retry.error ? null : parseTailorReply(retry.text, known);
+  if (again?.ok) return { parsed: again, slotUsed: true };
+  throw new HeldError(`tailoring failed twice: ${retry.error ?? again?.error ?? 'no reply'}`);
+}
+
+// Bullets sent to repair for a render or ATS failure: the rewrites longer than their source and those a problem quotes.
+const suspectIds = (rewrites, bankById, problems) => [...new Set([...lengthenedIds(rewrites, bankById), ...namedIds(rewrites, problems)])];
+// Bullets the shared repair call is asked about for a render or ATS failure: the suspects, or every picked bullet when
+// no rewrite is a suspect, so the one repair call still gets a chance to fix the problem.
+const repairIds = (rewrites, bankById, problems) => {
+  const suspects = suspectIds(rewrites, bankById, problems);
+  return suspects.length ? suspects : [...rewrites.keys()];
+};
+
+/**
+ * The per-job reworded resume: bank bullets reworded in one writing call, each checked against its locked facts, then
+ * ordered with at most resume.max_drops left out, rendered and checked. Any hard failure (a locked-fact bullet, a render
+ * or ATS read-back problem) shares one repair call; after it a still-failing bullet goes back to its source wording, and
+ * a render or ATS failure restores the lengthened and quoted rewrites and renders once more with no call. Still failing,
+ * the job is held: it is never rebuilt from the untailored cv. Returns { ok, path, text, tailoring, checks } | { wait,
+ * flags } | { held, reason }.
+ */
+async function resumeFor({ row, cv, outDir, root, deps, date, dataDir, agent, settings }) {
+  const ctx = { agent, dataDir, date, outDir, root, deps, build: deps.buildResume ?? buildResume, checker: deps.atsCheck ?? atsCheck, headless: deps.headless ?? runHeadless };
+  const { bank } = loadOrSync({ dataDir, cvText: cv });
+  const base = insertBankBullets(cv, bank);
+  const vocabulary = cvVocabulary(cv);
+  const bankById = new Map(activeBullets(bank).map((b) => [b.id, b]));
+  const bullets = cvBullets(base).filter((b) => bankById.has(b.id));
+  if (!bullets.length) return finishResume(ctx, row, base, settings, vocabulary, { status: 'tailored', repaired: false, restored: [] });
+  const { parsed, slotUsed } = await writeRewrites(ctx, tailorPrompt({ bullets, posting: row.jobText, settings }), bullets.map((b) => b.id));
+  let { passed, failed } = checkRewrites(parsed.picks, bankById, { vocabulary });
+  const ranked = parsed.picks.map((p) => p.id);
+  const ordered = orderAndDrop(base, ranked, { maxDrops: settings.max_drops });
+  let restored = failed.map((f) => f.id);
+  let repaired = false;
+  let out = await renderAndCheck(ctx, applyRewrites(ordered, passed));
+  if (out.wait) return { wait: true, flags: [`resume not rendered: ${out.error}`] };
+  if ((failed.length || out.problems.length) && !slotUsed) {
+    const suspects = out.problems.length ? repairIds(passed, bankById, out.problems).filter((id) => !failed.some((f) => f.id === id)) : [];
+    const named = out.problems.length ? suspectIds(passed, bankById, out.problems) : [];
+    const why = (id) => (named.includes(id) ? 'rewrite is longer than its source or named by a check below' : 'the rendered resume failed a check below');
+    const failures = [...failed, ...suspects.map((id) => ({ id, source: bankById.get(id).text, attempt: passed.get(id), problems: [why(id)] }))];
+    const ids = failures.map((f) => f.id);
+    if (ids.length) {
+      const reply = await tailorCall(ctx, repairPrompt({ failures, hardProblems: out.problems, posting: row.jobText, settings }), 'tailor-resume');
+      const picks = reply.error ? [] : parseTailorReply(reply.text, ids).picks;
+      ({ passed, restored } = mergeRepair(passed, picks, bankById, { vocabulary, ids }));
+      repaired = true;
+      out = await renderAndCheck(ctx, applyRewrites(ordered, passed));
+      if (out.wait) return { wait: true, flags: [`resume not rendered: ${out.error}`] };
+    }
+  }
+  if (out.problems.length) {
+    const back = suspectIds(passed, bankById, out.problems);
+    passed = restoreBullets(passed, back);
+    restored = [...new Set([...restored, ...back])];
+    out = await renderAndCheck(ctx, applyRewrites(ordered, passed));
+    if (out.wait) return { wait: true, flags: [`resume not rendered: ${out.error}`] };
+    if (out.problems.length) throw new HeldError(`resume failed ATS check ${out.problems[0]}`);
+  }
+  return resumeResult(row, applyRewrites(ordered, passed), out, settings, vocabulary, { status: 'tailored', repaired, restored });
+}
+
+// A CV with no bank bullets has nothing to reword: it is rendered and checked as-is, with no model call.
+async function finishResume(ctx, row, text, settings, vocabulary, tailoring) {
+  const out = await renderAndCheck(ctx, text);
+  if (out.wait) return { wait: true, flags: [`resume not rendered: ${out.error}`] };
+  if (out.problems.length) throw new HeldError(`resume failed ATS check ${out.problems[0]}`);
+  return resumeResult(row, text, out, settings, vocabulary, tailoring);
+}
+
+function resumeResult(row, text, out, settings, vocabulary, tailoring) {
+  const fill = out.res.fill ?? null;
+  const notes = softChecks(text, row.jobText, settings, { vocabulary });
+  if (!fill) notes.push('page fill not measured');
+  else if (fill.pages === 1 && fill.fill < FILL_MIN) notes.push(`page fill ${fill.fill.toFixed(2)} (under ${FILL_MIN})`);
+  for (const w of out.res.wraps ?? []) notes.push(`short wrap line: "${w}"`);
+  return { ok: true, path: out.built.pdf, text, tailoring, checks: { notes, fill: fill?.fill ?? null, wraps: out.res.wraps ?? [] } };
 }
 
 // Adds jd=<file> to the row's note in pipeline.md under the pipeline lock.
@@ -284,27 +357,46 @@ export async function planRow(row, ctx) {
     return { batchId: ctx.batchId ?? null, item: ctx.item ?? null, url: row.url, link: row.url, company: row.company, role, flags: [`${NO_JOB_TEXT}: no saved, fetched or page text for ${row.url}; read the posting in a session`], unknown, blocked, selfCheck: { ok: false, fixed: [], flags: [] }, inBatch: false };
   }
   const fit = fitScore(row);
-  const full = fit >= FULL_PATH_SCORE;
-  const t4 = resolveLever('T4', { overrides });
-  const reuseAt = t4.on ? Number(t4.value ?? REUSE_THRESHOLD) : null;
-  const resume = await resumeFor({ row: { ...row, jobText }, cv, outDir, root, full, deps: ctx, date: today, dataDir, agent, reuseAt });
-  if (!resume.ok) flags.push(...resume.flags);
+  const held = (reason) => ({ batchId: ctx.batchId ?? null, item: ctx.item ?? null, url: row.url, link: row.url, company: row.company, role, held: true, reason, flags, unknown, blocked, selfCheck: { ok: false, fixed: [], flags: [] }, inBatch: false });
+  // A job needs up to three calls (write, repair, review); it starts only when the day's net still has them.
+  const cap = await usageCapStatus({ dataDir, root, date: today });
+  if (remainingCalls(cap) < JOB_RESERVE_CALLS) return held(`usage cap: ${remainingCalls(cap)} call(s) left today, a job needs ${JOB_RESERVE_CALLS}`);
+  let resume;
+  try {
+    resume = await resumeFor({ row: { ...row, jobText }, cv, outDir, root, deps: ctx, date: today, dataDir, agent, settings: resumeSettings(ctx.config) });
+  } catch (err) {
+    if (err instanceof HeldError) return held(err.message);
+    throw err;
+  }
   // A refused browser slot stops the run before any model call for the letter.
-  if (resume.wait) return { batchId: ctx.batchId ?? null, item: ctx.item ?? null, url: row.url, link: row.url, company: row.company, role, wait: true, flags, unknown, blocked, selfCheck: { ok: false, fixed: [], flags: [] }, inBatch: false };
-  const cover = form.hasCoverSlot ? await coverFor({ row, jobText, ctx, agent }) : { path: null, flags: [] };
+  if (resume.wait) return { batchId: ctx.batchId ?? null, item: ctx.item ?? null, url: row.url, link: row.url, company: row.company, role, wait: true, flags: [...flags, ...resume.flags], unknown, blocked, selfCheck: { ok: false, fixed: [], flags: [] }, inBatch: false };
+  let cover;
+  try {
+    cover = form.hasCoverSlot ? await coverFor({ row, jobText, ctx, agent }) : { path: null, flags: [] };
+  } catch (err) {
+    if (err instanceof UsageCapError) return held(`usage cap reached (${err.message})`);
+    throw err;
+  }
   flags.push(...cover.flags);
   const jd = saveJd(dataDir, row.url, guarded.text);
   await noteJd(dataDir, row.url, jd);
   const uploads = fields.filter((f) => f.slot && f.selector).map((f) => ({ selector: f.selector, path: f.slot === 'resume' ? resume.path : cover.path })).filter((u) => u.path);
-  const check = await checkAndReview(
-    { company: row.company, role, fields: fields.filter((f) => !f.slot && f.key !== SENSITIVE_KEY), cover: cover.path, resumeText: parseCv(cv).sections.map((s) => s.items.map((i) => i.text).join(' ')).join(' '), jobText },
-    { reviewerOn: ctx.config?.reviewer === 'on', t8On: isOn('T8', { overrides }), review: reviewWith(ctx, { cv, agent, dataDir, date: today }) },
-  );
+  let check;
+  try {
+    // The review and the self-check read the tailored resume, the one that is uploaded.
+    check = await checkAndReview(
+      { company: row.company, role, fields: fields.filter((f) => !f.slot && f.key !== SENSITIVE_KEY), cover: cover.path, resumeText: resume.text, jobText },
+      { reviewerOn: ctx.config?.reviewer === 'on', t8On: isOn('T8', { overrides }), review: reviewWith(ctx, { cv, agent, dataDir, date: today }) },
+    );
+  } catch (err) {
+    if (err instanceof UsageCapError) return held(`usage cap reached (${err.message})`);
+    throw err;
+  }
   // The uploaded letter is the fixed one the self-check reports.
   if (cover.path && check.plan.letter && check.plan.letter !== readFileSync(cover.path, 'utf8')) writeFileSync(cover.path, check.plan.letter);
   return {
     batchId: ctx.batchId ?? null, item: ctx.item ?? null, url: row.url, link: row.url, company: row.company, role, score: fit, ...(row.triage !== undefined ? { rank: row.score } : {}), track: row.track,
-    fields: check.plan.fields, ...formRead, unknown, blocked, uploads, cover: cover.path, resume: resume.ok ? resume.path : null, jd,
+    fields: check.plan.fields, ...formRead, unknown, blocked, uploads, cover: cover.path, resume: resume.path, resumeText: resume.text, resumeChecks: resume.checks, tailoring: resume.tailoring, jd,
     selfCheck: { ok: check.ok, fixed: check.fixed, flags: check.flags, notes: check.notes ?? [] }, flags, inBatch: flags.length === 0,
   };
 }
@@ -368,6 +460,7 @@ export async function replanItem({ paths, batchId, item, today, deps = {} }) {
   const ctx = await planContext(paths, today, deps);
   const plan = await planRow(row, { ...ctx, form: { ...read, url: row.url }, batchId, item, outDir: join(paths.dataDir, 'fill-plans', `${batchId}-work`, String(item)) });
   if (plan.wait) return { code: EXIT_WAIT, reasons: plan.flags };
+  if (plan.held) return { code: 3, reasons: [`held: ${plan.reason}`] };
   if (plan.finish) return { code: 3, reasons: [`finish these yourself: ${plan.finish}`] };
   const reasons = [...plan.flags, ...plan.selfCheck.flags];
   if (!plan.inBatch || !plan.selfCheck.ok) return { code: 3, reasons: reasons.length ? reasons : ['the rebuilt plan did not pass the self-check'] };
@@ -379,17 +472,30 @@ export async function replanItem({ paths, batchId, item, today, deps = {} }) {
 // What deps.fieldsFor gave: a raw field list, or a saved read { fields, form?, submit? } (lib/ats-fields.mjs readFormDoc).
 const formRead = (got) => (Array.isArray(got) ? { fields: got } : { ...(got ?? {}), fields: Array.isArray(got?.fields) ? got.fields : [] });
 
+// A held job keeps its Pending row (pipeline.md is not touched), so it keeps its rank for the next run.
+function logHeld(dataDir, label, reason) {
+  const line = `held: ${label}: ${reason}; stays in Pending for the next run`;
+  mkdirSync(dataDir, { recursive: true });
+  appendFileSync(join(dataDir, 'run-log.md'), `- ${new Date().toISOString()} ${line}\n`);
+  return line;
+}
+
 /**
  * deps: fieldsFor(row) -> raw form fields or a saved read (formRead), fetchJob(row), headless, writeCover, buildResume,
  * atsCheck, runner. A row kept out for no job text is recorded in data/kept-out.json (lib/kept-out.mjs), so the
- * autopilot does not rank it again until job text is saved.
+ * autopilot does not rank it again until job text is saved. With limit, rows are taken in order until limit of them are
+ * not held, so a held job frees its slot for the next ranked row in the same run.
  */
-export async function fillPlans({ paths, rows, today, deps = {}, say = console.log }) {
+export async function fillPlans({ paths, rows, today, limit = Infinity, deps = {}, say = console.log }) {
   const ctxBase = await planContext(paths, today, deps);
   const ready = [];
+  let used = 0;
+  let held = 0;
   // One work folder per run: a second run on the same day never overwrites a resume an earlier batch still uploads.
   const runDir = join(paths.dataDir, 'fill-plans', `${today}-run-${deps.runId ?? randomUUID().slice(0, 8)}`);
   for (const [i, row] of rows.entries()) {
+    if (used >= limit) break;
+    used += 1;
     if (formGaveUp(join(paths.dataDir, FIELDS_DIR), row.url)) {
       say(`fill-plan: ${row.company} | ${row.role ?? row.title}: kept out: finish these yourself: no application form found in ${EMPTY_READ_TRIES} reads of ${row.url}`);
       continue;
@@ -400,6 +506,12 @@ export async function fillPlans({ paths, rows, today, deps = {}, say = console.l
     const plan = await planRow(row, { ...ctxBase, form, item: i + 1, outDir });
     if (plan.flags.some((f) => f.startsWith(`${NO_JOB_TEXT}:`))) recordKeptOut(paths.dataDir, { url: row.url, reason: NO_JOB_TEXT, date: today });
     const label = `${row.company} | ${plan.role}`;
+    if (plan.held) {
+      used -= 1;
+      held += 1;
+      say(`fill-plan: ${logHeld(paths.dataDir, label, plan.reason)}`);
+      continue;
+    }
     if (plan.finish) {
       say(`fill-plan: ${label}: kept out: ${finishGuide(row.company, row.url, plan.finish)}`);
       continue;
@@ -428,11 +540,11 @@ export async function fillPlans({ paths, rows, today, deps = {}, say = console.l
     });
   }
   const zero = (step, feature, n) => zeroRow({ date: today, step, feature, rows: n });
-  await append(paths.dataDir, [zero('fill-map', 'M5', rows.length), zero('ats-check', 'G7', rows.length), zero('self-check', 'H2', rows.length), zero('jd-save', 'H4', rows.length)]);
+  await append(paths.dataDir, [zero('fill-map', 'M5', used), zero('ats-check', 'G7', used), zero('self-check', 'H2', used), zero('jd-save', 'H4', used)]);
   const unknown = [...new Set(ready.flatMap((p) => p.unknown))];
-  say(`fill-plan: ${ready.length} of ${rows.length} ready in ${ids.length} batch(es)${ids.length ? `: ${ids.join(', ')}` : ''}`);
+  say(`fill-plan: ${ready.length} of ${used} ready in ${ids.length} batch(es)${ids.length ? `: ${ids.join(', ')}` : ''}${held ? `; ${held} held` : ''}`);
   if (unknown.length) say(`fill-plan: questions to answer once: ${unknown.join(' | ')}`);
-  return { code: 0, ids, ready: ready.length, flagged: rows.length - ready.length, unknown };
+  return { code: 0, ids, ready: ready.length, flagged: used - ready.length, held, unknown };
 }
 
 async function main() {
@@ -452,8 +564,9 @@ async function main() {
     return res.code;
   }
   const n = flags.n ?? effectiveLimits(config).values.submit_per_day;
-  const rows = flags.rows ? JSON.parse(readFileSync(flags.rows, 'utf8')) : defaultRows(paths, n);
-  return (await fillPlans({ paths, rows: rows.slice(0, n), today, deps: { fieldsFor, fetchJob } })).code;
+  // Twice the limit is read so a held job's slot goes to the next ranked row.
+  const rows = flags.rows ? JSON.parse(readFileSync(flags.rows, 'utf8')) : defaultRows(paths, n * 2);
+  return (await fillPlans({ paths, rows: rows.slice(0, n * 2), today, limit: n, deps: { fieldsFor, fetchJob } })).code;
 }
 
 if (isMain(import.meta.url)) await runCli(main);

@@ -9,6 +9,11 @@ import { join } from 'node:path';
 import { readBatch } from '../../lib/batch-file.mjs';
 import { fillPlans } from '../../scripts/fill-plan.mjs';
 import { PACK_ROOT } from '../helpers/script-harness.mjs';
+import { echoReply } from '../helpers/tailor-stubs.mjs';
+
+// Every row with job text is tailored and reviewed: the tailoring call gets the identity echo, the review a clean
+// verdict, and every other step goes to the test's own stub.
+const tailorAware = (base = async () => ({ text: '' })) => async (opts) => (opts.step === 'tailor-resume' ? { text: echoReply(opts.prompt), usage: null, model: 'sonnet' } : opts.step === 'review' ? { text: 'VERDICT: CLEAN', usage: null, model: 'sonnet' } : base(opts));
 
 const WITH = 'https://boards.greenhouse.io/examplerobotics/jobs/7401';
 const WITHOUT = 'https://boards.greenhouse.io/examplelabs/jobs/7402';
@@ -28,9 +33,9 @@ test('M-007-fix2-N2-1g a row with no job text is kept out as "no job text" with 
     const said = [];
     const deps = {
       fetchJob: async (row) => (row.url === WITH ? 'Example Robotics hires an intern to build Python tools. Requirements: Python.' : ''),
-      headless: async () => {
+      headless: async (opts) => {
         calls++;
-        return { text: '' };
+        return tailorAware()(opts);
       },
       buildResume: async (o) => {
         built.push(o.outDir);

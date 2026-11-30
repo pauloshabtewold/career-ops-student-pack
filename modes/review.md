@@ -1,6 +1,6 @@
 # Fresh-context review
 
-Read this by rule, with no phrase to say, when `reviewer` is `on` in config/student.yml and the tailored resume and cover letter for a 4.0+ row (full path) are drafted, before the batch is shown. With `reviewer: off` (the default) nothing here runs and nothing is spent. The review costs model usage on every reviewed application; `docs/usage-cost.md` has the figure.
+Read this by rule, with no phrase to say, when `reviewer` is `on` in config/student.yml (the default) and the tailored resume and cover letter of a planned application are drafted, before the batch is shown. The review reads the tailored resume, the one that is uploaded. With `reviewer: off` nothing here runs and nothing is spent. The review costs model usage on every reviewed application; `docs/usage-cost.md` has the figure.
 
 The reviewer is a second reader that has not seen this conversation, so it cannot be talked into agreeing with the drafts. It checks; you decide. The fact gate in `modes/apply-loop.md` still rules: nothing about the student goes into a draft unless `cv.md` or the student in this chat says it.
 
@@ -41,7 +41,7 @@ Do not give it the tracker, contacts, config, mail, other applications or any ot
 
 The deterministic self-check (`lib/self-check.mjs`) runs on every item whatever the review setting, and a flagged item stays out of the batch. With the review on it runs first and the checks after it; when lever T8 has a pass verdict the checks run first and only items they pass come here.
 
-Next: review the 4.0+ drafts before the batch is shown
+Next: review every planned application's tailored resume and letter before the batch is shown
 Type: review my drafts
 Why: a fresh reader catches a claim the drafts cannot back up before an employer does.
 You can always ask me for more. Just ask and approve.

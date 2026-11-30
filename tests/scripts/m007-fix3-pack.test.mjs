@@ -22,6 +22,11 @@ import { readBatch } from '../../lib/batch-file.mjs';
 import { appendTsv } from '../../lib/tsv.mjs';
 import { LOG_HEADER, row as logRow } from '../helpers/budget-harness.mjs';
 import { PACK_ROOT } from '../helpers/script-harness.mjs';
+import { echoReply } from '../helpers/tailor-stubs.mjs';
+
+// Every row with job text is tailored and reviewed: the tailoring call gets the identity echo, the review a clean
+// verdict, and every other step goes to the test's own stub.
+const tailorAware = (base = async () => ({ text: '' })) => async (opts) => (opts.step === 'tailor-resume' ? { text: echoReply(opts.prompt), usage: null, model: 'sonnet' } : opts.step === 'review' ? { text: 'VERDICT: CLEAN', usage: null, model: 'sonnet' } : base(opts));
 
 const TODAY = '2026-11-03';
 const GH = 'https://boards.greenhouse.io/examplerobotics/jobs/7401';
@@ -45,7 +50,7 @@ function scratch(config = '') {
 }
 
 const planDeps = (r, extra = {}) => ({
-  headless: async () => ({ text: '' }),
+  headless: tailorAware(async () => ({ text: '' })),
   writeCover: async () => {
     const path = join(r.dataDir, 'letter.txt');
     writeFileSync(path, 'Dear hiring team at Example Robotics,\n\nI am applying for the Software Engineering Intern role.\n\nJordan Testwell\n');

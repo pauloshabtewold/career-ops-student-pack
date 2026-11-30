@@ -15,6 +15,11 @@ import { CACHE_FILE, setupFlow } from '../../scripts/setup-flow.mjs';
 import { main as batchMain } from '../../scripts/batch.mjs';
 import { listBatches, readBatch, writeBatches } from '../../lib/batch-file.mjs';
 import { PACK_ROOT } from '../helpers/script-harness.mjs';
+import { echoReply } from '../helpers/tailor-stubs.mjs';
+
+// Every row with job text is tailored and reviewed: the tailoring call gets the identity echo, the review a clean
+// verdict, and every other step goes to the test's own stub.
+const tailorAware = (base = async () => ({ text: '' })) => async (opts) => (opts.step === 'tailor-resume' ? { text: echoReply(opts.prompt), usage: null, model: 'sonnet' } : opts.step === 'review' ? { text: 'VERDICT: CLEAN', usage: null, model: 'sonnet' } : base(opts));
 
 const TODAY = '2026-11-03';
 const CV = '# Jordan Testwell\n\njordan.testwell@example.com | 555-0100\n\n## Education\nB.S. Computer Science, Example State University, May 2027\n\n## Experience\n- Software Intern, Example Robotics, Jun 2025 - Aug 2025: built a Python scheduling tool\n\n## Projects\n- Fake budgeting app in SQL\n\n## Skills\nPython, SQL\n';
@@ -46,7 +51,7 @@ function fakes(dataDir, { letter = () => 'Dear hiring team at Example Robotics,\
     rec,
     deps: {
       fieldsFor: () => FIELDS,
-      headless: async () => ({ text: '', usage: null, model: 'sonnet' }),
+      headless: tailorAware(async () => ({ text: '', usage: null, model: 'sonnet' })),
       writeCover: async (opts) => {
         rec.cover.push(opts);
         const dir = join(dataDir, 'letters');
