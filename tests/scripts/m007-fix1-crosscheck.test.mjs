@@ -63,12 +63,12 @@ function fakes(dataDir) {
 
 const row = (over) => ({ url: 'https://boards.greenhouse.io/examplerobotics/jobs/8001', company: 'Example Robotics', role: 'Software Engineering Intern', track: 'intern', ...over });
 
-test('personal M-1: a rank-queue row (score 70, triage 3.6) takes the lean path, plans fit 3.6 and keeps the rank apart', async () => {
+test('personal M-1: a rank-queue row (score 70, triage 3.6) is tailored like any row, plans fit 3.6 and keeps the rank apart', async () => {
   const r = scratch();
   try {
     const f = fakes(r.dataDir);
     const res = await fillPlans({ paths: r.paths, rows: [row({ score: 70, triage: 3.6, jobText: SHORT_JOB })], today: TODAY, deps: f.deps, say: () => {} });
-    assert.ok(!f.steps.includes('tailor-resume'), `no tailoring call on the lean path: ${f.steps}`);
+    assert.equal(f.steps.filter((x) => x === 'tailor-resume').length, 1, `a 3.6 row gets exactly one tailoring call: ${f.steps}`);
     const batch = readBatch(r.dataDir, res.ids[0]);
     const plan = JSON.parse(readFileSync(batch.items[0].plan, 'utf8'));
     assert.equal(plan.score, 3.6, 'budget.mjs gets --score 3.6');

@@ -187,6 +187,18 @@ test('M-003-S4-vuak error: an unparsable reply twice holds the job with a held: 
   const r = scratch(t);
   const s = stubs(r.dataDir, { reply: (opts) => (opts.prompt.includes('Initech') ? 'Sorry, I would lead with the robot work.' : echoReply(opts.prompt)) });
   const rows = [row(41, { company: 'Initech' }), row(42, { company: 'Globex' }), row(43, { company: 'Hooli' })];
+  // Which row each build belongs to: the company of the latest non-review model call before it.
+  let current = null;
+  const builtFor = [];
+  const { headless, buildResume } = s.deps;
+  s.deps.headless = async (opts) => {
+    if (opts.step !== 'review') current = rows.map((x) => x.company).find((c) => String(opts.prompt).includes(c)) ?? current;
+    return headless(opts);
+  };
+  s.deps.buildResume = async (opts) => {
+    builtFor.push(current);
+    return buildResume(opts);
+  };
   const said = [];
   const res = await fillPlans({ paths: r.paths, rows, today: TODAY, limit: 2, deps: s.deps, say: (l) => said.push(String(l)) });
   assert.equal(res.ready, 2, said.join('\n'));
@@ -197,7 +209,7 @@ test('M-003-S4-vuak error: an unparsable reply twice holds the job with a held: 
   assert.ok(runLog(r.dataDir).split('\n').some(held), `a held: line in run-log: ${runLog(r.dataDir)}`);
   assert.ok(said.some((l) => /\b1 held\b/.test(l)), `the summary counts the held row: ${said.join('\n')}`);
   assert.equal(s.builds.length, 2, 'no resume rendered for the held row');
-  assert.ok(s.builds.every((b) => b.cv !== CV), 'no build renders the untailored cv.md');
+  assert.deepEqual(builtFor, ['Globex', 'Hooli'], 'the held Initech row has no build at all: neither a tailored resume nor the untailored cv.md');
 });
 
 test('M-003-S4-vuak error: an ATS problem that survives the repair call and the no-call restore holds the row naming the problem and renders no untailored cv', async (t) => {
