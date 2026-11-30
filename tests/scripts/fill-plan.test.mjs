@@ -15,6 +15,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { makePdf } from '../helpers/mini-pdf.mjs';
 import { PACK_ROOT } from '../helpers/script-harness.mjs';
+import { bulletLines, tailorStubs } from '../helpers/tailor-stubs.mjs';
 
 const labelOf = (u) => (typeof u === 'string' ? u : u?.label ?? u?.question ?? '');
 const GH_URL = 'https://boards.greenhouse.io/examplerobotics/jobs/1001';
@@ -68,11 +69,15 @@ async function withRoot(fn) {
 }
 
 // Recording fakes for the injected steps.
-function fakes({ root, dataDir, failCheck = null, realResume = false }) {
+// headless answers through tests/helpers/tailor-stubs.mjs (PD-027): the tailor-resume step echoes every bullet, the
+// review step answers CLEAN; reply(opts) overrides the tailor-resume answer. Each build records the cv it rendered.
+function fakes({ root, dataDir, failCheck = null, realResume = false, reply = null }) {
   const rec = { headless: [], cover: [], build: [], check: [] };
+  const stub = tailorStubs({ text: 'Experience\nProjects\nEducation\nSkills' });
   const headless = async (opts) => {
     rec.headless.push(opts);
-    return { text: 'Experience\nProjects\nEducation\nSkills', usage: null, model: 'sonnet' };
+    if (reply && opts.step === 'tailor-resume') return { text: reply(opts), usage: null, model: 'sonnet' };
+    return stub.headless(opts);
   };
   const writeCover = async (opts) => {
     rec.cover.push(opts);
@@ -83,7 +88,7 @@ function fakes({ root, dataDir, failCheck = null, realResume = false }) {
     return path;
   };
   const buildResume = async (opts) => {
-    rec.build.push(opts);
+    rec.build.push({ ...opts, cv: opts.cvFile && existsSync(opts.cvFile) ? readFileSync(opts.cvFile, 'utf8') : null });
     const outDir = opts.outDir ?? join(dataDir, 'resumes');
     mkdirSync(outDir, { recursive: true });
     const n = rec.build.length;
@@ -146,13 +151,15 @@ test('M-002-S9-osdr fill-plan saves the guarded job text under data/jds and adds
   }));
 
 // M-002-S14-osdr
-test('M-002-S14-osdr a lean-path form with a cover slot gets a letter and a form without one gets none', () =>
+test('M-002-S14-osdr a 3.6 row with job text is tailored, and a form with a cover slot gets a letter while a form without one gets none', () =>
   withRoot(async ({ root, dataDir }) => {
-    const { planRow, FULL_PATH_SCORE } = await import('../../scripts/fill-plan.mjs');
-    assert.equal(FULL_PATH_SCORE, 4.0);
+    const { planRow } = await import('../../scripts/fill-plan.mjs');
     const lean = row(3.6, 1014);
     const withSlot = fakes({ root, dataDir });
     const plan = await planRow(lean, { ...withSlot.ctx, form: { url: lean.url, fields: GH_FIELDS } });
+    assert.equal(withSlot.rec.headless.filter((c) => c.step === 'tailor-resume').length, 1, 'the 3.6 row gets one tailor-resume call');
+    assert.equal(plan.tailoring?.status, 'tailored');
+    assert.ok(plan.resume, 'the tailored resume is on the plan');
     assert.equal(withSlot.rec.cover.length, 1, 'one letter written for the cover slot');
     assert.ok(plan.cover && existsSync(plan.cover), `cover path on the plan: ${plan.cover}`);
 
@@ -166,16 +173,19 @@ test('M-002-S14-osdr a lean-path form with a cover slot gets a letter and a form
   }));
 
 // M-002-S31-osdr
-test('M-002-S31-osdr a tailored resume that fails check-resume twice flags the item naming the failed check and keeps it out of the batch', () =>
+test('M-002-S31-osdr a tailored resume that still fails check-resume after the repair call and the restore holds the item naming the failed check and never renders the untailored cv', () =>
   withRoot(async ({ root, dataDir }) => {
     const { planRow } = await import('../../scripts/fill-plan.mjs');
     const full = row(4.5, 1031);
-    const { rec, ctx } = fakes({ root, dataDir, failCheck: 'single-column: the source uses a grid of two tracks' });
+    const SOURCE = 'built a Python scheduling tool';
+    const reworded = (opts) => JSON.stringify({ bullets: bulletLines(opts.prompt).map((b) => ({ id: b.id, text: b.text.replace(SOURCE, 'created a Python scheduling tool') })) });
+    const { rec, ctx } = fakes({ root, dataDir, failCheck: 'single-column: the source uses a grid of two tracks', reply: reworded });
     const plan = await planRow(full, { ...ctx, form: { url: full.url, fields: GH_FIELDS } });
-    assert.equal(rec.build.length, 2, 'the tailored build plus one rebuild');
-    assert.deepEqual([...(rec.build[1].order ?? [])], ['Education', 'Experience', 'Projects', 'Skills'], 'the rebuild uses the untailored order');
-    assert.equal(rec.check.length, 2);
-    assert.ok((plan.flags ?? []).some((f) => /single-column/.test(String(f?.message ?? f))), JSON.stringify(plan.flags));
+    assert.equal(rec.headless.filter((c) => c.step !== 'review').length, 2, 'the writing call plus one repair call');
+    assert.ok(rec.build.length >= 2, 'the repaired resume and the restore were rendered');
+    assert.ok(rec.build.every((b) => !String(b.cv).includes(SOURCE)), 'no build renders the untailored cv');
+    assert.equal(plan.held, true, JSON.stringify(plan));
+    assert.match(String(plan.reason), /single-column/);
     assert.equal(plan.inBatch, false);
   }));
 
