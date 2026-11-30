@@ -86,3 +86,17 @@ test('fullwidth digits are the same number as ASCII digits', () => {
 test('a fullwidth number that differs from the source is a changed number', () => {
   assert.deepEqual(problems('Cut costs by 30% for 4 teams', 'Cut costs by ４０% for 4 teams'), ['number-changed:30% -> 40%']);
 });
+
+// A compound number word reads as one number whatever hyphen joins it.
+for (const [what, dash] of [['a hyphen', '-'], ['a non-breaking hyphen (U+2011)', '‑'], ['an en dash (U+2013)', '–']]) {
+  test(`thirty${dash}five turned into forty${dash}five is a changed number (${what})`, () => {
+    assert.deepEqual(problems(`Mentored thirty${dash}five interns`, `Mentored forty${dash}five interns`), ['number-changed:35 -> 45']);
+  });
+  test(`thirty${dash}five written as 35 passes (${what})`, () => {
+    assert.deepEqual(problems(`Mentored thirty${dash}five interns`, 'Mentored 35 interns'), []);
+  });
+}
+
+test('adding a compound number word is an added number', () => {
+  assert.deepEqual(problems('Mentored interns', 'Mentored twenty-one interns'), ['number-added:21']);
+});
