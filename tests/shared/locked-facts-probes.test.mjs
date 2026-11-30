@@ -24,6 +24,7 @@ const CAUGHT = [
   ['a name with a non-ASCII letter', 'Built a wind data dashboard in Python', 'Built a wind data dashboard in Python for Ørsted', 'name-added:Ørsted'],
   ['thirty percent turned into fifty', 'Cut costs by thirty percent', 'Cut costs by fifty percent', 'number-changed:30 -> 50'],
   ['hundreds turned into thousands', 'Served hundreds of users', 'Served thousands of users', 'number-changed:hundred -> thousand'],
+  ['a multiplier inside a hyphenated word', 'Checked every report before release', 'Double-checked every report before release', 'number-added:2x'],
 ];
 
 for (const [what, source, rewrite, expected] of CAUGHT) {
@@ -35,7 +36,6 @@ for (const [what, source, rewrite, expected] of CAUGHT) {
 const PASSES = [
   ['led lowered to co-led', 'Led a migration to PostgreSQL', 'Co-led a migration to PostgreSQL'],
   ['the same numbers spelled another way', 'Processed 1,200 rows for three teams', 'Processed 1200 rows for 3 teams'],
-  ['a hyphenated word that only contains a multiplier', 'Checked every report before release', 'Double-checked every report before release'],
 ];
 
 for (const [what, source, rewrite] of PASSES) {
@@ -100,3 +100,19 @@ for (const [what, dash] of [['a hyphen', '-'], ['a non-breaking hyphen (U+2011)'
 test('adding a compound number word is an added number', () => {
   assert.deepEqual(problems('Mentored interns', 'Mentored twenty-one interns'), ['number-added:21']);
 });
+
+// A number word inside a hyphenated word is still a number; a tens-unit compound (twenty-first too) is one number.
+const HYPHENATED = [
+  ['Led a five-person team', 'Led a six-person team', ['number-changed:5 -> 6']],
+  ['Ran a three-week sprint', 'Ran a four-week sprint', ['number-changed:3 -> 4']],
+  ['Built one-click deploys', 'Built two-click deploys', ['number-changed:1 -> 2']],
+  ['Won first-place at a hackathon', 'Won second-place at a hackathon', ['number-changed:1st -> 2nd']],
+  ['Shipped on the twenty-first day', 'Shipped on the thirty-first day', ['number-changed:21st -> 31st']],
+  ['Led a five-person team', 'Led a team', ['number-dropped:5']],
+];
+
+for (const [source, rewrite, expected] of HYPHENATED) {
+  test(`hyphenated number word: "${source}" -> "${rewrite}" is caught`, () => {
+    assert.deepEqual(problems(source, rewrite), expected);
+  });
+}
