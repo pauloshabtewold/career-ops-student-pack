@@ -25,7 +25,7 @@ import {
 } from '../../lib/shared/bullet-bank.mjs';
 
 const TODAY = '2026-11-30';
-const DASH = '—';
+const DASH = '\u2014';
 const PACK_CV = readFileSync(new URL('../fixtures/resumes/cs.md', import.meta.url), 'utf8');
 
 // Personal layout, mirroring local/v2/tests/fixtures/live/cv.md line for line.

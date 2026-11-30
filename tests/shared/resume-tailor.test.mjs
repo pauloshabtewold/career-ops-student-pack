@@ -26,14 +26,14 @@ alex.sample@example.com | github.com/alex-sample-example
 
 ## Experience
 
-### Acme Widgets — Springfield
+### Acme Widgets \u2014 Springfield
 **Software Engineering Intern**
 Jun 2025 - Aug 2025
 - ${FLASK}
 - ${WROTE}
 - ${CUT}
 
-### Beta Lab — Springfield
+### Beta Lab \u2014 Springfield
 **Research Assistant**
 Jan 2025 - May 2025
 - ${CLEANED}

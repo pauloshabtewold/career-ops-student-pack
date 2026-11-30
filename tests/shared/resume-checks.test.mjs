@@ -22,14 +22,14 @@ alex.sample@example.com | github.com/alex-sample-example
 
 ## Education
 
-### Example State University — Springfield
+### Example State University \u2014 Springfield
 **B.S. Computer Science**
 Aug 2022 - May 2026
 GPA: 3.6
 
 ## Experience
 
-### Acme Widgets — Springfield
+### Acme Widgets \u2014 Springfield
 **Software Engineering Intern**
 Jun 2025 - Aug 2025
 - Built a Flask service that served catalog data to 3 internal teams

@@ -16,7 +16,7 @@ import { main } from '../../scripts/bank.mjs';
 import { makeRoot, runScript } from '../helpers/script-harness.mjs';
 
 const TODAY = '2026-11-30';
-const DASH = '—';
+const DASH = '\u2014';
 const PACK_CV = readFileSync(new URL('../fixtures/resumes/cs.md', import.meta.url), 'utf8');
 const PERSONAL_CV = [
   '# Test Person',
