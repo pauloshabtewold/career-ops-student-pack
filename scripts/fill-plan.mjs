@@ -39,6 +39,7 @@ import { formatRow, getSection, parsePipeline, sectionRows, serializePipeline } 
 import { guardPosting } from '../lib/posting-guard.mjs';
 import { blank, matchQuestion, readProfileAnswers, valueAt } from '../lib/profile-answers.mjs';
 import { runResult } from '../lib/run.mjs';
+import { check as factCheck } from '../lib/fact-gate.mjs';
 import { checkAndReview } from '../lib/self-check.mjs';
 import { activeBullets, cvBullets, cvVocabulary, insertBankBullets } from '../lib/shared/bullet-bank.mjs';
 import { pageFill, shortWrapLines, softChecks, FILL_MIN } from '../lib/shared/resume-checks.mjs';
@@ -120,7 +121,7 @@ export function resolveFields(form, ctx) {
 }
 
 // tools/lever-ab.mjs (the T4 measurement arm and its token estimates) imports REUSE_THRESHOLD, jaccard and
-// tailoringPrompt; fill-plan itself never calls them, because per-job tailoring replaced near-identical posting reuse.
+// tailoringPrompt; fill-plan itself never calls them: each job gets its own tailored resume, and no posting reuses another's.
 export function tailoringPrompt(cv, posting) {
   return [
     'Reorder the bullets of this resume so the ones that matter most for the posting come first in each section, and drop at most two bullets that do not fit.',
@@ -196,6 +197,17 @@ async function renderAndCheck(ctx, text) {
   return { built, problems: Array.isArray(res) ? res : res?.problems ?? [], res: Array.isArray(res) ? {} : res ?? {} };
 }
 
+// Runs one step of a job's plan: a HeldError or a reached usage cap ends the job held ({ held: reason }), not the run.
+async function heldOn(fn) {
+  try {
+    return { value: await fn() };
+  } catch (err) {
+    if (err instanceof HeldError) return { held: err.message };
+    if (err instanceof UsageCapError) return { held: `usage cap reached (${err.message})` };
+    throw err;
+  }
+}
+
 // The writing call, retried once in the repair slot when the call fails or its reply cannot be parsed.
 async function writeRewrites(ctx, prompt, known) {
   const first = await tailorCall(ctx, prompt, 'tailor-resume');
@@ -216,9 +228,32 @@ const repairIds = (rewrites, bankById, problems) => {
   return suspects.length ? suspects : [...rewrites.keys()];
 };
 
+// A bullet's opening past-tense verb (Authored, Spearheaded). The fact gate reads a sentence's first word as a name
+// unless it is a common word; a bullet opens with a verb, so a capitalized -ed first word is not checked as a name.
+const VERB_LEAD = /^[A-Z][a-z]{2,}ed\b/;
+
+// Rewrites with a word the cv (bank bullets included) does not back (lib/fact-gate.mjs) fail like a locked-fact bullet.
+export function factGate(passed, bankById, cv) {
+  const kept = new Map();
+  const failed = [];
+  for (const [id, text] of passed) {
+    const lead = VERB_LEAD.exec(text)?.[0];
+    const tokens = factCheck(text, { cv }).filter((t) => t !== lead);
+    if (!tokens.length) kept.set(id, text);
+    else failed.push({ id, source: bankById.get(id).text, attempt: text, problems: tokens.map((t) => `fact-gate: "${t}" is not in cv.md`) });
+  }
+  return { passed: kept, failed };
+}
+
+// A repair call that failed or whose reply did not parse: its rewrites went back to their source wording.
+function logRepairError(dataDir, row, error) {
+  mkdirSync(dataDir, { recursive: true });
+  appendFileSync(join(dataDir, 'run-log.md'), `- ${new Date().toISOString()} tailoring: ${row.company} | ${row.role ?? row.title}: repair call gave no rewrites (${error}); the failing bullets keep their source wording\n`);
+}
+
 /**
  * The per-job reworded resume: bank bullets reworded in one writing call, each checked against its locked facts, then
- * ordered with at most resume.max_drops left out, rendered and checked. Any hard failure (a locked-fact bullet, a render
+ * and with lib/fact-gate.mjs against the cv, then ordered with at most resume.max_drops left out, rendered and checked. Any hard failure (a locked-fact bullet, a render
  * or ATS read-back problem) shares one repair call; after it a still-failing bullet goes back to its source wording, and
  * a render or ATS failure restores the lengthened and quoted rewrites and renders once more with no call. Still failing,
  * the job is held: it is never rebuilt from the untailored cv. Returns { ok, path, text, tailoring, checks } | { wait,
@@ -233,11 +268,15 @@ async function resumeFor({ row, cv, outDir, root, deps, date, dataDir, agent, se
   const bullets = cvBullets(base).filter((b) => bankById.has(b.id));
   if (!bullets.length) return finishResume(ctx, row, base, settings, vocabulary, { status: 'tailored', repaired: false, restored: [] });
   const { parsed, slotUsed } = await writeRewrites(ctx, tailorPrompt({ bullets, posting: row.jobText, settings }), bullets.map((b) => b.id));
-  let { passed, failed } = checkRewrites(parsed.picks, bankById, { vocabulary });
+  const locked = checkRewrites(parsed.picks, bankById, { vocabulary });
+  const gated = factGate(locked.passed, bankById, base);
+  let passed = gated.passed;
+  const failed = [...locked.failed, ...gated.failed];
   const ranked = parsed.picks.map((p) => p.id);
   const ordered = orderAndDrop(base, ranked, { maxDrops: settings.max_drops });
   let restored = failed.map((f) => f.id);
   let repaired = false;
+  let repairError = null;
   let out = await renderAndCheck(ctx, applyRewrites(ordered, passed));
   if (out.wait) return { wait: true, flags: [`resume not rendered: ${out.error}`] };
   if ((failed.length || out.problems.length) && !slotUsed) {
@@ -248,9 +287,15 @@ async function resumeFor({ row, cv, outDir, root, deps, date, dataDir, agent, se
     const ids = failures.map((f) => f.id);
     if (ids.length) {
       const reply = await tailorCall(ctx, repairPrompt({ failures, hardProblems: out.problems, posting: row.jobText, settings }), 'tailor-resume');
-      const picks = reply.error ? [] : parseTailorReply(reply.text, ids).picks;
-      ({ passed, restored } = mergeRepair(passed, picks, bankById, { vocabulary, ids }));
-      repaired = true;
+      const parsedRepair = reply.error ? null : parseTailorReply(reply.text, ids);
+      repairError = reply.error ?? (parsedRepair.ok ? null : parsedRepair.error);
+      repaired = !repairError;
+      if (repairError) logRepairError(dataDir, row, repairError);
+      ({ passed, restored } = mergeRepair(passed, parsedRepair?.picks ?? [], bankById, { vocabulary, ids }));
+      const regated = factGate(passed, bankById, base);
+      const unbacked = ids.filter((id) => passed.has(id) && !regated.passed.has(id));
+      passed = restoreBullets(passed, unbacked);
+      restored = [...new Set([...restored, ...unbacked])];
       out = await renderAndCheck(ctx, applyRewrites(ordered, passed));
       if (out.wait) return { wait: true, flags: [`resume not rendered: ${out.error}`] };
     }
@@ -263,7 +308,7 @@ async function resumeFor({ row, cv, outDir, root, deps, date, dataDir, agent, se
     if (out.wait) return { wait: true, flags: [`resume not rendered: ${out.error}`] };
     if (out.problems.length) throw new HeldError(`resume failed ATS check ${out.problems[0]}`);
   }
-  return resumeResult(row, applyRewrites(ordered, passed), out, settings, vocabulary, { status: 'tailored', repaired, restored });
+  return resumeResult(row, applyRewrites(ordered, passed), out, settings, vocabulary, { status: 'tailored', repaired, restored, ...(repairError ? { repairError } : {}) });
 }
 
 // A CV with no bank bullets has nothing to reword: it is rendered and checked as-is, with no model call.
@@ -361,37 +406,27 @@ export async function planRow(row, ctx) {
   // A job needs up to three calls (write, repair, review); it starts only when the day's net still has them.
   const cap = await usageCapStatus({ dataDir, root, date: today });
   if (remainingCalls(cap) < JOB_RESERVE_CALLS) return held(`usage cap: ${remainingCalls(cap)} call(s) left today, a job needs ${JOB_RESERVE_CALLS}`);
-  let resume;
-  try {
-    resume = await resumeFor({ row: { ...row, jobText }, cv, outDir, root, deps: ctx, date: today, dataDir, agent, settings: resumeSettings(ctx.config) });
-  } catch (err) {
-    if (err instanceof HeldError) return held(err.message);
-    throw err;
-  }
+  const resumeStep = await heldOn(() => resumeFor({ row: { ...row, jobText }, cv, outDir, root, deps: ctx, date: today, dataDir, agent, settings: resumeSettings(ctx.config) }));
+  if (resumeStep.held) return held(resumeStep.held);
+  const resume = resumeStep.value;
   // A refused browser slot stops the run before any model call for the letter.
   if (resume.wait) return { batchId: ctx.batchId ?? null, item: ctx.item ?? null, url: row.url, link: row.url, company: row.company, role, wait: true, flags: [...flags, ...resume.flags], unknown, blocked, selfCheck: { ok: false, fixed: [], flags: [] }, inBatch: false };
-  let cover;
-  try {
-    cover = form.hasCoverSlot ? await coverFor({ row, jobText, ctx, agent }) : { path: null, flags: [] };
-  } catch (err) {
-    if (err instanceof UsageCapError) return held(`usage cap reached (${err.message})`);
-    throw err;
-  }
+  const coverStep = await heldOn(async () => (form.hasCoverSlot ? coverFor({ row, jobText, ctx, agent }) : { path: null, flags: [] }));
+  if (coverStep.held) return held(coverStep.held);
+  const cover = coverStep.value;
   flags.push(...cover.flags);
   const jd = saveJd(dataDir, row.url, guarded.text);
   await noteJd(dataDir, row.url, jd);
   const uploads = fields.filter((f) => f.slot && f.selector).map((f) => ({ selector: f.selector, path: f.slot === 'resume' ? resume.path : cover.path })).filter((u) => u.path);
-  let check;
-  try {
-    // The review and the self-check read the tailored resume, the one that is uploaded.
-    check = await checkAndReview(
+  // The review and the self-check read the tailored resume, the one that is uploaded.
+  const checkStep = await heldOn(() =>
+    checkAndReview(
       { company: row.company, role, fields: fields.filter((f) => !f.slot && f.key !== SENSITIVE_KEY), cover: cover.path, resumeText: resume.text, jobText },
       { reviewerOn: ctx.config?.reviewer === 'on', t8On: isOn('T8', { overrides }), review: reviewWith(ctx, { cv, agent, dataDir, date: today }) },
-    );
-  } catch (err) {
-    if (err instanceof UsageCapError) return held(`usage cap reached (${err.message})`);
-    throw err;
-  }
+    ),
+  );
+  if (checkStep.held) return held(checkStep.held);
+  const check = checkStep.value;
   // The uploaded letter is the fixed one the self-check reports.
   if (cover.path && check.plan.letter && check.plan.letter !== readFileSync(cover.path, 'utf8')) writeFileSync(cover.path, check.plan.letter);
   return {
