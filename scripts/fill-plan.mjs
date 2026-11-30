@@ -252,6 +252,32 @@ function logRepairError(dataDir, row, error) {
 }
 
 /**
+ * The one repair call of a job, when a rewrite failed its locked facts or the fact gate, or the render or ATS check
+ * failed and the writing retry has not used the repair slot: the failing bullets and the render suspects are asked
+ * about together; a repaired bullet still failing goes back to its source wording, and the resume renders once more. Returns { passed, restored, repaired, repairError, out },
+ * out being { wait } when the browser slot refused that render.
+ */
+async function repairOnce(ctx, { row, settings, vocabulary, bankById, base, ordered }, { passed, failed, out, slotUsed }) {
+  const none = { passed, restored: failed.map((f) => f.id), repaired: false, repairError: null, out };
+  if (slotUsed || (!failed.length && !out.problems.length)) return none;
+  const suspects = out.problems.length ? repairIds(passed, bankById, out.problems).filter((id) => !failed.some((f) => f.id === id)) : [];
+  const named = out.problems.length ? suspectIds(passed, bankById, out.problems) : [];
+  const why = (id) => (named.includes(id) ? 'rewrite is longer than its source or named by a check below' : 'the rendered resume failed a check below');
+  const failures = [...failed, ...suspects.map((id) => ({ id, source: bankById.get(id).text, attempt: passed.get(id), problems: [why(id)] }))];
+  const ids = failures.map((f) => f.id);
+  if (!ids.length) return none;
+  const reply = await tailorCall(ctx, repairPrompt({ failures, hardProblems: out.problems, posting: row.jobText, settings }), 'tailor-resume');
+  const parsedRepair = reply.error ? null : parseTailorReply(reply.text, ids);
+  const repairError = reply.error ?? (parsedRepair.ok ? null : parsedRepair.error);
+  if (repairError) logRepairError(ctx.dataDir, row, repairError);
+  const merged = mergeRepair(passed, parsedRepair?.picks ?? [], bankById, { vocabulary, ids });
+  const regated = factGate(merged.passed, bankById, base);
+  const unbacked = ids.filter((id) => merged.passed.has(id) && !regated.passed.has(id));
+  const next = restoreBullets(merged.passed, unbacked);
+  return { passed: next, restored: [...new Set([...merged.restored, ...unbacked])], repaired: !repairError, repairError, out: await renderAndCheck(ctx, applyRewrites(ordered, next)) };
+}
+
+/**
  * The per-job reworded resume: bank bullets reworded in one writing call, each checked against its locked facts, then
  * and with lib/fact-gate.mjs against the cv, then ordered with at most resume.max_drops left out, rendered and checked. Any hard failure (a locked-fact bullet, a render
  * or ATS read-back problem) shares one repair call; after it a still-failing bullet goes back to its source wording, and
@@ -274,32 +300,13 @@ async function resumeFor({ row, cv, outDir, root, deps, date, dataDir, agent, se
   const failed = [...locked.failed, ...gated.failed];
   const ranked = parsed.picks.map((p) => p.id);
   const ordered = orderAndDrop(base, ranked, { maxDrops: settings.max_drops });
-  let restored = failed.map((f) => f.id);
-  let repaired = false;
-  let repairError = null;
-  let out = await renderAndCheck(ctx, applyRewrites(ordered, passed));
+  const first = await renderAndCheck(ctx, applyRewrites(ordered, passed));
+  if (first.wait) return { wait: true, flags: [`resume not rendered: ${first.error}`] };
+  const state = await repairOnce(ctx, { row, settings, vocabulary, bankById, base, ordered }, { passed, failed, out: first, slotUsed });
+  let { restored, out } = state;
+  const { repaired, repairError } = state;
+  passed = state.passed;
   if (out.wait) return { wait: true, flags: [`resume not rendered: ${out.error}`] };
-  if ((failed.length || out.problems.length) && !slotUsed) {
-    const suspects = out.problems.length ? repairIds(passed, bankById, out.problems).filter((id) => !failed.some((f) => f.id === id)) : [];
-    const named = out.problems.length ? suspectIds(passed, bankById, out.problems) : [];
-    const why = (id) => (named.includes(id) ? 'rewrite is longer than its source or named by a check below' : 'the rendered resume failed a check below');
-    const failures = [...failed, ...suspects.map((id) => ({ id, source: bankById.get(id).text, attempt: passed.get(id), problems: [why(id)] }))];
-    const ids = failures.map((f) => f.id);
-    if (ids.length) {
-      const reply = await tailorCall(ctx, repairPrompt({ failures, hardProblems: out.problems, posting: row.jobText, settings }), 'tailor-resume');
-      const parsedRepair = reply.error ? null : parseTailorReply(reply.text, ids);
-      repairError = reply.error ?? (parsedRepair.ok ? null : parsedRepair.error);
-      repaired = !repairError;
-      if (repairError) logRepairError(dataDir, row, repairError);
-      ({ passed, restored } = mergeRepair(passed, parsedRepair?.picks ?? [], bankById, { vocabulary, ids }));
-      const regated = factGate(passed, bankById, base);
-      const unbacked = ids.filter((id) => passed.has(id) && !regated.passed.has(id));
-      passed = restoreBullets(passed, unbacked);
-      restored = [...new Set([...restored, ...unbacked])];
-      out = await renderAndCheck(ctx, applyRewrites(ordered, passed));
-      if (out.wait) return { wait: true, flags: [`resume not rendered: ${out.error}`] };
-    }
-  }
   if (out.problems.length) {
     const back = suspectIds(passed, bankById, out.problems);
     passed = restoreBullets(passed, back);

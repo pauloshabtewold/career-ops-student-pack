@@ -62,3 +62,27 @@ test('a plain line with a colon past the label length keeps its text', () => {
   const long = '- Coursework in distributed systems and compilers and databases: Python';
   assert.ok(cvVocabulary(CV(long)).some((v) => v.startsWith('Coursework')));
 });
+
+// Any dash or hyphen code point joins words like '-', and digits are read after NFKC, so the spelling of a hyphen or a
+// digit never hides or invents a locked fact.
+const DASHED = [
+  ['a non-breaking hyphen (U+2011)', 'Co‑led a migration to PostgreSQL'],
+  ['an en dash (U+2013)', 'Co–led a migration to PostgreSQL'],
+];
+
+for (const [what, rewrite] of DASHED) {
+  test(`led lowered to co-led spelled with ${what} passes`, () => {
+    assert.deepEqual(problems('Led a migration to PostgreSQL', rewrite), []);
+  });
+  test(`co-led spelled with ${what} raised to led is caught`, () => {
+    assert.deepEqual(problems(rewrite, 'Led a migration to PostgreSQL'), ['scope-added:led']);
+  });
+}
+
+test('fullwidth digits are the same number as ASCII digits', () => {
+  assert.deepEqual(problems('Cut costs by 30% for 4 teams', 'Cut costs by ３０% for ４ teams'), []);
+});
+
+test('a fullwidth number that differs from the source is a changed number', () => {
+  assert.deepEqual(problems('Cut costs by 30% for 4 teams', 'Cut costs by ４０% for 4 teams'), ['number-changed:30% -> 40%']);
+});
