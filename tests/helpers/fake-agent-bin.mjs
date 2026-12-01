@@ -2,8 +2,8 @@
 // and answers in claude -p JSON form: the per-job tailoring prompt gets {"bullets"} echoing every '[<id>] <text>' line
 // unchanged, the fresh-context review prompt gets 'VERDICT: CLEAN', and every other prompt gets the fixed `text`.
 // No network, no model. Fake data only.
-import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { chmodSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { delimiter, dirname, join } from 'node:path';
 
 const AGENT = (text) => `import { readFileSync } from 'node:fs';
 let prompt = '';
@@ -23,4 +23,11 @@ export function fakeAgentBin(dir, text) {
   chmodSync(join(bin, 'claude'), 0o755);
   writeFileSync(join(bin, 'claude.cmd'), '@echo off\r\nnode "%~dp0fake-agent.mjs" %*\r\n');
   return bin;
+}
+
+// PATH with the fake bin first, node next, and no folder that holds a real claude, so a test never reaches a real model.
+export function fakeAgentPath(bin, env = process.env) {
+  const hasClaude = (d) => ['claude', 'claude.cmd', 'claude.exe'].some((n) => existsSync(join(d, n)));
+  const rest = String(env.PATH ?? env.Path ?? '').split(delimiter).filter((d) => d && !hasClaude(d));
+  return [bin, dirname(process.execPath), ...rest].join(delimiter);
 }

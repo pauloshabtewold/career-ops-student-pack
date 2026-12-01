@@ -16,6 +16,7 @@ import { main as batchMain } from '../../scripts/batch.mjs';
 import { listBatches, readBatch, writeBatches } from '../../lib/batch-file.mjs';
 import { PACK_ROOT } from '../helpers/script-harness.mjs';
 import { echoReply } from '../helpers/tailor-stubs.mjs';
+import { fakeAgentBin, fakeAgentPath } from '../helpers/fake-agent-bin.mjs';
 
 // Every row with job text is tailored and reviewed: the tailoring call gets the identity echo, the review a clean
 // verdict, and every other step goes to the test's own stub.
@@ -116,8 +117,9 @@ test('S4 fill-plan.mjs exits 4 and writes no batch when the browser slot command
   try {
     const rows = join(r.root, 'rows.json');
     writeFileSync(rows, JSON.stringify([row(1)]));
-    // A slot command that cannot start counts as a refusal, so the real build-resume renders nothing.
-    const env = { ...process.env, BROWSER_SLOT_CMD: 'career-ops-test-no-such-slot-command' };
+    // A slot command that cannot start counts as a refusal, so the real build-resume renders nothing. The tailoring call
+    // before the render goes to a fake agent, never a real model.
+    const env = { ...process.env, PATH: fakeAgentPath(fakeAgentBin(r.root, 'ok')), BROWSER_SLOT_CMD: 'career-ops-test-no-such-slot-command' };
     const out = spawnSync(process.execPath, [join(PACK_ROOT, 'scripts', 'fill-plan.mjs'), '--rows', rows, '--root', r.root, '--data-dir', r.dataDir, '--today', TODAY], { cwd: PACK_ROOT, encoding: 'utf8', env, timeout: 60000 });
     assert.equal(out.status, 4, out.stdout + out.stderr);
     assert.deepEqual(listBatches(r.dataDir), []);
