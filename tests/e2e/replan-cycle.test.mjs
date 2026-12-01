@@ -7,13 +7,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { listBatches, readBatch } from '../../lib/batch-file.mjs';
 import { gate, openChrome, runChromeCli, stopAll, ROOT_ENV } from '../helpers/chrome-harness.mjs';
 import { startMockAts } from '../helpers/mock-ats-server.mjs';
+import { fakeAgentBin as fakeAgentBinFor } from '../helpers/fake-agent-bin.mjs';
 import { PACK_ROOT, makeRoot } from '../helpers/script-harness.mjs';
 
 const CV = '# Riley Placeholder\n\nriley.placeholder@example.com | 555-0100\n\n## Education\nB.S. Computer Science, Example State University, May 2027\n\n## Experience\n- Software Intern, Example Robotics, Jun 2025 - Aug 2025: built a Python scheduling tool\n\n## Skills\nPython, SQL\n';
@@ -23,16 +24,7 @@ const PARAGRAPH = 'As a Software Intern at Example Robotics I built a Python sch
 const POSTING = 'Example Robotics hires a Software Engineering Intern to build Python scheduling tools. Requirements: Python and SQL.';
 const JOB = 43;
 
-function fakeAgentBin(dir) {
-  const bin = join(dir, 'fake-bin');
-  mkdirSync(bin, { recursive: true });
-  const reply = JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: PARAGRAPH, usage: { input_tokens: 1, output_tokens: 1 } });
-  writeFileSync(join(bin, 'fake-agent.mjs'), `import { readFileSync } from 'node:fs';\ntry { readFileSync(0); } catch {}\nprocess.stdout.write(${JSON.stringify(reply)});\n`);
-  writeFileSync(join(bin, 'claude'), '#!/bin/sh\nexec node "$(dirname "$0")/fake-agent.mjs" "$@"\n');
-  chmodSync(join(bin, 'claude'), 0o755);
-  writeFileSync(join(bin, 'claude.cmd'), '@echo off\r\nnode "%~dp0fake-agent.mjs" %*\r\n');
-  return bin;
-}
+const fakeAgentBin = (dir) => fakeAgentBinFor(dir, PARAGRAPH);
 
 function agentPath(bin, env) {
   const hasClaude = (d) => ['claude', 'claude.cmd', 'claude.exe'].some((n) => existsSync(join(d, n)));

@@ -13,6 +13,11 @@ import { dailyTriage } from '../../scripts/daily-triage.mjs';
 import { fillPlans, jobTextFor } from '../../scripts/fill-plan.mjs';
 import { PACK_ROOT } from '../helpers/script-harness.mjs';
 import { args as triageArgs, jobUrl, makeRunner, makeTriageRoot, untriaged } from '../helpers/triage-harness.mjs';
+import { echoReply } from '../helpers/tailor-stubs.mjs';
+
+// Every row with job text is tailored and reviewed: the tailoring call gets the identity echo, the review a clean
+// verdict, and every other step goes to the test's own stub.
+const tailorAware = (base = async () => ({ text: '' })) => async (opts) => (opts.step === 'tailor-resume' ? { text: echoReply(opts.prompt), usage: null, model: 'sonnet' } : opts.step === 'review' ? { text: 'VERDICT: CLEAN', usage: null, model: 'sonnet' } : base(opts));
 
 const URL = 'https://boards.greenhouse.io/examplerobotics/jobs/7201';
 const TODAY = '2026-11-03';
@@ -105,7 +110,7 @@ test('M-007-fix2-N2-1e fill-plan plans a triage 4.5 row with its saved job text:
       fieldsFor: () => [{ selector: '#cover_letter', id: 'cover_letter', name: 'cover_letter', type: 'file', label: 'Cover Letter' }, { selector: '#email', id: 'email', name: 'email', type: 'email', label: 'Email' }],
       headless: async (o) => {
         steps.push(o.step);
-        return { text: '' };
+        return tailorAware()(o);
       },
       writeCover: async (o) => {
         coverPosting = o.posting;

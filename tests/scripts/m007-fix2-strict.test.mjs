@@ -1,6 +1,7 @@
 // M-007 fix round 2, N2-1 (d): a row with no job text from any source is never batch-ready; it is kept out with "no
 // job text" before any resume render or model call, while a row with text in the same run is batched. Injected fakes
-// only; no browser, network or model. Fake data only.
+// only; no browser, network or model. Fake data only. The CV has no bullets to reword, so the only model call is the
+// default-on review of the batched row.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -9,6 +10,11 @@ import { join } from 'node:path';
 import { readBatch } from '../../lib/batch-file.mjs';
 import { fillPlans } from '../../scripts/fill-plan.mjs';
 import { PACK_ROOT } from '../helpers/script-harness.mjs';
+import { echoReply } from '../helpers/tailor-stubs.mjs';
+
+// Every row with job text is tailored and reviewed: the tailoring call gets the identity echo, the review a clean
+// verdict, and every other step goes to the test's own stub.
+const tailorAware = (base = async () => ({ text: '' })) => async (opts) => (opts.step === 'tailor-resume' ? { text: echoReply(opts.prompt), usage: null, model: 'sonnet' } : opts.step === 'review' ? { text: 'VERDICT: CLEAN', usage: null, model: 'sonnet' } : base(opts));
 
 const WITH = 'https://boards.greenhouse.io/examplerobotics/jobs/7401';
 const WITHOUT = 'https://boards.greenhouse.io/examplelabs/jobs/7402';
@@ -24,14 +30,11 @@ test('M-007-fix2-N2-1g a row with no job text is kept out as "no job text" with 
   writeFileSync(join(root, 'cv.md'), '# Jordan Testwell\n\njordan.testwell@example.com\n\n## Skills\nPython\n');
   try {
     const built = [];
-    let calls = 0;
+    const steps = [];
     const said = [];
     const deps = {
       fetchJob: async (row) => (row.url === WITH ? 'Example Robotics hires an intern to build Python tools. Requirements: Python.' : ''),
-      headless: async () => {
-        calls++;
-        return { text: '' };
-      },
+      headless: async (opts) => (steps.push(opts.step), tailorAware()(opts)),
       buildResume: async (o) => {
         built.push(o.outDir);
         mkdirSync(o.outDir, { recursive: true });
@@ -50,7 +53,7 @@ test('M-007-fix2-N2-1g a row with no job text is kept out as "no job text" with 
     assert.deepEqual(readBatch(dataDir, res.ids[0]).items.map((i) => i.link), [WITH]);
     assert.ok(said.some((l) => l.includes('Example Labs') && /flagged: no job text/.test(l)), said.join('\n'));
     assert.equal(built.length, 1, 'only the row with job text was rendered');
-    assert.equal(calls, 0, 'no model call (lean path, no letter slot)');
+    assert.deepEqual(steps, ['review'], 'a CV with no bank bullets gets no tailoring call; the default reviewer reads the one batched row');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

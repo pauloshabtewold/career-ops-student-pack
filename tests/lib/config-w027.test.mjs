@@ -1,4 +1,4 @@
-// W-027: config keys reviewer (on|off, default off) and research_cache_days (whole number of 1 or more, default 30).
+// W-027: config keys reviewer (on|off, default on) and research_cache_days (whole number of 1 or more, default 30).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { parseConfig, ConfigError } from '../../lib/config.mjs';
@@ -6,9 +6,9 @@ import { readFileSync } from 'node:fs';
 
 const DEFAULTS = readFileSync(new URL('../../templates/student.defaults.yml', import.meta.url), 'utf8');
 
-test('W-027-K1 defaults: reviewer off and a 30 day research cache', () => {
+test('W-027-K1 defaults: reviewer on and a 30 day research cache', () => {
   const cfg = parseConfig('', DEFAULTS);
-  assert.equal(cfg.reviewer, 'off');
+  assert.equal(cfg.reviewer, 'on');
   assert.equal(cfg.research_cache_days, 30);
 });
 

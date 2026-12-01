@@ -11,6 +11,11 @@ import { readBatch } from '../../lib/batch-file.mjs';
 import { KEYWORD_FLOOR, check, keywordOverlap } from '../../lib/self-check.mjs';
 import { fillPlans, fitScore } from '../../scripts/fill-plan.mjs';
 import { PACK_ROOT } from '../helpers/script-harness.mjs';
+import { echoReply } from '../helpers/tailor-stubs.mjs';
+
+// Every row with job text is tailored and reviewed: the tailoring call gets the identity echo, the review a clean
+// verdict, and every other step goes to the test's own stub.
+const tailorAware = (base = async () => ({ text: '' })) => async (opts) => (opts.step === 'tailor-resume' ? { text: echoReply(opts.prompt), usage: null, model: 'sonnet' } : opts.step === 'review' ? { text: 'VERDICT: CLEAN', usage: null, model: 'sonnet' } : base(opts));
 
 const TODAY = '2026-11-03';
 const CV = '# Jordan Testwell\n\njordan.testwell@example.com | 555-0100\n\n## Education\nB.S. Computer Science, Example State University, May 2027\n\n## Experience\n- Software Intern, Example Robotics, Jun 2025 - Aug 2025: built a Python scheduling tool\n\n## Skills\nPython, SQL\n';
@@ -44,7 +49,7 @@ function fakes(dataDir) {
     steps,
     deps: {
       fieldsFor: () => FIELDS,
-      headless: async (opts) => (steps.push(opts.step), { text: '', usage: null, model: 'sonnet' }),
+      headless: async (opts) => (steps.push(opts.step), tailorAware(async () => ({ text: '', usage: null, model: 'sonnet' }))(opts)),
       buildResume: async (opts) => {
         mkdirSync(opts.outDir, { recursive: true });
         writeFileSync(join(opts.outDir, 'resume.html'), '<html><body><h1>Jordan Testwell</h1></body></html>');
@@ -58,12 +63,12 @@ function fakes(dataDir) {
 
 const row = (over) => ({ url: 'https://boards.greenhouse.io/examplerobotics/jobs/8001', company: 'Example Robotics', role: 'Software Engineering Intern', track: 'intern', ...over });
 
-test('personal M-1: a rank-queue row (score 70, triage 3.6) takes the lean path, plans fit 3.6 and keeps the rank apart', async () => {
+test('personal M-1: a rank-queue row (score 70, triage 3.6) is tailored like any row, plans fit 3.6 and keeps the rank apart', async () => {
   const r = scratch();
   try {
     const f = fakes(r.dataDir);
     const res = await fillPlans({ paths: r.paths, rows: [row({ score: 70, triage: 3.6, jobText: SHORT_JOB })], today: TODAY, deps: f.deps, say: () => {} });
-    assert.ok(!f.steps.includes('tailor-resume'), `no tailoring call on the lean path: ${f.steps}`);
+    assert.equal(f.steps.filter((x) => x === 'tailor-resume').length, 1, `a 3.6 row gets exactly one tailoring call: ${f.steps}`);
     const batch = readBatch(r.dataDir, res.ids[0]);
     const plan = JSON.parse(readFileSync(batch.items[0].plan, 'utf8'));
     assert.equal(plan.score, 3.6, 'budget.mjs gets --score 3.6');

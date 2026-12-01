@@ -15,6 +15,12 @@ import { readForm, saveFormFields } from '../../scripts/chrome.mjs';
 import { fillPlans } from '../../scripts/fill-plan.mjs';
 import { autopilot } from '../../scripts/autopilot.mjs';
 import { PACK_ROOT } from '../helpers/script-harness.mjs';
+import { echoReply } from '../helpers/tailor-stubs.mjs';
+import { fakeAgentBin, fakeAgentPath } from '../helpers/fake-agent-bin.mjs';
+
+// Every row with job text is tailored and reviewed: the tailoring call gets the identity echo, the review a clean
+// verdict, and every other step goes to the test's own stub.
+const tailorAware = (base = async () => ({ text: '' })) => async (opts) => (opts.step === 'tailor-resume' ? { text: echoReply(opts.prompt), usage: null, model: 'sonnet' } : opts.step === 'review' ? { text: 'VERDICT: CLEAN', usage: null, model: 'sonnet' } : base(opts));
 
 const TODAY = '2026-11-03';
 const URL = 'https://boards.greenhouse.io/examplerobotics/jobs/7001';
@@ -61,7 +67,7 @@ function scratch() {
 }
 
 const deps = (dataDir, extra = {}) => ({
-  headless: async () => ({ text: '', usage: null, model: 'sonnet' }),
+  headless: tailorAware(async () => ({ text: '', usage: null, model: 'sonnet' })),
   writeCover: async () => {
     mkdirSync(join(dataDir, 'letters'), { recursive: true });
     const path = join(dataDir, 'letters', 'letter.txt');
@@ -143,9 +149,10 @@ test('S-3 fill-plan main reads data/form-fields by default and accepts the { ats
     saveJd(r.dataDir, URL, 'Example Robotics is hiring a Software Engineering Intern to build Python tools. Requirements: Python.');
     const rowsFile = join(r.root, 'rows.json');
     writeFileSync(rowsFile, JSON.stringify([{ url: URL, company: 'Example Robotics', role: 'Software Engineering Intern', score: 3.6 }]));
-    // A slot command that cannot start makes the resume render wait (exit 4) before any model call, after the fields
-    // were read: a TypeError from the object shape would end the run with a stack trace instead.
-    const env = { BROWSER_SLOT_CMD: join(r.root, 'no-such-slot-command') };
+    // A slot command that cannot start makes the resume render wait (exit 4) after the fields were read: a TypeError
+    // from the object shape would end the run with a stack trace instead. The tailoring call before the render goes to
+    // a fake agent, never a real model.
+    const env = { PATH: fakeAgentPath(fakeAgentBin(r.root, 'ok')), BROWSER_SLOT_CMD: join(r.root, 'no-such-slot-command') };
     const base = ['--rows', rowsFile, '--root', r.root, '--data-dir', r.dataDir, '--today', TODAY];
     for (const args of [base, [...base, '--fields-dir', join(r.dataDir, FIELDS_DIR)]]) {
       const res = spawnRun(args, env);

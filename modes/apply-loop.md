@@ -13,8 +13,7 @@ The student is asked two things only: answers to questions no saved answer cover
 ## Paths by score
 
 - Below the floor (3.5, or higher if the user raised it): skip.
-- 3.5 to 3.9: lean path. Base resume, and a cover letter when the form has a slot for one.
-- 4.0 and up: full path. Tailored resume and, where the form asks, a short cover letter. When `reviewer` is `on` in config/student.yml, the drafts go through the fresh-context review in `modes/review.md` after they are written and before the batch is shown. When it is `off` (the default), skip that step. The deterministic self-check always runs and keeps a flagged item out of the batch; with the review on, the review runs first and the checks after it, unless lever T8 has a pass verdict, in which case the checks run first and only items they pass go to the review.
+- At or above the floor: every planned application gets a tailored resume reworded from the bullet bank (`data/bullet-bank.yml`, `node student/scripts/bank.mjs`) with locked-fact checks on every bullet, one repair call at most, and the job held (it stays in Pending for the next run) when a hard check still fails; a cover letter when the form has a slot for one; and, when `reviewer` is `on` in config/student.yml (the default), the fresh-context review in `modes/review.md` after the drafts are written and before the batch is shown. With `reviewer: off`, skip that step. The deterministic self-check always runs and keeps a flagged item out of the batch; with the review on, the review runs first and the checks after it, unless lever T8 has a pass verdict, in which case the checks run first and only items they pass go to the review.
 
 ## For each row
 

@@ -22,10 +22,23 @@ spend_tier: standard
 daily_target: 10
 score_floor: 3.5
 linkedin_tier: free
-# "on" has a fresh-context reviewer check each 4.0+ application's drafts before the batch is shown (modes/review.md). Off by default; it spends model usage.
-reviewer: "off"
+# "on" has a fresh-context reviewer check every planned application's tailored resume and letter before the batch is shown (modes/review.md): one call per application. "off" saves that call.
+reviewer: "on"
 # Days a company research note in data/research/ counts as fresh (scripts/research-cache.mjs).
 research_cache_days: 30
+# Daily safety net on model calls: a line in data/run-log.md at 80%, and model calls stop at the net until the next day.
+# These equal DEFAULT_CAP in lib/shared/usage-cap.mjs; a higher value is clamped to it. Lower either by request.
+usage_cap:
+  calls_per_day: 180
+  tokens_per_day: 2400000
+# Per-job resume tailoring. wording: technical or balanced; verb_repeat_max: times one opening verb may repeat;
+# gpa_min: a GPA below it is noted; max_drops: bullets the tailoring may leave out; links: hosts the contact line shows.
+resume:
+  wording: technical
+  verb_repeat_max: 2
+  gpa_min: 3.0
+  max_drops: 2
+  links: [linkedin]
 # Starting LinkedIn connect pace, below the hard ceilings of 20 a day and 100 a rolling week in scripts/budget.mjs. A
 # student may raise either up to its ceiling; anything above is clamped and the clamp is logged.
 limits:

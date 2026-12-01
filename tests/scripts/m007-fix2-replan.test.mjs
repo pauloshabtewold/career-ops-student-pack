@@ -16,6 +16,11 @@ import { EXIT, main as chromeMain, saveFormFields } from '../../scripts/chrome.m
 import { UNREAD_PREVIEW, fillPlans, replanItem } from '../../scripts/fill-plan.mjs';
 import { LOG_HEADER, row as logRow } from '../helpers/budget-harness.mjs';
 import { PACK_ROOT } from '../helpers/script-harness.mjs';
+import { echoReply } from '../helpers/tailor-stubs.mjs';
+
+// Every row with job text is tailored and reviewed: the tailoring call gets the identity echo, the review a clean
+// verdict, and every other step goes to the test's own stub.
+const tailorAware = (base = async () => ({ text: '' })) => async (opts) => (opts.step === 'tailor-resume' ? { text: echoReply(opts.prompt), usage: null, model: 'sonnet' } : opts.step === 'review' ? { text: 'VERDICT: CLEAN', usage: null, model: 'sonnet' } : base(opts));
 
 const TODAY = '2026-11-03';
 const LINK = 'https://boards.greenhouse.io/examplerobotics/jobs/7301';
@@ -40,7 +45,7 @@ function scratch(config = '') {
 
 const deps = (r, extra = {}) => ({
   fieldsFor: (row) => readFields(join(r.dataDir, FIELDS_DIR), row.url),
-  headless: async () => ({ text: '' }),
+  headless: tailorAware(async () => ({ text: '' })),
   writeCover: async () => {
     const path = join(r.dataDir, 'letter.txt');
     writeFileSync(path, 'Dear hiring team at Example Robotics,\n\nI am applying for the Software Engineering Intern role.\n\nJordan Testwell\n');

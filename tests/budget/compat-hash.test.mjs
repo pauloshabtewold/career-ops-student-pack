@@ -77,3 +77,11 @@ test('M-002-S21 compat-hash --write rewrites only budgetSha256, keeping key orde
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// M-001-S13-vuak keep: the usage cap lives in lib/shared/usage-cap.mjs, so scripts/budget.mjs and its pinned hash stay
+// byte-identical to the pre-M-001 tree.
+test('M-001-S13-vuak keep: scripts/budget.mjs and compat.json budgetSha256 stay byte-identical', () => {
+  const PINNED = '3344ffb0fb6525a422a910084ef9540909f530ce803fb3823d44771a72e397a8';
+  assert.equal(sha(join(PACK_ROOT, 'scripts', 'budget.mjs')), PINNED);
+  assert.equal(JSON.parse(readFileSync(join(PACK_ROOT, 'compat.json'), 'utf8')).budgetSha256, PINNED);
+});
