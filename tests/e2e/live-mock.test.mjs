@@ -9,12 +9,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { gate, openChrome, runChromeCli, stopAll, ROOT_ENV } from '../helpers/chrome-harness.mjs';
 import { startMockAts } from '../helpers/mock-ats-server.mjs';
+import { fakeAgentBin as fakeAgentBinFor } from '../helpers/fake-agent-bin.mjs';
 import { PACK_ROOT, line, makeRoot, pipelineText } from '../helpers/script-harness.mjs';
 import { listBatches, readBatch } from '../../lib/batch-file.mjs';
 import { readActionLog } from '../../lib/action-log.mjs';
@@ -46,17 +47,7 @@ const localToday = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/C
 const jobOf = (link) => Number(new URL(link).searchParams.get('job'));
 const guidedLine = (l) => l.replace(/^[\s>*_-]+/, '').replace(/^\*\*(Next|Type|Why):\*\*/, '$1:');
 
-// A bin folder whose claude answers every headless call with a fixed claude -p JSON reply and reads nothing else.
-function fakeAgentBin(dir) {
-  const bin = join(dir, 'fake-bin');
-  mkdirSync(bin, { recursive: true });
-  const reply = JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: CV, usage: { input_tokens: 1, output_tokens: 1 } });
-  writeFileSync(join(bin, 'fake-agent.mjs'), `import { readFileSync } from 'node:fs';\ntry { readFileSync(0); } catch {}\nprocess.stdout.write(${JSON.stringify(reply)});\n`);
-  writeFileSync(join(bin, 'claude'), '#!/bin/sh\nexec node "$(dirname "$0")/fake-agent.mjs" "$@"\n');
-  chmodSync(join(bin, 'claude'), 0o755);
-  writeFileSync(join(bin, 'claude.cmd'), '@echo off\r\nnode "%~dp0fake-agent.mjs" %*\r\n');
-  return bin;
-}
+const fakeAgentBin = (dir) => fakeAgentBinFor(dir, CV);
 
 // PATH for the scheduled children: the fake agent first, node next, and no folder that holds a real claude.
 function agentPath(bin, env) {
