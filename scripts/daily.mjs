@@ -76,14 +76,17 @@ async function acquireRunLock(lockFile, staleMs, now) {
 const MONTHLY_STEPS = ['cycle', 'discover-github-lists', 'audit-portals'];
 
 // Step names in run order. Monthly and Sunday steps are listed only on the days they run.
-export function plannedSteps({ today, markerText, hasConfig, feeds = [] }) {
+export function plannedSteps({ today, markerText, hasConfig, feeds = [], alerts = false }) {
   if (!hasConfig) return ['config'];
-  return ['snapshot', ...(monthlyDue(today, markerText) ? MONTHLY_STEPS : []), ...ingestStepNames({ sweep: isSunday(today), feeds }), ...AFTER_STEPS];
+  return ['snapshot', ...(monthlyDue(today, markerText) ? MONTHLY_STEPS : []), ...ingestStepNames({ sweep: isSunday(today), feeds, alerts }), ...(isSunday(today) ? ['lookalike'] : []), ...AFTER_STEPS];
 }
 
 // After the ingest: today's after-apply reminders, drafts and stale close-outs, then the anonymous metrics counts (sent
 // only when the switch is on and a Worker URL is set; scripts/metrics.mjs).
 const AFTER_STEPS = ['after-apply', 'metrics'];
+
+// The job-alert read needs the automation Chrome, which the daily run reaches only when the student said yes to it.
+export const alertsOn = (config) => config?.chrome_in_schedule === 'yes';
 
 // A preset that cannot be read leaves the extra feeds out; github-lists and the scan still run.
 function feedsFor(root, config) {
@@ -124,7 +127,9 @@ function runSteps({ root, dataDir, packRoot, today, config, limits, runner, resu
     step('audit-portals', () => upstream('audit-portals.mjs', ['--summary']));
     writeFileSync(markerFile, `${today.slice(0, 7)}\n`);
   }
-  ingestSteps({ root, dataDir, packRoot, today, runner, step, sweep: isSunday(today), feeds: feedsFor(root, config), flag: (line) => flags.push(line) });
+  ingestSteps({ root, dataDir, packRoot, today, runner, step, sweep: isSunday(today), feeds: feedsFor(root, config), flag: (line) => flags.push(line), alerts: alertsOn(config) });
+  // Weekly look-alike suggestions (zero model calls); they are suggestions in data/lookalike-suggestions.md only.
+  if (isSunday(today)) step('lookalike', () => pack('lookalike.mjs', ['--today', today]));
   step('after-apply', () => pack('after-apply.mjs', ['due', '--today', today]));
   step('metrics', () => pack('metrics.mjs', ['send', '--today', today]));
 }
@@ -229,14 +234,16 @@ async function dryRunReport({ root, dataDir, today }) {
   let hasConfig = false;
   let configError = '';
   let feeds = [];
+  let alerts = false;
   try {
     const config = await loadStudentConfig({ root });
     hasConfig = Boolean(config);
     feeds = feedsFor(root, config);
+    alerts = alertsOn(config);
   } catch (err) {
     configError = oneLine(err.message);
   }
-  const steps = plannedSteps({ today, markerText: readIf(join(dataDir, '.student-monthly')), hasConfig, feeds });
+  const steps = plannedSteps({ today, markerText: readIf(join(dataDir, '.student-monthly')), hasConfig, feeds, alerts });
   console.log(`student-daily dry run: ${steps.length} step(s) would run: ${steps.join(', ')}`);
   if (configError) console.log(`student-daily dry run: config/student.yml is unreadable (${configError}); a real run would stop at the config step`);
   return 0;

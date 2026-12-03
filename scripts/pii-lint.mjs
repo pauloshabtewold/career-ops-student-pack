@@ -48,8 +48,22 @@ const ALLOWED_EMAIL_DOMAINS = new Set(['example.com', 'example.org', 'example.ne
 const ALLOWED_EMAIL_ADDRESSES = new Set([
   'alert@indeed.com',
   'alerts@simplify.jobs',
+  'jobalerts-noreply@linkedin.com',
+  'jobs-noreply@linkedin.com',
+  'messages-noreply@linkedin.com',
+  // LinkedIn's message, invitation and notification senders, which the alert search leaves out
+  // (lib/shared/alert-parsers.mjs NON_ALERT_SENDERS).
+  'invitations@linkedin.com',
+  'messaging-digest-noreply@linkedin.com',
+  'notifications-noreply@linkedin.com',
+  'hit-reply@linkedin.com',
+  'inmail-hit-reply@linkedin.com',
+  'editors-noreply@linkedin.com',
+  'news@linkedin.com',
+  'security-noreply@linkedin.com',
   'no-reply@joinhandshake.com',
   'no-reply@usajobs.gov',
+  'noreply@glassdoor.com',
   'noreply@indeedemail.com',
 ]);
 

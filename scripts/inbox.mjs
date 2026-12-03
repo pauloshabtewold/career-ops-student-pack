@@ -31,6 +31,9 @@ import { effectiveLimits } from './budget.mjs';
 import { runAfterApply } from './after-apply.mjs';
 
 const BACKENDS = ['connector', 'paste', 'gmail-plugin'];
+// One alert body is a few kilobytes; the caps keep a malformed message from holding a large text in memory.
+const ALERT_TEXT_CHARS = 60000;
+const ALERT_ANCHORS = 200;
 const DAY_MS = 86400000;
 // A run looks up at most this many alert jobs and stops looking after the deadline, so one busy inbox cannot hold the
 // scheduled run; jobs past either limit stay needs-url rows.
@@ -79,6 +82,9 @@ export function normalize(backend, payload) {
     date: isoDate(m.date),
     ...(Array.isArray(m.jobs) ? { jobs: m.jobs.filter((j) => j && typeof j === 'object') } : {}),
     ...(Array.isArray(m.links) ? { links: m.links.filter((l) => typeof l === 'string').map((l) => l.trim()) } : {}),
+    // Body text and link anchors are kept only for alert parsing (lib/shared/alert-parsers.mjs); nothing prints them.
+    ...(typeof m.text === 'string' && m.text ? { text: String(m.text).slice(0, ALERT_TEXT_CHARS) } : {}),
+    ...(Array.isArray(m.anchors) ? { anchors: m.anchors.filter((a) => a && typeof a.href === 'string').slice(0, ALERT_ANCHORS).map((a) => ({ text: squash(a.text), href: a.href.trim() })) } : {}),
   }));
 }
 

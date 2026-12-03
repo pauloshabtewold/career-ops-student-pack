@@ -1,0 +1,13 @@
+{
+  "note": "Synthetic fixture: the LinkedIn layout read as body text plus link targets only (no anchor text), as the Gmail connector path hands it over.",
+  "id": "fx-linkedin-2",
+  "from": "LinkedIn Job Alerts <jobalerts-noreply@linkedin.com>",
+  "subject": "\"qa engineer\": 2 new jobs",
+  "text": "Your job alert for qa engineer\n2 new jobs match your preferences.\n\nQA Engineer I\nIronwood Payments · Chicago, IL\nActively recruiting\n\nSoftware Engineer in Test\nJuniper Ridge Media\nNew York, NY (Hybrid)\nEasy Apply\n\nSee all jobs\nUnsubscribe",
+  "links": [
+    "https://www.linkedin.com/comm/jobs/view/4200000011/?trackingId=a",
+    "https://www.linkedin.com/comm/jobs/view/4200000011/?trackingId=b",
+    "https://www.linkedin.com/comm/jobs/view/4200000012/?trackingId=c",
+    "https://www.linkedin.com/comm/jobs/search/?keywords=qa"
+  ]
+}

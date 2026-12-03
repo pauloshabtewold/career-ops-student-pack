@@ -60,7 +60,7 @@ function applicationsKeys(text) {
   return { urls, cts };
 }
 
-function blacklistMatcher(text) {
+export function blacklistMatcher(text) {
   const names = tableFirstCells(text).slice(1).map((c) => c[0]).filter(Boolean);
   const tokens = (s) => String(s ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
   const entries = names.map((n) => ({ tok: tokens(n), cmp: compact(n) }));
