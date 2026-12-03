@@ -34,7 +34,7 @@ import { readActionLog } from '../lib/action-log.mjs';
 import { UsageError, isMain, parseArgs, runCli } from '../lib/args.mjs';
 import { EMPTY_READ_TRIES, FIELDS_DIR, SENSITIVE_KEY, atsOf, clearEmptyReads, formFieldsFile, formUrl, recordEmptyRead } from '../lib/ats-fields.mjs';
 import { addFinishYourself, readBatch } from '../lib/batch-file.mjs';
-import { APPLY_SUBMIT, LINK_STYLE, allowedLabel, attachById, attachTo, checkedClick, chooseRadio, describeField, evaluate, insideForm, readApplicationForm, readText, openPage, readValue, screenshot, selectOption, setChecked, setFileInputFiles, setValue, submitButton, submitGate, withBrowser } from '../lib/cdp.mjs';
+import { APPLY_SUBMIT, LINK_STYLE, allowedLabel, attachById, attachTo, checkedClick, chooseRadio, describeField, evaluate, insideForm, readApplicationForm, readField, readText, openPage, readValue, screenshot, selectOption, setChecked, setFileInputFiles, setValue, submitButton, submitGate, withBrowser } from '../lib/cdp.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { load as loadJd, saveIfAbsent as saveJdIfAbsent } from '../lib/jd-store.mjs';
 import { trimJobText } from '../lib/jd-trim.mjs';
@@ -48,6 +48,7 @@ import { writeAtomic } from '../lib/tsv.mjs';
 import { which } from '../lib/which.mjs';
 import { approvedItem } from './budget.mjs';
 import { trimWords } from './daily-triage.mjs';
+import { markSent } from '../lib/shared/app-package.mjs';
 
 export const STATE_FILE = '.chrome-automation';
 export const PROFILE_DIR = 'chrome-automation';
@@ -487,7 +488,36 @@ const pageUrl = async (client, sessionId) => {
   return typeof href === 'string' ? href : null;
 };
 
-// Fills one plan; returns { code, filled, problems, tab }. The tab stays open for submit, and tab = { targetId, url,
+const squash = (v) => String(v ?? '').replace(/\s+/g, ' ').trim();
+const baseName = (p) => String(p ?? '').split(/[\\/]/).pop();
+
+// One read-back row: whether the page kept what the plan filled. Values are never part of the row, because EEO and
+// phone answers must not reach a log. A text the page cut short (a maxlength) or a select left on another option is a
+// mismatch, so the submit is refused until the student looks.
+export function readBackRow(field, got) {
+  const label = field.label || field.name || field.selector;
+  if (!got) return { label, ok: false, note: 'field not found after the fill' };
+  if (typeof got !== 'object') return { label, ok: false, note: 'field could not be read back' };
+  if (field.type === 'file' || field.upload) return { label, ok: (got.files ?? []).includes(baseName(field.path ?? field.value)), note: 'file attached' };
+  if (got.type === 'checkbox') return { label, ok: got.checked === checkboxState(field.value, field.label), note: 'box state' };
+  if (got.type === 'radio') return { label, ok: true, note: 'radio not read back' };
+  if (got.type === 'select') {
+    const want = squash(field.value).toLowerCase();
+    return { label, ok: squash(got.text).toLowerCase() === want || squash(got.value).toLowerCase() === want, note: 'option chosen' };
+  }
+  const kept = squash(got.value) === squash(field.value);
+  return { label, ok: kept, note: kept ? 'text kept' : squash(got.value).length < squash(field.value).length ? 'text cut short by the page' : 'text changed by the page' };
+}
+
+// Reads every filled field and upload back from the page: { ok, rows }.
+export async function readBack(client, sessionId, filled, uploads = []) {
+  const rows = [];
+  for (const f of filled) rows.push(readBackRow(f, await readField(client, sessionId, f.selector)));
+  for (const up of uploads) rows.push(readBackRow({ label: `upload ${baseName(up.path)}`, selector: up.selector, upload: true, path: up.path }, await readField(client, sessionId, up.selector)));
+  return { ok: rows.every((r) => r.ok), rows };
+}
+
+// Fills one plan; returns { code, filled, problems, tab, readBack }. The tab stays open for submit, and tab = { targetId, url,
 // sentinel } names it, so submit clicks in this exact tab and checks that it still holds the filled form.
 export async function fillPlan(client, plan, { dataDir }) {
   const form = formUrl(plan.url);
@@ -502,6 +532,7 @@ export async function fillPlan(client, plan, { dataDir }) {
   const blocked = [];
   let filled = 0;
   let sentinel = null;
+  const done = [];
   for (const field of (plan.fields ?? []).filter((f) => f.selector)) {
     const info = await describeField(client, sessionId, field.selector);
     if (isPasswordField(info)) {
@@ -516,6 +547,7 @@ export async function fillPlan(client, plan, { dataDir }) {
     if (field.value === undefined || field.value === null || field.value === '') continue;
     if (await fillField(client, sessionId, field)) {
       filled++;
+      done.push(field);
       if (!sentinel && TEXT_TYPES.has(String(field.type ?? '').toLowerCase())) sentinel = { selector: field.selector, value: String(field.value) };
     } else problems.push(`could not fill ${field.label || field.selector}`);
   }
@@ -526,7 +558,9 @@ export async function fillPlan(client, plan, { dataDir }) {
     }
   }
   const tab = { targetId: page.targetId, url: await pageUrl(client, sessionId), sentinel };
-  return { code: blocked.length ? EXIT.needsUser : EXIT.ok, filled, problems: [...problems, ...blocked], tab };
+  // The filled form is read back before the submit: a field the page did not keep stops the submit.
+  const back = await readBack(client, sessionId, done, (plan.uploads ?? []).filter((u) => u.selector && u.path));
+  return { code: blocked.length ? EXIT.needsUser : EXIT.ok, filled, problems: [...problems, ...blocked], tab, readBack: back };
 }
 
 // Page script for the job text: the raw JSON-LD blocks and the visible text of main (else article, else body). Read-only.
@@ -702,9 +736,11 @@ async function cmdFill({ dataDir, flags, deps, say }) {
   const res = await withBrowser(live.port, (client) => fillPlan(client, plan, { dataDir }), deps);
   for (const p of res.problems) say(`chrome: ${p}`);
   if (res.code === EXIT.ok || res.code === EXIT.needsUser) {
-    // The filled tab is recorded in the plan file submit reads.
-    writeAtomic(flags.plan, `${JSON.stringify({ ...plan, tab: res.tab }, null, 2)}\n`);
+    // The filled tab and the read-back are recorded in the plan file submit reads.
+    writeAtomic(flags.plan, `${JSON.stringify({ ...plan, tab: res.tab, ...(res.readBack ? { readBack: res.readBack } : {}) }, null, 2)}\n`);
     say(`chrome: filled ${res.filled} field(s) on ${siteOf(plan.url)}`);
+    for (const r of res.readBack?.rows ?? []) say(`chrome: read-back: ${r.label}: ${r.ok ? 'ok' : 'MISMATCH'} (${r.note})`);
+    if (res.readBack && !res.readBack.ok) say('chrome: the read-back found fields the page did not keep; check them in the open tab before you approve the submit (submit refuses until a fill reads back clean)');
   }
   return res.code;
 }
@@ -911,6 +947,11 @@ async function cmdSubmit({ dataDir, paths, flags, deps, say }) {
     say(`chrome: item ${flags.item} of ${flags.batchId} has no form fields: read the form first (node student/scripts/chrome.mjs read-form --url ${plan.link ?? plan.url}), rebuild the plan (node student/scripts/fill-plan.mjs --replan --batch-id ${flags.batchId} --item ${flags.item}), fill, then submit; nothing was clicked`);
     return EXIT.refused;
   }
+  if (plan.readBack && !plan.readBack.ok) {
+    const bad = plan.readBack.rows.filter((r) => !r.ok).map((r) => `${r.label} (${r.note})`).join('; ');
+    say(`chrome: item ${flags.item} of ${flags.batchId}: the read-back of the filled form did not match the plan: ${bad}; fix those fields and fill again; nothing was clicked`);
+    return EXIT.refused;
+  }
   if (unfilled(plan)) {
     say(`chrome: item ${flags.item} of ${flags.batchId} has text fields but no fill typed one (no fill sentinel); ${REFILL(plan)}; nothing was clicked`);
     return EXIT.refused;
@@ -1008,6 +1049,8 @@ export function afterClick({ clicked, plan, paths, flags, action, dataDir, deps 
     say(`chrome: item ${flags.item} of ${flags.batchId} was submitted but budget.mjs log ${action} failed (${childLine(log)}); its pending row keeps it from being submitted again. Tell the student before any other submit today.`);
     return EXIT.needsUser;
   }
+  // The saved package of this application is now the one that went out.
+  if (plan.package) markSent(plan.package);
   say(`chrome: submitted item ${flags.item} of ${flags.batchId} (${outcome.detail})`);
   return EXIT.ok;
 }

@@ -1,7 +1,10 @@
 #!/usr/bin/env node
 // Shows and saves the application answers that forms ask for again and again (config/profile.yml, application_answers),
 // so apply mode fills them from one place and asks the student only for what is missing.
-// Usage: profile-answers.mjs show [--json] | set <key> <value> | learn <question> <answer> | match <question> [--root R]
+// Usage: profile-answers.mjs show [--json] | set <key> <value> | learn <question> <answer> [--url URL] | match <question>
+//        | matches | confirm <id> | reject <id> [--root R]
+//   learn --url also saves the question as a learned field map for that form's ATS (T3). matches lists the reworded
+//   questions fill-plan matched to a saved answer; confirm makes one a learned map (asked once), reject drops it for good.
 //   keys: work_authorization, requires_sponsorship (yes|no), start_date (YYYY-MM|immediately), relocation
 //   (yes|no|within-locations), how_did_you_hear, eeo.gender, eeo.race_ethnicity, eeo.hispanic_latino, eeo.veteran,
 //   eeo.disability, eeo.pronouns, eeo.sexual_orientation, eeo.transgender (a value, or decline). The EEO values are voluntary and are never copied anywhere else.
@@ -10,6 +13,9 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { UsageError, parseArgs, runCli, isMain } from '../lib/args.mjs';
 import { CANONICAL_KEYS, ProfileAnswerError, ProfileParseError, blank, learn, matchQuestion, mergeProfileAnswers, needsConfirmation, normalize, patchFor, readProfileAnswers, validateAnswer, valueAt } from '../lib/profile-answers.mjs';
+import { readMatches, resolveMatch } from '../lib/answer-matches.mjs';
+import { atsOf, learnField } from '../lib/ats-fields.mjs';
+import { isOn } from '../lib/levers.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { writeAtomic } from '../lib/tsv.mjs';
 
@@ -22,7 +28,7 @@ function savedPairs(answers) {
 
 // learn saves an answered question once; match prints the saved answer or exits 1. Learned questions never hold EEO
 // answers (those keys come from the EEO patterns in lib/ats-fields.mjs), so nothing printed here is an EEO value.
-function questionCommand({ command, positionals, file, root, print }) {
+function questionCommand({ command, positionals, file, root, print, url, dataDir }) {
   if (command === 'learn') {
     if (positionals.length !== 2) throw new UsageError('usage: profile-answers.mjs learn <question> <answer>');
     let patch;
@@ -34,6 +40,9 @@ function questionCommand({ command, positionals, file, root, print }) {
     }
     writeAtomic(file, mergeProfileAnswers(readFileSync(file, 'utf8'), patch));
     print(`saved question: ${normalize(positionals[0])}`);
+    // The answer the student gave on a form is also a learned map for that form's ATS, so the same label is filled by
+    // code on the next form of that host.
+    if (url && learnField(dataDir, { ats: atsOf(url), label: positionals[0], key: `questions.${normalize(positionals[0])}`, learnedOn: isOn('T3', { root }) })) print('saved as a learned field map');
     return 0;
   }
   if (positionals.length !== 1) throw new UsageError('usage: profile-answers.mjs match <question>');
@@ -42,8 +51,31 @@ function questionCommand({ command, positionals, file, root, print }) {
   return value === undefined ? 1 : 0;
 }
 
+// matches lists the pending reworded-question matches; confirm saves one as a learned field map, reject drops it.
+function matchCommand({ command, positionals, root, dataDir, print }) {
+  if (command === 'matches') {
+    const pending = Object.entries(readMatches(dataDir).pending ?? {});
+    for (const [id, m] of pending) print(`${id}: "${m.label}" -> saved answer for "${m.saved}"`);
+    print(pending.length ? 'confirm each once: profile-answers.mjs confirm <id> (or reject <id>)' : 'no matches waiting');
+    return 0;
+  }
+  if (positionals.length !== 1) throw new UsageError(`usage: profile-answers.mjs ${command} <id>`);
+  const entry = resolveMatch(dataDir, positionals[0], { reject: command === 'reject' });
+  if (!entry) {
+    print(`no waiting match ${positionals[0]}`);
+    return 1;
+  }
+  if (command === 'reject') {
+    print(`dropped: "${entry.label}" is not asked as "${entry.saved}" again`);
+    return 0;
+  }
+  const saved = learnField(dataDir, { ats: entry.ats, label: entry.label, key: entry.key, learnedOn: isOn('T3', { root }) });
+  print(saved ? `confirmed: "${entry.label}" now fills from the saved answer for "${entry.saved}"` : `not saved: learned maps (T3) are off or "${entry.label}" is a question you always answer yourself`);
+  return saved ? 0 : 1;
+}
+
 export async function main(argv = process.argv.slice(2), deps = {}) {
-  const { command, positionals, flags } = parseArgs(argv, { commands: ['show', 'set', 'learn', 'match'], flags: {} });
+  const { command, positionals, flags } = parseArgs(argv, { commands: ['show', 'set', 'learn', 'match', 'matches', 'confirm', 'reject'], flags: { url: 'string' } });
   const print = deps.out ?? ((l) => console.log(l));
   const paths = resolvePaths({ root: flags.root });
   const file = join(paths.configDir, 'profile.yml');
@@ -62,7 +94,8 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
       }
       return 0;
     }
-    if (command === 'learn' || command === 'match') return questionCommand({ command, positionals, file, root: paths.root, print });
+    if (command === 'learn' || command === 'match') return questionCommand({ command, positionals, file, root: paths.root, print, url: flags.url, dataDir: paths.dataDir });
+    if (['matches', 'confirm', 'reject'].includes(command)) return matchCommand({ command, positionals, root: paths.root, dataDir: paths.dataDir, print });
     if (positionals.length !== 2) throw new UsageError('usage: profile-answers.mjs set <key> <value>');
     const [key, raw] = positionals;
     let value;
