@@ -7,7 +7,7 @@
 // the tailored resume). A job whose resume still fails a hard check after one repair call is held: it stays in Pending
 // for the next run and the next ranked row takes its slot. Items that pass go into one-page apply batches; flagged
 // items stay out and say why.
-// Usage: fill-plan.mjs [--rows FILE] [--fields-dir DIR] [--n N] [--root R] [--data-dir D] [--today YYYY-MM-DD]
+// Usage: fill-plan.mjs [--rows FILE] [--fields-dir DIR] [--n N] [--root R] [--data-dir D] [--today YYYY-MM-DD] [--unattended]
 //   --rows: JSON array of ranked rows (default: rank-queue.mjs --json); --fields-dir: the folder of <url-key-file>.json
 //   form fields per row (default data/form-fields, written by chrome.mjs read-form), each a list of fields or
 //   { ats, url, fields }.
@@ -16,7 +16,7 @@
 // Exit 0 for a finished run (flags are printed); 4 when the browser slot refused a resume render (the run stops there
 // and writes no batch, so a scheduled caller retries later); 2 usage.
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as yaml from 'js-yaml';
 import { UsageError, isMain, parseArgs, runCli } from '../lib/args.mjs';
@@ -46,7 +46,7 @@ import { activeBullets, cvBullets, cvVocabulary, insertBankBullets } from '../li
 import { pageFill, shortWrapLines, softChecks, FILL_MIN } from '../lib/shared/resume-checks.mjs';
 import { SHOW_FULL_FIRST, savePackage } from '../lib/shared/app-package.mjs';
 import { answerShape, checkAnswer, checkLetter, commonPhrases, factProblems, letterShape, packageRecord, parseWritingReply, repeatedPhrases, writingPrompt, writingRepairPrompt, writingSection } from '../lib/shared/application-writing.mjs';
-import { RESUME_MAX_BYTES, consistencyProblems, needsAccount, pickOption, questionKind, readLimit, resumeFileName, salaryAnswer } from '../lib/shared/form-answers.mjs';
+import { consistencyProblems, isProtectedQuestion, needsAccount, pickOption, questionKind, readLimit, resumeFileName, salaryAnswer, sizeLimitBytes } from '../lib/shared/form-answers.mjs';
 import { applyRewrites, checkRewrites, lengthenedIds, mergeRepair, namedIds, orderAndDrop, parseTailorReply, repairPrompt, restoreBullets, tailorPrompt } from '../lib/shared/resume-tailor.mjs';
 import { JOB_RESERVE_CALLS, UsageCapError, remainingCalls } from '../lib/shared/usage-cap.mjs';
 import { writeAtomic } from '../lib/tsv.mjs';
@@ -55,9 +55,9 @@ import { append, zeroRow } from '../lib/usage-ledger.mjs';
 import { effectiveLimits } from './budget.mjs';
 import { DEFAULT_ORDER, EXIT_WAIT, buildResume } from './build-resume.mjs';
 import { sourceContacts, sourceWords, textLayerProblems } from './check-resume.mjs';
-import { ensureBaseLetter, personalTies, writeCover } from './cover.mjs';
+import { ensureBaseLetter, markBaseShown, personalTies, writeCover } from './cover.mjs';
 import { createFetchGate, fetchPosting } from './daily-triage.mjs';
-import { buildReviewPrompt } from './review-app.mjs';
+import { buildReviewPrompt, flaggedAnswers } from './review-app.mjs';
 
 export { NO_JOB_TEXT };
 const JD_CHARS = 6000;
@@ -127,7 +127,9 @@ export function resolveFields(form, ctx) {
     // A dropdown takes only an option the form offers, and a text never runs past the field's maxlength; a saved
     // answer that does not fit is asked instead of being filled wrong.
     if (value !== undefined && Array.isArray(f.options) && f.options.length) {
-      const picked = pickOption(value, f.options) ?? pickOption(yesNoOf(f.key, value), f.options);
+      // An EEO answer takes only an exact option, a decline or a clear yes or no, never a containment guess.
+      const strict = String(f.key ?? '').startsWith('eeo.');
+      const picked = pickOption(value, f.options, { strict }) ?? pickOption(yesNoOf(f.key, value), f.options);
       if (picked === null) notes.push(`saved answer for "${f.label}" is not one of the form's options; asked instead`);
       value = picked ?? undefined;
     } else if (typeof value === 'string' && Number(f.maxlength) > 0 && value.length > Number(f.maxlength)) {
@@ -149,8 +151,16 @@ const yesNoOf = (key, value) => {
 };
 
 // A file field whose label is not in the ATS maps still holds the resume or the cover letter ("Resume/CV (PDF)",
-// "Cover letter (optional)"), so it gets its slot and an optional cover slot gets a letter too.
-const fileSlot = (f) => (f.slot || String(f.type ?? '').toLowerCase() !== 'file' ? f.slot : /cover|letter of|motivation/i.test(f.label ?? '') ? 'cover' : /resume|\bcv\b/i.test(f.label ?? '') ? 'resume' : null);
+// "Cover letter (optional)"), so it gets its slot and an optional cover slot gets a letter too. A recommendation or
+// reference letter is never the generated letter: that upload is left for the student.
+const COVER_FILE = /\bcover\b|letter of (interest|motivation|intent)|motivation(al)? letter/i;
+const NOT_COVER_FILE = /recommend|reference|referee|transcript/i;
+const fileSlot = (f) => {
+  if (f.slot || String(f.type ?? '').toLowerCase() !== 'file') return f.slot;
+  const label = String(f.label ?? '');
+  if (NOT_COVER_FILE.test(label)) return null;
+  return COVER_FILE.test(label) ? 'cover' : /resume|\bcv\b/i.test(label) ? 'resume' : null;
+};
 
 // tools/lever-ab.mjs (the T4 measurement arm and its token estimates) imports REUSE_THRESHOLD, jaccard and
 // tailoringPrompt; fill-plan itself never calls them: each job gets its own tailored resume, and no posting reuses another's.
@@ -393,11 +403,15 @@ async function noteJd(dataDir, url, token) {
 // The reviewer call of one plan (modes/review.md through buildReviewPrompt); tools/lever-ab.mjs T8 uses the same one.
 // The student's stated personal ties count as a source for the reviewer too, so a why-us or letter line built on one is
 // not marked invented.
+// The same call reviews every drafted why-us and open answer (plan fields with drafted set, a cover text box excluded:
+// the letter is reviewed as COVER); the labels of answers it flags are returned in flagged, to be dropped and asked.
 const withTies = (cv, ties = []) => (ties.length ? `${cv.trimEnd()}\n\n## Personal ties (stated by the student in config/profile.yml)\n${ties.map((t) => `- ${t}`).join('\n')}\n` : cv);
 export const reviewWith = (deps, { cv, agent, dataDir, date }) => async (plan) => {
-  const res = await (deps.headless ?? runHeadless)({ agent, prompt: buildReviewPrompt({ cv: withTies(cv, deps.ties), posting: plan.jobText, resume: plan.resumeText ?? '', cover: plan.letter ?? (plan.cover && existsSync(plan.cover) ? readFileSync(plan.cover, 'utf8') : '') }), step: 'review', feature: 'H2', dataDir, date });
+  const drafts = (plan.fields ?? []).filter((f) => f.drafted && f.drafted !== 'cover' && f.value).map((f, i) => ({ id: `a${i + 1}`, label: f.label, text: f.value }));
+  const res = await (deps.headless ?? runHeadless)({ agent, prompt: buildReviewPrompt({ cv: withTies(cv, deps.ties), posting: plan.jobText, resume: plan.resumeText ?? '', cover: plan.letter ?? (plan.cover && existsSync(plan.cover) ? readFileSync(plan.cover, 'utf8') : ''), drafts }), step: 'review', feature: 'H2', dataDir, date });
   const ok = /VERDICT:\s*CLEAN/.test(res.text);
-  return { ok, notes: ok ? [] : res.text.split('\n').filter((l) => /^UNGROUNDED|^EDIT/.test(l)).slice(0, 3) };
+  const flagged = flaggedAnswers(res.text).map((id) => drafts.find((d) => d.id === id)?.label).filter(Boolean);
+  return { ok, flagged, notes: ok ? [] : res.text.split('\n').filter((l) => /^UNGROUNDED|^EDIT/.test(l)).slice(0, 3) };
 };
 
 // The letter for a form with a cover slot. writeCover returns a path, or { path, flags | flagged } (cover.mjs writeCover).
@@ -417,7 +431,8 @@ async function coverFor({ row, jobText, ctx, agent, writing = null }) {
 // even an optional one, or a cover text box, whose limit sizes the letter), a draft for each unanswered why-us or open
 // question (sized from the limit the page states), the trap questions (flagged for the student, never answered), the
 // why-us questions with no personal tie on file (asked, never invented), and the unanswered short questions the call may
-// match to a saved answer worded differently. EEO and sensitive fields never reach the call.
+// match to a saved answer worded differently. EEO, demographic, health, accommodation and sensitive questions never reach
+// the call: questionKind makes them traps, and a protected saved question is never offered as a match target.
 export function formNeeds(fields, { ties = [], answers = {} } = {}) {
   const coverField = fields.find((f) => !f.slot && f.value === undefined && questionKind(f) === 'cover');
   const coverSlot = fields.some((f) => f.slot === 'cover');
@@ -432,32 +447,31 @@ export function formNeeds(fields, { ties = [], answers = {} } = {}) {
     if (kind === 'trap') traps.push(f.label);
     else if (kind === 'why-us' && !ties.length) noTie.push(f.label);
     else if (kind === 'why-us' || kind === 'open') questions.push({ id: `q${questions.length + 1}`, label: f.label, kind, shape: answerShape(readLimit(f)), selector: f.selector });
-    else if (!kind && !f.key) unmatched.push({ id: `u${unmatched.length + 1}`, label: f.label });
+    else if (!kind && !f.key && !isProtectedQuestion(f.label)) unmatched.push({ id: `u${unmatched.length + 1}`, label: f.label });
   }
-  const savedKeys = Object.keys(answers?.questions && typeof answers.questions === 'object' ? answers.questions : {});
+  const savedKeys = Object.keys(answers?.questions && typeof answers.questions === 'object' ? answers.questions : {}).filter((k) => !isProtectedQuestion(k));
   const saved = savedKeys.map((k, i) => ({ id: `s${i + 1}`, label: k }));
   return { letter, coverField, questions, traps, noTie, matches: unmatched.length && saved.length ? { unknown: unmatched, saved } : null };
 }
 
-// Letters already written, for the repetition check: the avoid list sent with the call and the note after it.
+// The 20 newest letters already written, for the repetition check: the avoid list sent with the call and the note after
+// it.
 function previousLetters(dataDir, except) {
   const dir = join(dataDir, 'covers');
   if (!existsSync(dir)) return [];
-  return readdirSync(dir).filter((f) => f.endsWith('.txt') && join(dir, f) !== except).slice(-20).map((f) => readFileSync(join(dir, f), 'utf8'));
+  const files = readdirSync(dir).filter((f) => f.endsWith('.txt') && join(dir, f) !== except).map((f) => ({ f, at: statSync(join(dir, f)).mtimeMs }));
+  return files.sort((a, b) => a.at - b.at).slice(-20).map(({ f }) => readFileSync(join(dir, f), 'utf8'));
 }
 
-// A file field's stated size limit ("PDF, max 2 MB"), else the default limit.
-const sizeLimit = (field) => {
-  const m = /(\d+(?:\.\d+)?)\s*MB\b/i.exec(`${field?.label ?? ''} ${field?.hint ?? ''}`);
-  return m ? Math.min(Number(m[1]) * 1048576, RESUME_MAX_BYTES) : RESUME_MAX_BYTES;
-};
+// A file field's stated size limit ("PDF, max 2 MB", "max 500 KB"), else the default limit.
+const sizeLimit = (field) => sizeLimitBytes(`${field?.label ?? ''} ${field?.hint ?? ''}`);
 
 // The writing call's drafts, checked: answers that pass become field values, the rest are asked; the letter and the
 // failed answers share one repair call while the job still has a write slot (two writing calls in all; the third call
 // of the reserve is the review). Returns { draft, answers: Map(id -> text), notes }.
 async function draftAnswers(ctx, { needs, draft, counter, jobText, row, role, facts }) {
   const notes = [];
-  if (!needs.questions.length) return { draft, answers: new Map(), notes };
+  if (!needs.questions.length) return { draft, answers: new Map(), sources: new Map(), notes };
   const actx = { sources: [ctx.cv, ...ctx.ties], names: [row.company, role, ctx.candidate?.full_name].filter(Boolean), company: row.company, role, vocabulary: cvVocabulary(ctx.cv), companyText: jobText, ties: ctx.ties };
   const judge = (d) => needs.questions.map((q) => ({ q, a: d?.answers?.get(q.id), res: checkAnswer(d?.answers?.get(q.id), q, actx) }));
   let judged = judge(draft);
@@ -474,12 +488,17 @@ async function draftAnswers(ctx, { needs, draft, counter, jobText, row, role, fa
     }
   }
   const answers = new Map();
+  // The posting fact and the tie each why-us answer used, saved with it in the package.
+  const sources = new Map();
   for (const { q, a, res } of judged) {
     if (res.hard.length) notes.push(`"${q.label}" not drafted (${res.hard[0]}); you answer it`);
-    else answers.set(q.id, String(a.text).trim());
+    else {
+      answers.set(q.id, String(a.text).trim());
+      if (q.kind === 'why-us') sources.set(q.id, { company_fact: a.company_fact, tie: a.tie });
+    }
     notes.push(...res.soft.map((n) => `"${q.label}": ${n}`));
   }
-  return { draft, answers, notes };
+  return { draft, answers, sources, notes };
 }
 
 /**
@@ -563,13 +582,13 @@ export async function planRow(row, ctx) {
   const cover = coverStep.value;
   flags.push(...cover.flags);
   notes.push(...(cover.notes ?? []));
-  const letterText = cover.path ? readFileSync(cover.path, 'utf8').trim() : '';
+  let letterText = cover.path ? readFileSync(cover.path, 'utf8').trim() : '';
   if (letterText) {
     const repeated = repeatedPhrases(letterText, previous);
     if (repeated.length) notes.push(`letter repeats earlier letters: "${repeated.slice(0, 3).join('", "')}"`);
   }
   // Drafted answers and a cover text box become field values; they leave the unknown list.
-  const drafted = [];
+  let drafted = [];
   fields = fields.map((f) => {
     if (needs.coverField && f === needs.coverField && letterText) {
       const lim = readLimit(f).chars;
@@ -580,7 +599,8 @@ export async function planRow(row, ctx) {
     const q = needs.questions.find((x) => x.label === f.label && x.selector === f.selector);
     const text = q && answered.value.answers.get(q.id);
     if (!text) return f;
-    drafted.push({ label: f.label, text });
+    const src = q.kind === 'why-us' ? answered.value.sources?.get(q.id) : null;
+    drafted.push({ label: f.label, text, ...(src ? { company_fact: src.company_fact, tie: src.tie, source: row.url } : {}) });
     return { ...f, value: text, drafted: q.kind };
   });
   const filledLabels = new Set(drafted.map((d) => d.label));
@@ -614,8 +634,24 @@ export async function planRow(row, ctx) {
   );
   if (checkStep.held) return held(checkStep.held);
   const check = checkStep.value;
-  // The uploaded letter is the fixed one the self-check reports.
+  // The uploaded letter is the fixed one the self-check reports, and a cover text box, the package and the ids carry the
+  // same text.
   if (cover.path && check.plan.letter && check.plan.letter !== readFileSync(cover.path, 'utf8')) writeFileSync(cover.path, check.plan.letter);
+  if (cover.path && check.plan.letter && check.plan.letter.trim() !== letterText) {
+    letterText = check.plan.letter.trim();
+    check.plan.fields = check.plan.fields.map((f) => (f.drafted === 'cover' ? { ...f, value: letterText } : f));
+    for (const d of drafted) if (needs.coverField && d.label === needs.coverField.label) d.text = letterText;
+  }
+  // An answer the reviewer could not ground is never filled: it is dropped and asked.
+  const flaggedLabels = new Set(check.flagged ?? []);
+  if (flaggedLabels.size) {
+    check.plan.fields = check.plan.fields.map((f) => (f.drafted && f.drafted !== 'cover' && flaggedLabels.has(f.label) ? { ...f, value: undefined, drafted: undefined } : f));
+    for (const label of flaggedLabels) {
+      notes.push(`the reviewer could not ground the answer to "${label}"; you answer it`);
+      if (!unknown.includes(label)) unknown.push(label);
+    }
+    drafted = drafted.filter((d) => !flaggedLabels.has(d.label));
+  }
   // The exact package: the files uploaded are the saved ones, named Firstname-Lastname-Resume.pdf.
   const resumeName = resumeFileName(candidate?.full_name ?? '');
   const resumeField = fields.find((f) => f.slot === 'resume');
@@ -728,6 +764,7 @@ export async function fillPlans({ paths, rows, today, limit = Infinity, deps = {
   const ready = [];
   let used = 0;
   let held = 0;
+  let baseShown = false;
   // One work folder per run: a second run on the same day never overwrites a resume an earlier batch still uploads.
   const runDir = join(paths.dataDir, 'fill-plans', `${today}-run-${deps.runId ?? randomUUID().slice(0, 8)}`);
   for (const [i, row] of rows.entries()) {
@@ -761,7 +798,12 @@ export async function fillPlans({ paths, rows, today, limit = Infinity, deps = {
     for (const n of plan.selfCheck.notes ?? []) say(`fill-plan: ${label}: note: ${n}`);
     for (const b of plan.blocked) say(`fill-plan: ${label}: blocked-on-user: "${b}" is a field you fill yourself; it is never filled for you`);
     for (const n of plan.notes ?? []) say(`fill-plan: ${label}: note: ${n}`);
-    if (plan.baseLetter) say(`fill-plan: your base letter (shown once; every letter starts from it, edit ${plan.baseLetter.path} to change its tone):\n\n${plan.baseLetter.text}\n`);
+    // An unattended run (the autopilot) shows the student nothing, so the base letter waits for a session.
+    if (plan.baseLetter && !deps.unattended && !baseShown) {
+      say(`fill-plan: your base letter (shown once; every letter starts from it, edit ${plan.baseLetter.path} to change its tone):\n\n${plan.baseLetter.text}\n`);
+      markBaseShown(paths.dataDir, today);
+      baseShown = true;
+    }
     if (plan.full) say(`fill-plan: ${label}: one of your first ${SHOW_FULL_FIRST} applications; read it in full before approving: ${plan.full}`);
     if (plan.inBatch && plan.selfCheck.ok) ready.push(plan);
   }
@@ -795,7 +837,7 @@ export async function fillPlans({ paths, rows, today, limit = Infinity, deps = {
 }
 
 async function main() {
-  const { flags } = parseArgs(process.argv.slice(2), { flags: { rows: 'string', 'fields-dir': 'string', n: 'int', replan: 'boolean', 'batch-id': 'string', item: 'int' } });
+  const { flags } = parseArgs(process.argv.slice(2), { flags: { rows: 'string', 'fields-dir': 'string', n: 'int', replan: 'boolean', 'batch-id': 'string', item: 'int', unattended: 'boolean' } });
   const paths = resolvePaths({ root: flags.root, dataDir: flags.dataDir });
   const config = (await loadStudentConfig({ root: paths.root })) ?? {};
   const today = createClock({ today: flags.today, timezone: config.timezone }).today();
@@ -813,7 +855,7 @@ async function main() {
   const n = flags.n ?? effectiveLimits(config).values.submit_per_day;
   // Twice the limit is read so a held job's slot goes to the next ranked row.
   const rows = flags.rows ? JSON.parse(readFileSync(flags.rows, 'utf8')) : defaultRows(paths, n * 2);
-  return (await fillPlans({ paths, rows: rows.slice(0, n * 2), today, limit: n, deps: { fieldsFor, fetchJob } })).code;
+  return (await fillPlans({ paths, rows: rows.slice(0, n * 2), today, limit: n, deps: { fieldsFor, fetchJob, unattended: Boolean(flags.unattended) } })).code;
 }
 
 if (isMain(import.meta.url)) await runCli(main);

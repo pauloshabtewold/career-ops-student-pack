@@ -6,7 +6,13 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readBack, readBackRow } from '../../scripts/chrome.mjs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { EXIT, main, readBack, readBackRow } from '../../scripts/chrome.mjs';
+import { updateBatch, writeBatches } from '../../lib/batch-file.mjs';
+import { appendTsv } from '../../lib/tsv.mjs';
+import { LOG_HEADER, row } from '../helpers/budget-harness.mjs';
 
 const PAGE = {
   '#first_name': { type: 'text', value: 'Jordan', text: null, checked: false, files: [] },
@@ -32,4 +38,51 @@ test('P3-RB2 readBack reads every filled field and upload; one mismatch makes th
   assert.ok(good.rows.every((r) => !('value' in r)), 'rows carry no values, only labels and notes');
   const bad = await readBack(client, 's1', [{ label: 'Why us', selector: '#why', value: 'Globex builds route planning software' }], []);
   assert.equal(bad.ok, false);
+});
+
+test('P3-RB3 a radio reads back the chosen choice of its group; another choice or none is a mismatch', () => {
+  assert.equal(readBackRow({ label: 'Authorized?', type: 'radio', value: 'Yes' }, { type: 'radio', value: 'yes', text: 'Yes', checked: true, files: [] }).ok, true);
+  assert.equal(readBackRow({ label: 'Authorized?', type: 'radio', value: 'No' }, { type: 'radio', value: 'yes', text: 'Yes', checked: true, files: [] }).ok, false);
+  assert.equal(readBackRow({ label: 'Authorized?', type: 'radio', value: 'Yes' }, { type: 'radio', value: null, text: null, checked: false, files: [] }).ok, false);
+  assert.equal(readBackRow({ label: 'Veteran', type: 'radio', value: 'decline' }, { type: 'radio', value: 'dw', text: 'I do not wish to answer', checked: true, files: [] }).ok, true);
+});
+
+// The submit command on an approved item, driven through main with a budget runner that passes every check; the
+// automation Chrome is never reached.
+const LINK = 'https://boards.greenhouse.io/examplerobotics/jobs/9101';
+const TEXT_FIELD = { selector: '#first_name', key: 'candidate.first_name', label: 'First Name', type: 'text', value: 'Jordan' };
+const SENTINEL = { targetId: 'T1', url: LINK, sentinel: { selector: '#first_name', value: 'Jordan' } };
+async function approved(plan) {
+  const root = mkdtempSync(join(tmpdir(), 'pack-rb-submit-'));
+  const dataDir = join(root, 'data');
+  mkdirSync(join(root, 'config'), { recursive: true });
+  writeFileSync(join(root, 'config', 'student.yml'), 'timezone: America/Chicago\n');
+  const [id] = writeBatches(dataDir, { date: '2026-11-03', kind: 'apply', items: [{ company: 'Example Robotics', role: 'Intern', score: 4.1, preview: 'Fake.', link: LINK }] });
+  const file = join(dataDir, 'fill-plans', id, '1.json');
+  mkdirSync(join(dataDir, 'fill-plans', id), { recursive: true });
+  writeFileSync(file, JSON.stringify({ batchId: id, item: 1, url: LINK, link: LINK, company: 'Example Robotics', role: 'Intern', score: 4.1, formSelector: '#application_form', submitSelector: '#submit_app', submitText: 'submit application', ...plan }));
+  updateBatch(dataDir, id, (b) => ({ ...b, items: b.items.map((it) => ({ ...it, plan: file })) }));
+  await appendTsv(join(dataDir, 'action-log.tsv'), LOG_HEADER, [row({ ts: '2026-11-03T18:00:00.000Z', action: 'batch.approve', approval: 'approve all', detail: `batch=${id};items=1` })]);
+  const said = [];
+  const budget = [];
+  const code = await main(['submit', '--batch-id', id, '--item', '1', '--root', root, '--data-dir', dataDir], { say: (l) => said.push(String(l)), runner: (cmd, args) => (budget.push(args[2]), { code: 0, stdout: 'ok', stderr: '' }) });
+  rmSync(root, { recursive: true, force: true });
+  return { code, text: said.join('\n'), budget };
+}
+
+test('P3-RB4 submit refuses an item whose read-back failed: exit 3, the mismatched field named, nothing clicked', async () => {
+  const res = await approved({ fields: [TEXT_FIELD], tab: SENTINEL, readBack: { ok: false, rows: [{ label: 'Why us', ok: false, note: 'text cut short by the page' }] } });
+  assert.equal(res.code, EXIT.refused, res.text);
+  assert.match(res.text, /read-back of the filled form did not match the plan: Why us \(text cut short by the page\)/);
+  assert.match(res.text, /nothing was clicked/);
+  assert.ok(!res.budget.includes('apply.pending'));
+});
+
+test('P3-RB5 submit refuses a filled item with no read-back at all; a clean read-back goes on to the browser', async () => {
+  const none = await approved({ fields: [TEXT_FIELD], tab: SENTINEL });
+  assert.equal(none.code, EXIT.refused, none.text);
+  assert.match(none.text, /no read-back/);
+  assert.match(none.text, /nothing was clicked/);
+  const clean = await approved({ fields: [TEXT_FIELD], tab: SENTINEL, readBack: { ok: true, rows: [{ label: 'First Name', ok: true, note: 'text kept' }] } });
+  assert.equal(clean.code, EXIT.notRunning, clean.text);
 });

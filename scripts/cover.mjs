@@ -28,7 +28,7 @@ const PACK_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 export const PARAGRAPH_WORDS = 90;
 
 // The base letter template of the student's field: the first preset with its own template, else general. Every preset
-// has one, so mechanical and electrical students no longer get the software letter.
+// has its own, so each field's letter starts from its own base.
 export function familyFor(presets = [], packRoot = PACK_ROOT) {
   return presets.find((p) => existsSync(join(packRoot, 'templates', 'cover', `${p}.md`))) ?? 'general';
 }
@@ -44,9 +44,9 @@ const BASE_STATE = 'cover-base.json';
 
 /**
  * ensureBaseLetter({ dataDir, presets, cv, packRoot, today }) -> { text, path, shownNow }: the student's base letter
- * (data/cover-base.md), made once from their field's template and their first two bank bullets. shownNow is true only
- * the first time, when the caller prints the letter in full; the student may edit the file and later letters keep its
- * tone.
+ * (data/cover-base.md), made once from their field's template and their first two bank bullets. shownNow stays true
+ * until markBaseShown records that the letter was printed to the student (an unattended run prints nothing and marks
+ * nothing); the student may edit the file and later letters keep its tone.
  */
 export function ensureBaseLetter({ dataDir, presets = [], cv = '', packRoot = PACK_ROOT, today = '' }) {
   const path = join(dataDir, BASE_FILE);
@@ -57,8 +57,13 @@ export function ensureBaseLetter({ dataDir, presets = [], cv = '', packRoot = PA
     writeFileSync(path, `${baseLetterText(readBase(family, packRoot), { bullets: cvBullets(cv).map((b) => b.text) })}\n`);
   }
   const shown = existsSync(state) ? JSON.parse(readFileSync(state, 'utf8')).shown : null;
-  if (!shown) writeFileSync(state, `${JSON.stringify({ shown: today || new Date().toISOString().slice(0, 10) })}\n`);
   return { text: readFileSync(path, 'utf8'), path, shownNow: !shown };
+}
+
+// Records that the base letter was printed to the student, so it is shown once.
+export function markBaseShown(dataDir, today = '') {
+  mkdirSync(dataDir, { recursive: true });
+  writeFileSync(join(dataDir, BASE_STATE), `${JSON.stringify({ shown: today || new Date().toISOString().slice(0, 10) })}\n`);
 }
 
 // The rules of the old paragraph prompt; lever T10 puts the lean headless brief in their place (lib/headless.mjs).

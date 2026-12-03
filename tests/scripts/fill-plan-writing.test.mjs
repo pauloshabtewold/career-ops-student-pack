@@ -176,3 +176,72 @@ test('P3-W5 fillPlans lists account sites for one sitting and the batch page poi
   assert.ok(readBatch(r.dataDir, res.ids[0]).items[0].account);
   assert.ok(said.some((l) => /your base letter \(shown once/.test(l)));
 });
+
+test('P3-W6 EEO, health and accommodation questions never reach the writing call or the reworded matches; negated saved answers pick No', async (t) => {
+  const r = scratch(t);
+  const protectedFields = [
+    { label: 'How would you describe your gender identity?', name: 'gid', type: 'textarea' },
+    { label: 'Please describe your racial background', name: 'race', type: 'textarea' },
+    { label: 'Will you require a reasonable accommodation during the interview process? If so, please describe.', name: 'acc', type: 'textarea' },
+    { label: 'Tell us about any health conditions that may affect your work', name: 'health', type: 'textarea' },
+    { label: 'Do you identify as LGBTQ+?', name: 'lgbt', type: 'select', options: ['Select', 'Yes', 'No', 'Prefer not to say'] },
+    { label: 'Are you a protected veteran?', name: 'vet', type: 'select', options: ['Select...', 'Yes', 'No', 'Prefer not to say'] },
+    { label: 'Will you now or in the future require visa sponsorship?', name: 'spons', type: 'select', options: ['Yes', 'No'] },
+  ];
+  const fields = [...FIELDS.slice(0, 4), ...protectedFields];
+  const answers = { how_did_you_hear: 'LinkedIn', requires_sponsorship: 'I do not require sponsorship', eeo: { veteran: 'I am not a protected veteran' }, questions: { 'when can you start': 'June 2027', 'do you have a disability': 'No' } };
+  const needs = formNeeds(protectedFields.map((f) => ({ ...f, key: null })), { ties: [TIE], answers });
+  assert.deepEqual(needs.questions, [], 'nothing protected is drafted');
+  assert.ok(!needs.matches || needs.matches.saved.every((sv) => !/disability/.test(sv.label)), 'a protected saved question is never a match target');
+  assert.ok(!needs.matches || needs.matches.unknown.every((u) => !/gender|racial|LGBTQ|accommodation|health/i.test(u.label)), 'a protected question is never offered for matching');
+  const s = stubs({ replies: [(o) => reply(o.prompt, { answers: [] })] });
+  const plan = await planRow(row(), ctxFor(r, s.deps, { answers, form: { url: row().url, fields } }));
+  for (const c of writes(s.calls)) assert.doesNotMatch(c.prompt, /gender|racial|LGBTQ|accommodation|health conditions|veteran/i);
+  assert.equal(plan.fields.find((f) => f.name === 'vet').value, 'No', 'a negated veteran answer picks No');
+  assert.equal(plan.fields.find((f) => f.name === 'spons').value, 'No', 'a negated sponsorship answer picks No');
+  for (const name of ['gid', 'race', 'acc', 'health', 'lgbt']) assert.equal(plan.fields.find((f) => f.name === name).value, undefined, name);
+  assert.ok(plan.unknown.includes(protectedFields[2].label), 'the accommodation question is left for the student');
+});
+
+test('P3-W7 the one review call also reviews every drafted answer; an answer it marks ungrounded is dropped and asked', async (t) => {
+  const r = scratch(t);
+  const s = stubs({ replies: [(o) => reply(o.prompt)] });
+  const review = [];
+  const headless = async (opts) => {
+    if (opts.step === 'review') {
+      review.push(opts.prompt);
+      return { text: 'UNGROUNDED answer | [a1] grew up helping | WHY: not in CV\nVERDICT: REVISE', usage: null, model: 'sonnet' };
+    }
+    return s.deps.headless(opts);
+  };
+  const plan = await planRow(row(), ctxFor(r, { ...s.deps, headless }));
+  assert.equal(review.length, 1, 'still one review call');
+  assert.match(review[0], /<<<DRAFT ANSWERS [0-9a-f]{16}>>>[\s\S]*\[a1\] Why do you want to work at Globex Logistics\?/);
+  assert.match(review[0], /EDIT <resume\|cover\|answer>/);
+  assert.equal(plan.fields.find((f) => f.label === WHY).value, undefined, 'the flagged answer is not filled');
+  assert.ok(plan.unknown.includes(WHY));
+  assert.ok(plan.notes.some((n) => /reviewer could not ground the answer/.test(n)));
+  assert.ok(!plan.drafted.some((d) => d.label === WHY));
+});
+
+test('P3-W8 only a cover-letter slot gets the letter; a recommendation or reference upload is left for the student', async (t) => {
+  const r = scratch(t);
+  const fields = [...FIELDS.slice(0, 4), { label: 'Letter of recommendation', name: 'rec', type: 'file' }, { label: 'Reference letter (optional)', name: 'ref', type: 'file' }];
+  const s = stubs({ replies: [(o) => reply(o.prompt, { answers: [] })] });
+  const plan = await planRow(row(), ctxFor(r, s.deps, { form: { url: row().url, fields } }));
+  const recField = plan.fields.find((f) => f.name === 'rec');
+  assert.equal(recField.slot ?? null, null);
+  assert.equal(plan.uploads.length, 2, 'resume and cover letter only');
+  assert.ok(plan.unknown.includes('Letter of recommendation'));
+});
+
+test('P3-W9 the package keeps each why-us answer with its posting fact, the posting link and the tie', async (t) => {
+  const r = scratch(t);
+  const s = stubs({ replies: [(o) => reply(o.prompt)] });
+  const plan = await planRow(row(), ctxFor(r, s.deps));
+  const saved = JSON.parse(readFileSync(join(plan.package, '..', 'answers.json'), 'utf8'));
+  const why = saved.drafted.find((d) => d.label === WHY);
+  assert.equal(why.company_fact, FACT);
+  assert.equal(why.tie, TIE);
+  assert.equal(why.source, row().url);
+});

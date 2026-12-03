@@ -30,3 +30,18 @@ test('P3-F2 learned maps: saved per ATS or for any host, read only with T3 on, n
   const off = mapForm([{ label }], { url: 'https://boards.greenhouse.io/x/jobs/1', dataDir, learnedOn: false });
   assert.equal(off.fields[0].key ?? null, null);
 });
+
+test('P3-F3 broadened EEO patterns: gender, sex, racial and ethnic background map to their EEO keys', () => {
+  for (const label of ['Gender (optional)', 'How would you describe your gender identity?', 'What is your sex?']) assert.equal(mapField({ label }, { ats: 'greenhouse' }).key, 'eeo.gender', label);
+  for (const label of ['Please describe your racial background', 'Ethnic background', 'Race/Ethnicity']) assert.equal(mapField({ label }, { ats: 'greenhouse' }).key, 'eeo.race_ethnicity', label);
+  assert.equal(mapField({ label: 'Do you identify as transgender?' }, { ats: 'greenhouse' }).key, 'eeo.transgender');
+});
+
+test('P3-F4 a protected question (accommodation, health, demographic) is never learned as a field map', (t) => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'pack-ats-p3b-'));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  for (const label of ['Will you require a reasonable accommodation?', 'Ethnic background', 'Do you have any medical conditions?', 'Do you identify as LGBTQ+?', 'What is your age?']) {
+    assert.equal(learnField(dataDir, { ats: 'greenhouse', label, key: 'questions.anything', learnedOn: true }), false, label);
+  }
+  assert.deepEqual(readLearned(dataDir), {});
+});

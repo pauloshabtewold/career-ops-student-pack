@@ -18,7 +18,7 @@ const LETTER = [
 ];
 const reply = (paragraphs) => JSON.stringify({ letter: paragraphs });
 
-// M-002-S4-osdr (phase 3: body-only letter in the base letter's tone)
+// M-002-S4-osdr (body-only letter in the base letter's tone)
 test('M-002-S4-osdr cover.mjs writes a three-paragraph body-only letter that passes the locked facts, the fact gate and clean-text', async () => {
   const { familyFor, writeCover } = await import('../../scripts/cover.mjs');
   assert.equal(familyFor(['software-cs']), 'software-cs');
@@ -42,7 +42,7 @@ test('M-002-S4-osdr cover.mjs writes a three-paragraph body-only letter that pas
   }
 });
 
-test('phase 3: a letter naming a fact the cv lacks gets one repair call, then is flagged, never written', async () => {
+test('a letter naming a fact the cv lacks gets one repair call, then is flagged, never written', async () => {
   const { writeCover } = await import('../../scripts/cover.mjs');
   const dataDir = mkdtempSync(join(tmpdir(), 'pack-cover-'));
   try {
@@ -60,7 +60,7 @@ test('phase 3: a letter naming a fact the cv lacks gets one repair call, then is
   }
 });
 
-test('phase 3: a draft from the job\'s writing call is checked and written with no call; a short form limit gets two paragraphs', async () => {
+test('a draft from the job\'s writing call is checked and written with no call; a short form limit gets two paragraphs', async () => {
   const { writeCover } = await import('../../scripts/cover.mjs');
   const dataDir = mkdtempSync(join(tmpdir(), 'pack-cover-'));
   try {
@@ -76,8 +76,8 @@ test('phase 3: a draft from the job\'s writing call is checked and written with 
   }
 });
 
-test('phase 3: every preset has its own base letter, body only, three paragraphs; the student copy is shown once', async () => {
-  const { ensureBaseLetter, familyFor } = await import('../../scripts/cover.mjs');
+test('every preset has its own base letter, body only, three paragraphs; the student copy counts as shown only once it is printed', async () => {
+  const { ensureBaseLetter, familyFor, markBaseShown } = await import('../../scripts/cover.mjs');
   const presets = readdirSync(join(PACK_ROOT, 'presets')).filter((f) => f.endsWith('.yml') && f !== 'OWNERS.yml').map((f) => f.slice(0, -4));
   assert.equal(presets.length, 13);
   const bodies = new Set();
@@ -96,6 +96,8 @@ test('phase 3: every preset has its own base letter, body only, three paragraphs
     assert.equal(first.shownNow, true);
     assert.match(first.text, /I built a Python scheduling tool for the robotics lab/);
     assert.match(first.text, /\[Company\]/);
+    assert.equal(ensureBaseLetter({ dataDir, presets: ['nursing'], cv: CV }).shownNow, true, 'not printed yet (an unattended run), so still to show');
+    markBaseShown(dataDir, '2026-12-03');
     assert.equal(ensureBaseLetter({ dataDir, presets: ['nursing'], cv: CV }).shownNow, false, 'shown once');
   } finally {
     rmSync(dataDir, { recursive: true, force: true });

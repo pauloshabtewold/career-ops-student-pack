@@ -160,7 +160,7 @@ function prepareApplications({ paths, today, child, rows }) {
   const before = new Set(listBatches(paths.dataDir));
   let text;
   try {
-    text = child('fill-plan.mjs', ['--rows', file, '--fields-dir', join(paths.dataDir, FIELDS_DIR)]);
+    text = child('fill-plan.mjs', ['--rows', file, '--fields-dir', join(paths.dataDir, FIELDS_DIR), '--unattended']);
   } catch (err) {
     return [`fill-plan.mjs failed (${stepErrorText(err)})`];
   }

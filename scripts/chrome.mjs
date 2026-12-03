@@ -500,7 +500,14 @@ export function readBackRow(field, got) {
   if (typeof got !== 'object') return { label, ok: false, note: 'field could not be read back' };
   if (field.type === 'file' || field.upload) return { label, ok: (got.files ?? []).includes(baseName(field.path ?? field.value)), note: 'file attached' };
   if (got.type === 'checkbox') return { label, ok: got.checked === checkboxState(field.value, field.label), note: 'box state' };
-  if (got.type === 'radio') return { label, ok: true, note: 'radio not read back' };
+  if (got.type === 'radio') {
+    // The group's checked choice (cdp readField) must be the one the plan picked, by value or label; "decline" matches a
+    // decline choice.
+    const want = squash(field.value).toLowerCase();
+    const have = [squash(got.value).toLowerCase(), squash(got.text).toLowerCase()];
+    const ok = Boolean(got.checked) && (have.includes(want) || (want === 'decline' && have.some((h) => DECLINE_LABEL.test(h))));
+    return { label, ok, note: got.checked ? 'choice picked' : 'no choice picked' };
+  }
   if (got.type === 'select') {
     const want = squash(field.value).toLowerCase();
     return { label, ok: squash(got.text).toLowerCase() === want || squash(got.value).toLowerCase() === want, note: 'option chosen' };
@@ -945,6 +952,12 @@ async function cmdSubmit({ dataDir, paths, flags, deps, say }) {
   }
   if (!plan.fields?.length) {
     say(`chrome: item ${flags.item} of ${flags.batchId} has no form fields: read the form first (node student/scripts/chrome.mjs read-form --url ${plan.link ?? plan.url}), rebuild the plan (node student/scripts/fill-plan.mjs --replan --batch-id ${flags.batchId} --item ${flags.item}), fill, then submit; nothing was clicked`);
+    return EXIT.refused;
+  }
+  // A plan with filled values must have been read back after its fill; one filled before read-back existed, or by another
+  // path, is refused until it is filled again.
+  if (!plan.readBack && plan.fields.some((f) => f.selector && !f.slot && f.value !== undefined && f.value !== null && f.value !== '')) {
+    say(`chrome: item ${flags.item} of ${flags.batchId} has no read-back of its filled form; ${REFILL(plan)}; nothing was clicked`);
     return EXIT.refused;
   }
   if (plan.readBack && !plan.readBack.ok) {
