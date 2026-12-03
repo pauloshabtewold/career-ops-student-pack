@@ -37,7 +37,8 @@ test('filterRows: duplicates, applied on another board, holds, then rules; every
   const rows = [
     row(1, 'Fabrikam', 'Software Engineer'),
     row(1, 'Fabrikam', 'Software Engineer'),
-    row(2, 'Fabrikam', 'Software Engineer'),
+    { ...row(2, 'Fabrikam', 'Software Engineer'), url: 'https://boards.example.org/fabrikam/2' },
+    row(9, 'Fabrikam', 'Software Engineer'),
     { ...row(3, 'Acme Robotics', 'Software Engineer Intern'), url: 'https://www.linkedin.com/jobs/view/3' },
     row(4, 'Globex', 'Data Engineer'),
     row(5, 'Initech', 'Frontend Engineer'),
@@ -47,7 +48,8 @@ test('filterRows: duplicates, applied on another board, holds, then rules; every
   ];
   const extra = (r) => (r.text === 'old text' ? { rule: 'closed', reason: 'rule closed' } : null);
   const res = filterRows(rows, { index: idx, profile: { maxSeniority: 'entry' }, extraRules: [extra] });
-  assert.deepEqual(res.kept.map((r) => r.url), ['https://jobs.example.com/1']);
+  // Row 9 has the same company and title as row 1 on the same board: a second opening, kept.
+  assert.deepEqual(res.kept.map((r) => r.url), ['https://jobs.example.com/1', 'https://jobs.example.com/9']);
   assert.deepEqual(res.dropped.map((d) => d.rule), ['duplicate', 'duplicate', 'applied', 'seniority', 'language', 'closed']);
   assert.match(res.dropped[2].reason, /already applied \(#1\), possibly on another board/);
   assert.deepEqual(res.held.map((h) => h.rule), ['in-process', 'rejected-recently']);
