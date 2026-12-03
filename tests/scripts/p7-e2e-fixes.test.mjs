@@ -80,6 +80,8 @@ test('p7 bug 3 review: a site, unit, team or product named in the posting\'s tit
   const tele = { ...nurse, role: 'Telemetry RN Residency' };
   assert.ok(factCheck('I would be glad to bring my Telemetry experience to your unit.', tele).includes('Telemetry'));
   assert.deepEqual(factCheck('I would be glad to join your Telemetry residency as an RN.', tele), []);
+  // Lowercase role word in an owned slot.
+  assert.ok(factCheck('I would love to bring my telemetry experience to your unit.', { ...nurse, role: 'Registered Nurse - Telemetry' }).map((w) => w.toLowerCase()).includes('telemetry'));
 });
 
 test('p7 bug 4: the base letter drops a bullet\'s "Employer, title:" lead-in and carries no stock motivation', () => {
