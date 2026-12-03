@@ -23,6 +23,7 @@ import { resolvePaths } from '../lib/paths.mjs';
 import { lastSuccess, missedLine, missedSlots, pausedDates, readRuns, recordRun } from '../lib/run-ledger.mjs';
 import { oneLine, stepErrorText } from '../lib/text.mjs';
 import { defaultRunner } from '../lib/upstream.mjs';
+import { startSweepIfDue } from './ats-sweep.mjs';
 import { effectiveLimits } from './budget.mjs';
 import { plannedChunks, triageChildTimeoutMs } from './daily-triage.mjs';
 import { PAUSE_FILE } from './schedule.mjs';
@@ -117,13 +118,21 @@ export async function scheduledRun({ root, packRoot, passThrough, agent, agentPa
 }
 
 // The hourly entry: one child, the fresh-jobs scan, which makes no model call. It exits 0 without work while paused.
-export function freshRun({ root, packRoot, passThrough, dataDir = resolvePaths({ root }).dataDir, runner = defaultRunner, out = (s) => console.log(s) }) {
+// Once a week it also starts the full ATS sweep (scripts/ats-sweep.mjs) as its own detached process, which runs for
+// hours without holding this hourly run; sweep replaces startSweepIfDue in tests.
+export function freshRun({ root, packRoot, passThrough, dataDir = resolvePaths({ root }).dataDir, runner = defaultRunner, out = (s) => console.log(s), sweep = startSweepIfDue }) {
   if (existsSync(join(dataDir, PAUSE_FILE))) return 0;
   try {
     const text = runner(process.execPath, [join(packRoot, 'scripts', 'fresh-scan.mjs'), ...passThrough], { cwd: root, timeout: CHILD_TIMEOUT_MS });
     if (String(text).trim()) out(String(text).trimEnd());
   } catch (err) {
     out(`scheduled: fresh-scan.mjs stopped (${stepErrorText(err)})`);
+  }
+  try {
+    const pid = sweep({ root, packRoot, dataDir });
+    if (pid) out(`scheduled: weekly ATS sweep started (pid ${pid}); proposals land in data/board-proposals.md`);
+  } catch (err) {
+    out(`scheduled: weekly ATS sweep not started (${stepErrorText(err)})`);
   }
   return 0;
 }

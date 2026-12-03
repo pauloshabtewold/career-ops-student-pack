@@ -1,0 +1,12 @@
+{
+  "note": "Synthetic fixture modeled on the layout of a Glassdoor job alert email; companies and ids are invented.",
+  "id": "fx-glassdoor-1",
+  "from": "Glassdoor Jobs <noreply@glassdoor.com>",
+  "subject": "Software Engineer jobs near Boston, MA: 2 new",
+  "text": "Software Engineer jobs near Boston, MA\n2 new jobs\n\nFoxglove Labs 4.1 ★\nSoftware Engineer, Entry Level\nBoston, MA\n$85K - $110K (Employer est.)\n24h\n\nGranite Peak Software 3.6 ★\nAssociate Software Developer\nCambridge, MA\n2d\n\nSee all jobs\nUnsubscribe from these alerts",
+  "anchors": [
+    { "text": "Software Engineer, Entry Level", "href": "https://www.glassdoor.com/partner/jobListing.htm?pos=101&ao=1110586&jobListingId=1009500000001&utm_source=jobsAlert" },
+    { "text": "Associate Software Developer", "href": "https://www.glassdoor.com/job-listing/associate-software-developer-granite-peak-JV_IC1154532_KO0,28.htm?jl=1009500000002&utm_medium=email" },
+    { "text": "See all jobs", "href": "https://www.glassdoor.com/Job/jobs.htm?sc.keyword=software" }
+  ]
+}

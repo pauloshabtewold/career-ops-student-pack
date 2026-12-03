@@ -130,6 +130,14 @@ sources:
       how: "Create alerts for electrical, mechanical and aerospace engineering intern."
       site: linkedin
       search: "electrical engineering intern"
+    - name: "Indeed job alerts"
+      how: "Manufacturers and utilities with no readable board post engineering interns on Indeed; the inbox step reads the alert mail."
+      site: indeed
+      search: "mechanical engineering intern"
+    - name: "Glassdoor job alerts"
+      how: "Glassdoor lists engineering firms by city; the inbox step reads the alert mail."
+      site: glassdoor
+      search: "engineering intern"
 search_terms:
   - "mechanical engineering intern"
   - "electrical engineering intern"

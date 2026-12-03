@@ -1,0 +1,15 @@
+{
+  "note": "Synthetic fixture modeled on the layout of a LinkedIn job alert email; companies and ids are invented.",
+  "id": "fx-linkedin-1",
+  "from": "LinkedIn Job Alerts <jobalerts-noreply@linkedin.com>",
+  "subject": "\"software engineer new grad\": 3 new jobs in United States",
+  "text": "Your job alert for software engineer new grad in United States\n3 new jobs match your preferences.\n\nSoftware Engineer, New Grad\nNorthwind Robotics · Pittsburgh, PA (On-site)\nActively recruiting\nApply with resume & profile\n\nJunior Backend Developer\nBlue Heron Analytics\nAustin, TX (Hybrid)\n2 school alumni work here\nEasy Apply\n\nSoftware Development Engineer I\nCedar Grid Systems · United States (Remote)\nBe an early applicant\n\nSee all jobs\nUnsubscribe | Help\nThis email was intended for a fixture reader. You are receiving LinkedIn notification emails.",
+  "anchors": [
+    { "text": "", "href": "https://www.linkedin.com/comm/jobs/view/4100000001/?trackingId=abc%3D%3D&refId=x1" },
+    { "text": "Software Engineer, New Grad", "href": "https://www.linkedin.com/comm/jobs/view/4100000001/?trackingId=abc%3D%3D&refId=x1" },
+    { "text": "Junior Backend Developer", "href": "https://www.linkedin.com/comm/jobs/view/4100000002/?trackingId=def%3D%3D" },
+    { "text": "Software Development Engineer I", "href": "https://www.linkedin.com/comm/jobs/view/4100000003/?trackingId=ghi%3D%3D" },
+    { "text": "See all jobs", "href": "https://www.linkedin.com/comm/jobs/search/?keywords=software" },
+    { "text": "Unsubscribe", "href": "https://www.linkedin.com/comm/psettings/email-unsubscribe?x=1" }
+  ]
+}

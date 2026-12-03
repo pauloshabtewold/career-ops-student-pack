@@ -81,6 +81,9 @@ audit:
 # yes when a scheduled run reaches the automation Chrome (tools/schedule-probe.mjs decides); no keeps Chrome steps for
 # when Chrome is open. unset until the probe or setup runs.
 chrome_in_schedule: unset
+# LinkedIn saved searches the hourly fresh scan rotates through, at most 5; it still reads one page per hour in total.
+# Empty: one search per role archetype (the first 5).
+linkedin_searches: []
 # Open postings the first hourly fresh scan of a board adds to Pending, newest first; the rest are only marked seen.
 fresh_first_scan: 25
 browser:

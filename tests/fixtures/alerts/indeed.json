@@ -1,0 +1,12 @@
+{
+  "note": "Synthetic fixture modeled on the layout of an Indeed job alert email; companies and ids are invented.",
+  "id": "fx-indeed-1",
+  "from": "Indeed <alert@indeed.com>",
+  "subject": "2 new software engineer jobs in Remote",
+  "text": "New jobs for software engineer in Remote\n\nSoftware Engineer I\nGamma Ledger LLC - Remote\n$95,000 - $120,000 a year\nEasily apply\n3 days ago\n\nAssociate QA Automation Engineer\nHarbor Point Health 3.8\nColumbus, OH\nResponsive employer\nJust posted\n\nSee more jobs\nManage your job alerts | Unsubscribe",
+  "anchors": [
+    { "text": "Software Engineer I", "href": "https://cts.indeed.com/v3/H4sIAAAA?url=https%3A%2F%2Fwww.indeed.com%2Frc%2Fclk%2Fdl%3Fjk%3D1a2b3c4d5e6f7a8b%26from%3Dja" },
+    { "text": "Associate QA Automation Engineer", "href": "https://www.indeed.com/rc/clk/dl?jk=9f8e7d6c5b4a3f2e&from=ja&qd=x" },
+    { "text": "See more jobs", "href": "https://www.indeed.com/jobs?q=software+engineer&l=Remote" }
+  ]
+}

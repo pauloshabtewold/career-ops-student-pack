@@ -95,7 +95,8 @@ test('M-002-S2-cdel simplify.jobs, indeed.com, indeedemail.com and usajobs.gov s
   }
 });
 
-test('extra check: ALERT_DOMAINS maps the six sender domains to their labels', () => {
+// Phase 6 added Glassdoor job alerts as the seventh sender domain.
+test('extra check: ALERT_DOMAINS maps the seven sender domains to their labels', () => {
   assert.deepEqual({ ...ALERT_DOMAINS }, {
     'linkedin.com': 'linkedin-alert',
     'joinhandshake.com': 'handshake-alert',
@@ -103,6 +104,7 @@ test('extra check: ALERT_DOMAINS maps the six sender domains to their labels', (
     'indeed.com': 'indeed-alert',
     'indeedemail.com': 'indeed-alert',
     'usajobs.gov': 'usajobs-alert',
+    'glassdoor.com': 'glassdoor-alert',
   });
 });
 
