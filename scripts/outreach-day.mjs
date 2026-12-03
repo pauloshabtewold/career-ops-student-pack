@@ -159,7 +159,8 @@ export function planDay({ queue, found, records, contactRows = [], actionRows = 
 
   // New contacts: one LinkedIn connect per company and one recruiter email per company, today's companies first.
   const targets = [...todays.map((r) => ({ ...r, sameDay: true })), ...(ahead ? [] : warm.filter((w) => !sameDayKeys.has(lower(w.company))).map((w) => ({ ...companies.get(lower(w.company)), sameDay: false })))];
-  if (ahead) skipped.push({ company: '(warm-up)', reason: 'every company a week of applications reaches already has a contact' });
+  // With no queue rows past warm_from there is nothing to warm, so the line would claim contacts that do not exist.
+  if (ahead && warm.length) skipped.push({ company: '(warm-up)', reason: `every warm-up company (rank ${warmFrom} and below) a week of applications reaches already has a contact` });
   for (const r of targets) {
     const p = posting(r);
     const people = found.filter((f) => lower(f.company) === lower(r.company) && !byKey.has(keyOf(f.name, f.company)) && !stops.has(keyOf(f.name, f.company)) && !waiting.has(keyOf(f.name, f.company)));

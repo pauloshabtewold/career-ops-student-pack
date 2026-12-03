@@ -39,6 +39,17 @@ export function readBase(family, packRoot = PACK_ROOT) {
   return readFileSync(existsSync(file) ? file : join(packRoot, 'templates', 'cover', 'general.md'), 'utf8');
 }
 
+// Field words of the student's presets (archetypes and search terms: new grad RN residency, nurse extern). The fact gate
+// reads them as the job the student wants, never as experience.
+export function presetVocabulary(presets = [], packRoot = PACK_ROOT) {
+  return presets.flatMap((id) => {
+    const file = join(packRoot, 'presets', `${id}.yml`);
+    if (!existsSync(file)) return [];
+    const p = yaml.load(readFileSync(file, 'utf8')) ?? {};
+    return [...(p.archetypes ?? []), ...(p.search_terms ?? [])].filter((v) => typeof v === 'string');
+  });
+}
+
 export const BASE_FILE = 'cover-base.md';
 const BASE_STATE = 'cover-base.json';
 
@@ -119,7 +130,7 @@ export async function writeCover({ cv, posting, answers, company, role, presets 
   const base = baseLetter ?? baseLetterText(readBase(familyFor(presets, packRoot), packRoot), { bullets: cvBullets(cv).map((b) => b.text) });
   const facts = cvBullets(cv).map((b) => b.text);
   const answerText = Object.entries(answers ?? {}).filter(([k]) => k !== 'eeo').map(([k, v]) => `${k}: ${typeof v === 'object' ? JSON.stringify(v) : v}`).join('\n');
-  const ctx = { sources: [cv, answerText, ...ties], names: [company, role, signature].filter(Boolean), vocabulary: cvVocabulary(cv), company, role, gateSources: { cv: [cv, ...ties].join('\n'), answers, posting, company, role } };
+  const ctx = { sources: [cv, answerText, ...ties], names: [company, role, signature].filter(Boolean), vocabulary: cvVocabulary(cv), company, role, gateSources: { cv: [cv, ...ties].join('\n'), answers, posting, company, role, target: presetVocabulary(presets, packRoot) } };
   const call = async (prompt) => (await headless({ agent, prompt, step: 'cover', feature: 'M8', dataDir, date, root, packRoot }))?.text ?? '';
   let calls = 0;
   let paragraphs = draft;
