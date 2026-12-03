@@ -1,0 +1,93 @@
+#!/usr/bin/env node
+// Settings by plain request (modes/settings.md): the student says "make my bullets more technical" or "10 applications a
+// day is too many" and the matching config/student.yml key changes. The rules live in lib/shared/settings-change.mjs:
+// a safety limit lowers by request and a raise is refused (raising one is a deliberate edit of config/student.yml by the
+// student), and the locked-facts check is never a setting. Every write goes through writeConfigKey, which validates
+// the whole file first.
+// Usage: settings.mjs show | set <name> <value> | request "<words>"  [--root R]
+// Exit 0 set, unchanged or shown; 2 usage, unknown setting or invalid value; 3 refused; 5 the value is missing (ask).
+import { isMain, parseArgs, runCli, UsageError } from '../lib/args.mjs';
+import { loadStudentConfig, writeConfigKey } from '../lib/config.mjs';
+import { resolvePaths } from '../lib/paths.mjs';
+import { DEFAULT_CAP } from '../lib/shared/usage-cap.mjs';
+import { catalogProblems, findSetting, parseRequest, planChange } from '../lib/shared/settings-change.mjs';
+import { CEILINGS, effectiveLimits } from './budget.mjs';
+
+export const EXIT = Object.freeze({ ok: 0, usage: 2, refused: 3, ask: 5 });
+const FILE = 'config/student.yml';
+const down = (key) => ({ tighten: 'down', ceiling: CEILINGS[key].value });
+
+// What a student can change by asking. applications_per_day writes the planned count and the submit cap together, so
+// the plan never lists more jobs than the cap lets through.
+export const CATALOG = Object.freeze([
+  { name: 'applications_per_day', keys: ['daily_target', 'limits.submit_per_day'], type: 'int', min: 1, safety: down('submit_per_day'), aliases: ['applications a day', 'applications per day', 'apps a day', 'applications each day', 'jobs a day', 'submits a day'], what: 'applications planned and submitted per day' },
+  { name: 'connects_per_day', keys: ['limits.connect_per_day'], type: 'int', min: 0, safety: down('connect_per_day'), aliases: ['connection requests a day', 'connects a day', 'connections a day'], what: 'LinkedIn connection requests per day' },
+  { name: 'connects_per_week', keys: ['limits.connect_per_rolling_7d'], type: 'int', min: 0, safety: down('connect_per_rolling_7d'), aliases: ['connection requests a week', 'connects a week', 'connections a week'], what: 'LinkedIn connection requests per rolling 7 days' },
+  { name: 'messages_per_day', keys: ['limits.message_per_day'], type: 'int', min: 0, safety: down('message_per_day'), aliases: ['messages a day', 'linkedin messages'], what: 'LinkedIn messages per day' },
+  { name: 'model_calls_per_day', keys: ['usage_cap.calls_per_day'], type: 'int', min: 1, safety: { tighten: 'down', ceiling: DEFAULT_CAP.callsPerDay }, aliases: ['model calls', 'usage cap', 'calls a day'], what: 'daily safety net on model calls' },
+  { name: 'model_tokens_per_day', keys: ['usage_cap.tokens_per_day'], type: 'int', min: 1, safety: { tighten: 'down', ceiling: DEFAULT_CAP.tokensPerDay }, aliases: ['tokens a day', 'token cap'], what: 'daily safety net on model tokens' },
+  { name: 'resume_wording', keys: ['resume.wording'], type: 'enum', values: ['balanced', 'technical'], aliases: ['technical', 'wording', 'jargon'], what: 'how technical the tailored bullets read' },
+  { name: 'verb_repeat_max', keys: ['resume.verb_repeat_max'], type: 'int', min: 1, max: 5, aliases: ['same verb', 'verb repeat', 'verbs'], what: 'times one opening verb may repeat' },
+  { name: 'gpa_min', keys: ['resume.gpa_min'], type: 'number', min: 0, max: 4, aliases: ['gpa'], what: 'a GPA below this is noted as worth leaving off' },
+  { name: 'max_drops', keys: ['resume.max_drops'], type: 'int', min: 0, max: 6, aliases: ['bullets left out', 'drop bullets', 'leave out'], what: 'bullets the tailoring may leave out' },
+  { name: 'resume_links', keys: ['resume.links'], type: 'list', aliases: ['links', 'contact line'], what: 'hosts the contact line should show' },
+  { name: 'reviewer', keys: ['reviewer'], type: 'enum', values: ['off', 'on'], aliases: ['reviewer', 'review step'], what: 'the fresh-context review of each application' },
+]);
+
+const get = (obj, dotted) => dotted.split('.').reduce((n, k) => (n && typeof n === 'object' ? n[k] : undefined), obj);
+
+// The value in force: for a limit the effective (clamped) value, and applications_per_day is the lower of its two keys.
+export function currentOf(config, entry) {
+  if (entry.name === 'applications_per_day') return Math.min(config.daily_target ?? 10, effectiveLimits(config).values.submit_per_day);
+  if (entry.keys[0].startsWith('limits.')) return effectiveLimits(config).values[entry.keys[0].slice(7)];
+  return get(config, entry.keys[0]);
+}
+
+function apply(paths, config, entry, value, say) {
+  const plan = planChange({ entry, current: currentOf(config, entry), value, file: FILE });
+  say(`settings: ${plan.message}`);
+  if (plan.action === 'refused') return EXIT.refused;
+  if (plan.action === 'invalid') return EXIT.usage;
+  if (plan.action === 'set') for (const key of entry.keys) writeConfigKey({ root: paths.root }, key, plan.value);
+  return EXIT.ok;
+}
+
+export async function main(argv = process.argv.slice(2), deps = {}) {
+  const { command, positionals, flags } = parseArgs(argv, { commands: ['show', 'set', 'request'], flags: {} });
+  const say = deps.say ?? console.log;
+  const problems = catalogProblems(CATALOG);
+  if (problems.length) throw new Error(`settings catalog: ${problems.join('; ')}`);
+  const paths = resolvePaths({ root: flags.root, dataDir: flags.dataDir });
+  const config = await loadStudentConfig({ root: paths.root });
+  if (!config) throw new UsageError(`no ${FILE}; run the setup interview first`);
+  if (command === 'show') {
+    for (const e of CATALOG) say(`${e.name} = ${JSON.stringify(currentOf(config, e))}  (${e.what}; ${e.keys.join(', ')}${e.safety ? `; safety limit, lower by request, at most ${e.safety.ceiling}` : ''})`);
+    say('locked facts: always on; not a setting');
+    return EXIT.ok;
+  }
+  if (command === 'set') {
+    const [name, ...rest] = positionals;
+    const entry = CATALOG.find((e) => e.name === name);
+    if (!entry || !rest.length) throw new UsageError(`usage: settings.mjs set <name> <value>; names: ${CATALOG.map((e) => e.name).join(', ')}`);
+    return apply(paths, config, entry, rest.join(' '), say);
+  }
+  const words = positionals.join(' ');
+  if (!words) throw new UsageError('usage: settings.mjs request "<words>"');
+  const req = parseRequest(words, CATALOG, (e) => currentOf(config, e));
+  if (req.refusal) {
+    say(`settings: ${req.refusal}`);
+    return EXIT.refused;
+  }
+  if (!req.entry) {
+    say(`settings: no setting matches "${words}"; the settings are ${CATALOG.map((e) => e.name).join(', ')} (node student/scripts/settings.mjs show)`);
+    return EXIT.usage;
+  }
+  if (req.value === null) {
+    const now = currentOf(config, req.entry);
+    say(`settings: ${req.entry.name} is ${JSON.stringify(now)} (${req.entry.what}). ${req.direction === 'down' ? 'Lower it to what?' : req.direction === 'up' ? 'Raise it to what?' : 'What should it be?'} Then: node student/scripts/settings.mjs set ${req.entry.name} <value>`);
+    return EXIT.ask;
+  }
+  return apply(paths, config, findSetting(CATALOG, req.entry.name), req.value, say);
+}
+
+if (isMain(import.meta.url)) await runCli(() => main());
