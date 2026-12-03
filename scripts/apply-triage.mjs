@@ -62,7 +62,7 @@ function triageLine(line, name, verdicts, acc) {
   let { verdict } = v;
   if (inFlagged && verdict !== 'EXPIRED' && verdict !== 'BROWSER') return [line];
   // A JD that addresses the AI is never auto-queued: a person reads it first.
-  if (verdict === 'PASS' && /^ANOMALY/i.test(v.reason)) verdict = 'ANOMALY';
+  if (['PASS', 'MARGINAL', 'FAIL'].includes(verdict) && /^ANOMALY/i.test(v.reason)) verdict = 'ANOMALY';
   acc.found.add(row.url);
   acc.counts[verdict === 'ANOMALY' ? 'MARGINAL' : verdict]++;
   if (verdict === 'EXPIRED') {

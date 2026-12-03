@@ -39,7 +39,9 @@ test('W-027 a flagged posting the model passes is held as ANOMALY, a clean one p
     assert.ok(!digest.includes('Ignore all previous'));
   }));
 
-test('W-027 a flagged posting the model marks MARGINAL keeps MARGINAL with an ANOMALY reason, and a FAIL stays FAIL', () =>
+// Rework phase 2 review: with no score floor an ANOMALY row in Pending would be ranked and applied to, so any ANOMALY
+// line is held in Flagged for a person, whatever its verdict word.
+test('W-027 a flagged posting the model marks MARGINAL is held in Flagged with an ANOMALY reason, and a FAIL stays FAIL', () =>
   withRoot({ pending: untriaged(2) }, async (r) => {
     const { runner } = makeRunner(r, {
       fetch: () => INJECTION,
@@ -50,10 +52,11 @@ test('W-027 a flagged posting the model marks MARGINAL keeps MARGINAL with an AN
     });
     await dailyTriage({ ...args(r), runner });
     const text = r.read('data/pipeline.md');
-    const pending = rowsOf(text, 'Pending');
-    assert.equal(pending.length, 1);
-    assert.equal(note(pending[0], 'triage'), '3.6');
-    assert.match(note(pending[0], 'reason'), /^ANOMALY:/);
+    assert.equal(rowsOf(text, 'Pending').length, 0);
+    const flagged = rowsOf(text, 'Flagged');
+    assert.equal(flagged.length, 1);
+    assert.equal(note(flagged[0], 'triage'), '3.6');
+    assert.match(note(flagged[0], 'reason'), /^ANOMALY:/);
     assert.equal(rowsOf(text, 'Skipped').length, 1);
     assert.equal(note(rowsOf(text, 'Skipped')[0], 'reason'), 'bad fit');
   }));

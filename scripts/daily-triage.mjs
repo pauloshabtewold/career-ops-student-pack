@@ -66,19 +66,23 @@ const JD_CHARS = 6000;
 
 const readIf = (file) => (existsSync(file) ? readFileSync(file, 'utf8') : '');
 
-// Keeps the first well-formed line per url that was sent; every other TRIAGE line is counted as ignored. Prose is skipped.
+// Keeps the one well-formed line per url that was sent; every other TRIAGE line is counted as ignored. Prose is skipped.
+// A url with more than one line is unreadable (conflicts): in a batch, one posting's text could make the model forge a
+// line for another posting, so neither line decides it and the row stays untriaged for the next run.
 export function filterVerdicts(output, sentUrls) {
-  const kept = new Map();
+  const byUrl = new Map();
   let ignored = 0;
   for (const raw of String(output).split('\n')) {
     const line = raw.trim();
     if (!/^TRIAGE\b/i.test(line)) continue;
     const m = VERDICT_RE.exec(line);
-    const valid = m && sentUrls.has(m[2]) && !kept.has(m[2]) && Number(m[3]) <= 5;
-    if (valid) kept.set(m[2], { line, verdict: m[1] });
+    if (m && sentUrls.has(m[2]) && Number(m[3]) <= 5) byUrl.set(m[2], [...(byUrl.get(m[2]) ?? []), { line, verdict: m[1] }]);
     else ignored++;
   }
-  return { lines: [...kept.values()].map((v) => v.line), passed: [...kept.values()].filter((v) => v.verdict === 'PASS').length, ignored };
+  const conflicts = [...byUrl].filter(([, v]) => v.length > 1).map(([u]) => u);
+  for (const u of conflicts) ignored += byUrl.get(u).length;
+  const kept = [...byUrl].filter(([, v]) => v.length === 1).map(([, v]) => v[0]);
+  return { lines: kept.map((v) => v.line), passed: kept.filter((v) => v.verdict === 'PASS').length, ignored, conflicts };
 }
 
 // Posting text is wrapped as data under a standing instruction to ignore directives inside it, and each posting sits
@@ -100,7 +104,9 @@ export function buildPrompt({ brief, postings, bullets = [], nonce = randomBytes
 
 // The bank the CV match is scored against: data/bullet-bank.yml, else one built from cv.md in memory (nothing is
 // written here). Returns { bullets (active texts), fingerprint }.
-export function triageBank(root, dataDir) {
+// The fingerprint also covers the score preferences (pay target, gap, locations): a cached score was computed with them,
+// so changing one redoes the score.
+export function triageBank(root, dataDir, scorePrefs = {}) {
   let bank = null;
   try {
     bank = loadBank(dataDir);
@@ -112,7 +118,8 @@ export function triageBank(root, dataDir) {
     bank = cv.trim() ? bankFromCv(cv) : { bullets: [] };
   }
   const bullets = activeBullets(bank).map((b) => b.text);
-  return { bullets, fingerprint: bankFingerprint(bullets) };
+  const prefs = `prefs ${JSON.stringify({ t: scorePrefs.targetHourly ?? null, g: scorePrefs.gapHourly ?? null, l: scorePrefs.locations ?? [] })}`;
+  return { bullets, fingerprint: bankFingerprint([...bullets, prefs]) };
 }
 
 // The midpoint of a posting's listed hourly pay, or null.
@@ -495,6 +502,8 @@ async function triageChunk({ chunk, configured, file, config, root, dataDir, pac
   }
   const kept = filterVerdicts(output, new Set(open.map((f) => f.row.url)));
   const { ignored } = kept;
+  // Two lines for one url may be a line forged from another posting's text: counted with the flagged postings, left untriaged.
+  guard.flagged += kept.conflicts.length;
   const scored = twoStep ? await finalScores({ lines: kept.lines, open, call }) : kept.lines;
   const lines = applyRiskAfter(rescoreLines(scored, open, prefsFromConfig(config).score), pre.riskAfter);
   const held = holdFlagged(lines, flagsByUrl);
@@ -503,7 +512,7 @@ async function triageChunk({ chunk, configured, file, config, root, dataDir, pac
   // A refusal, limit or login message arrives as prose with exit 0; counting it as a good chunk would send every later chunk too.
   if (!lines.length) {
     await record('failed');
-    const reason = kept.lines.length ? `the standard-tier re-check scored none of the ${kept.lines.length} pre-screened top or borderline rows; they stay untriaged` : `${configured} answered with no verdict lines (${oneLine(output) || 'empty answer'})`;
+    const reason = !kept.lines.length && kept.conflicts.length ? `${configured} gave more than one verdict line for ${kept.conflicts.length} posting(s) and none for the rest; they stay untriaged` : kept.lines.length ? `the standard-tier re-check scored none of the ${kept.lines.length} pre-screened top or borderline rows; they stay untriaged` : `${configured} answered with no verdict lines (${oneLine(output) || 'empty answer'})`;
     return { failure: { kind: 'call', reason }, sent: open.length };
   }
   return finishChunk({ held, expired, open, lines, passed, ignored, guard, apply, record, dataDir, today, bank });
@@ -656,7 +665,7 @@ async function triageToday({ config, configured, file, note, root, dataDir, pack
   const size = chunkRows(levers);
   const chunks = Array.from({ length: Math.ceil(rows.length / size) }, (_, i) => rows.slice(i * size, (i + 1) * size));
   const recheck = new Set(rechecks.map((r) => r.url));
-  const bank = triageBank(root, dataDir);
+  const bank = triageBank(root, dataDir, prefsFromConfig(config).score);
   const run = await runChunks({ chunks, note, deadline, now, configured, file, config, root, dataDir, packRoot, today, runner, platform, mayFetch, cache, recheck, levers, bank });
   const { failure } = run;
   if (failure && failure.chunk === 1) {

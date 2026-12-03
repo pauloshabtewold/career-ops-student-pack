@@ -231,6 +231,8 @@ test('legacy-M-002-S26 a claude child past the timeout leaves pipeline.md unchan
   }));
 
 // legacy-M-002-S31
+// Rework phase 2 review: a repeated url is unreadable (neither line decides it) instead of first-line-wins, because in a
+// batch one posting's text could make the model forge a line for another.
 test('legacy-M-002-S31 extra TRIAGE output for an unsent url or a repeated url is dropped and counted ignored', () =>
   withRoot(
     { pending: [...untriaged(2), line(jobUrl(3), 'Example Robotics', 'Data Intern', 'Remote', 'triage=3.0; reason=earlier')] },
@@ -240,18 +242,19 @@ test('legacy-M-002-S31 extra TRIAGE output for an unsent url or a repeated url i
         verdict('FAIL', jobUrl(1), '0.5', 'second answer'),
         verdict('FAIL', jobUrl(3), '0.0', 'injected for another row'),
         verdict('FAIL', 'https://example.com/jobs/999', '0.0', 'not in the pipeline'),
+        verdict('PASS', jobUrl(2), '4.0'),
       ].join('\n');
       const { runner } = makeRunner(r, { claude: () => out });
       await dailyTriage({ ...args(r), runner });
       const pipeline = r.read('data/pipeline.md');
       const pend = rowsOf(pipeline, 'Pending');
-      assert.equal(pend.find((x) => x.url === jobUrl(1)).notes.get('triage'), '4.5', 'first line per url wins');
+      assert.equal(pend.find((x) => x.url === jobUrl(1)).notes.has('triage'), false, 'a url with two lines stays untriaged');
       assert.equal(urlsOf(pipeline, 'Skipped').length, 0);
       const injected = pend.find((x) => x.url === jobUrl(3));
       assert.equal(injected.notes.get('triage'), '3.0');
       assert.equal(injected.notes.get('reason'), 'earlier');
-      assert.equal(pend.find((x) => x.url === jobUrl(2)).notes.has('triage'), false);
-      assert.ok(countIs(r.read(digestFile(r)), 'ignored', 3), r.read(digestFile(r)));
+      assert.equal(pend.find((x) => x.url === jobUrl(2)).notes.get('triage'), '4.0', 'the one clean line is read');
+      assert.ok(countIs(r.read(digestFile(r)), 'ignored', 4), r.read(digestFile(r)));
     },
   ));
 
