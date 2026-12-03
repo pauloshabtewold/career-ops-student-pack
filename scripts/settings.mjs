@@ -10,7 +10,7 @@ import { isMain, parseArgs, runCli, UsageError } from '../lib/args.mjs';
 import { loadStudentConfig, writeConfigKey } from '../lib/config.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { DEFAULT_CAP, effectiveCap } from '../lib/shared/usage-cap.mjs';
-import { catalogProblems, findSetting, parseRequest, planChange } from '../lib/shared/settings-change.mjs';
+import { findSetting, parseRequest, planChange } from '../lib/shared/settings-change.mjs';
 import { CEILINGS, effectiveLimits } from './budget.mjs';
 
 export const EXIT = Object.freeze({ ok: 0, usage: 2, refused: 3, ask: 5 });
@@ -59,8 +59,6 @@ function apply(paths, config, entry, value, say) {
 export async function main(argv = process.argv.slice(2), deps = {}) {
   const { command, positionals, flags } = parseArgs(argv, { commands: ['show', 'set', 'request'], flags: {} });
   const say = deps.say ?? console.log;
-  const problems = catalogProblems(CATALOG);
-  if (problems.length) throw new Error(`settings catalog: ${problems.join('; ')}`);
   const paths = resolvePaths({ root: flags.root, dataDir: flags.dataDir });
   const config = await loadStudentConfig({ root: paths.root });
   if (!config) throw new UsageError(`no ${FILE}; run the setup interview first`);

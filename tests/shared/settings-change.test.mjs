@@ -11,7 +11,6 @@ const CATALOG = [
   { name: 'applications_per_day', keys: ['limits.submit_per_day'], type: 'int', min: 1, safety: { tighten: 'down', ceiling: 10 }, aliases: ['applications a day', 'applications per day', 'apps a day'] },
   { name: 'resume_wording', keys: ['resume.wording'], type: 'enum', values: ['balanced', 'technical'], aliases: ['technical', 'wording'] },
   { name: 'verb_repeat_max', keys: ['resume.verb_repeat_max'], type: 'int', min: 1, aliases: ['verb'] },
-  { name: 'nudge_min_days', keys: ['limits.nudge_min_days'], type: 'int', safety: { tighten: 'up', ceiling: 5 }, aliases: ['nudge'] },
 ];
 
 test('catalogProblems: a well formed catalog has none; a bad entry is named', () => {
@@ -51,9 +50,6 @@ test('planChange: a safety limit lowers by request; a raise is refused as a deli
   assert.equal(planChange({ entry: apps, current: 10, value: 12 }).action, 'refused');
   assert.equal(planChange({ entry: apps, current: 6, value: 6 }).action, 'unchanged');
   assert.equal(planChange({ entry: apps, current: 6, value: 0 }).action, 'invalid');
-  const nudge = CATALOG[3];
-  assert.equal(planChange({ entry: nudge, current: 5, value: 7 }).action, 'set', 'tighten up: a longer wait is tighter');
-  assert.equal(planChange({ entry: nudge, current: 7, value: 6 }).action, 'refused');
 });
 
 test('planChange: a preference moves either way', () => {

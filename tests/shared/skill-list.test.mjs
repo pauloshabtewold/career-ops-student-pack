@@ -55,15 +55,18 @@ test('buildSkillList: applied postings count double; learn, build and resume add
   assert.ok(lines.includes('  - kubernetes (weight 9: 5 posting(s), 4 applied)'), lines.join('\n'));
 });
 
-test('eligiblePostings: a posting saved later on the list day counts (time, not date); a key counted before does not', () => {
-  const at = Date.parse('2026-12-03T15:00:00Z');
-  const state = nextState({ submitted: 50, date: '2026-12-03', at, counted: ['k1'] });
-  assert.deepEqual(state, { submitted_at_list: 50, last_list_date: '2026-12-03', last_list_at: at, counted: ['k1'] });
+test('eligiblePostings: a posting counts once, by its key; an old state without keys and a keyless posting use the date', () => {
+  const state = nextState({ submitted: 50, date: '2026-12-03', counted: ['k1'] });
+  assert.deepEqual(state, { submitted_at_list: 50, last_list_date: '2026-12-03', counted: ['k1'] });
   const ps = [
-    { text: 'a', date: '2026-12-03', at: at + 1000, key: 'k2' },
-    { text: 'b', date: '2026-12-03', at: at - 1000, key: 'k3' },
-    { text: 'c', date: '2026-12-04', at: at + 5000, key: 'k1' },
+    { text: 'a', date: '2026-12-03', key: 'k2' },
+    { text: 'b', date: '2026-12-01', key: 'k3' },
+    { text: 'c', date: '2026-12-04', key: 'k1' },
+    { text: 'd', date: '2026-12-03' },
+    { text: 'e', date: '2026-12-04' },
   ];
-  assert.deepEqual(eligiblePostings(ps, state).map((p) => p.text), ['a']);
-  assert.deepEqual(nextState({ submitted: 100, date: '2026-12-09', at, counted: ['k2'], state }).counted, ['k1', 'k2']);
+  assert.deepEqual(eligiblePostings(ps, state).map((p) => p.text), ['a', 'b', 'e'], 'k1 was counted; a keyless posting needs a later date');
+  assert.deepEqual(eligiblePostings(ps, { submitted_at_list: 50, last_list_date: '2026-12-03' }).map((p) => p.text), ['c', 'e'], 'a state from before counted keys reads by date');
+  assert.deepEqual(eligiblePostings(ps, {}).map((p) => p.text), ['a', 'b', 'c', 'd', 'e']);
+  assert.deepEqual(nextState({ submitted: 100, date: '2026-12-09', counted: ['k2'], state }).counted, ['k1', 'k2']);
 });

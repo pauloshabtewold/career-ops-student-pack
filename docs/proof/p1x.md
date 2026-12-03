@@ -134,7 +134,7 @@ Skills to learn:
   - docker (weight 5: 5 posting(s), 0 applied)
 ...
 on request right after: made=false; Skill list (on request): not made: only 0 posting(s) ranked into the queue since the last list; the list needs at least 15.
-data/skill-list.json: submitted_at_list 0, last_list_date 2026-12-03, last_list_at set: true, counted 16 posting key(s)
+data/skill-list.json: submitted_at_list 0, last_list_date 2026-12-03, counted 16 posting key(s)
 ```
 
 A posting is counted once. In the daily run the list has its own guard, so a list that throws is one "Skill list not

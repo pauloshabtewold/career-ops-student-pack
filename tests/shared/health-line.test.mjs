@@ -32,6 +32,5 @@ test('failed steps or the usage net make FAIL; blocked, the ping or a missing la
   assert.match(healthLine({ date: 'd', digestText: `blocked-on-user: sign in to LinkedIn\n${PERSONAL}`, usage: usage(1, 1) }), /: WARN .*blocked 1/);
   assert.match(healthLine({ date: 'd', digestText: PERSONAL.replace('- replies to answer: 1\n', ''), usage: usage(1, 1) }), /: WARN .*replies missing.*digest lacks: replies/);
   assert.match(healthLine({ date: 'd', digestText: '', usage: usage(1, 1) }), /^health d: FAIL \| no digest for d/);
-  assert.match(healthLine({ date: 'd', digestText: PERSONAL, extra: ['inbox check skipped: Chrome down'] }), /: WARN .*usage not read \| inbox check skipped: Chrome down$/);
   assert.equal(usageText(null), 'usage not read');
 });

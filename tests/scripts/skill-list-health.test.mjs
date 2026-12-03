@@ -38,7 +38,6 @@ test('P1X-L on request: 14 postings make no list and keep the state; 15 make one
     assert.ok(res.lines.some((l) => /^ {2}- tableau \(weight 15/.test(l)), res.lines.join('\n'));
     const state = readState(r.data);
     assert.deepEqual([state.submitted_at_list, state.last_list_date, state.counted.length], [0, TODAY, 15]);
-    assert.ok(Number.isFinite(state.last_list_at));
     assert.equal((await skillList({ root: r.root, dataDir: r.data, today: TODAY, trigger: 'auto' })).made, false, 'auto waits for 50 submits');
     assert.equal((await skillList({ root: r.root, dataDir: r.data, today: TODAY })).made, false, 'the 15 postings were counted; the next list needs new ones');
   } finally {
