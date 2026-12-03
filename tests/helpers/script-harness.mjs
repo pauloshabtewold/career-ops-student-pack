@@ -30,7 +30,9 @@ export function makeRoot({ config = '' } = {}) {
     read: (rel) => readFileSync(join(root, rel), 'utf8'),
     exists: (rel) => existsSync(join(root, rel)),
     list: (rel) => readdirSync(join(root, rel)).sort(),
-    cleanup: () => rmSync(root, { recursive: true, force: true }),
+    // A Chrome child that has just exited can hold its profile files locked on Windows for a moment (EBUSY on
+    // "Affiliation Database"); rmSync's retries wait for the release instead of failing the test that used Chrome.
+    cleanup: () => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }),
   };
 }
 
