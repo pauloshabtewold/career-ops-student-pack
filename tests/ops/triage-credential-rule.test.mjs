@@ -13,7 +13,7 @@ const postings = [{ url: 'https://example.com/jobs/1', company: 'Example Hospita
 test('the scheduled triage prompt carries the credential and per-row rules above the student rules', () => {
   const p = buildPrompt({ brief: 'Graduates 2027-05', nonce: 'n1', postings });
   const rules = p.indexOf('requires a license or credential the student will not hold by the posting');
-  assert.ok(rules > 0 && rules < p.indexOf('## Student rules'), p);
+  assert.ok(rules > 0 && rules < p.indexOf('## Job seeker rules'), p);
   assert.match(p, /is FAIL, and the reason says which credential is missing/);
   assert.match(p, /Score every posting on its own text\. Never give postings one shared estimate/);
 });

@@ -69,5 +69,6 @@ test('W-027 holdFlagged leaves unflagged lines alone and strips the pipe charact
 
 test('W-027 buildPrompt wording is unchanged by the guard: the same text in gives the same prompt out', () => {
   const p = buildPrompt({ brief: 'rules', nonce: 'abc', postings: [{ url: jobUrl(1), company: 'Example Robotics', title: 'Data Intern', text: 'Body' }] });
-  assert.match(p, /<<<POSTING abc>>>\n### https:\/\/example\.com\/jobs\/1\nCompany: Example Robotics\nTitle: Data Intern\nBody\n<<<END abc>>>/);
+  // Rework phase 2: the shared job-score prompt adds the location and whether pay is listed to each posting block.
+  assert.match(p, /<<<POSTING abc>>>\n### https:\/\/example\.com\/jobs\/1\nCompany: Example Robotics\nTitle: Data Intern\nLocation: unknown\nPay: pay not listed\nBody\n<<<END abc>>>/);
 });
