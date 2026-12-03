@@ -102,7 +102,7 @@ async function clickWith(r) {
 async function submitCmd(r) {
   const said = [];
   const budget = [];
-  const plan = { ...r.plan, tab: { targetId: 'T1', url: GH, sentinel: { selector: '#first_name', value: 'Jordan' } } };
+  const plan = { ...r.plan, tab: { targetId: 'T1', url: GH, sentinel: { selector: '#first_name', value: 'Jordan' } }, readBack: { ok: true, rows: [{ label: 'First Name', ok: true, note: 'text kept' }] } };
   writeFileSync(r.plan.planFile, JSON.stringify(plan));
   const code = await chrome.main(['submit', '--batch-id', r.id, '--item', '1', '--root', r.root, '--data-dir', r.dataDir], { say: (l) => said.push(String(l)), runner: budgetRunner(budget) });
   return { code, text: said.join('\n'), budget };

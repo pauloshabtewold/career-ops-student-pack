@@ -105,7 +105,7 @@ test('fix 8 M3 the cover-letter gate flags every invented rank as c9d0be8 did, t
       const headless = async () => ({ text: sentence, model: 'sonnet', usage: null });
       const res = await writeCover({ cv: COVER_CV, posting: 'Data Analyst at Acme Example.', answers: {}, company: ACME, role: 'Data Analyst', presets: [], signature: 'Sam Placeholder', dataDir: r.data, date: DAY, headless });
       assert.equal(res.ok, false, `cover path: ${sentence}`);
-      assert.match(res.flags.join('; '), /cover paragraph named facts absent from cv\.md: .*first/, sentence);
+      assert.match(res.flags.join('; '), /cover letter named facts absent from cv\.md: .*first/, sentence);
     } finally {
       r.cleanup();
     }

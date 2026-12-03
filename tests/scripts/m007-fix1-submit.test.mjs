@@ -73,8 +73,8 @@ test('S-4 after "approve all except 2" the footer says what goes out now and ask
   }
 });
 
-test('S-1 a filled tab (sentinel set) or a plan with no text field passes this check and goes on to the browser', async () => {
-  for (const plan of [{ fields: [TEXT_FIELD], tab: { targetId: 'T1', url: LINK, sentinel: { selector: '#first_name', value: 'Jordan' } } }, { fields: [UPLOAD] }]) {
+test('S-1 a filled tab (sentinel set, clean read-back) or a plan with no text field passes this check and goes on to the browser', async () => {
+  for (const plan of [{ fields: [TEXT_FIELD], tab: { targetId: 'T1', url: LINK, sentinel: { selector: '#first_name', value: 'Jordan' } }, readBack: { ok: true, rows: [{ label: 'First Name', ok: true, note: 'text kept' }] } }, { fields: [UPLOAD] }]) {
     const r = await approvedPlan(plan);
     try {
       const res = await submit(r);

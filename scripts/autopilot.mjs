@@ -162,7 +162,7 @@ function prepareApplications({ paths, today, child, rows, cap = rows.length }) {
   let text;
   try {
     // --n: fill-plan prepares at most the day's cap; the rows past it are spares for a dead posting's slot.
-    text = child('fill-plan.mjs', ['--rows', file, '--fields-dir', join(paths.dataDir, FIELDS_DIR), '--n', String(cap)]);
+    text = child('fill-plan.mjs', ['--rows', file, '--fields-dir', join(paths.dataDir, FIELDS_DIR), '--n', String(cap), '--unattended']);
   } catch (err) {
     return [`fill-plan.mjs failed (${stepErrorText(err)})`];
   }

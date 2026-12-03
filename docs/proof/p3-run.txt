@@ -1,0 +1,42 @@
+root: $R   form: $URL (local fixture form; chromium 156.0.8078.4 via Playwright)
+--- form read (lib/cdp.mjs readApplicationForm): label | type | maxlength | options
+First Name * | text
+Last Name * | text
+Email * | email
+Resume/CV * | file
+Cover Letter (optional) | file
+How did you hear about us? | select-one | options: Select one / Job board (LinkedIn, Indeed) / Career fair / Referral
+Why do you want to work at Globex Logistics? (100 words max) | textarea | maxlength 800 | hint: Up to 100 words.
+What is your current salary? | text
+Will you require a reasonable accommodation during the interview process? If so, please describe. | textarea
+--- plan: inBatch true; selfCheck ok false; flags: ["UNGROUNDED cover | I like building software that people rely on every day | WHY: a stated preference that CV does not contain","EDIT cover | FIND: because I like building software that people rely on every day, and route planning software for delivery fleets is exactly that kind of work. | REPLACE: because Globex Logistics builds route planning software for delivery fleets. | WHY: removes an unsupported claim about the student's preferences","UNGROUNDED cover | The Flask service gave me practice building something other teams depended on, the tests showed me how to catch regressions, the caching work taught me to measure a slow page | WHY: CV states what was built, not what the student learned"]; writing calls: 2
+note: question flagged, not answered: "What is your current salary?" (you decide how to answer, or skip the job)
+note: question flagged, not answered: "Will you require a reasonable accommodation during the interview process? If so, please describe." (you decide how to answer, or skip the job)
+note: the reviewer could not ground the answer to "Why do you want to work at Globex Logistics? (100 words max)"; you answer it
+unknown (asked of the student): ["What is your current salary?","Will you require a reasonable accommodation during the interview process? If so, please describe.","Why do you want to work at Globex Logistics? (100 words max)"]; traps: ["What is your current salary?","Will you require a reasonable accommodation during the interview process? If so, please describe."]
+--- cover letter (209 words, 3 paragraphs)
+I am applying for the Software Engineer Intern role at Globex Logistics because I like building software that people rely on every day, and route planning software for delivery fleets is exactly that kind of work. I grew up helping at my family's delivery business on weekends, so delivery work is familiar to me, and I would like to build tools for the people who do it.
+
+I built a Flask service that served widget catalog data to 3 internal teams. I also wrote pytest regression tests covering the catalog API and wired them into GitHub Actions CI, and I cut page load time by 40% by caching catalog queries in Redis. Those three pieces line up with what your interns do: build services in Python, write tests, keep CI green and speed up slow queries. The Flask service gave me practice building something other teams depended on, the tests showed me how to catch regressions before they shipped, and the caching work taught me to measure a slow page and then fix it.
+
+I would bring that same care to the tools drivers use every day from the start. Thank you for considering my application. I would be glad to talk about how I can help the team.
+--- dropdown "How did you hear about us?": saved answer "LinkedIn" -> option "Job board (LinkedIn, Indeed)"
+--- package: Jordan-Testwell-Cover-Letter.txt, Jordan-Testwell-Resume.pdf, answers.json, full.md, manifest.json, talk.md; full view: yes; uploads: ["Jordan-Testwell-Resume.pdf","Jordan-Testwell-Cover-Letter.txt"]
+--- fill (chrome.mjs fillPlan): code 0, problems []
+--- read-back before approval:
+First Name *: ok (text kept)
+Last Name *: ok (text kept)
+Email *: ok (text kept)
+How did you hear about us?: ok (option chosen)
+upload Jordan-Testwell-Resume.pdf: ok (file attached)
+upload Jordan-Testwell-Cover-Letter.txt: ok (file attached)
+read-back ok: true
+--- package answers.json why-us source: company_fact undefined; tie undefined; link undefined
+--- review call reviewed the drafted answers: yes (DRAFT ANSWERS block present)
+--- accommodation question reached a model prompt: no
+--- submit clicked: false (the driver never clicks Submit)
+--- ledger:
+date	step	feature	agent	model	rows	input	cache_read	cache_write	output	source
+2026-12-03	tailor-resume	G7	claude	<sonnet-id>	1	2	3387	3433	25220	scheduled
+2026-12-03	cover	M8	claude	<sonnet-id>	1	2	3387	2786	2160	scheduled
+2026-12-03	review	H2	claude	<sonnet-id>	1	2	3387	5112	4559	scheduled

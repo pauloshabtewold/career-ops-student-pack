@@ -50,11 +50,12 @@ async function approvedWithPlans(r, links, { date = YESTERDAY } = {}) {
   return id;
 }
 
-// A fake chrome.mjs fill: records a filled text field in the plan's tab like the real fill, and prints its count.
+// A fake chrome.mjs fill: records a filled text field in the plan's tab and a clean read-back like the real fill, and
+// prints its count.
 function fakeFill(args, n = 1) {
   const file = args[args.indexOf('--plan') + 1];
   const plan = JSON.parse(readFileSync(file, 'utf8'));
-  writeFileSync(file, `${JSON.stringify({ ...plan, tab: { targetId: 't1', url: plan.url, sentinel: { selector: '#first_name', value: 'Test' } } })}\n`);
+  writeFileSync(file, `${JSON.stringify({ ...plan, tab: { targetId: 't1', url: plan.url, sentinel: { selector: '#first_name', value: 'Test' } }, readBack: { ok: true, rows: [{ label: 'First name', ok: true, note: 'text kept' }] } })}\n`);
   return `chrome: filled ${n} field(s) on example.com`;
 }
 
