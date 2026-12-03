@@ -1,0 +1,93 @@
+#!/usr/bin/env node
+// The skill, build and resume-addition list (lib/shared/skill-list.mjs), on request ("skill list" in AGENTS.student.md).
+// The daily run makes the same list on its own every 50 submitted applications; both read the postings ranked into the queue (pipeline.md Pending and
+// Processed rows with a triage of 3.5 or more and saved job text) since the last list, with applied ones counted double,
+// and both need at least 15 such postings. No model call.
+// Usage: skill-list.mjs [--root R] [--data-dir D] [--today YYYY-MM-DD]
+// Exit 0 (a list too small to make says why and still exits 0).
+import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { isMain, parseArgs, runCli } from '../lib/args.mjs';
+import { readActionLog } from '../lib/action-log.mjs';
+import { loadBank } from '../lib/bank-store.mjs';
+import { createClock } from '../lib/clock.mjs';
+import { loadStudentConfig } from '../lib/config.mjs';
+import { parsePipeline, sectionRows } from '../lib/pipeline-md.mjs';
+import { resolvePaths } from '../lib/paths.mjs';
+import { activeBullets, cvVocabulary } from '../lib/shared/bullet-bank.mjs';
+import { buildSkillList, eligiblePostings, listDue, nextState, renderSkillList } from '../lib/shared/skill-list.mjs';
+import { SUGGESTIONS, requirementPhrases } from '../lib/skill-gap.mjs';
+import { urlKey } from '../lib/url-key.mjs';
+
+export const STATE_FILE = 'skill-list.json';
+const SEND_ACTIONS = new Set(['apply.submit', 'apply.easy_apply']);
+const QUEUE_MIN = 3.5;
+
+const readIf = (f) => (existsSync(f) ? readFileSync(f, 'utf8') : '');
+
+export function readState(dataDir) {
+  try {
+    const s = JSON.parse(readIf(join(dataDir, STATE_FILE)) || '{}');
+    return s && typeof s === 'object' && !Array.isArray(s) ? s : {};
+  } catch {
+    return {};
+  }
+}
+
+const writeState = (dataDir, state) => writeFileSync(join(dataDir, STATE_FILE), `${JSON.stringify(state)}\n`);
+
+// Postings ranked into the queue: { text, applied, date }, the date being the day the job text was saved.
+export function queuePostings(dataDir, appliedKeys = new Set()) {
+  const doc = parsePipeline(readIf(join(dataDir, 'pipeline.md')) || '# Pipeline\n');
+  const out = [];
+  for (const { row } of [...sectionRows(doc, 'Pending'), ...sectionRows(doc, 'Processed')]) {
+    const jd = row.notes.get('jd');
+    if (!jd || !(Number(row.notes.get('triage')) >= QUEUE_MIN)) continue;
+    const file = join(dataDir, 'jds', jd);
+    if (!existsSync(file)) continue;
+    out.push({ text: readFileSync(file, 'utf8'), applied: appliedKeys.has(urlKey(row.url)), date: new Date(statSync(file).mtimeMs).toISOString().slice(0, 10) });
+  }
+  return out;
+}
+
+const listInput = (root, dataDir, postings) => {
+  const cv = readIf(join(root, 'cv.md'));
+  return {
+    postings,
+    resumeText: cv,
+    bankText: activeBullets(loadBank(dataDir)).map((b) => b.text).join('\n'),
+    skillsText: cvVocabulary(cv).join(', '),
+    phrasesOf: requirementPhrases,
+    suggestionOf: (p) => SUGGESTIONS[p] ?? null,
+  };
+};
+
+/**
+ * skillList({ root, dataDir, today, trigger }) -> { made, lines, list, submitted }. trigger 'request' makes the list now
+ * (if 15 postings exist); trigger 'auto' makes it only when 50 more applications were submitted since the last list.
+ * A made list moves the state (data/skill-list.json) forward; a list too small to make leaves it unchanged.
+ */
+export async function skillList({ root, dataDir, today, trigger = 'request' }) {
+  const actions = (await readActionLog(join(dataDir, 'action-log.tsv')).catch(() => [])).filter((r) => SEND_ACTIONS.has(r.action));
+  const submitted = actions.length;
+  const state = readState(dataDir);
+  const due = listDue({ submitted, state });
+  if (trigger === 'auto' && !due.due) return { made: false, lines: [], list: null, submitted };
+  const applied = new Set(actions.map((r) => urlKey(r.target)).filter(Boolean));
+  const list = buildSkillList(listInput(root, dataDir, eligiblePostings(queuePostings(dataDir, applied), state)));
+  const lines = renderSkillList(list, { trigger: trigger === 'auto' ? `${submitted} submitted applications` : 'on request' });
+  if (list.ok) writeState(dataDir, nextState({ submitted, date: today }));
+  return { made: list.ok, lines, list, submitted };
+}
+
+export async function main(argv = process.argv.slice(2), deps = {}) {
+  const { flags } = parseArgs(argv, { flags: {} });
+  const paths = resolvePaths({ root: flags.root, dataDir: flags.dataDir });
+  const config = (await loadStudentConfig({ root: paths.root })) ?? {};
+  const today = flags.today ?? createClock({ timezone: config.timezone }).today();
+  const res = await skillList({ root: paths.root, dataDir: paths.dataDir, today, trigger: 'request' });
+  for (const l of res.lines) (deps.say ?? console.log)(l);
+  return 0;
+}
+
+if (isMain(import.meta.url)) await runCli(() => main());
