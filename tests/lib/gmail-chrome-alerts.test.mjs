@@ -16,7 +16,10 @@ const IDS = ['18c0aa0000000001', '18c0aa0000000002'];
 
 const node = (attrs = {}, extra = {}) => ({ getAttribute: (n) => attrs[n] ?? null, ...extra });
 
+let signedOut = false;
+
 function page(url) {
+  if (signedOut && url !== 'about:blank') return { body: { innerText: 'Sign in to continue to Gmail' }, querySelector: () => null, querySelectorAll: () => [] };
   const id = IDS.find((x) => url === threadUrl(x));
   if (!id) {
     const rows = IDS.map((x) => node({ 'data-legacy-thread-id': x }));
@@ -62,6 +65,20 @@ test('P6 normal: readAlerts lists the search threads and returns each alert with
     assert.ok(fake.opened.every((u) => u.startsWith('https://mail.google.com/')), 'no link in the mail is opened');
     assert.match(readFileSync(join(dir, 'usage-ledger.tsv'), 'utf8'), /gmail-read\tM13/);
   } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// Review fix 14: a signed-out Gmail used to wait 10 s and read as "0 alert message(s)", hiding the sign-out.
+test('P6 error: a Gmail sign-in page stops the alert read with a sign-in line instead of reading as no mail', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'gmail-alerts-'));
+  signedOut = true;
+  try {
+    const fake = fakeClient();
+    await assert.rejects(readAlerts({ dataDir: dir, port: 1, query: 'newer_than:2d from:(linkedin.com)', date: '2026-12-03', browser: async (_port, fn) => fn(fake.client) }), /blocked-on-user: Gmail shows a sign-in page/);
+    assert.equal(fake.opened.length, 1, 'no thread is opened');
+  } finally {
+    signedOut = false;
     rmSync(dir, { recursive: true, force: true });
   }
 });

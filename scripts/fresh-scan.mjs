@@ -2,8 +2,8 @@
 // Hourly fresh-jobs scan with zero model calls. It reads the public Greenhouse, Lever and Ashby boards of the companies
 // in portals.yml, keeps only postings not seen before (data/fresh-seen.tsv), drops rows already in the queue by url key or
 // company plus title, runs the free prefilter rules and merges the rest into Pending under the pipeline lock. When the
-// schedule reaches Chrome (chrome_in_schedule yes) and the automation Chrome is up, it also reads one LinkedIn past-hour
-// saved-search page through chrome.mjs read --links, after budget.mjs allows linkedin.fresh_search and logs it (before the
+// schedule reaches Chrome (chrome_in_schedule yes) and the automation Chrome is up, it also reads one LinkedIn
+// saved-search page (the search whose turn it is, looking back to that search's last read) through chrome.mjs read --links, after budget.mjs allows linkedin.fresh_search and logs it (before the
 // read, so a failed read still counts), and takes the job cards from that text by code: the same seen-file and pipeline
 // dedupe as the boards, then Pending, then a digest line naming the new LinkedIn rows. A failed board, and a LinkedIn read
 // the budget did not allow, is named in the digest and on stdout and the scan goes on. A model sees a row only later, in
@@ -270,7 +270,7 @@ function packScript(paths, runner, script, args, timeout) {
 
 const firstLine = (res) => res.out.trim().split('\n')[0] || `exit ${res.code}`;
 
-// One LinkedIn past-hour page, only when the schedule reaches Chrome and the budget allows the hourly read. The read is
+// One LinkedIn saved-search page, only when the schedule reaches Chrome and the budget allows the hourly read. The read is
 // logged before it starts (budget.mjs log is a compare-and-set under the action-log lock), so a read that fails or
 // times out still uses the hour. Returns the job cards read (empty when nothing was read) and whether a page was read.
 function readRotation(dataDir) {
@@ -297,7 +297,7 @@ async function linkedinFresh({ paths, config, runner, notes, nowFn, sleep, force
   }
   const searches = savedSearches({ config, archetypes: readArchetypes(paths.dataDir) });
   const rotation = readRotation(paths.dataDir);
-  const pick = pickSearch(searches, rotation);
+  const pick = pickSearch(searches, rotation, nowFn());
   for (const command of ['check', 'log']) {
     const res = packScript(paths, runner, 'budget.mjs', [command, 'linkedin.fresh_search', '--target', 'fresh-search']);
     if (!res.ok) {
@@ -312,7 +312,7 @@ async function linkedinFresh({ paths, config, runner, notes, nowFn, sleep, force
     notes.push(`fresh scan: LinkedIn page not read (${firstLine(read)})`);
     return { pages: 0, jobs: [] };
   }
-  notes.push(`fresh scan: LinkedIn search ${pick.index + 1} of ${searches.length} read ("${pick.search.keywords}")`);
+  notes.push(`fresh scan: LinkedIn search ${pick.index + 1} of ${searches.length} read ("${pick.search.keywords}", past ${Math.round(pick.windowS / 60)} min)`);
   return { pages: 1, jobs: linkedinJobs(read.out) };
 }
 

@@ -2,8 +2,8 @@
 // Prints the job-alert setup steps for the student's field as one numbered batch: LinkedIn, Handshake, Simplify and
 // Indeed searches prefilled from the archetypes and locations, plus a USAJOBS search for policy students. The pack never
 // logs in to these sites or searches them; the student presses the button, and the daily inbox pass reads the alert mail.
-// Makes no network request. It also prints the LinkedIn past-hour saved search (f_TPR=r3600) that fresh-scan reads once
-// an hour in the automation Chrome, and the steps for LinkedIn's instant job alert, whose mail the inbox step reads.
+// Makes no network request. It also prints the LinkedIn past-hour saved search (f_TPR=r3600) to set the alert on; the
+// hourly fresh scan reads the same searches in turn, each looking back to its own last read, and the steps for LinkedIn's instant job alert, whose mail the inbox step reads.
 // Usage: alert-plan.mjs [--root R] [--data-dir D]
 // Exit 0 after the plan, 1 when the interview has not written config/student.yml.
 import { existsSync, readFileSync } from 'node:fs';

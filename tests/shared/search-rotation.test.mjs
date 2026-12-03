@@ -39,3 +39,33 @@ test('P6 error: no searches gives null, and the state drops searches no longer c
   const state = markRead({ lastRead: { gone: '2026-01-01T00:00:00.000Z' } }, five[0], '2026-12-03T09:00:00.000Z', five);
   assert.deepEqual(Object.keys(state.lastRead), [five[0].key]);
 });
+
+// Review fix 1: a fixed past-hour window would leave each of N rotating searches blind for N-1 hours out of N.
+test('P6 normal: each pick looks back to that search\'s last read, so five rotating searches together miss no hour', () => {
+  let state = {};
+  for (let h = 0; h < 15; h++) {
+    const now = new Date(Date.UTC(2026, 11, 3, 8 + h, 7));
+    const pick = pickSearch(five, state, now);
+    const windowS = Number(new URL(pick.url).searchParams.get('f_TPR').slice(1));
+    assert.equal(pick.windowS, windowS);
+    const prev = state.lastRead?.[pick.search.key];
+    if (prev) {
+      assert.ok(now - windowS * 1000 <= Date.parse(prev), `hour ${h}: the window reaches back to the last read of "${pick.search.keywords}"`);
+      assert.ok(windowS <= 5 * 3600 + 600, `hour ${h}: no wider than the gap plus the overlap`);
+    } else {
+      assert.equal(windowS, 5 * 3600, 'a search never read looks back one full rotation');
+    }
+    state = markRead(state, pick.search, now, five);
+  }
+});
+
+test('P6 edge: the window never drops below an hour and is capped at a day', () => {
+  const now = new Date('2026-12-03T12:00:00.000Z');
+  const recent = markRead({}, five[0], '2026-12-03T11:59:00.000Z', five);
+  assert.equal(pickSearch([five[0]], recent, now).windowS, 3600);
+  const old = markRead({}, five[0], '2026-11-20T00:00:00.000Z', five);
+  assert.equal(pickSearch([five[0]], old, now).windowS, 86400);
+  assert.equal(pickSearch([five[0]], { lastRead: { [five[0].key]: 'garbage' } }, now).windowS, 3600, 'one search, unreadable time: one rotation is one hour');
+  assert.match(linkedinSearchUrl({ keywords: 'x', windowS: 7200 }), /f_TPR=r7200&/);
+  assert.match(linkedinSearchUrl({ keywords: 'x', windowS: 10 ** 9 }), /f_TPR=r86400&/);
+});

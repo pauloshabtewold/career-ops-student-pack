@@ -105,6 +105,10 @@ Record the live run in `docs/goal-check.md` as the tool prints it. A not-met row
 
 `scripts/ci/upstream-setup.mjs` builds the throwaway career-ops checkout. Pass `--resume <file>` to continue an interrupted setup.
 
+## Weekly ATS sweep families
+
+`scripts/ats-sweep.mjs` passes upstream `scan-ats-full.mjs` an explicit `--ats` list, `SWEEP_FAMILIES`, rotated one place each week so a sweep the 8-hour limit cuts short does not skip the same boards every week. When a career-ops release adds a family to `scan-ats-full.mjs` `SOURCES` (its `--ats bogus` error lists the valid names, history-only vendors included), add it to `SWEEP_FAMILIES`; a family missing there is never swept.
+
 ## Upstream offers
 
 Generic pieces of the pack are offered to career-ops issue-first. The draft issue bodies and the list of pack files to delete once upstream merges each piece are in [upstream/README.md](upstream/README.md). Drafts are posted by hand only; delete the listed files when upstream merges.

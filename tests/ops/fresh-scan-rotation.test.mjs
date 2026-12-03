@@ -34,12 +34,14 @@ async function withRoot(fn) {
   }
 }
 
+const windowsRead = (calls) => calls.filter((c) => c.script === 'chrome.mjs' && c.args.includes('read')).map((c) => new URL(c.args[c.args.indexOf('read') + 1]).searchParams.get('f_TPR'));
 const keywordsRead = (calls) => calls.filter((c) => c.script === 'chrome.mjs' && c.args.includes('read')).map((c) => new URL(c.args[c.args.indexOf('read') + 1]).searchParams.get('keywords'));
 
 test('P6 normal: seven simulated hours read the five saved searches in turn, one page per hour, and the turn survives between runs', async () => {
   const { freshScan, ROTATION_FILE } = await import('../../scripts/fresh-scan.mjs');
   await withRoot(async (r, paths) => {
     const read = [];
+    const windows = [];
     for (let h = 0; h < 7; h++) {
       const run = fakeRunner();
       const at = new Date(Date.UTC(2026, 11, 3, 14 + h, 5));
@@ -47,9 +49,12 @@ test('P6 normal: seven simulated hours read the five saved searches in turn, one
       assert.equal(res.linkedinPages, 1, `hour ${h}: one page`);
       assert.equal(keywordsRead(run.calls).length, 1, `hour ${h}: one chrome read`);
       read.push(...keywordsRead(run.calls));
+      windows.push(...windowsRead(run.calls));
       assert.ok(res.notes.some((n) => n.includes(`of 5 read`)), res.notes.join(' / '));
     }
     assert.deepEqual(read, [...SEARCHES, SEARCHES[0], SEARCHES[1]]);
+    // Review fix 1: a first read looks back one rotation (5 h); a later one back to its own last read plus 10 minutes.
+    assert.deepEqual(windows, ['r18000', 'r18000', 'r18000', 'r18000', 'r18000', 'r18600', 'r18600']);
     assert.ok(r.exists(`data/${ROTATION_FILE}`));
   });
 });

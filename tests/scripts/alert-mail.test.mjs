@@ -16,8 +16,8 @@ const ALERTS = ['linkedin', 'indeed', 'handshake', 'glassdoor'].map(fixture);
 const TODAY = '2026-12-03';
 const NOW = new Date(`${TODAY}T15:00:00Z`);
 
-test('P6 normal: the search names every alert sender; messages with no parsed job are dropped and the rest get the read time', () => {
-  assert.equal(alertQuery(2), 'newer_than:2d from:(linkedin.com OR indeed.com OR indeedemail.com OR joinhandshake.com OR glassdoor.com)');
+test('P6 normal: the search names every alert sender and leaves out LinkedIn message and invitation senders; messages with no parsed job are dropped and the rest get the read time', () => {
+  assert.equal(alertQuery(2), 'newer_than:2d from:(linkedin.com OR indeed.com OR indeedemail.com OR joinhandshake.com OR glassdoor.com) -from:(invitations@linkedin.com OR messages-noreply@linkedin.com OR messaging-digest-noreply@linkedin.com OR notifications-noreply@linkedin.com OR hit-reply@linkedin.com OR inmail-hit-reply@linkedin.com OR editors-noreply@linkedin.com OR news@linkedin.com OR security-noreply@linkedin.com)');
   const other = { id: 'x', from: 'LinkedIn <messages-noreply@linkedin.com>', subject: 'You appeared in 9 searches', text: 'See who viewed your profile', links: [] };
   const kept = alertMessages([...ALERTS, other], NOW.toISOString());
   assert.deepEqual(kept.map((m) => m.id), ['fx-linkedin-1', 'fx-indeed-1', 'fx-handshake-1', 'fx-glassdoor-1']);
@@ -57,6 +57,41 @@ test('P6 error: no automation Chrome or a failed read is one line and no staging
     assert.equal(bad.skipped, 'read');
     assert.equal(lines.length, 2, lines.join('\n'));
     assert.equal(r.exists('data/pipeline.staging.md'), false);
+  } finally {
+    r.cleanup();
+  }
+});
+
+// A stand-in for Gmail's search: applies the query's from:(...) domains and -from:(...) addresses, newest first, at
+// most cap threads, which is what listThreadIds returns from the real result page.
+function mailbox(threads) {
+  const addr = (m) => (/<([^>]+)>/.exec(m.from)?.[1] ?? m.from).toLowerCase();
+  return async ({ query, cap }) => {
+    const want = /(?:^|\s)from:\(([^)]*)\)/.exec(query)[1].split(' OR ');
+    const not = (/-from:\(([^)]*)\)/.exec(query)?.[1] ?? '').split(' OR ').filter(Boolean);
+    return threads.filter((m) => want.some((d) => addr(m).endsWith(`@${d}`) || addr(m).endsWith(`.${d}`)) && !not.includes(addr(m))).slice(0, cap);
+  };
+}
+
+// Review fix 2: outreach makes LinkedIn send invitations and messages from linkedin.com every day; with a 20-thread cap
+// they pushed the real alerts out of the read.
+test('P6 error: twenty LinkedIn invitations and messages newer than the alert do not push the alert out of the read', async () => {
+  const flood = Array.from({ length: 20 }, (_, i) => ({ id: `n-${i}`, from: i % 2 ? 'LinkedIn <invitations@linkedin.com>' : 'LinkedIn <messages-noreply@linkedin.com>', subject: 'Someone accepted your invitation', text: 'See their profile', links: [] }));
+  const r = makeRoot();
+  try {
+    const paths = resolvePaths({ root: r.root, dataDir: r.data });
+    const lines = [];
+    const deps = { chromeState: async () => ({ port: 9 }), read: mailbox([...flood, ALERTS[0]]), now: () => NOW, say: (l) => lines.push(l), inboxDeps: { findAtEmployer: async () => ({ url: null }), now: () => NOW.getTime() } };
+    const res = await alertMail({ paths, today: TODAY, dryRun: true, deps });
+    assert.equal(res.alerts, 1, lines.join('\n'));
+    // A cap that is reached says so, so a loss the exclusions miss still shows.
+    const many = Array.from({ length: 60 }, (_, i) => ({ ...ALERTS[0], id: `a-${i}` }));
+    const capped = await alertMail({ paths, today: TODAY, dryRun: true, cap: 50, deps: { ...deps, read: mailbox(many) } });
+    assert.equal(capped.read, 50);
+    assert.ok(lines.some((l) => /read cap of 50 reached/.test(l)), lines.join('\n'));
+    const mixed = await alertMail({ paths, today: TODAY, dryRun: true, deps: { ...deps, read: async () => [...ALERTS, { id: 'x', from: 'jobs-noreply@linkedin.com', subject: 'x', text: 'no jobs here', links: [] }] } });
+    assert.equal(mixed.dropped, 1);
+    assert.ok(lines.some((l) => /1 without a parsed job/.test(l)), lines.join('\n'));
   } finally {
     r.cleanup();
   }

@@ -89,3 +89,73 @@ test('P6 normal: the hourly entry starts a detached sweep only when 7 days have 
     r.cleanup();
   }
 });
+
+// Review fix 4: scan-ats-full prints a partial JSON (stoppedEarly) when the time limit stops it, and its dry run keeps
+// no checkpoint, so a cut-short sweep must read as partial, never promise a resume, and start elsewhere next week.
+test('P6 error: a sweep stopped at the time limit is reported as partial, with no resume promise, and the state records how far it got', async () => {
+  const r = makeRoot();
+  try {
+    r.write('portals.yml', PORTALS);
+    const paths = resolvePaths({ root: r.root, dataDir: r.data });
+    const run = fakeRunner({ sweep: { ...SWEEP, stoppedEarly: true, companiesAvailable: 500 } });
+    const said = [];
+    const res = await runSweep({ paths, today: TODAY, runner: run.runner, sources: ['greenhouse', 'lever', 'ashby'], say: (l) => said.push(l) });
+    assert.equal(res.ok, true);
+    assert.equal(res.partial, true);
+    const report = r.read(`data/${REPORT_FILE}`);
+    assert.match(report, /Partial sweep: it stopped after 120 of 500 boards/);
+    assert.doesNotMatch(report, /resumes/);
+    const state = JSON.parse(r.read(`data/${STATE_FILE}`));
+    assert.deepEqual([state.partial, state.companiesScanned, state.companiesAvailable], [true, 120, 500]);
+    assert.match(said.join('\n'), /partial/);
+    const outage = fakeRunner({ sweep: { ...SWEEP, stoppedByOutage: true, companiesAvailable: 500 } });
+    assert.equal((await runSweep({ paths, today: TODAY, runner: outage.runner, sources: ['greenhouse'], say: () => {} })).partial, true);
+  } finally {
+    r.cleanup();
+  }
+});
+
+test('P6 normal: the board families start at a different one each week, so a sweep cut short does not always skip the same boards', async () => {
+  const r = makeRoot();
+  try {
+    const paths = resolvePaths({ root: r.root, dataDir: r.data });
+    const firsts = [];
+    for (const day of ['2026-12-05', '2026-12-12', '2026-12-19']) {
+      const run = fakeRunner();
+      await runSweep({ paths, today: day, runner: run.runner, sources: ['greenhouse', 'lever', 'ashby'], say: () => {} });
+      const args = run.calls[0].args;
+      const order = args[args.indexOf('--ats') + 1].split(',');
+      assert.deepEqual([...order].sort(), ['ashby', 'greenhouse', 'lever'], 'every family each week');
+      firsts.push(order[0]);
+    }
+    assert.equal(new Set(firsts).size, 3, firsts.join(' '));
+    const explicit = fakeRunner();
+    await runSweep({ paths, today: TODAY, runner: explicit.runner, sources: ['greenhouse', 'lever'], ats: 'lever', say: () => {} });
+    assert.equal(explicit.calls[0].args[explicit.calls[0].args.indexOf('--ats') + 1], 'lever', 'an explicit --ats is kept');
+  } finally {
+    r.cleanup();
+  }
+});
+
+// Review fix 6: the lock is created exclusively, and a lock older than the time limit is stale even when its pid now
+// belongs to another process.
+test('P6 error: two sweeps in one process cannot both take the lock, and a lock older than the time limit is taken over', async () => {
+  const r = makeRoot();
+  try {
+    const paths = resolvePaths({ root: r.root, dataDir: r.data });
+    let release;
+    const gate = new Promise((res) => { release = res; });
+    const slow = async (cmd, args) => { await gate; return fakeRunner().runner(cmd, args); };
+    const first = runSweep({ paths, today: TODAY, runner: slow, sources: [], say: () => {} });
+    const second = await runSweep({ paths, today: TODAY, runner: fakeRunner().runner, sources: [], say: () => {} });
+    assert.equal(second.locked, true);
+    release();
+    assert.equal((await first).locked, undefined);
+    r.write('data/.ats-sweep.lock', `${JSON.stringify({ pid: process.pid, started: new Date(Date.now() - 10 * 3600000).toISOString() })}\n`);
+    assert.equal(sweepDue(r.data, Date.now() + SWEEP_EVERY_MS), true, 'a live pid on a lock older than the time limit does not block');
+    const taken = await runSweep({ paths, today: TODAY, runner: fakeRunner().runner, sources: [], say: () => {} });
+    assert.equal(taken.locked, undefined);
+  } finally {
+    r.cleanup();
+  }
+});

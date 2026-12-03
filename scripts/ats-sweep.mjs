@@ -7,6 +7,9 @@
 // portals.yml: the student says which boards to add. Zero model calls.
 // The hourly entry starts it as its own detached process once 7 days have passed since the last start
 // (startSweepIfDue), so the hourly scan never waits on it; a lock keeps two sweeps from running at once.
+// The dry run keeps no scan-ats-full checkpoint, so a sweep the time limit cuts short cannot resume: its partial result
+// is reported as partial, and the board families start at a different one each week (weekly rotation of --ats) so a
+// cut-short sweep does not skip the same boards every week.
 // Usage: ats-sweep.mjs [--since N] [--ats LIST] [--limit N] [--root R] [--data-dir D] [--today YYYY-MM-DD]
 // Exit 0 after a report (also when the sweep failed: the report says so), 2 usage, 3 another sweep holds the lock.
 import { spawn } from 'node:child_process';
@@ -54,30 +57,66 @@ export function trackedCompanies(portalsText) {
   return (Array.isArray(doc?.tracked_companies) ? doc.tracked_companies : []).filter((c) => c && typeof c.name === 'string');
 }
 
-// One lock file holding the sweep's pid; a lock whose pid is gone is stale and taken over.
-function takeLock(dataDir, pid = process.pid) {
-  const file = join(dataDir, LOCK_FILE);
-  const held = readJson(file);
-  if (held?.pid && held.pid !== pid && isPidAlive(held.pid)) return false;
-  mkdirSync(dataDir, { recursive: true });
-  writeFileSync(file, `${JSON.stringify({ pid, started: new Date().toISOString() })}\n`);
-  return true;
+// A lock is stale when its pid is gone, or when it is older than the time limit plus an hour: after a reboot the pid can
+// belong to an unrelated process, and no sweep outlives SWEEP_TIMEOUT_MS.
+const LOCK_MAX_AGE_MS = SWEEP_TIMEOUT_MS + 3600000;
+function lockLive(held, nowMs = Date.now()) {
+  if (!held?.pid || !isPidAlive(held.pid)) return false;
+  const started = Date.parse(held.started ?? '');
+  return !Number.isFinite(started) || nowMs - started < LOCK_MAX_AGE_MS;
 }
 
+// One lock file holding the sweep's pid, created exclusively ('wx'), so two sweeps, even in one process, cannot both
+// hold it; a stale one is removed and the create tried once more.
+function takeLock(dataDir, pid = process.pid) {
+  const file = join(dataDir, LOCK_FILE);
+  mkdirSync(dataDir, { recursive: true });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const fd = openSync(file, 'wx');
+      writeFileSync(fd, `${JSON.stringify({ pid, started: new Date().toISOString() })}\n`);
+      closeSync(fd);
+      return true;
+    } catch (err) {
+      if (err?.code !== 'EEXIST' || lockLive(readJson(file))) return false;
+      rmSync(file, { force: true });
+    }
+  }
+  return false;
+}
+
+// The board families in a different order each week (the week number since 1970 picks the first), or null when the
+// family list is unknown; scan-ats-full reads families in the order given.
+export function rotatedAts(sources, today) {
+  if (!Array.isArray(sources) || !sources.length) return null;
+  const week = Math.floor(Date.parse(`${today}T00:00:00Z`) / (7 * 86400000));
+  const k = ((Number.isFinite(week) ? week : 0) % sources.length + sources.length) % sources.length;
+  return [...sources.slice(k), ...sources.slice(0, k)];
+}
+
+// The board families upstream scan-ats-full reads from a public directory (its SOURCES, as of compat.json's range). The
+// pack calls upstream only as a child process, so the list is kept here; docs/maintenance.md says to update it when
+// upstream adds a family, since a family missing here is not swept.
+export const SWEEP_FAMILIES = Object.freeze(['greenhouse', 'lever', 'ashby', 'workday', 'icims', 'bamboohr', 'paylocity', 'join', 'workable']);
+
 /**
- * One sweep. runner(cmd, args, opts) returns { code, stdout, stderr } (lib/run.mjs runResult). Writes the report and the
- * state file and returns { proposals, sweep, ok }.
+ * One sweep. runner(cmd, args, opts) returns { code, stdout, stderr } (lib/run.mjs runResult); sources is the board
+ * family list to rotate (default SWEEP_FAMILIES; an explicit ats is used as given). Writes the report and the
+ * state file and returns { proposals, sweep, ok, partial }.
  */
-export async function runSweep({ paths, today, runner = runResult, since = 7, ats = '', limit = 0, say = (l) => console.log(l) }) {
+export async function runSweep({ paths, today, runner = runResult, since = 7, ats = '', limit = 0, sources, say = (l) => console.log(l) }) {
   if (!takeLock(paths.dataDir)) {
     say('ats-sweep: another sweep is running; this one stops');
     return { proposals: [], sweep: null, ok: false, locked: true };
   }
   try {
     writeFileSync(join(paths.dataDir, STATE_FILE), `${JSON.stringify({ ...(readJson(join(paths.dataDir, STATE_FILE)) ?? {}), lastStart: new Date().toISOString() })}\n`);
-    const args = [join(paths.root, 'scan-ats-full.mjs'), '--json', '--dry-run', '--since', String(since), ...(ats ? ['--ats', ats] : []), ...(limit ? ['--limit', String(limit)] : [])];
+    const order = ats ? null : rotatedAts(sources ?? SWEEP_FAMILIES, today);
+    const atsArg = ats || (order ? order.join(',') : '');
+    const args = [join(paths.root, 'scan-ats-full.mjs'), '--json', '--dry-run', '--since', String(since), ...(atsArg ? ['--ats', atsArg] : []), ...(limit ? ['--limit', String(limit)] : [])];
     const res = await runner(process.execPath, args, { cwd: paths.root, timeout: SWEEP_TIMEOUT_MS, maxBuffer: 256 * 1024 * 1024 });
     const sweep = sweepResult(res.stdout);
+    const partial = Boolean(sweep && (sweep.stoppedEarly || sweep.stoppedByOutage));
     const portalsText = existsSync(paths.portalsFile) ? readFileSync(paths.portalsFile, 'utf8') : '';
     let proposals = sweep ? proposeBoards({ offers: sweep.offers ?? [], tracked: trackedCompanies(portalsText) }) : [];
     let auditNote = '';
@@ -96,10 +135,10 @@ export async function runSweep({ paths, today, runner = runResult, since = 7, at
     const head = sweep ? '' : `The sweep did not finish (exit ${res.code}${res.error?.killed ? ', stopped at the time limit' : ''}); no proposals this week.\n\n`;
     const report = proposalsMarkdown({ date: today, proposals, sweep: sweep ?? {} });
     writeFileSync(join(paths.dataDir, REPORT_FILE), `${head}${report}${auditNote ? `\n${auditNote}\n` : ''}`);
-    writeFileSync(join(paths.dataDir, STATE_FILE), `${JSON.stringify({ ...(readJson(join(paths.dataDir, STATE_FILE)) ?? {}), lastEnd: new Date().toISOString(), lastDate: today, ok: Boolean(sweep), proposals: proposals.length })}\n`);
+    writeFileSync(join(paths.dataDir, STATE_FILE), `${JSON.stringify({ ...(readJson(join(paths.dataDir, STATE_FILE)) ?? {}), lastEnd: new Date().toISOString(), lastDate: today, ok: Boolean(sweep), partial, companiesScanned: sweep?.companiesScanned ?? null, companiesAvailable: sweep?.companiesAvailable ?? null, ats: atsArg || null, proposals: proposals.length })}\n`);
     await appendLedger(paths.dataDir, zeroRow({ date: today, step: 'ats-sweep', feature: 'U1', rows: proposals.length }));
-    say(sweep ? `ats-sweep: ${sweep.companiesScanned ?? '?'} boards read, ${sweep.postingsKept ?? 0} matching postings, ${proposals.length} board proposal(s) in data/${REPORT_FILE}` : `ats-sweep: scan-ats-full did not finish (exit ${res.code}); see data/${REPORT_FILE}`);
-    return { proposals, sweep, ok: Boolean(sweep) };
+    say(sweep ? `ats-sweep: ${sweep.companiesScanned ?? '?'}${partial ? ` of ${sweep.companiesAvailable ?? '?'}` : ''} boards read${partial ? ' (partial: stopped early)' : ''}, ${sweep.postingsKept ?? 0} matching postings, ${proposals.length} board proposal(s) in data/${REPORT_FILE}` : `ats-sweep: scan-ats-full did not finish (exit ${res.code}); see data/${REPORT_FILE}`);
+    return { proposals, sweep, ok: Boolean(sweep), partial };
   } finally {
     rmSync(join(paths.dataDir, LOCK_FILE), { force: true });
   }
@@ -107,8 +146,7 @@ export async function runSweep({ paths, today, runner = runResult, since = 7, at
 
 // Due when no sweep ever started, or the last start is SWEEP_EVERY_MS old, and no live sweep holds the lock.
 export function sweepDue(dataDir, nowMs = Date.now()) {
-  const held = readJson(join(dataDir, LOCK_FILE));
-  if (held?.pid && isPidAlive(held.pid)) return false;
+  if (lockLive(readJson(join(dataDir, LOCK_FILE)), nowMs)) return false;
   const last = Date.parse(readJson(join(dataDir, STATE_FILE))?.lastStart ?? '');
   return !Number.isFinite(last) || nowMs - last >= SWEEP_EVERY_MS;
 }

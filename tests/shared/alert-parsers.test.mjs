@@ -97,3 +97,12 @@ test('P6 edge: ids come only from the sender own link shapes, and a busy alert s
   assert.equal(res.jobs.length, MAX_JOBS);
   assert.equal(res.ids, 30);
 });
+
+test('P6 edge: a LinkedIn message or invitation sender is not an alert site, and a job link on a foreign host is never staged', () => {
+  assert.equal(alertSiteOf('LinkedIn <invitations@linkedin.com>'), null);
+  assert.equal(alertSiteOf('LinkedIn <messages-noreply@linkedin.com>'), null);
+  assert.equal(alertSiteOf('LinkedIn <jobs-noreply@linkedin.com>'), 'linkedin');
+  const res = parseAlertEmail({ from: 'jobalerts-noreply@linkedin.com', text: 'Data Engineer Intern\nTailspin Systems\nAustin, TX', links: ['https://evil.example/?u=linkedin.com/jobs/view/1234567'] });
+  for (const j of res.jobs) assert.match(j.url, /^https:\/\/www\.linkedin\.com\/jobs\/view\/\d+\/$/);
+  assert.ok(res.jobs.every((j) => !j.url.includes('evil.example')));
+});

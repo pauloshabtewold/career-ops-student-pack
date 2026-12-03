@@ -48,3 +48,11 @@ test('P6 edge: no offers gives an empty audit file and a no-new-boards report', 
   assert.match(proposalsMarkdown({ date: '2026-12-05', proposals: [] }), /No new boards this week/);
   assert.deepEqual(withAudit([{ company: 'X' }], { rows: [] })[0].audit, null);
 });
+
+// Review fix 16: one company can have two boards; each proposal takes the audit row for its own board.
+test('P6 edge: two proposals for one company on different boards each get their own audit row', () => {
+  const props = [{ company: 'Acme', careers_url: 'https://jobs.lever.co/acme' }, { company: 'Acme', careers_url: 'https://jobs.ashbyhq.com/acme' }];
+  const audited = withAudit(props, [{ name: 'Acme', careers_url: 'https://jobs.ashbyhq.com/acme', verdict: 'ok', count: 9 }, { name: 'Acme', careers_url: 'https://jobs.lever.co/acme', verdict: 'empty', count: 0 }]);
+  assert.deepEqual(audited.map((p) => p.audit.verdict), ['empty', 'ok']);
+  assert.equal(withAudit([props[0], props[1]], [{ name: 'Acme', verdict: 'ok' }])[1].audit, null, 'a name shared by two proposals with no board to tell them apart is not guessed');
+});

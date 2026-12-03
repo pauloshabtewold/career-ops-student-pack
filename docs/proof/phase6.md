@@ -23,8 +23,10 @@ Gmail page scripts against fake pages in `tests/lib/gmail-chrome-alerts.test.mjs
 
 `tests/ops/fresh-scan-rotation.test.mjs` runs `freshScan` for seven simulated hours with five `linkedin_searches`: one
 page an hour, the searches read in turn 1-5 then 1-2, and a guard that says no stops the read before `budget.mjs` and
-leaves the rotation where it was. The personal repo ran the same rotation for eight hours from a script
-(career-ops-personal `local/v2/proof/phase6/rotation.txt`).
+leaves the rotation where it was. Each read looks back to that search's own last read (`lib/shared/search-rotation.mjs`
+`searchWindow`: one rotation for a first read, else the gap plus 10 minutes, at least an hour and at most a day), so five
+rotating searches miss no hour: the test checks `f_TPR` r18000 for the first five reads and r18600 after. The personal
+repo ran the same rotation for eight hours from a script (career-ops-personal `local/v2/proof/phase6/rotation.txt`).
 
 ## GitHub list feed
 
@@ -37,7 +39,10 @@ lists on raw.githubusercontent.com: 8 lists read, 0 failed, 12077 eligible rows 
 The personal port of `scripts/ats-sweep.mjs` ran the real upstream `scan-ats-full.mjs` on a 60-board Greenhouse subset:
 the dataset was read, every board API was refused by the container's egress proxy, and the report said no proposals. A
 second run with a saved sweep JSON and the real `audit-portals.mjs` gave 2 proposals with audit verdict `error` (same
-proxy), so the portals.yml paste block stayed empty. Here the flow is covered by `tests/scripts/ats-sweep.test.mjs`.
+proxy), so the portals.yml paste block stayed empty. Here the flow is covered by `tests/scripts/ats-sweep.test.mjs`, which also checks that a sweep the time limit stops
+(scan-ats-full's partial JSON, `stoppedEarly`) is reported as partial with how many boards it read and no resume promise
+(the dry run keeps no checkpoint), that the board families (`SWEEP_FAMILIES`) start at a different one each week, and
+that the lock is exclusive and goes stale after the time limit plus an hour.
 
 ## Look-alike companies
 
@@ -48,6 +53,19 @@ lookalike: 2 suggestion(s) from 3 liked companies; data/lookalike-suggestions.md
 1. Kite Automation: like Northwind Robotics (shared: robotics, firmware, fresh-greenhouse)
 2. Granary Data: like Larkspur Payments and Blue Heron Analytics (shared: backend, platform, data)
 ```
+
+Since the review, a company in `data/blacklist.md` (merge-post's matcher) or a scan-history row skipped as blacklisted is
+never suggested (`tests/scripts/lookalike.test.mjs`).
+
+## Review fixes (2026-12-03)
+
+Each has a test that failed before the fix: the rotation window (`tests/shared/search-rotation.test.mjs`,
+`tests/ops/fresh-scan-rotation.test.mjs`); twenty LinkedIn invitations and messages before an alert, a reached read cap
+of 50 and the count of messages with no parsed job (`tests/scripts/alert-mail.test.mjs`); a Gmail sign-in page reported
+instead of read as no mail (`tests/lib/gmail-chrome-alerts.test.mjs`); a partial sweep, the weekly family rotation and
+the lock (`tests/scripts/ats-sweep.test.mjs`); two proposals for one company on two boards each keeping their own audit
+row (`tests/shared/board-proposals.test.mjs`); a blacklisted look-alike (`tests/scripts/lookalike.test.mjs`). A job link
+on a foreign host still stages only the canonical LinkedIn URL (`tests/shared/alert-parsers.test.mjs`).
 
 ## Greenhouse first_published (phase 1)
 

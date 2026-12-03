@@ -2,7 +2,8 @@
 // Look-alike companies, as suggestions only: companies resembling the ones the student liked (applied to, heard back
 // from, interviewed with, got an offer from, or scored 4.0 or more), from the words in what each company posts. Liked
 // companies come from data/applications.md; the postings come from data/pipeline.md (every section, with its src=
-// notes) and upstream's data/scan-history.tsv. Companies already in the tracker or in portals.yml are never suggested.
+// notes) and upstream's data/scan-history.tsv. Companies already in the tracker or in portals.yml are never suggested,
+// and neither is a company data/blacklist.md names (merge-post's matcher), nor a scan-history row skipped as blacklisted.
 // Writes data/lookalike-suggestions.md and prints the list; nothing is added to portals.yml or the pipeline. The daily
 // run calls it on Sundays. Zero model calls, no network.
 // Usage: lookalike.mjs [--limit N] [--root R] [--data-dir D] [--today YYYY-MM-DD]
@@ -15,6 +16,7 @@ import { loadStudentConfig } from '../lib/config.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { companyProfiles, likedCompanies, suggestLookalikes, suggestionLines } from '../lib/shared/lookalike.mjs';
 import { trackedCompanies } from './ats-sweep.mjs';
+import { blacklistMatcher } from './merge-post.mjs';
 
 export const OUT_FILE = 'lookalike-suggestions.md';
 const readIf = (f) => (existsSync(f) ? readFileSync(f, 'utf8') : '');
@@ -43,13 +45,14 @@ export function historyRecords(text) {
   if (!head) return [];
   const cols = head.split('\t');
   const at = (name) => cols.indexOf(name);
-  return rows.map((r) => r.split('\t')).map((c) => ({ company: c[at('company')] ?? '', title: c[at('title')] ?? '', source: c[at('portal')] ?? '' })).filter((r) => r.company && r.title);
+  return rows.map((r) => r.split('\t')).filter((c) => !/blacklist/i.test(c[at('status')] ?? '')).map((c) => ({ company: c[at('company')] ?? '', title: c[at('title')] ?? '', source: c[at('portal')] ?? '' })).filter((r) => r.company && r.title);
 }
 
 export function lookalikes({ dataDir, root, portalsFile = join(root, 'portals.yml'), limit = 10 }) {
   const tracker = trackerRows(readIf(join(dataDir, 'applications.md')));
   const liked = likedCompanies(tracker);
-  const records = [...pipelineRecords(readIf(join(dataDir, 'pipeline.md'))), ...historyRecords(readIf(join(dataDir, 'scan-history.tsv')))];
+  const blocked = blacklistMatcher(readIf(join(dataDir, 'blacklist.md')));
+  const records = [...pipelineRecords(readIf(join(dataDir, 'pipeline.md'))), ...historyRecords(readIf(join(dataDir, 'scan-history.tsv')))].filter((r) => !blocked(r.company));
   const exclude = [...tracker.map((t) => t.company), ...trackedCompanies(readIf(portalsFile)).map((c) => c.name)];
   return { liked, suggestions: suggestLookalikes({ liked, profiles: companyProfiles(records), exclude, limit }) };
 }
