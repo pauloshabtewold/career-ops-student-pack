@@ -391,8 +391,11 @@ async function noteJd(dataDir, url, token) {
 }
 
 // The reviewer call of one plan (modes/review.md through buildReviewPrompt); tools/lever-ab.mjs T8 uses the same one.
+// The student's stated personal ties count as a source for the reviewer too, so a why-us or letter line built on one is
+// not marked invented.
+const withTies = (cv, ties = []) => (ties.length ? `${cv.trimEnd()}\n\n## Personal ties (stated by the student in config/profile.yml)\n${ties.map((t) => `- ${t}`).join('\n')}\n` : cv);
 export const reviewWith = (deps, { cv, agent, dataDir, date }) => async (plan) => {
-  const res = await (deps.headless ?? runHeadless)({ agent, prompt: buildReviewPrompt({ cv, posting: plan.jobText, resume: plan.resumeText ?? '', cover: plan.letter ?? (plan.cover && existsSync(plan.cover) ? readFileSync(plan.cover, 'utf8') : '') }), step: 'review', feature: 'H2', dataDir, date });
+  const res = await (deps.headless ?? runHeadless)({ agent, prompt: buildReviewPrompt({ cv: withTies(cv, deps.ties), posting: plan.jobText, resume: plan.resumeText ?? '', cover: plan.letter ?? (plan.cover && existsSync(plan.cover) ? readFileSync(plan.cover, 'utf8') : '') }), step: 'review', feature: 'H2', dataDir, date });
   const ok = /VERDICT:\s*CLEAN/.test(res.text);
   return { ok, notes: ok ? [] : res.text.split('\n').filter((l) => /^UNGROUNDED|^EDIT/.test(l)).slice(0, 3) };
 };

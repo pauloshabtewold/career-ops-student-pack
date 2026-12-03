@@ -122,7 +122,7 @@ export async function writeCover({ cv, posting, answers, company, role, presets 
   const base = baseLetter ?? baseLetterText(readBase(familyFor(presets, packRoot), packRoot), { bullets: cvBullets(cv).map((b) => b.text) });
   const facts = cvBullets(cv).map((b) => b.text);
   const answerText = Object.entries(answers ?? {}).filter(([k]) => k !== 'eeo').map(([k, v]) => `${k}: ${typeof v === 'object' ? JSON.stringify(v) : v}`).join('\n');
-  const ctx = { sources: [cv, answerText, ...ties], names: [company, role, signature].filter(Boolean), vocabulary: cvVocabulary(cv), company, role, gateSources: { cv, answers, posting, company, role } };
+  const ctx = { sources: [cv, answerText, ...ties], names: [company, role, signature].filter(Boolean), vocabulary: cvVocabulary(cv), company, role, gateSources: { cv: [cv, ...ties].join('\n'), answers, posting, company, role } };
   const call = async (prompt) => (await headless({ agent, prompt, step: 'cover', feature: 'M8', dataDir, date, root, packRoot }))?.text ?? '';
   let calls = 0;
   let paragraphs = draft;
