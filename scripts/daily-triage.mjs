@@ -56,7 +56,7 @@ import { formatCostLine } from '../lib/usage-cost.mjs';
 import { effectiveLimits } from './budget.mjs';
 import { loadBank } from '../lib/bank-store.mjs';
 import { appendDrops, keyOfFromConfig, prefsFromConfig } from '../lib/job-prefs.mjs';
-import { activeBullets, bankFromCv } from '../lib/shared/bullet-bank.mjs';
+import { activeBullets, bankFromCv, cvEducation } from '../lib/shared/bullet-bank.mjs';
 import { filterRows, parsePay, parseTracker, ruleHit, trackerIndex } from '../lib/shared/job-filters.mjs';
 import { bankFingerprint, buildScorePrompt, readAnswer, scorePosting } from '../lib/shared/job-score.mjs';
 
@@ -94,17 +94,18 @@ export const TRIAGE_RULE_LINES = [
   "Score every posting on its own text. Never give postings one shared estimate, even when their titles are alike; two postings of the same title can differ in what they require.",
 ];
 
-// The shared job-score prompt (lib/shared/job-score.mjs): the whole bullet bank, the student's brief, the credential rule
-// above and the postings between nonce fences. The model's score is the CV match; code adds pay and location after.
-export function buildPrompt({ brief, postings, bullets = [], nonce = randomBytes(8).toString('hex') }) {
+// The shared job-score prompt (lib/shared/job-score.mjs): the whole bullet bank, the cv's Education lines, the student's
+// brief, the credential rule above and the postings between nonce fences. The model's score is the CV match; code adds
+// pay and location after.
+export function buildPrompt({ brief, postings, bullets = [], education = [], nonce = randomBytes(8).toString('hex') }) {
   const marked = postings.map((p) => ({ ...p, payListed: p.payListed ?? Boolean(parsePay(p.text ?? '')) }));
-  return buildScorePrompt({ bullets, brief, postings: marked, rules: [TRIAGE_RULE_LINES[0]], nonce });
+  return buildScorePrompt({ bullets, brief, education, postings: marked, rules: [TRIAGE_RULE_LINES[0]], nonce });
 }
 
 // The bank the CV match is scored against: data/bullet-bank.yml, else one built from cv.md in memory (nothing is
-// written here). Returns { bullets (active texts), fingerprint }.
-// The fingerprint also covers the score preferences (pay target, gap, locations): a cached score was computed with them,
-// so changing one redoes the score.
+// written here), plus cv.md's Education lines, which are never banked. Returns { bullets (active texts), education,
+// fingerprint }. The fingerprint also covers the education lines and the score preferences (pay target, gap, locations):
+// a cached score was computed with them, so changing one redoes the score.
 export function triageBank(root, dataDir, scorePrefs = {}) {
   let bank = null;
   try {
@@ -112,13 +113,13 @@ export function triageBank(root, dataDir, scorePrefs = {}) {
   } catch {
     bank = null;
   }
-  if (!bank) {
-    const cv = readIf(join(root, 'cv.md'));
-    bank = cv.trim() ? bankFromCv(cv) : { bullets: [] };
-  }
+  const cv = readIf(join(root, 'cv.md'));
+  if (!bank) bank = cv.trim() ? bankFromCv(cv) : { bullets: [] };
   const bullets = activeBullets(bank).map((b) => b.text);
+  const education = cvEducation(cv);
   const prefs = `prefs ${JSON.stringify({ t: scorePrefs.targetHourly ?? null, g: scorePrefs.gapHourly ?? null, l: scorePrefs.locations ?? [] })}`;
-  return { bullets, fingerprint: bankFingerprint([...bullets, prefs]) };
+  const edu = education.length ? [`education ${JSON.stringify(education)}`] : [];
+  return { bullets, education, fingerprint: bankFingerprint([...bullets, ...edu, prefs]) };
 }
 
 // The midpoint of a posting's listed hourly pay, or null.
@@ -488,7 +489,7 @@ async function triageChunk({ chunk, configured, file, config, root, dataDir, pac
   const postingsOf = (list) => list.map(({ row, text }) => ({ url: row.url, company: row.company, title: row.title, location: row.location, payListed: Boolean(parsePay(text ?? '')), text: words && text ? trimJobText(text, { words }) : text }));
   const brief = readIf(join(root, 'modes', '_brief.md'));
   const twoStep = resolveLever('T2', levers).on;
-  const call = (list, tier) => callAgent({ configured, file, config, prompt: buildPrompt({ brief, bullets: bank?.bullets ?? [], postings: postingsOf(list) }), packRoot, runner, platform, dataDir, today, rows: list.length, tier });
+  const call = (list, tier) => callAgent({ configured, file, config, prompt: buildPrompt({ brief, bullets: bank?.bullets ?? [], education: bank?.education ?? [], postings: postingsOf(list) }), packRoot, runner, platform, dataDir, today, rows: list.length, tier });
   const record = (outcome) => appendTriageUsage(dataDir, { date: today, source: 'scheduled', rows: open.length, outcome });
   let output;
   try {

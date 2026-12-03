@@ -133,6 +133,7 @@
     },
     "how_did_you_hear": "Hospital job board"
   },
+  "us_citizen": true,
   "signins": {
     "gmail": "ok",
     "linkedin": "ok",
