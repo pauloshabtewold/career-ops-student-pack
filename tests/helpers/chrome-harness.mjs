@@ -1,7 +1,7 @@
 // Starts and stops the automation Chrome for the e2e tests. A test asks gate() first: no slot command outside CI, a slot
 // hook that answers non-zero, or no Chrome binary each mean skip with the reason. openChrome() goes through chrome.mjs
 // open, which runs the slot hook again before its launch; stopAll() stops only PIDs this harness recorded.
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { loadStudentConfig } from '../../lib/config.mjs';
 import { findChrome, readState, resolveSlotCommand } from '../../scripts/chrome.mjs';
@@ -62,8 +62,16 @@ const alive = (pid) => {
 // Teardown: chrome.mjs close first; any PID this harness recorded that is still alive is stopped directly.
 export async function stopAll({ root, dataDir, env = process.env }) {
   if (recorded.size === 0) return;
-  await runChromeCli(['close'], { root, dataDir, env });
-  for (const pid of recorded) if (alive(pid)) process.kill(pid);
+  // On Windows a closed Chrome's helper processes can outlive the browser PID and keep its profile files locked, so the
+  // test's temp-dir removal fails with EBUSY. Stop the recorded browser with its whole process tree there, and wait
+  // until it is gone before the caller removes the profile.
+  if (process.platform === 'win32') {
+    for (const pid of recorded) if (alive(pid)) spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore' });
+  } else {
+    await runChromeCli(['close'], { root, dataDir, env });
+    for (const pid of recorded) if (alive(pid)) process.kill(pid);
+  }
+  for (let i = 0; i < 50 && [...recorded].some(alive); i++) await new Promise((res) => setTimeout(res, 200));
   recorded.clear();
 }
 
