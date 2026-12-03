@@ -15,12 +15,16 @@ valid counts: HTTP 204
 valid counts again: HTTP 204
 extra field (a company name): HTTP 400 {"error":"rejected","errors":["unknown field company"]}
 unknown count name: HTTP 400 {"error":"rejected","errors":["unknown count resume_text"]}
-negative and fractional numbers: HTTP 400 {"error":"rejected","errors":["count status_applied must be a whole number from 0 to 100000","count drop_pay must be a whole number from 0 to 100000"]}
-text smuggled as a value: HTTP 400 {"error":"rejected","errors":["count status_applied must be a whole number from 0 to 100000"]}
+negative and fractional numbers: HTTP 400 {"error":"rejected","errors":["count status_applied must be a whole number from 0 to 5000","count drop_pay must be a whole number from 0 to 5000"]}
+text smuggled as a value: HTTP 400 {"error":"rejected","errors":["count status_applied must be a whole number from 0 to 5000"]}
+a day a month back (review 7): HTTP 400 {"error":"rejected","errors":["day must be within 2 days before and 1 day after today"]}
+a count over the per-key max (review 7): HTTP 400 {"error":"rejected","errors":["count status_applied must be a whole number from 0 to 5000"]}
 not JSON: HTTP 400 {"error":"body is not JSON"}
 wrong content type: HTTP 415 {"error":"content-type must be application/json"}
 oversized body: HTTP 413 {"error":"body over 4096 bytes"}
 GET /v1/counts: 405
+first send, notice not yet shown: {"status":"notice"}
+notice lines shown: 1; first: Metrics notice: once a day the pack sends anonymous counts (...) Sending starts on the next run.
 sender: {"status":"sent"}
 sender again same day: {"status":"already-sent"}
 sender with CAREER_OPS_METRICS=off: {"status":"off","reason":"CAREER_OPS_METRICS is off"}
@@ -35,7 +39,8 @@ status_applied	4	2
 
 The table holds one row per day and count name (`total`, `reports`); no address, header or text is stored.
 `DEFAULT_METRICS_URL` in `scripts/metrics.mjs` is empty, so until the maintainer deploys the Worker
-(`tools/metrics-worker/README.md`) the pack sends nothing. The first `send` only shows the notice.
+(`tools/metrics-worker/README.md`) the pack sends nothing. The first `send` only shows the whole notice, writes
+the marker and sends nothing (the first run of this proof wrote the marker by hand; the rerun after the review shows the notice path).
 
 ## 2. OA reminders, deadlines and the workload plan
 
@@ -95,6 +100,30 @@ oa.contoso-analytics.data-intern.ics {"allDay":true,"alarms":[1440]}
 The interview file carries `DTSTART:20261209T180000Z`, `TRIGGER:-P1D` and `TRIGGER:-PT1H`. The prep pack lists what was
 sent (resume, letter, archived posting), the research note or a pointer to the deep mode, questions to ask, stories
 matched to the posting's skills, and the interview/practice, interview/plan and interview/debrief modes.
+
+## 4b. Stale close-outs after the review
+
+`main(['due', ...])` from `scripts/after-apply.mjs` on temp trackers, with a recording runner in place of `set-status.mjs`
+(the scratch script is not committed; the same cases are pinned in `tests/shared/after-apply.test.mjs` and
+`tests/scripts/after-apply.test.mjs`):
+
+```
+## one stale row, no status history
+stale: Company A, Intern looks stale (Applied 93 days); proposed Discarded, not changed: no status history for this row
+set-status calls: []
+## one stale row, status-log shows Applied on 2026-09-01
+stale: Company A, Intern closed as Discarded (Applied 93 days)
+set: #1 Discarded
+notice: #1 marked Discarded (stale)
+set-status calls: ["set-status.mjs 1 Discarded"]
+## five stale rows with history (cap 3)
+stale: Company A, Intern looks stale (Applied 93 days); proposed Discarded, not changed: 5 rows look stale at once (limit 3 a run)
+... (B to E the same)
+set-status calls: []
+```
+
+A row with a scheduled interview on or after today, an invite not yet booked, an open OA or an offer deadline still
+ahead is never stale; the newest stored event date counts as activity otherwise.
 
 ## 5. The October-style misread
 

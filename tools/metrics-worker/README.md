@@ -12,7 +12,7 @@ address, header, id or text is stored.
 | --- | --- |
 | `GET /health` | 200 `{ "ok": true }` |
 | `POST /v1/counts` with a valid payload | 204, counts added to `daily_counts` |
-| invalid JSON or a payload that fails the check | 400 with the reasons |
+| invalid JSON or a payload that fails the check (unknown field or count name, a count over 5000, a day more than 2 days before or 1 day after today) | 400 with the reasons |
 | body over 4096 bytes | 413 |
 | not `application/json` | 415 |
 | more than 30 reports an hour from one address in one isolate | 429 |

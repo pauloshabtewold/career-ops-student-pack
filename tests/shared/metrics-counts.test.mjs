@@ -4,7 +4,7 @@
 // Run:  node --test --test-concurrency=1 tests/shared/metrics-counts.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { METRIC_KEYS, countsFrom, dropBucket, sumCounts, validateCounts } from '../../lib/shared/metrics-counts.mjs';
+import { MAX_COUNT, METRIC_KEYS, countsFrom, dropBucket, sumCounts, validateCounts } from '../../lib/shared/metrics-counts.mjs';
 
 const NOW = Date.parse('2026-12-03T12:00:00Z');
 
@@ -47,12 +47,34 @@ test('validateCounts rejects anything but known count names and whole numbers', 
   bad({ ...ok, counts: { status_applied: 'Northwind Robotics' } }, /whole number/);
   bad({ ...ok, counts: { status_applied: 1.5 } }, /whole number/);
   bad({ ...ok, counts: { status_applied: -1 } }, /whole number/);
-  bad({ ...ok, counts: { status_applied: 100001 } }, /whole number/);
+  bad({ ...ok, counts: { status_applied: 5001 } }, /whole number/);
   bad({ ...ok, counts: {} }, /counts is empty/);
   bad({ ...ok, v: 2 }, /v must be 1/);
   bad({ ...ok, day: '2026-02-30' }, /real YYYY-MM-DD/);
-  bad({ ...ok, day: '2026-12-06' }, /future/);
+  bad({ ...ok, day: '2026-12-06' }, /within 2 days/);
   bad([ok], /JSON object/);
   bad(null, /JSON object/);
   bad({ ...ok, counts: Object.fromEntries(METRIC_KEYS.map((k) => [k, 1])), pad: 'x'.repeat(5000) }, /over 4096 bytes/);
+});
+
+test('review 7: a day outside today-2..today+1 and a count over MAX_COUNT (5000) are refused, so old days cannot be filled', () => {
+  const day = (d, n = 1) => validateCounts({ v: 1, day: d, counts: { status_applied: n } }, { nowMs: Date.parse('2026-12-03T12:00:00Z') });
+  assert.equal(MAX_COUNT, 5000);
+  for (const d of ['2026-12-01', '2026-12-02', '2026-12-03', '2026-12-04']) assert.equal(day(d).ok, true, d);
+  assert.match(day('2026-11-30').errors.join(';'), /day must be within 2 days before and 1 day after today/);
+  assert.match(day('2026-01-01').errors.join(';'), /within 2 days/);
+  assert.match(day('2026-12-05').errors.join(';'), /within 2 days/);
+  assert.match(day('2026-12-03', 5001).errors.join(';'), /whole number from 0 to 5000/);
+  assert.equal(day('2026-12-03', 5000).ok, true);
+});
+
+test('review 16: message features the action log records: a connect with a note, and a long note (150+ characters)', () => {
+  const actions = [
+    { date: '2026-12-03', action: 'linkedin.connect', detail: '' },
+    { date: '2026-12-03', action: 'linkedin.connect', detail: 'note=80' },
+    { date: '2026-12-03', action: 'linkedin.connect', detail: 'tier=free;note=190' },
+  ];
+  const { counts } = countsFrom({ day: '2026-12-03', actions });
+  assert.deepEqual([counts.msg_linkedin_connect, counts.msg_linkedin_connect_note, counts.msg_linkedin_note_long], [3, 2, 1]);
+  assert.ok(METRIC_KEYS.includes('msg_linkedin_connect_note') && METRIC_KEYS.includes('msg_linkedin_note_long'));
 });

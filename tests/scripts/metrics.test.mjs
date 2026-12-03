@@ -72,3 +72,20 @@ test('the off switch: CAREER_OPS_METRICS=off or metrics.send off sends nothing; 
   const insecure = setup(t, 'metrics:\n  url: http://metrics.example.com/v1/counts\n');
   assert.equal((await run(insecure, 'send')).lines.at(-1), 'metrics: off (the Worker URL is not https)');
 });
+
+// Phase 5 review 4: the setup notice. The first run (the interview's first-run.mjs) shows the whole notice when sending
+// would happen, so the student reads it before any send; with no Worker URL it shows nothing and marks nothing.
+test('review 4: first-run shows the whole metrics notice once when sending is possible, and nothing without a URL', async (t) => {
+  const { firstRun } = await import('../../scripts/first-run.mjs');
+  const { METRICS_NOTICE } = await import('../../scripts/metrics.mjs');
+  const s = setup(t);
+  const run = async (env) => {
+    const out = [];
+    await firstRun({ root: s.root, dataDir: s.data, packRoot: join(import.meta.dirname, '..', '..'), today: '2026-12-03', listOnly: true, runner: () => assert.fail('no step runs'), out: (l) => out.push(String(l)), env });
+    return out.join('\n');
+  };
+  assert.ok(!(await run({})).includes('Metrics notice'), 'no URL: no notice');
+  const first = await run({ CAREER_OPS_METRICS_URL: 'https://metrics.example.invalid/v1/counts' });
+  assert.ok(first.includes(METRICS_NOTICE), first);
+  assert.ok(!(await run({ CAREER_OPS_METRICS_URL: 'https://metrics.example.invalid/v1/counts' })).includes('Metrics notice'), 'shown once');
+});

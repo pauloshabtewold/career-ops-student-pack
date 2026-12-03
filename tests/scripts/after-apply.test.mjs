@@ -47,7 +47,7 @@ test('oa reads the deadline from the mail text, writes a valid .ics with 3-day a
   assert.deepEqual(event.alarms, [4320, 1440]);
   const pending = JSON.parse(readFileSync(join(s.data, 'calendar', 'pending.json'), 'utf8'));
   assert.equal(pending[0].summary, 'OA due: Northwind Robotics, Software Engineer Intern');
-  const cal = await run(s, ['calendar', '--mark-added', pending[0].uid]);
+  const cal = await run(s, ['calendar', '--mark-added', pending[0].iCalUID]);
   assert.match(cal.lines.at(-1), /1 marked added, 0 pending/);
 });
 
@@ -65,7 +65,12 @@ test('invite with a busy list drafts 3 slots signed with the first name; due clo
   assert.match(text, /Times checked against your calendar busy list/);
   assert.ok(!/Tuesday, December 8/.test(text), 'the busy Tuesday is not offered');
   assert.match(r.lines[0], /reply drafted offering 3 slot/);
+  // Review 2: a row with no status history is only proposed; once the status-log shows when it turned Applied, it closes.
   const calls = [];
+  const noLog = await run(s, ['due'], { runner: async (argv) => (calls.push({ argv }), { code: 0 }) });
+  assert.deepEqual(calls, []);
+  assert.ok(noLog.lines.some((l) => /^stale: Contoso Analytics, Analyst Intern looks stale .*proposed Discarded, not changed: no status history/.test(l)), noLog.lines.join('\n'));
+  writeFileSync(join(s.data, 'status-log.tsv'), '2\t2026-09-01\tEvaluated\tApplied\tmanual\t\n');
   const due = await run(s, ['due'], { runner: async (argv, opts) => (calls.push({ argv, cwd: opts.cwd }), { code: 0 }) });
   assert.deepEqual(calls.map((c) => c.argv.slice(0, 3)), [['set-status.mjs', '2', 'Discarded']]);
   assert.equal(calls[0].cwd, s.root);

@@ -40,7 +40,7 @@ const readJson = (file, fallback) => {
 const readIf = (file) => (existsSync(file) ? readFileSync(file, 'utf8') : '');
 const same = (a, b) => companyKey(String(a ?? '')) === companyKey(String(b ?? ''));
 
-// Tracker rows with their last activity: the row date, or the latest status-log transition for that row.
+// Tracker rows with their last activity: the row date, or the latest status-log transition for that row (fromLog true).
 export function trackerRows(dataDir) {
   const lastByNum = new Map();
   for (const line of readIf(join(dataDir, 'status-log.tsv')).split('\n')) {
@@ -53,7 +53,7 @@ export function trackerRows(dataDir) {
     if (!raw.trim().startsWith('|') || !/^\d+$/.test(c[0])) continue;
     const date = /^\d{4}-\d{2}-\d{2}$/.test(c[1]) ? c[1] : '';
     const last = [date, lastByNum.get(c[0]) ?? ''].sort().at(-1);
-    rows.push({ num: c[0], date, company: c[2] ?? '', role: c[3] ?? '', score: c[4] ?? '', status: c[5] ?? '', lastDate: last });
+    rows.push({ num: c[0], date, company: c[2] ?? '', role: c[3] ?? '', score: c[4] ?? '', status: c[5] ?? '', lastDate: last, fromLog: lastByNum.has(c[0]) });
   }
   return rows;
 }
@@ -161,13 +161,13 @@ export async function runAfterApply(command, input, opts = {}) {
 export function writeCalendar(dataDir, inputs, nowMs) {
   const dir = join(dataDir, 'calendar');
   const pendingFile = join(dir, 'pending.json');
-  const pending = readJson(pendingFile, []).filter((e) => !inputs.some((i) => i.uid === e.uid));
+  const pending = readJson(pendingFile, []).filter((e) => !inputs.some((i) => i.uid === e.iCalUID));
   const written = [];
   for (const input of inputs) {
     const event = calendarEvent(input);
     const text = toIcs([event], { now: nowMs });
     parseIcs(text);
-    const file = join(dir, `${event.uid.replace(/@.*$/, '')}.ics`);
+    const file = join(dir, `${event.iCalUID.replace(/@.*$/, '')}.ics`);
     writeAtomic(file, text);
     written.push(file);
     pending.push(event);
@@ -180,7 +180,7 @@ function calendarCommand(dataDir, flags, say) {
   const file = join(dataDir, 'calendar', 'pending.json');
   const pending = readJson(file, []);
   if (flags.markAdded) {
-    const left = pending.filter((e) => e.uid !== flags.markAdded);
+    const left = pending.filter((e) => e.iCalUID !== flags.markAdded);
     writeAtomic(file, `${JSON.stringify(left, null, 2)}\n`);
     say(`calendar: ${pending.length - left.length} marked added, ${left.length} pending`);
     return;

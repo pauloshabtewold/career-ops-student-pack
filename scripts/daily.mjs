@@ -98,8 +98,9 @@ function runSteps({ root, dataDir, packRoot, today, config, limits, runner, resu
   const step = (name, fn) => {
     try {
       const out = fn();
-      // github-lists puts its count line first; a time-budget deferral warning is shown as an extra line.
-      const extra = name === 'github-lists' ? String(out ?? '').split('\n').map((l) => l.trim()).filter(Boolean).slice(1) : [];
+      // github-lists puts its count line first; a time-budget deferral warning is shown as an extra line. after-apply and
+      // metrics show every line: an automatic Discard and the whole metrics notice must reach the student.
+      const extra = ['github-lists', ...AFTER_STEPS].includes(name) ? String(out ?? '').split('\n').map((l) => l.trim()).filter(Boolean).slice(1) : [];
       results.push({ name, ok: true, detail: oneLine(out), extra });
     } catch (err) {
       results.push({ name, ok: false, detail: stepErrorText(err) });

@@ -45,3 +45,15 @@ test('parseIcs rejects LF-only files, unclosed blocks, events without a UID and 
   assert.throws(() => parseIcs(good.replace('UID:a@b\r\n', '')), /without UID/);
   assert.throws(() => parseIcs(good.replace('TRIGGER:-P1D', 'TRIGGER:soon')), /TRIGGER/);
 });
+
+test('review 11: the event carries iCalUID, the Google Calendar API field, so a re-add matches the same event', () => {
+  const e = calendarEvent({ uid: 'iv.northwind@uid.example.com', title: 'Interview', date: '2026-12-09' });
+  assert.equal(e.iCalUID, 'iv.northwind@uid.example.com');
+  assert.equal(e.uid, undefined, 'no field the API does not know');
+  assert.match(toIcs([e], { now: NOW }), /\r\nUID:iv\.northwind@uid\.example\.com\r\n/);
+});
+
+test('review 12: a literal backslash followed by n round-trips as text, not as a line break', () => {
+  const e = calendarEvent({ uid: 'a@b', title: 'Path C:\\new\\notes, line two\nnext', date: '2026-12-10' });
+  assert.equal(parseIcs(toIcs([e], { now: NOW }))[0].summary, 'Path C:\\new\\notes, line two\nnext');
+});

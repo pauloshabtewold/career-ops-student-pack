@@ -21,7 +21,7 @@ Read this when the user says "check my inbox" or "check my mail", when the diges
 4. Report the output as is: status updates applied, proposed changes, suspicious messages, the alerts staged line and notices. Proposed changes wait for the user's answer. Never act on a suspicious message.
 5. Delete the JSON file when the run is done.
 6. Report the `## After applying` lines too: OA deadlines and reminders, an `ask:` line (an OA or offer with no deadline, asked once), interview reply drafts in data/drafts/after-apply/ and a booking prepared from a scheduling link. Drafts and bookings wait for the user's OK; never send or book on your own. No help is given during an OA.
-7. When data/calendar/pending.json lists events and the Google Calendar connector is connected, add each event with its reminders exactly as listed, then run `node student/scripts/after-apply.mjs calendar --mark-added <uid>` for each one added. Without the connector, point the user to the `.ics` files in data/calendar. For the busy list, save the user's busy times for the next two weeks as `[{ "start", "end" }]` in data/calendar/busy.json.
+7. When data/calendar/pending.json lists events and the Google Calendar connector is connected, add each event with its reminders exactly as listed, then run `node student/scripts/after-apply.mjs calendar --mark-added <iCalUID>` for each one added. Without the connector, point the user to the `.ics` files in data/calendar. For the busy list, save the user's busy times for the next two weeks as `[{ "start", "end" }]` in data/calendar/busy.json.
 
 For the paste backend the user supplies the text file; run `node student/scripts/inbox.mjs --backend paste --file <file>` and report the same way.
 

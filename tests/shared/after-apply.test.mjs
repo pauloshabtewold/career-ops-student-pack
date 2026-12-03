@@ -5,8 +5,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  afterApply, assessmentPhrase, bulkMail, emptyStore, followupDue, localParts, matchStories, oaReminders, parseDeadline,
-  proposeSlots, schedulingLink, slotLabel, staleRows, workloadPlan, zonedMs,
+  addDays, afterApply, assessmentPhrase, bulkMail, emptyStore, followupDue, localParts, matchStories, oaReminders, parseDeadline,
+  proposeSlots, schedulingLink, slotLabel, staleRows, withAfterApplyActivity, workloadPlan, zonedMs,
 } from '../../lib/shared/after-apply.mjs';
 
 const TZ = 'America/Los_Angeles';
@@ -30,6 +30,26 @@ test('parseDeadline reads relative windows, dates, weekdays and ISO dates, and a
   assert.deepEqual([hours.date, hours.time], ['2026-12-06', '09:05'], 'an hours window keeps the received time');
   assert.equal(parseDeadline('within 48 hours', { received: '2026-12-03', tz: TZ }).date, '2026-12-05', 'date-only mail rounds hours up to days');
   assert.equal(parseDeadline('within 7 days', { received: 'not a date' }), null);
+});
+
+test('review 3: an explicit date beats a relative phrase, and a timed-test duration is not a deadline', () => {
+  const d = (t, r = RECEIVED) => parseDeadline(t, { received: r, tz: TZ });
+  assert.equal(d('You will have 2 hours to complete the test once you begin. Please complete it by December 10.').date, '2026-12-10');
+  assert.equal(d('Interviews will take place in 2 weeks. Complete the assessment by Dec 9').date, '2026-12-09');
+  assert.equal(d('You will have 90 minutes, or 2 hours to complete the test once you begin.'), null, 'a duration alone states no deadline');
+  assert.equal(d('Interviews will take place in 2 weeks.'), null, 'a bare "in 2 weeks" is not a deadline');
+  assert.equal(d('Complete it by 12/15 or by December 20.').date, '2026-12-15', 'the earliest explicit date wins');
+  assert.equal(d('deadline is 10/12/2026').note, 'read as month/day', 'a date both orders could read is flagged (US order)');
+  assert.equal(d('deadline is 1/5').date, '2027-01-05', 'a date with no year before the mail date rolls to next year');
+  assert.equal(d('deadline is 1/5/2026').date, '2026-01-05', 'an explicit year never rolls over (the caller reports it as passed)');
+});
+
+test('review 6: an RFC 2822 mail date works as the received date on any weekday', () => {
+  for (const [received, due] of [['Mon, 30 Nov 2026 10:00:00 -0500', '2026-12-07'], ['Thu, 03 Dec 2026 10:00:00 -0500', '2026-12-10'], ['Tue, 01 Dec 2026 10:00:00 -0500', '2026-12-08']]) {
+    assert.equal(parseDeadline('Please complete within 7 days.', { received, tz: 'America/New_York' })?.date, due, received);
+    const oa = afterApply('oa', { store: emptyStore(), input: { company: 'Fabrikam', text: 'Please complete within 7 days.', received }, nowMs: NOW, tz: 'America/New_York' });
+    assert.deepEqual([oa.store.oas[0].arrived, oa.store.oas[0].deadline], [addDays(due, -7), due], received);
+  }
 });
 
 test('oaReminders: arrival, 3 days and 1 day before; a reminder already past at arrival is left out', () => {
@@ -75,6 +95,45 @@ test('schedulingLink finds booking pages, never a plain careers link', () => {
   assert.equal(schedulingLink('Book here https://app.goodtime.io/book/abc123'), 'https://app.goodtime.io/book/abc123');
   assert.equal(schedulingLink('Schedule via https://jobs.ashbyhq.com/northwind/interview/schedule/xyz'), 'https://jobs.ashbyhq.com/northwind/interview/schedule/xyz');
   assert.equal(schedulingLink('See https://northwind.example.com/careers and https://jobs.ashbyhq.com/northwind'), null);
+});
+
+test('review 5: a job-posting link on an ATS host is not a booking page', () => {
+  for (const url of ['https://jobs.lever.co/acme/1b2c3d4e-0000-4000-8000-000000000001', 'https://job-boards.greenhouse.io/acme/jobs/4100001', 'https://jobs.ashbyhq.com/acme/6100003', 'https://acme.rippling.com/careers/1', 'https://jobs.ashbyhq.com/acme/booking-engineer']) {
+    assert.equal(schedulingLink(`We would like to interview you for ${url}. What times work?`), null, url);
+  }
+  assert.equal(schedulingLink('Pick a slot https://app.greenhouse.io/interviews/self_schedule/abc'), 'https://app.greenhouse.io/interviews/self_schedule/abc');
+  const invite = afterApply('invite', { store: emptyStore(), input: { company: 'Acme', text: 'Interview for https://jobs.lever.co/acme/1b2c3d4e. What times work?' }, nowMs: NOW, tz: TZ, busy: [], busyKnown: true });
+  assert.match(invite.drafts[0].name, /-slots\.md$/, 'the 3-slot reply is drafted, not a booking');
+});
+
+test('review 2: stale close-out skips rows with live after-apply items, uses their dates, and never mass-closes', () => {
+  const at = zonedMs('2026-12-12', '09:00', TZ);
+  const store = { ...emptyStore(), interviews: [{ key: 'k1', company: 'Iv Co', state: 'scheduled', date: '2026-12-20' }], offers: [{ key: 'k2', company: 'Offer Co', deadline: '2027-01-20', received: '2026-11-11' }], oas: [{ key: 'k3', company: 'Oa Co', arrived: '2026-11-01', deadline: '2026-11-08', done: true }] };
+  const tracker = [
+    { num: '1', company: 'Iv Co', status: 'Interview', lastDate: '2026-11-10', fromLog: true },
+    { num: '2', company: 'Offer Co', status: 'Offer', lastDate: '2026-11-11', fromLog: true },
+    { num: '3', company: 'Oa Co', status: 'Assessment', lastDate: '2026-10-01', fromLog: true },
+  ];
+  assert.deepEqual(withAfterApplyActivity(tracker, store, '2026-12-12').map((r) => r.lastDate), ['2026-12-12', '2026-12-12', '2026-11-01']);
+  const due = afterApply('due', { store, nowMs: at, tz: TZ, tracker });
+  assert.deepEqual(due.statusChanges.map((c) => c.num), ['3'], 'only the row with nothing live is closed');
+  const noLog = afterApply('due', { store: emptyStore(), nowMs: at, tz: TZ, tracker: [{ num: '9', company: 'Hand Co', status: 'Applied', lastDate: '2026-09-01', fromLog: false }] });
+  assert.deepEqual(noLog.statusChanges, [], 'a row with no status history is proposed, not changed');
+  assert.match(noLog.lines.join('\n'), /stale: Hand Co looks stale \(Applied \d+ days\); proposed Discarded, not changed: no status history/);
+  const many = Array.from({ length: 5 }, (_, i) => ({ num: String(20 + i), company: `Old ${i}`, status: 'Applied', lastDate: '2026-09-01', fromLog: true }));
+  const mass = afterApply('due', { store: emptyStore(), nowMs: at, tz: TZ, tracker: many });
+  assert.deepEqual(mass.statusChanges, [], 'more than stale_max_per_run rows at once are all proposals');
+  assert.equal(mass.lines.filter((l) => /proposed Discarded, not changed: 5 rows look stale at once \(limit 3 a run\)/.test(l)).length, 5);
+});
+
+test('review 9: a follow-up is drafted once per step, not again every day', () => {
+  let store = afterApply('interviewed', { store: emptyStore(), input: { company: 'Northwind Robotics', role: 'SWE Intern', date: '2026-12-09' }, nowMs: NOW, tz: TZ }).store;
+  const tracker = [{ num: '7', company: 'Northwind Robotics', role: 'SWE Intern', status: 'Interview', lastDate: '2026-12-09', fromLog: true }];
+  const day1 = afterApply('due', { store, nowMs: zonedMs('2026-12-19', '08:00', TZ), tz: TZ, tracker });
+  assert.equal(day1.drafts.filter((d) => /followup-1/.test(d.name)).length, 1);
+  const day2 = afterApply('due', { store: day1.store, nowMs: zonedMs('2026-12-20', '08:00', TZ), tz: TZ, tracker });
+  assert.equal(day2.drafts.filter((d) => /followup-1/.test(d.name)).length, 0);
+  store = day2.store;
 });
 
 test('followupDue, staleRows, bulkMail and assessmentPhrase', () => {
@@ -162,7 +221,7 @@ test('afterApply interview writes a 1-day and 1-hour reminder event and the prep
   const done = afterApply('interviewed', { store: iv.store, input: { company: 'Northwind Robotics', role: 'SWE Intern', date: '2026-12-09' }, nowMs: NOW, tz: TZ, name: 'Riley' });
   assert.match(done.drafts[0].name, /thank-you\.md$/);
   const later = zonedMs('2026-12-19', '08:00', TZ);
-  const tracker = [{ num: '7', company: 'Northwind Robotics', role: 'SWE Intern', status: 'Interview', lastDate: '2026-12-09' }, { num: '8', company: 'Old Co', role: 'Analyst', status: 'Applied', lastDate: '2026-10-01' }];
+  const tracker = [{ num: '7', company: 'Northwind Robotics', role: 'SWE Intern', status: 'Interview', lastDate: '2026-12-09' }, { num: '8', company: 'Old Co', role: 'Analyst', status: 'Applied', lastDate: '2026-10-01', fromLog: true }];
   const due = afterApply('due', { store: done.store, nowMs: later, tz: TZ, name: 'Riley', tracker });
   assert.ok(due.drafts.some((d) => /followup-1\.md$/.test(d.name)), due.lines.join('\n'));
   assert.deepEqual(due.statusChanges, [{ num: '8', status: 'Discarded', note: 'closed as stale: Applied for 79 days (limit 45); prior status Applied' }]);

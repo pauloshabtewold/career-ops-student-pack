@@ -116,3 +116,21 @@ test('M-005-S13-osdr with T7 off every outcome-candidate mail goes to the fake a
   assert.equal(results.agree, 'Rejected');
   for (const name of ['agentDiffers', 'phraseDiffers', 'domainDiffers']) assert.equal(Object.values(OUTCOMES).includes(results[name]), false, `${name} changes no row: ${results[name]}`);
 });
+
+// Phase 5 review 1: lever T7 may skip the agent only for mail that stays a proposal anyway; a status is set only when
+// the agent class, the phrase rules and the sender domain agree, with T7 on as with T7 off.
+test('review 1: with T7 on, no status is set without the agent agreeing; mail that cannot be set skips the agent', async () => {
+  const own = msg('t-1', OWN, 'Update on your application', REJECT_TEXT);
+  const seen = [];
+  const classifyAs = (word) => async (mail) => (seen.push(mail.id), word);
+  assert.equal(statusOf(await decideOutcome(own, COMPANY, { t7On: true, classify: classifyAs('rejection') })), 'Rejected');
+  assert.deepEqual(seen, ['t-1'], 'the agent is asked before a set');
+  for (const classify of [classifyAs('interview'), classifyAs(null), null]) {
+    const res = await decideOutcome(own, COMPANY, { t7On: true, classify });
+    assert.equal(Object.values(OUTCOMES).includes(statusOf(res)), false, JSON.stringify(res));
+  }
+  seen.length = 0;
+  const relay = await decideOutcome(msg('t-2', OTHER, 'Northwind Robotics: update', REJECT_TEXT), COMPANY, { t7On: true, classify: classifyAs('rejection') });
+  assert.equal(Object.values(OUTCOMES).includes(statusOf(relay)), false);
+  assert.deepEqual(seen, [], 'a sender the company does not own skips the agent (the T7 saving)');
+});

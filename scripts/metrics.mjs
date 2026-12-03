@@ -5,8 +5,8 @@
 // (tools/metrics-worker/), which accepts only that shape: fixed key names and whole numbers, no names, companies, titles,
 // links, text or ids. Nothing is sent when metrics.send is off, when CAREER_OPS_METRICS is off (or 0, false, no), or
 // while no Worker URL is set (metrics.url, CAREER_OPS_METRICS_URL, or DEFAULT_METRICS_URL below, empty until the
-// maintainer deploys the Worker). The first `send` only shows the notice; sending starts on the next run, so the
-// student sees what is sent before anything leaves. Metrics never change a setting: a change they suggest waits for
+// maintainer deploys the Worker). The notice comes first, in the first-run report or in the daily digest (every line);
+// the run that shows it sends nothing and sending starts on the next run, so the student sees what is sent first. Metrics never change a setting: a change they suggest waits for
 // the student's OK. "turn off metrics" in a session runs `metrics.mjs off`.
 // Usage: metrics.mjs log|send|status|on|off [--root R] [--data-dir D] [--today YYYY-MM-DD]
 // Exit 0 always for log and send (a failed send is one line, never a failed daily step); 2 usage.
@@ -28,7 +28,8 @@ export const SEND_TIMEOUT_MS = 10000;
 const OFF_WORDS = /^(off|0|false|no)$/i;
 export const METRICS_NOTICE = [
   'Metrics notice: once a day the pack sends anonymous counts (how many postings each filter dropped, score bands,',
-  'statuses, messages sent by channel, replies, interviews by source) to the pack maintainer, so the pack can improve.',
+  'statuses, messages sent by channel and whether a connection note was sent, replies, interviews by source) to the',
+  'pack maintainer, so the pack can improve.',
   'No names, companies, job titles, links, resume or message text, and no ids are sent. Turn it off any time with',
   '`node student/scripts/metrics.mjs off` or CAREER_OPS_METRICS=off. Sending starts on the next run.',
 ].join('\n');
@@ -106,19 +107,28 @@ export function sendBlock(config, env = process.env) {
 export const metricsUrl = (config, env = process.env) => String(env.CAREER_OPS_METRICS_URL || config?.metrics?.url || DEFAULT_METRICS_URL).trim();
 
 /**
+ * Shows the whole notice once, when sending would happen (switch on, a Worker URL set), and records that it was shown.
+ * The first-run report and the daily digest both carry every line it prints; a send happens only on a later run, so the
+ * student has read the notice before anything leaves. Returns true when it showed the notice now.
+ */
+export function showNotice({ dataDir, config, env = process.env, today, say = console.log }) {
+  if (sendBlock(config, env)) return false;
+  const noticeFile = join(metricsDir(dataDir), 'notice-shown');
+  if (existsSync(noticeFile)) return false;
+  say(METRICS_NOTICE);
+  writeAtomic(noticeFile, `${today}\n`);
+  return true;
+}
+
+/**
  * Sends one day's payload once. Returns { status }: off (with reason), notice (first run: notice shown, nothing sent),
  * already-sent, invalid (with errors), sent, or failed (with detail). fetchFn and env are injectable for tests.
  */
 export async function sendDay({ dataDir, config, payload, today, env = process.env, fetchFn = globalThis.fetch, say = console.log, nowMs = Date.now() }) {
   const blocked = sendBlock(config, env);
   if (blocked) return { status: 'off', reason: blocked };
+  if (showNotice({ dataDir, config, env, today, say })) return { status: 'notice' };
   const dir = metricsDir(dataDir);
-  const noticeFile = join(dir, 'notice-shown');
-  if (!existsSync(noticeFile)) {
-    say(METRICS_NOTICE);
-    writeAtomic(noticeFile, `${today}\n`);
-    return { status: 'notice' };
-  }
   const sentFile = join(dir, 'last-sent');
   if (readIf(sentFile).trim() === today) return { status: 'already-sent' };
   const check = validateCounts(payload, { nowMs });
