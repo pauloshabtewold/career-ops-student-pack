@@ -5,7 +5,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { main as skillMain, readState, skillList } from '../../scripts/skill-list.mjs';
 import { main as healthMain, writeHealth } from '../../scripts/health-line.mjs';
@@ -63,6 +63,32 @@ test('P1X-L an ai-reword alternate never shows a skill as the user\'s own; an ap
     const approved = await skillList({ root: r.root, dataDir: r.data, today: TODAY });
     const add2 = approved.lines.slice(approved.lines.findIndex((l) => /^Resume additions/.test(l)));
     assert.ok(add2.some((l) => /tableau/.test(l)), approved.lines.join('\n'));
+  } finally {
+    r.cleanup();
+  }
+});
+
+test('P1X-L a state from before counted keys: list 1 records every queue posting, so list 2 counts only new ones', async () => {
+  const r = makeRoot();
+  try {
+    r.write('cv.md', '# Sam Placeholder\n\n## Skills\n\n- SQL\n');
+    mkdirSync(join(r.data, 'jds'), { recursive: true });
+    const old = new Date('2026-11-20T12:00:00Z');
+    const jd = (i, aged) => {
+      writeFileSync(join(r.data, 'jds', `jd${i}.txt`), 'Requirements:\n- Experience with Tableau\n');
+      if (aged) utimesSync(join(r.data, 'jds', `jd${i}.txt`), old, old);
+      return line(jobUrl(i), `Company ${i}`, 'Analyst Intern', 'Remote', `triage=4.0; jd=jd${i}.txt`);
+    };
+    const rows = Array.from({ length: 30 }, (_, i) => jd(i, i < 15));
+    writeFileSync(join(r.data, 'pipeline.md'), pipelineText({ pending: rows }));
+    writeFileSync(join(r.data, 'skill-list.json'), `${JSON.stringify({ submitted_at_list: 0, last_list_date: '2026-12-01' })}\n`);
+    const first = await skillList({ root: r.root, dataDir: r.data, today: TODAY });
+    assert.match(first.lines[0], /from 15 posting\(s\)/, first.lines.join('\n'));
+    assert.equal(readState(r.data).counted.length, 30, 'the pre-date postings are recorded too');
+    for (let i = 30; i < 45; i++) rows.push(jd(i, false));
+    writeFileSync(join(r.data, 'pipeline.md'), pipelineText({ pending: rows }));
+    const second = await skillList({ root: r.root, dataDir: r.data, today: TODAY });
+    assert.match(second.lines[0], /from 15 posting\(s\)/, second.lines.join('\n'));
   } finally {
     r.cleanup();
   }

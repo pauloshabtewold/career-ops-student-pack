@@ -137,7 +137,7 @@ on request right after: made=false; Skill list (on request): not made: only 0 po
 data/skill-list.json: submitted_at_list 0, last_list_date 2026-12-03, counted 16 posting key(s)
 ```
 
-A posting is counted once. In the daily run the list has its own guard, so a list that throws is one "Skill list not
+The state line was captured again after the skill-list trim (counted keys only, no time field). A posting is counted once. In the daily run the list has its own guard, so a list that throws is one "Skill list not
 built (...)" line and Today is still written (`tests/lib/usage-cost-per-day.test.mjs`).
 
 Settings:

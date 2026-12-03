@@ -80,12 +80,15 @@ export async function skillList({ root, dataDir, today, trigger = 'request' }) {
   const due = listDue({ submitted, state });
   if (trigger === 'auto' && !due.due) return { made: false, lines: [], list: null, submitted };
   const applied = new Set(actions.map((r) => urlKey(r.target)).filter(Boolean));
-  const postings = eligiblePostings(queuePostings(dataDir, applied), state);
+  const queue = queuePostings(dataDir, applied);
+  const postings = eligiblePostings(queue, state);
   const list = buildSkillList(listInput(root, dataDir, postings));
   // A due list still short of postings is retried each day; the digest says nothing until it can be made.
   if (trigger === 'auto' && !list.ok) return { made: false, lines: [], list, submitted };
   const lines = renderSkillList(list, { trigger: trigger === 'auto' ? `${submitted} submitted applications` : 'on request' });
-  if (list.ok) writeState(dataDir, nextState({ submitted, date: today, counted: postings.map((p) => p.key), state }));
+  // Every queue posting is recorded, not only the eligible ones: a state from before counted keys judged the rest by
+  // date, and without their keys the next list would count them again.
+  if (list.ok) writeState(dataDir, nextState({ submitted, date: today, counted: queue.map((p) => p.key), state }));
   return { made: list.ok, lines, list, submitted };
 }
 
