@@ -1,5 +1,5 @@
-// lib/shared/resume-checks.mjs and resume-tailor.mjs carry verbatim copies of helpers from bullet-bank.mjs and
-// locked-facts.mjs, because a shared module imports only node: builtins. Each "---- Copied verbatim from <file>" region
+// lib/shared/resume-checks.mjs, resume-tailor.mjs and application-writing.mjs carry verbatim copies of helpers from
+// bullet-bank.mjs and locked-facts.mjs, because a shared module imports only node: builtins. Each "---- Copied verbatim from <file>" region
 // must hold, declaration by declaration, the same text as its source module with `export ` dropped; a copy may hold a
 // subset. The personal local/v2/shared files are byte-identical (manifest test), so this covers both repos.
 //
@@ -42,7 +42,7 @@ export function copiedRegions(text) {
   return [...text.matchAll(/^\/\/ ---- Copied verbatim from ([\w.-]+\.mjs)[^\n]*\n([\s\S]*?)^\/\/ ---- End of the copied block\./gm)].map((m) => ({ source: m[1], text: m[2] }));
 }
 
-for (const file of ['resume-checks.mjs', 'resume-tailor.mjs']) {
+for (const file of ['resume-checks.mjs', 'resume-tailor.mjs', 'application-writing.mjs']) {
   test(`${file}: every copied declaration matches its source module text`, () => {
     const regions = copiedRegions(read(file));
     assert.ok(regions.length >= 1, `${file} has a copied region`);
