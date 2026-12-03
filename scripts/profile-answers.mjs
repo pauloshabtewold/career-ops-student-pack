@@ -4,7 +4,8 @@
 // Usage: profile-answers.mjs show [--json] | set <key> <value> | learn <question> <answer> [--url URL] | match <question>
 //        | matches | confirm <id> | reject <id> [--root R]
 //   learn --url also saves the question as a learned field map for that form's ATS (T3). matches lists the reworded
-//   questions fill-plan matched to a saved answer; confirm makes one a learned map (asked once), reject drops it for good.
+//   questions fill-plan matched to a saved answer (the student says "show my question matches"); confirm makes one a
+//   learned map (asked once), reject drops it for good.
 //   keys: work_authorization, requires_sponsorship (yes|no), start_date (YYYY-MM|immediately), relocation
 //   (yes|no|within-locations), how_did_you_hear, eeo.gender, eeo.race_ethnicity, eeo.hispanic_latino, eeo.veteran,
 //   eeo.disability, eeo.pronouns, eeo.sexual_orientation, eeo.transgender (a value, or decline). The EEO values are voluntary and are never copied anywhere else.
