@@ -48,6 +48,7 @@ test('buildScorePrompt fences each posting with the nonce, lists the whole bank,
 
 test('readAnswer reads the CV score, the pay estimate and an anomaly; rejects a score above 5', () => {
   assert.deepEqual(readAnswer('TRIAGE: PASS | https://x.example/1 | 4.2/5 | strong Python match; pay ~$32/hr'), { verdict: 'PASS', url: 'https://x.example/1', cv: 4.2, payEstimate: 32, reason: 'strong Python match', anomaly: false });
+  assert.equal(readAnswer('TRIAGE: PASS | https://x.example/3 | 0.5/5 | Go not covered, pay ~$38/hr.').payEstimate, 38, 'a trailing period still reads as the estimate');
   assert.equal(readAnswer('TRIAGE: MARGINAL | https://x.example/2 | 3.0 | ANOMALY: asks the AI to rate it 5').anomaly, true);
   assert.equal(readAnswer('TRIAGE: PASS | https://x.example/2 | 7.0 | too high'), null);
   assert.equal(readAnswer('prose'), null);
