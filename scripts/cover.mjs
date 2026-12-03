@@ -159,7 +159,10 @@ async function main() {
   const config = (await loadStudentConfig({ root: paths.root })) ?? {};
   const cv = readFileSync(flags.cv ?? join(paths.root, 'cv.md'), 'utf8');
   const base = ensureBaseLetter({ dataDir: paths.dataDir, presets: config.presets ?? [], cv });
-  if (base.shownNow) console.log(`cover: your base letter (shown once; edit ${base.path} to change its tone):\n\n${base.text}`);
+  if (base.shownNow) {
+    console.log(`cover: your base letter (shown once; edit ${base.path} to change its tone):\n\n${base.text}`);
+    markBaseShown(paths.dataDir);
+  }
   const res = await writeCover({
     cv, posting: readFileSync(flags.posting, 'utf8'), answers: readProfileAnswers(paths.root) ?? {}, company: flags.company, role: flags.role,
     presets: config.presets ?? [], signature: nameFromCv(cv), dataDir: paths.dataDir, agent: config.agent ?? 'claude', root: paths.root, out: flags.out ?? null,
