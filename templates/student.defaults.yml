@@ -19,8 +19,9 @@ automation: manual
 # The agent that runs the daily triage (claude or codex); the interview records the one it runs in.
 agent: claude
 spend_tier: standard
+# Applications per day: the top daily_target ranked jobs get a full application. 10 is also the submit_per_day ceiling in
+# scripts/budget.mjs, so it can be lowered by request but not raised past 10. There is no score floor: scores only rank.
 daily_target: 10
-score_floor: 3.5
 linkedin_tier: free
 # "on" has a fresh-context reviewer check every planned application's tailored resume and letter before the batch is shown (modes/review.md): one call per application. "off" saves that call.
 reviewer: "on"

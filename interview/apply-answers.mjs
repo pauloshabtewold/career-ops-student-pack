@@ -239,7 +239,6 @@ export function buildConfig(answers) {
   const written = Object.fromEntries(Object.keys(answers.limits ?? {}).filter((k) => k in CEILINGS).map((k) => [k, limits[k]]));
   const legacyDaily = answers.limits?.triage_daily;
   const triageBudget = { ...(legacyDaily !== undefined ? { daily: legacyDaily } : {}), ...answers.triage_budget };
-  const floor = Math.max(answers.score_floor ?? CEILINGS.score_floor.value, CEILINGS.score_floor.value);
   const cfg = deepMerge(
     {},
     {
@@ -258,7 +257,6 @@ export function buildConfig(answers) {
       ...(Object.keys(triageBudget).length ? { triage_budget: triageBudget } : {}),
       spend_tier: answers.spend_tier ?? 'standard',
       daily_target: answers.daily_target ?? 10,
-      score_floor: floor,
       linkedin_tier: answers.linkedin_tier ?? 'free',
       limits: written,
       resume_variants: answers.resume_variants ?? [],

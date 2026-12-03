@@ -11,17 +11,18 @@ import { resolvePaths } from '../lib/paths.mjs';
 import { runResult } from '../lib/run.mjs';
 import { withTempDir } from '../lib/temp-dir.mjs';
 import { applyTriageFile } from './apply-triage.mjs';
-import { CEILINGS, effectiveLimits } from './budget.mjs';
+import { effectiveLimits } from './budget.mjs';
 
 const RESULT_RE = /\b(active|expired|uncertain)\b.*?(https?:\/\/[^\s|)\]>]+)/i;
 
 // argv is everything after node; check-liveness may exit non-zero after printing results, so stdout is kept.
 export const defaultRunner = async (argv, { cwd }) => runResult(process.execPath, argv, { cwd });
 
-export function selectRows(doc, floor) {
+// Every triaged Pending row is checked: with no score floor any of them can reach the daily top 10.
+export function selectRows(doc) {
   return sectionRows(doc, 'Pending')
     .map(({ row }) => row)
-    .filter((row) => Number(row.notes.get('triage')) >= floor)
+    .filter((row) => Number.isFinite(Number(row.notes.get('triage'))) && row.notes.has('triage'))
     .filter((row) => /^https?:\/\//i.test(row.url) && !/(^|\.)linkedin\.com$/i.test(new URL(row.url).hostname));
 }
 
@@ -36,10 +37,9 @@ export function parseLiveness(stdout) {
 
 export async function sweep({ root, dataDir, config, limit, dryRun, runner = defaultRunner }) {
   const { values } = effectiveLimits(config);
-  const floor = Math.max(CEILINGS.score_floor.value, values.score_floor);
   const batchSize = values.liveness_batch;
   const pipelineFile = join(dataDir, 'pipeline.md');
-  let rows = selectRows(parsePipeline(readFileSync(pipelineFile, 'utf8')), floor);
+  let rows = selectRows(parsePipeline(readFileSync(pipelineFile, 'utf8')));
   if (limit) rows = rows.slice(0, limit);
   const expired = [];
   let uncertain = 0;
