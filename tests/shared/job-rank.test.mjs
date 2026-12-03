@@ -2,7 +2,7 @@
 // 2 per company, role-type mix, in-process holds and the live check that backfills a dead row. Fake companies only.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { dailyCountLine, likelyGhost, rankJobs, replaceDead, roleType } from '../../lib/shared/job-rank.mjs';
+import { dailyCountLine, likelyGhost, rankJobs, roleType } from '../../lib/shared/job-rank.mjs';
 
 const r = (n, company, score, extra = {}) => ({ url: `https://jobs.example.com/${String(n).padStart(2, '0')}`, company, key: company.toLowerCase(), title: 'Software Engineer', location: 'Remote', score, ageDays: null, ...extra });
 const urls = (rows) => rows.map((x) => Number(x.url.slice(-2)));
@@ -39,13 +39,24 @@ test('role mix: one role type takes at most half of n while another type is elig
   assert.equal(roleType('QA Automation Engineer'), 'test-role');
 });
 
-test('replaceDead drops a dead pick, the next bench row takes its slot, unknown is kept', async () => {
-  const { picks, bench } = rankJobs([r(1, 'A', 5), r(2, 'B', 4.5), r(3, 'C', 4), r(4, 'D', 3.5)], { n: 3 });
-  const state = { 'https://jobs.example.com/01': 'dead', 'https://jobs.example.com/02': 'unknown' };
-  const res = await replaceDead(picks, bench, async (row) => state[row.url] ?? 'live');
-  assert.deepEqual(urls(res.picks), [2, 3, 4]);
-  assert.deepEqual(urls(res.dead), [1]);
-  assert.deepEqual(res.picks.map((p) => p.rank), [1, 2, 3]);
+test('an anomaly row is held for the person and never picked, whatever its score', () => {
+  const { picks, held } = rankJobs([r(1, 'A', 4.9, { anomaly: true }), r(2, 'B', 3)]);
+  assert.deepEqual(urls(picks), [2]);
+  assert.match(held[0].why, /posting text addressed the AI/);
+});
+
+test('spares: rows past n that still fit the company limit with the picks and today\'s applications, in rank order', () => {
+  const rows = [r(1, 'A', 5), r(2, 'A', 4.9), r(3, 'A', 4.8), r(4, 'B', 4.7), r(5, 'C', 4.6), r(6, 'D', 4.5)];
+  const res = rankJobs(rows, { n: 2, spares: 3, appliedToday: new Map([['b', 1]]) });
+  assert.deepEqual(urls(res.picks), [1, 2]);
+  assert.deepEqual(urls(res.spares), [4, 5, 6], 'A is full with two picks; B has one slot left');
+  const tight = rankJobs(rows, { n: 2, spares: 3, appliedToday: new Map([['b', 2]]) });
+  assert.deepEqual(urls(tight.spares), [5, 6]);
+});
+
+test('the weak-fit guard compares the raw triage score, not a weighted one', () => {
+  const { picks } = rankJobs([r(1, 'A', 30, { triage: 1.5, referral: true }), r(2, 'B', 35, { triage: 3.5 })]);
+  assert.deepEqual(urls(picks), [2, 1]);
 });
 
 test('dailyCountLine tells the user the setting and how to lower it', () => {

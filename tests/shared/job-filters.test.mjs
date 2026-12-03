@@ -2,7 +2,7 @@
 // rejected, the drop log records and the weekly filter report. Fake companies and people only.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { dropRecords, filterReport, filterRows, gradOutside, missingLanguage, parsePay, parseTracker, refusesSponsorship, ruleHit, staffingAgency, trackerIndex } from '../../lib/shared/job-filters.mjs';
+import { dropRecords, filterReport, filterRows, gradOutside, missingLanguage, normName, parsePay, parseTracker, refusesSponsorship, ruleHit, staffingAgency, trackerIndex } from '../../lib/shared/job-filters.mjs';
 
 const TRACKER = [
   '| # | Date | Company | Role | Score | Status | Notes |',
@@ -99,4 +99,44 @@ test('filterReport: counts per rule worst first, held marked, a url counted once
   assert.equal(rep.lines[0], 'Filter report 2026-11-27 to 2026-12-03: 3 posting(s) dropped and 1 held by free filters, no model calls');
   assert.ok(rep.lines.includes('- in-process (held): 1'));
   assert.ok(rep.lines.includes('  - Fabrikam | Staff Engineer: senior title'));
+});
+
+// Review fixes (phase 2 NEEDS_CHANGES item 6 and NITs): conservative rules keep eligible postings.
+test('seniority reads words in context: staff accountant, staff nurse, associate PM and a bare lead stay', () => {
+  for (const t of ['Staff Accountant', 'Staff Nurse - New Grad RN', 'Associate Product Manager', 'Assistant Store Manager Trainee', 'Lead Generation Intern', 'Leadership Development Program']) assert.equal(ruleHit(row(1, 'Fabrikam', t), { maxSeniority: 'entry' }), null, t);
+  for (const t of ['Staff Software Engineer', 'Senior Data Analyst', 'Engineering Manager', 'Tech Lead', 'Lead Engineer', 'Software Engineer III']) assert.equal(ruleHit(row(1, 'Fabrikam', t), { maxSeniority: 'entry' })?.rule, 'seniority', t);
+});
+
+test('agency text: a consultancy working on behalf of its clients is kept; a single unnamed client is not', () => {
+  assert.equal(staffingAgency('Fabrikam Consulting', 'Our analysts deliver work on behalf of our clients across industries.'), null);
+  assert.match(staffingAgency('Fabrikam', 'We are hiring on behalf of our client, a fintech.'), /unnamed client/);
+});
+
+test('grad window: "by June 2027" is an upper bound by month; a year-only class still matches by year', () => {
+  assert.equal(gradOutside('Must be graduating by June 2027.', '2026-12'), null);
+  assert.equal(gradOutside('Must be graduating by June 2027.', '2027-05'), null);
+  assert.match(gradOutside('Must be graduating by June 2027.', '2027-12'), /by 2027-06/);
+  assert.equal(gradOutside('Class of 2027.', '2027-05'), null);
+});
+
+test('parsePay needs a pay context and skips tuition, relocation and bonus amounts', () => {
+  assert.equal(parsePay('We reimburse $5,250 per year tuition.'), null);
+  assert.equal(parsePay('A $25,000 relocation package and a $10,000 signing bonus.'), null);
+  assert.equal(parsePay('Benefits: $5,250 per year tuition. Pay: $30-$35/hr.').hourlyHigh, 35);
+  assert.equal(parsePay('Base salary $95,000 - $110,000.').unit, 'year');
+  assert.equal(ruleHit(row(1, 'Fabrikam', 'Intern', { text: 'We reimburse $5,250 per year tuition.' }), { minHourly: 20 }), null);
+});
+
+test('language and work mode: "native mobile apps for the Chinese market" and "eye for polish" ask for no language; "not remote" is not a remote posting', () => {
+  assert.equal(missingLanguage('Build native mobile apps for the Chinese market.'), null);
+  assert.equal(missingLanguage('Proficiency in Figma and an eye for polish.'), null);
+  assert.equal(missingLanguage('Native-level German is required.'), 'german');
+  assert.equal(ruleHit(row(1, 'Fabrikam', 'Intern', { location: 'Austin, TX', text: 'This role is not remote; you will work on-site.' }), { workModes: ['onsite'] }), null);
+});
+
+test('applied on another board uses the repo company key: "Acme Corp" matches a tracker "Acme"', () => {
+  const keyOf = (s) => normName(s).replace(/\b(corp|inc|llc)\b/g, '').trim();
+  const idx = trackerIndex(parseTracker(['| # | Date | Company | Role | Status |', '|---|---|---|---|---|', '| 1 | 2026-10-01 | Acme | Data Intern | Rejected |'].join('\n')), { today: TODAY, keyOf });
+  const res = filterRows([row(1, 'Acme Corp', 'Data Intern')], { index: idx, keyOf });
+  assert.equal(res.dropped[0]?.rule, 'applied');
 });
