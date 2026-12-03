@@ -1,63 +1,74 @@
 #!/usr/bin/env node
-// Cover letter for one posting: the role-family base from templates/cover with the company, role and signature filled
-// by code, plus one tailored paragraph (90 words at most, or the T11 word limit once T11 passes its A/B) from the model
-// at the mid tier. Every paragraph passes the
-// fact gate (skills, tools, numbers and titles only from cv.md and the application answers; the posting grounds
-// nothing but the company and role names) and the writing-rule cleanup; a fact-gate
-// failure is regenerated once and then flagged, never sent.
+// Cover letter for one posting: the body only, three paragraphs of 200 to 250 words (hook, proof, close), or two at
+// 90 to 100% of a short form limit, written in the tone of the student's base letter for their field. Each preset has
+// its own base in templates/cover/<preset>.md; the student's copy (data/cover-base.md) is made once from it with their
+// first two bank bullets and shown to them once. In fill-plan the letter is written by the one writing call of the job
+// (from that job's tailored bullets) and handed here as a draft; this command writes it with its own call. Every letter
+// passes the locked facts of lib/shared/application-writing.mjs and the fact gate (facts only from cv.md, the bank and
+// the student's stated ties; the posting grounds nothing but the company and role names) and the writing-rule cleanup.
+// A failing letter gets one repair call when the job still has one, then it is flagged, never sent.
 // Usage: cover.mjs --posting FILE --company NAME --role TITLE [--out FILE] [--cv FILE] [--root R]
 // Exit 0 letter written, 1 flagged (the reason is printed), 2 usage.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import * as yaml from 'js-yaml';
 import { UsageError, isMain, parseArgs, runCli } from '../lib/args.mjs';
 import { clean } from '../lib/clean-text.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
-import { check as factCheck, retryTerms, stripInvisible } from '../lib/fact-gate.mjs';
+import { check as factCheck, stripInvisible } from '../lib/fact-gate.mjs';
 import { runHeadless } from '../lib/headless.mjs';
-import { leverOpts, valueOf } from '../lib/levers.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { readProfileAnswers } from '../lib/profile-answers.mjs';
+import { baseLetterText, checkLetter, letterShape, parseWritingReply, writingPrompt, writingRepairPrompt } from '../lib/shared/application-writing.mjs';
+import { cvBullets, cvVocabulary } from '../lib/shared/bullet-bank.mjs';
 
 const PACK_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
+// The old one-paragraph letter: tools/lever-ab.mjs still measures the T10 and T11 levers on it with these exports.
 export const PARAGRAPH_WORDS = 90;
-const FAMILY_BY_PRESET = {
-  'software-cs': 'software',
-  cybersecurity: 'software',
-  'engineering-mech-elec': 'software',
-  'mis-business-analytics': 'data',
-  'statistics-math-actuarial': 'data',
-  'finance-economics': 'finance',
-  accounting: 'finance',
-  'policy-government': 'policy',
-  nursing: 'nursing',
-};
 
-// First preset with a cover family; general when none map.
-export function familyFor(presets = []) {
-  for (const p of presets) if (FAMILY_BY_PRESET[p]) return FAMILY_BY_PRESET[p];
-  return 'general';
+// The base letter template of the student's field: the first preset with its own template, else general. Every preset
+// has one, so mechanical and electrical students no longer get the software letter.
+export function familyFor(presets = [], packRoot = PACK_ROOT) {
+  return presets.find((p) => existsSync(join(packRoot, 'templates', 'cover', `${p}.md`))) ?? 'general';
 }
 
-// Cover base for family with comments stripped; falls back to general.
+// Base template for a family (a preset id or general), the comment kept for baseLetterText to strip.
 export function readBase(family, packRoot = PACK_ROOT) {
   const file = join(packRoot, 'templates', 'cover', `${family}.md`);
-  return readFileSync(existsSync(file) ? file : join(packRoot, 'templates', 'cover', 'general.md'), 'utf8').replace(/<!--[\s\S]*?-->\s*/, '');
+  return readFileSync(existsSync(file) ? file : join(packRoot, 'templates', 'cover', 'general.md'), 'utf8');
 }
 
-// Substitutes company, role, paragraph and signature into the base.
-export function fillBase(base, { company, role, paragraph, signature }) {
-  return base.replaceAll('{company}', company).replaceAll('{role}', role).replace('{paragraph}', paragraph).replace('{signature}', signature);
+export const BASE_FILE = 'cover-base.md';
+const BASE_STATE = 'cover-base.json';
+
+/**
+ * ensureBaseLetter({ dataDir, presets, cv, packRoot, today }) -> { text, path, shownNow }: the student's base letter
+ * (data/cover-base.md), made once from their field's template and their first two bank bullets. shownNow is true only
+ * the first time, when the caller prints the letter in full; the student may edit the file and later letters keep its
+ * tone.
+ */
+export function ensureBaseLetter({ dataDir, presets = [], cv = '', packRoot = PACK_ROOT, today = '' }) {
+  const path = join(dataDir, BASE_FILE);
+  const state = join(dataDir, BASE_STATE);
+  if (!existsSync(path)) {
+    const family = familyFor(presets, packRoot);
+    mkdirSync(dataDir, { recursive: true });
+    writeFileSync(path, `${baseLetterText(readBase(family, packRoot), { bullets: cvBullets(cv).map((b) => b.text) })}\n`);
+  }
+  const shown = existsSync(state) ? JSON.parse(readFileSync(state, 'utf8')).shown : null;
+  if (!shown) writeFileSync(state, `${JSON.stringify({ shown: today || new Date().toISOString().slice(0, 10) })}\n`);
+  return { text: readFileSync(path, 'utf8'), path, shownNow: !shown };
 }
 
-// The standard rules of the paragraph prompt; lever T10 puts the lean headless brief in their place (lib/headless.mjs).
+// The rules of the old paragraph prompt; lever T10 puts the lean headless brief in their place (lib/headless.mjs).
 export const COVER_RULES = [
   'Use only facts stated in the CV below. Name only skills, tools, numbers and titles the CV states; never name a posting tool the CV lacks, even as something the company uses.',
   'Mention the company and role only by name (at, join or apply to the company; the role by its title).',
   'Plain words, straight quotes, no dashes as punctuation, no greeting and no sign-off. Reply with the paragraph only.',
 ].join('\n');
 
-// Prompt for the single tailored paragraph, at most words words.
+// The old one-paragraph prompt, kept for tools/lever-ab.mjs.
 export function paragraphPrompt({ cv, posting, company, role, words = PARAGRAPH_WORDS, retryNote = '' }) {
   return [
     `Write one paragraph of a cover letter for the ${role} role at ${company}, at most ${words} words.`,
@@ -82,30 +93,56 @@ const slug = (s) => String(s ?? '').replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-
 // Default letter file: data/covers/<company>-<role>.txt.
 export const coverPath = (dataDir, company, role) => join(dataDir, 'covers', `${slug(company)}-${slug(role)}.txt`);
 
+// A reply that is not the JSON shape is read as the letter body itself, one paragraph per blank-line block.
+function letterOf(text) {
+  const parsed = parseWritingReply(text);
+  if (parsed.ok) return parsed.letter;
+  const paras = String(text ?? '').split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean);
+  return paras.length ? paras : null;
+}
+
+// Hard problems of one letter: the shared locked facts, size and shape, plus the fact gate of lib/fact-gate.mjs.
+function letterProblems(paragraphs, shape, ctx) {
+  const res = checkLetter((paragraphs ?? []).map((p) => clean(stripInvisible(p))), shape, ctx);
+  const gate = res.text ? factCheck(res.text, ctx.gateSources) : [];
+  const hard = [...(gate.length ? [`cover letter named facts absent from cv.md: ${gate.join(', ')}`] : []), ...res.hard];
+  return { ...res, hard: paragraphs?.length ? hard : ['letter: no letter written'] };
+}
+
 /**
- * Returns { ok, path, text, flags }; a passing letter is written to out (default coverPath). headless is lib/headless.mjs
- * runHeadless (injected by tests). root is the student folder, whose config/levers.yml may turn T10 and T11 off.
+ * writeCover(opts) -> { ok, path, text, flags, notes, calls }; a passing letter is written to out (default coverPath).
+ * opts: cv, posting, answers, company, role, presets, signature, dataDir, date, agent, headless (lib/headless.mjs
+ * runHeadless, injected by tests), root, packRoot, out, limit ({ words, chars } of the form's cover field), ties (the
+ * student's stated ties), baseLetter, avoid (phrases repeated across earlier letters), draft (the paragraphs the job's
+ * writing call wrote) and callsLeft (model calls this letter may still use: 2 for the command, what the job has left in
+ * fill-plan). With no draft the first call writes the letter; a failing letter gets one repair call while calls are left.
  */
-export async function writeCover({ cv, posting, answers, company, role, presets, signature, dataDir, date, agent = 'claude', headless = runHeadless, root = null, packRoot = PACK_ROOT, words = valueOf('T11', PARAGRAPH_WORDS, leverOpts(packRoot, root)), out = null }) {
-  const sources = { cv, answers, posting, company, role };
-  let missing = [];
-  for (let attempt = 0; attempt < 2; attempt++) {
-    // The note names only the flagged terms, never grammar or common words, so the model is not told to drop "is".
-    const terms = retryTerms(missing);
-    const retryNote = !missing.length ? '' : terms.length ? `Your last paragraph named things the CV does not state (${terms.join(', ')}). Leave them out.` : 'Your last paragraph named things the CV does not state. Use only facts stated in the CV.';
-    const res = await headless({ agent, prompt: paragraphPrompt({ cv, posting, company, role, words, retryNote }), step: 'cover', feature: 'M8', dataDir, date, instructions: COVER_RULES, root, packRoot });
-    // Invisible characters are removed so the checked paragraph is the paragraph written.
-    const paragraph = capWords(clean(stripInvisible(res.text)), words);
-    missing = factCheck(paragraph, sources);
-    if (!missing.length) {
-      const text = clean(fillBase(readBase(familyFor(presets)), { company, role, paragraph, signature }));
-      const path = out ?? coverPath(dataDir, company, role);
-      mkdirSync(dirname(path), { recursive: true });
-      writeFileSync(path, `${text}\n`);
-      return { ok: true, path, text, flags: [] };
-    }
+export async function writeCover({ cv, posting, answers, company, role, presets = [], signature = '', dataDir, date, agent = 'claude', headless = runHeadless, root = null, packRoot = PACK_ROOT, out = null, limit = {}, ties = [], baseLetter = null, avoid = [], draft = null, callsLeft = 2 }) {
+  const shape = letterShape(limit);
+  const base = baseLetter ?? baseLetterText(readBase(familyFor(presets, packRoot), packRoot), { bullets: cvBullets(cv).map((b) => b.text) });
+  const facts = cvBullets(cv).map((b) => b.text);
+  const answerText = Object.entries(answers ?? {}).filter(([k]) => k !== 'eeo').map(([k, v]) => `${k}: ${typeof v === 'object' ? JSON.stringify(v) : v}`).join('\n');
+  const ctx = { sources: [cv, answerText, ...ties], names: [company, role, signature].filter(Boolean), vocabulary: cvVocabulary(cv), company, role, gateSources: { cv, answers, posting, company, role } };
+  const call = async (prompt) => (await headless({ agent, prompt, step: 'cover', feature: 'M8', dataDir, date, root, packRoot }))?.text ?? '';
+  let calls = 0;
+  let paragraphs = draft;
+  if (!paragraphs && callsLeft > 0) {
+    calls += 1;
+    paragraphs = letterOf(await call(writingPrompt({ facts, posting, letter: shape, ties, baseLetter: base, company, role, avoid })));
   }
-  return { ok: false, path: null, text: '', flags: [`cover paragraph named facts absent from cv.md: ${missing.join(', ')}`] };
+  let res = letterProblems(paragraphs, shape, ctx);
+  if (res.hard.length && calls < callsLeft) {
+    calls += 1;
+    const failures = [{ id: 'letter', shape, text: res.text, problems: res.hard }];
+    paragraphs = letterOf(await call(writingRepairPrompt({ failures, posting, ties, company, role, facts }))) ?? paragraphs;
+    res = letterProblems(paragraphs, shape, ctx);
+  }
+  if (res.hard.length) return { ok: false, path: null, text: '', flags: res.hard.slice(0, 3), notes: res.soft, calls };
+  const text = clean(res.text);
+  const path = out ?? coverPath(dataDir, company, role);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, `${text}\n`);
+  return { ok: true, path, text, flags: [], notes: res.soft, calls };
 }
 
 const nameFromCv = (cv) => /^#\s+(.+)$/m.exec(cv)?.[1].trim() ?? '';
@@ -116,16 +153,42 @@ async function main() {
   const paths = resolvePaths({ root: flags.root, dataDir: flags.dataDir });
   const config = (await loadStudentConfig({ root: paths.root })) ?? {};
   const cv = readFileSync(flags.cv ?? join(paths.root, 'cv.md'), 'utf8');
+  const base = ensureBaseLetter({ dataDir: paths.dataDir, presets: config.presets ?? [], cv });
+  if (base.shownNow) console.log(`cover: your base letter (shown once; edit ${base.path} to change its tone):\n\n${base.text}`);
   const res = await writeCover({
     cv, posting: readFileSync(flags.posting, 'utf8'), answers: readProfileAnswers(paths.root) ?? {}, company: flags.company, role: flags.role,
     presets: config.presets ?? [], signature: nameFromCv(cv), dataDir: paths.dataDir, agent: config.agent ?? 'claude', root: paths.root, out: flags.out ?? null,
+    ties: personalTies(paths.root, cv), baseLetter: base.text,
   });
   if (!res.ok) {
     for (const f of res.flags) console.log(`cover: flagged: ${f}`);
     return 1;
   }
+  for (const n of res.notes) console.log(`cover: note: ${n}`);
   console.log(`cover: wrote ${res.path}`);
   return 0;
+}
+
+// The student's personal ties for a why-us answer and a letter's hook: config/profile.yml personal_ties (a list the
+// student writes) and the lines of the cv's Interests section. Nothing else counts as a tie.
+export function personalTies(root, cv = '') {
+  const file = join(resolvePaths({ root }).configDir, 'profile.yml');
+  let listed = [];
+  if (existsSync(file)) {
+    try {
+      const doc = yaml.load(readFileSync(file, 'utf8')) ?? {};
+      listed = Array.isArray(doc.personal_ties) ? doc.personal_ties.map(String) : [];
+    } catch {
+      listed = [];
+    }
+  }
+  const interests = [];
+  let inside = false;
+  for (const line of String(cv).split('\n')) {
+    if (/^##\s/.test(line)) inside = /interests/i.test(line);
+    else if (inside && line.trim()) interests.push(line.replace(/^[-*]\s+/, '').trim());
+  }
+  return [...listed, ...interests].map((t) => t.trim()).filter(Boolean);
 }
 
 if (isMain(import.meta.url)) await runCli(main);
