@@ -7,7 +7,8 @@ import assert from 'node:assert/strict';
 import { evaluate } from '../../scripts/budget.mjs';
 import { DAY, at, baseConfig, liRow, makePack, row, run } from '../helpers/budget-harness.mjs';
 
-const cfg = baseConfig();
+// Every automated LinkedIn read needs the risk acknowledgement (owner decision 2026-12-03), so these packs carry one.
+const cfg = { ...baseConfig(), outreach: { linkedin_risk_ack: '2026-12-01' } };
 const fresh = (ts) => liRow({ ts, action: 'linkedin.fresh_search', target: 'fresh-search' });
 const check = (history, now) => evaluate({ action: 'linkedin.fresh_search', history, config: cfg, now }).status;
 
@@ -48,7 +49,7 @@ test('a log of apply.easy_apply at 22:00 records the click instead of a window r
 });
 
 test('status submits_today counts Easy Apply submits', async () => {
-  const p = await makePack({ rows: [row({ ts: at(DAY, 10), action: 'apply.submit' }), row({ ts: at(DAY, 11), action: 'apply.easy_apply' })] });
+  const p = await makePack({ config: 'outreach:\n  linkedin_risk_ack: "2026-12-01"\n', rows: [row({ ts: at(DAY, 10), action: 'apply.submit' }), row({ ts: at(DAY, 11), action: 'apply.easy_apply' })] });
   try {
     const res = run(p, ['status', '--json']);
     assert.equal(res.code, 0, res.stdout + res.stderr);

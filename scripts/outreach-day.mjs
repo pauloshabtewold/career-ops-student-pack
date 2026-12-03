@@ -23,7 +23,7 @@ import { join } from 'node:path';
 import * as yaml from 'js-yaml';
 import { readActionLog } from '../lib/action-log.mjs';
 import { UsageError, isMain, parseArgs, runCli } from '../lib/args.mjs';
-import { readBatch, writeBatches } from '../lib/batch-file.mjs';
+import { listBatches, readBatch, writeBatches } from '../lib/batch-file.mjs';
 import { createClock } from '../lib/clock.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { runHeadless } from '../lib/headless.mjs';
@@ -34,7 +34,8 @@ import { parsePipeline } from '../lib/pipeline-md.mjs';
 import { appendTsv, readTsv } from '../lib/tsv.mjs';
 import { checkBullet, problemText } from '../lib/shared/locked-facts.mjs';
 import { emailNotBefore, jobIdOf, linkedinKind, outreachAhead, rankContacts, splitBudget, spreadTimes, warmTargets } from '../lib/shared/outreach-plan.mjs';
-import { assembleEmail, assembleLinkedIn, checkEmail, checkLinkedIn, draftPrompt, isStopRequest, messageFeatures, parseDrafts, referralLinkEmail, signature } from '../lib/shared/outreach-text.mjs';
+import { assembleEmail, assembleLinkedIn, checkEmail, checkLinkedIn, contactNameProblem, draftPrompt, messageFeatures, parseDrafts, referralLinkEmail, signature } from '../lib/shared/outreach-text.mjs';
+import { isStopRequest } from '../lib/shared/reply-watch.mjs';
 import { SOURCES } from '../lib/shared/email-address.mjs';
 import { effectiveLimits } from './budget.mjs';
 import { resolveEmail } from './email-address.mjs';
@@ -47,8 +48,24 @@ const FEATURE_HEADER = ['date', 'batch', 'item', 'company', 'target', 'channel',
 const DAY_MS = 86400000;
 const EMAIL_ACTIVE_DAYS = 14;
 const MODEL_KINDS = new Set(['same-day', 'referral-ask', 'intro']);
-// Facts the drafts may restate although the resume does not hold them: they come from the student's own records.
-const IGNORED_FACT_KINDS = new Set(['number-dropped', 'scope-added']);
+// A sentence that restates only some of the student's numbers is fine. Scope words (led, owned, managed) are a claim about
+// the student only in a first-person sentence; "your team leads the platform" is about the reader.
+const IGNORED_FACT_KINDS = new Set(['number-dropped']);
+const FIRST_PERSON = /\b(?:i|i'm|i've|i'd|i'll|me|my|mine|we|our)\b/i;
+// The send window of a morning email: it goes between not_before and this many hours later (budget.mjs waits otherwise).
+export const EMAIL_WINDOW_HOURS = 2;
+export const notAfterOf = (notBefore) => (Number.isFinite(Date.parse(notBefore ?? '')) ? new Date(Date.parse(notBefore) + EMAIL_WINDOW_HOURS * 3600000).toISOString() : '');
+
+// People with an item on an outreach batch still waiting for approval: they get no second draft while it waits.
+export function waitingKeys(dataDir) {
+  const keys = new Set();
+  for (const id of listBatches(dataDir)) {
+    const b = readBatch(dataDir, id);
+    if (b?.kind !== 'outreach' || b.approved) continue;
+    for (const it of b.items ?? []) keys.add(keyOf(it.target, it.company));
+  }
+  return keys;
+}
 
 const first = (name) => String(name ?? '').trim().split(/\s+/)[0] ?? '';
 const readIf = (file) => (existsSync(file) ? readFileSync(file, 'utf8') : '');
@@ -105,7 +122,7 @@ export function appliedPostings(dataDir, actionRows) {
  * planDay({ queue, found, records, contactRows, actionRows, applied, stops, config, today, nowMs, limits }) -> { jobs, skipped, ahead }
  * Pure: which contacts get which message today. jobs: [{ company, title, jobId, url, contact, channel, kind, sameDay }].
  */
-export function planDay({ queue, found, records, contactRows = [], actionRows = [], applied = new Map(), stops = new Set(), config = {}, nowMs, limits }) {
+export function planDay({ queue, found, records, contactRows = [], actionRows = [], applied = new Map(), stops = new Set(), waiting = new Set(), config = {}, nowMs, limits }) {
   const appsPerDay = Number(config.daily_target) || 10;
   const school = config.outreach?.school || '';
   const warmFrom = config.outreach?.warm_from ?? 11;
@@ -132,7 +149,7 @@ export function planDay({ queue, found, records, contactRows = [], actionRows = 
     const p = posting(r);
     const sameDay = sameDayKeys.has(lower(r.company));
     for (const c of records.filter((x) => lower(x.company) === lower(r.company))) {
-      if (stops.has(keyOf(c.name, c.company)) || closedStage(c, nowMs)) continue;
+      if (stops.has(keyOf(c.name, c.company)) || waiting.has(keyOf(c.name, c.company)) || closedStage(c, nowMs)) continue;
       const kind = linkedinKind({ accepted: inviteAccepted(c), replied: c.replies.length > 0, messaged: c.messages.length > 0, sameDay, jobId: p.jobId });
       const sheet = c.sheetStage;
       if (kind === 'referral-ask' && !['referral-ask', 'referred'].includes(sheet)) jobs.push({ ...p, contact: { name: c.name, company: c.company }, channel: 'linkedin', kind, sameDay });
@@ -145,10 +162,13 @@ export function planDay({ queue, found, records, contactRows = [], actionRows = 
   if (ahead) skipped.push({ company: '(warm-up)', reason: 'every company a week of applications reaches already has a contact' });
   for (const r of targets) {
     const p = posting(r);
-    const people = found.filter((f) => lower(f.company) === lower(r.company) && !byKey.has(keyOf(f.name, f.company)) && !stops.has(keyOf(f.name, f.company)));
+    const people = found.filter((f) => lower(f.company) === lower(r.company) && !byKey.has(keyOf(f.name, f.company)) && !stops.has(keyOf(f.name, f.company)) && !waiting.has(keyOf(f.name, f.company)));
     const ranked = rankContacts(people.map((f) => ({ ...f, degree: Number(f.degree) || null, mutual: Number(f.mutual) || 0, known: f.source === 'known' })), { school, postingManager: r.manager ?? '' });
     const li = active.has(`${lower(r.company)}|linkedin`) ? null : ranked.find((c) => c.kind !== 'university-recruiter' || !c.email);
-    const mail = active.has(`${lower(r.company)}|email`) ? null : ranked.find((c) => c.kind === 'university-recruiter' && c.email && SOURCES.includes(c.email_source));
+    // An address counts when it was sourced, or built from a domain pattern that resolveEmail proved (two samples, MX, bounce watch).
+    const usable = (c) => c.email && (SOURCES.includes(c.email_source) || c.email_source === 'pattern');
+    const mail = active.has(`${lower(r.company)}|email`) ? null : ranked.find((c) => c.kind === 'university-recruiter' && usable(c));
+    if (!mail && !active.has(`${lower(r.company)}|email`)) for (const c of ranked.filter((x) => x.kind === 'university-recruiter' && x.email_skip)) skipped.push({ company: r.company, reason: `no email for ${c.name}: ${c.email_skip}` });
     if (li) jobs.push({ ...p, contact: li, channel: 'linkedin', kind: 'connect', sameDay: r.sameDay });
     if (mail) jobs.push({ ...p, contact: mail, channel: 'email', kind: 'intro', sameDay: r.sameDay });
     if (!li && !mail && !ranked.length) skipped.push({ company: r.company, reason: people.length ? 'no contact in the five lanes' : 'no contacts found yet (run contact-search.mjs)' });
@@ -165,6 +185,7 @@ export function planDay({ queue, found, records, contactRows = [], actionRows = 
       continue;
     }
     if (actionRows.some((a) => a.action === 'gmail.send' && lower(a.company) === k && /(?:^|;)kind=referral-link/.test(a.detail ?? ''))) continue;
+    if (waiting.has(keyOf(recruiter.name, recruiter.company))) continue;
     jobs.push({ company: ref.company, title: app.title, url: app.url, jobId, contact: recruiter, referrer: ref.name, channel: 'email', kind: 'referral-link', sameDay: false });
   }
 
@@ -180,7 +201,7 @@ export function planDay({ queue, found, records, contactRows = [], actionRows = 
 }
 
 // The student's facts for the prompt and the fact check: cv.md, article-digest.md and the profile candidate block.
-function studentFacts(paths) {
+export function studentFacts(paths) {
   const cv = readIf(join(paths.root, 'cv.md'));
   const digest = readIf(join(paths.root, 'article-digest.md'));
   const profile = readIf(join(paths.configDir, 'profile.yml'));
@@ -191,13 +212,16 @@ function studentFacts(paths) {
 // A sentence holds only some of the source's numbers, so a "changed" number is a number the draft added.
 const asAdded = (p) => (p.kind === 'number-changed' ? { ...p, kind: 'number-added', value: p.value.split(' -> ')[1] } : p);
 
-// Shape and fact problems of one drafted body.
+// Shape and fact problems of one drafted body. Facts are checked against the student's own records plus what code wrote
+// (company, title, job id) and the contact's name; never the contact's headline or any web text, which would let a
+// stranger's words pass as facts about the student.
 export function draftProblems(job, draft, { sources, sign, mutuals = [] }) {
-  const known = [job.company, job.title, job.jobId, job.contact?.name, job.contact?.headline].filter(Boolean).join('\n');
+  const known = [job.company, job.title, job.jobId, job.contact?.name].filter(Boolean).join('\n');
   // Sentence by sentence, so a capital at the start of a sentence is not read as a name.
   const source = `${sources}\n${known}`;
   const sentences = `${draft.subject ?? ''}\n${draft.body}`.split(/(?<=[.!?])\s+|\n+/).map((x) => x.trim()).filter(Boolean);
-  const facts = [...new Set(sentences.flatMap((x) => checkBullet(source, x).problems).map(asAdded).filter((p) => !IGNORED_FACT_KINDS.has(p.kind)).map(problemText))];
+  const kept = (x) => (p) => !IGNORED_FACT_KINDS.has(p.kind) && (p.kind !== 'scope-added' || FIRST_PERSON.test(x));
+  const facts = [...new Set(sentences.flatMap((x) => checkBullet(source, x).problems.map(asAdded).filter(kept(x))).map(problemText))];
   const shape = job.channel === 'email'
     ? checkEmail({ kind: job.kind, subject: draft.subject, body: draft.body, signature: sign, first: true, jobId: job.jobId, mutuals })
     : checkLinkedIn({ kind: job.kind, text: assembleLinkedIn({ first: first(job.contact.name), body: draft.body }), jobId: job.jobId, mutuals });
@@ -205,7 +229,15 @@ export function draftProblems(job, draft, { sources, sign, mutuals = [] }) {
 }
 
 // One model call per company for the bodies, one repair call for the drafts that failed, then hold what still fails.
-async function draftCompany(group, ctx) {
+async function draftCompany(all, ctx) {
+  const bad = all.filter((j) => contactNameProblem(j.contact?.name));
+  const group = all.filter((j) => !bad.includes(j));
+  const held = bad.map((j) => ({ ...j, flags: [contactNameProblem(j.contact?.name)] }));
+  if (!group.length) return held;
+  return [...held, ...(await draftGroup(group, ctx))];
+}
+
+async function draftGroup(group, ctx) {
   const items = group.map((j, i) => ({ ...j, id: String(i + 1) }));
   const prompt = draftPrompt({ items, facts: ctx.facts, posting: { company: group[0].company, title: group[0].title, jobId: group[0].jobId }, student: ctx.student, lessons: ctx.lessons, tag: ctx.tag() });
   const call = async (text, step) => parseDrafts((await ctx.headless({ agent: ctx.agent, prompt: text, step, feature: 'P4', dataDir: ctx.dataDir, date: ctx.today, source: ctx.source, root: ctx.root })).text).drafts;
@@ -246,11 +278,11 @@ function itemOf(j, { sign, studentName, notBefore }) {
   if (j.kind === 'connect') return { ...base, role: `${j.contact.name} (connect, no note)`, preview: '(connection request, no note)', message: '' };
   if (j.kind === 'referral-link') {
     const m = referralLinkEmail({ recruiterFirst: first(j.contact.name), referrer: j.referrer, title: j.title, jobId: j.jobId, company: j.company, student: sign || studentName });
-    return { ...base, role: `${j.contact.name} (referral-link, email to ${j.contact.email})`, preview: m.text, message: m.text, to: j.contact.email, subject: m.subject };
+    return { ...base, role: `${j.contact.name} (referral-link, email to ${j.contact.email})`, preview: m.text, message: m.text, to: j.contact.email, subject: m.subject, not_after: notAfterOf(notBefore) };
   }
   if (j.channel === 'email') {
     const text = assembleEmail({ first: first(j.contact.name), body: j.draft.body, sign });
-    return { ...base, role: `${j.contact.name} (${j.kind}, email to ${j.contact.email})`, preview: text, message: text, to: j.contact.email, subject: j.draft.subject };
+    return { ...base, role: `${j.contact.name} (${j.kind}, email to ${j.contact.email})`, preview: text, message: text, to: j.contact.email, subject: j.draft.subject, not_after: notAfterOf(notBefore) };
   }
   const text = assembleLinkedIn({ first: first(j.contact.name), body: j.draft.body });
   return { ...base, role: `${j.contact.name} (${j.kind})`, preview: text, message: text };
@@ -278,18 +310,24 @@ export async function outreachDay({ paths, today, flags = {}, deps = {}, say = c
   const queue = deps.queue ?? (await loadQueue({ paths, config, today, actionRows, queueFile: flags.queue, n: config.outreach?.warm_to ?? 50 }));
   const records = contactRecords(contactRows, actionRows);
   // An address is used only when it was sourced or a two-sample pattern holds, and the domain has a mail server.
+  // Only recruiters at those companies are resolved, once per name and domain; a dry run never calls the paid finder.
+  // Queued companies, plus companies where a referral came in (the referral-link email goes to their recruiter).
+  const queued = new Set([...queue.map((q) => lower(q.company)), ...contactRows.filter((c) => c.stage === 'referred').map((c) => lower(c.company))]);
   const resolved = [];
+  const seenEmail = new Map();
   for (const f of found) {
-    if (!/recruit|talent|university|campus/i.test(f.headline ?? '')) {
-      resolved.push(f);
+    if (!/recruit|talent|university|campus/i.test(f.headline ?? '') || !queued.has(lower(f.company))) {
+      resolved.push(/recruit|talent|university|campus/i.test(f.headline ?? '') ? { ...f, email: '', email_source: '' } : f);
       continue;
     }
     const domain = f.email ? f.email.split('@')[1] : f.domain ?? '';
     const sourced = f.email && SOURCES.includes(f.email_source) && f.email_source !== 'pattern' ? [{ email: f.email, source: f.email_source }] : [];
-    const res = domain ? await resolveEmail({ paths, config, name: f.name, domain, sourced, now: new Date(nowMs), deps: deps.email ?? {} }) : { skip: 'no domain' };
+    const k = `${lower(f.name)}|${lower(domain)}`;
+    if (!seenEmail.has(k)) seenEmail.set(k, domain ? await resolveEmail({ paths, config, name: f.name, domain, sourced, now: new Date(nowMs), noFinder: Boolean(flags.dryRun), deps: deps.email ?? {} }) : { skip: 'no domain' });
+    const res = seenEmail.get(k);
     resolved.push(res.skip ? { ...f, email: '', email_source: '', email_skip: res.skip } : { ...f, email: res.email, email_source: res.source });
   }
-  const plan = planDay({ queue, found: resolved, records, contactRows, actionRows, applied: appliedPostings(paths.dataDir, actionRows), stops: await stoppedKeys(paths.dataDir), config, nowMs, limits });
+  const plan = planDay({ queue, found: resolved, records, contactRows, actionRows, applied: appliedPostings(paths.dataDir, actionRows), stops: await stoppedKeys(paths.dataDir), waiting: waitingKeys(paths.dataDir), config, nowMs, limits });
   for (const s of plan.skipped) say(`outreach-day: ${s.company}: ${s.reason}`);
   const { cv, digest, candidate, facts } = studentFacts(paths);
   const studentName = String(candidate.full_name ?? '').trim() || (/^#\s+([^:\n]+)/m.exec(cv)?.[1].trim() ?? '');

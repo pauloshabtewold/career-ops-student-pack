@@ -44,7 +44,8 @@ import { append as appendLedger, zeroRow } from '../lib/usage-ledger.mjs';
 import { freshSearchUrl, readArchetypes } from './alert-plan.mjs';
 import { applyTriageFile, parseResults } from './apply-triage.mjs';
 import { CEILINGS, effectiveLimits } from './budget.mjs';
-import { observeLinkedIn } from './linkedin-guard.mjs';
+import { currentMode, observeLinkedIn } from './linkedin-guard.mjs';
+import { splitFrame } from '../lib/shared/linkedin-guard.mjs';
 import { prefilter } from './prefilter.mjs';
 
 export const SEEN_FILE = 'fresh-seen.tsv';
@@ -278,6 +279,12 @@ async function linkedinFresh({ paths, config, runner, notes, nowFn, sleep, force
     // The window is asked again after the wait: a check that lands at 22:00 would log a refusal for the whole day.
     if (!inLinkedinWindow(config, nowFn())) return { pages: 0, jobs: [] };
   }
+  // A signed-out pause lifts only after a signed-in read, and every LinkedIn read is refused while paused, so the hourly
+  // run starts the guard's sign-in probe (one feed read at most every 30 minutes, only after the acknowledgement).
+  if ((await currentMode(paths)).mode === 'paused') {
+    const probe = packScript(paths, runner, 'linkedin-guard.mjs', ['probe'], 120 * 1000);
+    notes.push(`fresh scan: LinkedIn jobs were paused (signed out); sign-in probe: ${firstLine(probe)}`);
+  }
   const url = freshSearchUrl({ config, archetypes: readArchetypes(paths.dataDir) });
   for (const command of ['check', 'log']) {
     const res = packScript(paths, runner, 'budget.mjs', [command, 'linkedin.fresh_search', '--target', 'fresh-search']);
@@ -286,18 +293,19 @@ async function linkedinFresh({ paths, config, runner, notes, nowFn, sleep, force
       return { pages: 0, jobs: [] };
     }
   }
-  const read = packScript(paths, runner, 'chrome.mjs', ['read', url, '--links'], 120 * 1000);
+  const read = packScript(paths, runner, 'chrome.mjs', ['read', url, '--links', '--frame'], 120 * 1000);
   if (!read.ok) {
     notes.push(`fresh scan: LinkedIn page not read (${firstLine(read)})`);
     return { pages: 0, jobs: [] };
   }
   // The LinkedIn guard reads every LinkedIn page: signed out pauses LinkedIn jobs, a checkpoint stops them.
-  const seen = await observeLinkedIn({ paths, config, page: { url, title: '', text: read.out }, now: nowFn() });
+  const page = splitFrame(read.out, url);
+  const seen = await observeLinkedIn({ paths, config, page, now: nowFn() });
   if (seen.mode !== 'run') {
     notes.push(`fresh scan: LinkedIn showed a ${seen.verdict.state} page; LinkedIn jobs are ${seen.mode}`);
     return { pages: 1, jobs: [] };
   }
-  return { pages: 1, jobs: linkedinJobs(read.out) };
+  return { pages: 1, jobs: linkedinJobs(page.text) };
 }
 
 // Postings neither seen by an earlier scan nor in the pipeline; T13 off keeps the seen-file check only.

@@ -4,7 +4,8 @@
 // Run:  node --test tests/shared/outreach-text.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { assembleEmail, assembleLinkedIn, checkEmail, checkLinkedIn, draftPrompt, isStopRequest, messageFeatures, parseDrafts, referralLinkEmail, signature, toneOf, wordCount } from '../../lib/shared/outreach-text.mjs';
+import { assembleEmail, assembleLinkedIn, checkEmail, checkLinkedIn, draftPrompt, messageFeatures, parseDrafts, referralLinkEmail, signature, toneOf, wordCount } from '../../lib/shared/outreach-text.mjs';
+import { isStopRequest } from '../../lib/shared/reply-watch.mjs';
 
 const words = (n) => Array.from({ length: n }, (_, i) => `word${i}`).join(' ');
 const intro = 'I am a junior at State University studying computer science, and I am applying for the Software Engineering Intern role (job ID R-1042). Last summer I built a robot arm controller in Python with ROS that cut calibration time for our lab team. I would love to learn what your team looks for in interns. Would you have ten minutes for a short call this month?';
@@ -53,9 +54,11 @@ test('a mutual contact is named only with permission', () => {
   assert.ok(checkLinkedIn({ kind: 'advice', text: 'Alex Friend mentioned you. What do you enjoy most?', mutuals }).length === 1);
 });
 
+// Review fix 2: a bare "unsubscribe" is a mail footer word, not a request, so it moved from the true list to the false
+// list; "unsubscribe me" in the person's own sentence is the request.
 test('stop requests are recognized', () => {
-  for (const t of ['Please stop messaging me.', 'Do not contact me again', 'unsubscribe', 'Remove me from your list']) assert.equal(isStopRequest(t), true, t);
-  for (const t of ['Happy to help!', 'I do not know the answer, but ask Sam.']) assert.equal(isStopRequest(t), false, t);
+  for (const t of ['Please stop messaging me.', 'Do not contact me again', 'Please unsubscribe me.', 'Remove me from your list', 'Stop reaching out.', "Please don't reach out to me again.", 'Please take me off your list.', 'Not interested, thanks.']) assert.equal(isStopRequest(t), true, t);
+  for (const t of ['Happy to help!', 'I do not know the answer, but ask Sam.', 'unsubscribe', 'Sounds good.\n\nUnsubscribe · Help', 'Thanks!\n\nOn Mon, Dec 1, 2026 at 9:00 AM Sam Placeholder wrote:\n> please stop messaging me']) assert.equal(isStopRequest(t), false, t);
 });
 
 test('tone of a reply: length, register, greeting and sign-off', () => {

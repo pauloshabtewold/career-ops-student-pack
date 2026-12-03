@@ -133,8 +133,10 @@ const APPROVAL_RE = /^(send|submit) (all|\d+(,\s*\d+)*)$/;
 const NEEDS_APPROVAL = [...LINKEDIN_SENDS];
 const EXIT = { ok: 0, refused: 3, wait: 4, 'needs-user': 5 };
 
-// Easy Apply happens on LinkedIn, so it shares LinkedIn's window, gap and warning stop.
-const groupOf = (action) => (action.startsWith('linkedin.') || action === 'apply.easy_apply' ? 'linkedin' : action.startsWith('handshake.') ? 'handshake' : null);
+// Easy Apply happens on LinkedIn, so it shares LinkedIn's window, gap and warning stop, and so does opening a LinkedIn
+// posting in the browser (apply.jd_browser with --target on linkedin.com): a guard stop or pause blocks it too.
+const LINKEDIN_URL = /(?:^|\/\/|\.)linkedin\.com\b/i;
+const groupOf = (action, args = {}) => (action.startsWith('linkedin.') || action === 'apply.easy_apply' || (action === 'apply.jd_browser' && LINKEDIN_URL.test(String(args.target ?? ''))) ? 'linkedin' : action.startsWith('handshake.') ? 'handshake' : null);
 const toMinutes = (hhmm) => {
   const [h, m] = String(hhmm).split(':').map(Number);
   return h * 60 + m;
@@ -180,7 +182,7 @@ function makeContext({ action, args, history, contacts = [], config, session, no
   };
   return {
     action, args, config, session, L, local, nowMs, rows, contacts, remainingFrom, refuse, cap,
-    group: groupOf(action),
+    group: groupOf(action, args),
     count: (pred) => rows.filter(pred).length,
     isToday: (r) => r.date === local.date,
     inWeek: (r) => r.ms > nowMs - 7 * DAY_MS && r.ms <= nowMs,
@@ -226,8 +228,9 @@ function windowRefusal({ action, args, group, local, refuse }) {
   return null;
 }
 
-// Reads that need the one-time LinkedIn risk acknowledgement before they run.
-const ACK_ACTIONS = ['linkedin.contact_search', 'linkedin.inbox_read'];
+// Every automated LinkedIn read needs the one-time LinkedIn risk acknowledgement before it runs (owner decision
+// 2026-12-03: the hourly fresh-search read too, not only the Phase 4 reads).
+const ACK_ACTIONS = ['linkedin.fresh_search', 'linkedin.contact_search', 'linkedin.inbox_read'];
 
 // The LinkedIn guard first: a stopped or paused guard refuses every LinkedIn action without a refusal row, so the guard
 // rows stay the one record of why and a sign-in lifts a pause at once. Then the acknowledgement for automated reads.
@@ -377,8 +380,14 @@ function declinedEmails(rows) {
 function gmailRule(ctx) {
   const { args, L, rows, refuse, cap, count, isToday } = ctx;
   if (args.email && declinedEmails(rows).has(lower(args.email))) return refuse(`${args.email} belongs to a contact who declined; no more messages`, { unlogged: true });
-  const daily = cap(L.email_per_day, count((r) => r.action === 'gmail.send' && isToday(r)), 'emails today');
-  if (daily) return daily;
+  // The daily email cap is for outreach: an application follow-up, or an answer to someone who already wrote back (an
+  // interview invite, a thank-you), neither counts nor is held back by it.
+  const repliedBefore = (r, ms) => rows.some((x) => x.action === 'linkedin.reply' && lower(x.target) === lower(r.target) && sameCompany(r.company)(x) && x.ms <= ms);
+  const outreachEmail = (r) => r.action === 'gmail.send' && !isAppFollowup(r) && !repliedBefore(r, r.ms);
+  if (!args.followup && !repliedBefore({ target: args.target, company: args.company }, ctx.nowMs)) {
+    const daily = cap(L.email_per_day, count((r) => outreachEmail(r) && isToday(r)), 'outreach emails today');
+    if (daily) return daily;
+  }
   if (args.followup) {
     const app = (r) => lower(r.target) === lower(args.target) && sameCompany(args.company)(r);
     if (rows.some((r) => isAppFollowup(r) && app(r))) return refuse(`${args.target} already had its follow-up email`, { unlogged: true });
@@ -481,7 +490,35 @@ export function approvedItem(rows, batchId, item) {
 // A missing approval refuses this one item only: it is marked unlogged so it does not write a budget.refusal row that
 // would stop every other approved item for the rest of the day. batch is the stored batch (data/batches/<id>.json) when
 // it exists: an item that names a target is spent only on that target, so an approval for one person never sends to another.
-function approvalRefusal({ action, args = {}, history = [], batch = null, now = null }) {
+// A second referral ask to the same person waits for a new reply: a send or pending row for this target after their
+// last logged reply whose batch item was a referral-ask refuses this one. batchOf(id) reads a stored batch.
+function repeatAskRefusal({ listed, args, history, batchOf, refuse }) {
+  if (listed.action !== 'referral-ask' || !batchOf) return null;
+  const mine = history.filter((r) => lower(r.target) === lower(args.target) && sameCompany(args.company)(r));
+  const lastReply = Math.max(-Infinity, ...mine.filter((r) => r.action === 'linkedin.reply').map((r) => r.ms ?? Date.parse(r.ts)));
+  const askedSince = mine.some((r) => (SEND_KINDS.includes(r.action) || PENDING.includes(r.action)) && (r.ms ?? Date.parse(r.ts)) > lastReply && batchOf(detailValue(r.detail, 'batch'))?.items?.[Number(detailValue(r.detail, 'item')) - 1]?.action === 'referral-ask');
+  return askedSince ? refuse(`${args.target} already has a referral ask with no reply since; wait for a new reply before asking again`) : null;
+}
+
+// An item with a send window (not_before to not_after, a morning email) goes only inside that window on some day: before
+// it, or after it, the check waits for the next window start (the same clock time on a later weekday).
+function windowWait({ listed, args, now }) {
+  const at = Date.parse(listed.not_before ?? '');
+  const until = Date.parse(listed.not_after ?? '');
+  if (!now || !Number.isFinite(at)) return null;
+  const nowMs = now.getTime();
+  if (at > nowMs) return result('wait', `item ${args.item} of batch ${args.batchId} is scheduled for ${listed.not_before}`, { earliest: new Date(at).toISOString() });
+  if (!Number.isFinite(until) || until <= at) return null;
+  for (let k = 0; k < 14; k++) {
+    const start = at + k * DAY_MS;
+    if (k > 0 && [0, 6].includes(new Date(start).getUTCDay())) continue;
+    if (nowMs < start) return result('wait', `item ${args.item} of batch ${args.batchId} missed its send window; next window opens ${new Date(start).toISOString()}`, { earliest: new Date(start).toISOString() });
+    if (nowMs <= until + k * DAY_MS) return null;
+  }
+  return result('refused', `item ${args.item} of batch ${args.batchId} missed its send window for two weeks; draft it again`, { period: 'day', unlogged: true });
+}
+
+function approvalRefusal({ action, args = {}, history = [], batch = null, batchOf = null, now = null }) {
   if (!SEND_KINDS.includes(action) || args.recheck) return null;
   const refuse = (reason) => result('refused', reason, { period: 'day', unlogged: true });
   if (!args.batchId || !Number.isInteger(args.item)) return refuse(`${action} needs --batch-id and --item from an approved batch`);
@@ -490,10 +527,10 @@ function approvalRefusal({ action, args = {}, history = [], batch = null, now = 
   const listed = batch.items?.[args.item - 1];
   if (!listed) return refuse(`batch ${args.batchId} has no item ${args.item}`);
   if (listed.target && lower(listed.target) !== lower(args.target)) return refuse(`item ${args.item} of batch ${args.batchId} was approved for ${listed.target}, not ${args.target ?? '(no target)'}`);
+  const again = repeatAskRefusal({ listed, args, history, batchOf, refuse });
+  if (again) return again;
   // Sends are spread through the day and emails go on the recipient's weekday morning: an item scheduled for later waits.
-  const at = Date.parse(listed.not_before ?? '');
-  if (now && Number.isFinite(at) && at > now.getTime()) return result('wait', `item ${args.item} of batch ${args.batchId} is scheduled for ${listed.not_before}`, { earliest: new Date(at).toISOString() });
-  return null;
+  return windowWait({ listed, args, now });
 }
 
 // The CLI check: a send kind first needs its approved, unused batch item (bound to its target), then the ceilings decide.
@@ -761,7 +798,7 @@ async function cmdCheckLog(env) {
 
   const { rows: contacts } = await readTsv(join(paths.dataDir, 'contacts.tsv'));
   const batch = command === 'check' && SEND_KINDS.includes(action) && flags.batchId ? readBatch(paths.dataDir, flags.batchId) : null;
-  const res = evaluateCheck({ action, args: argsFrom(flags, command === 'log'), history: all, contacts, config, session, now, batch });
+  const res = evaluateCheck({ action, args: argsFrom(flags, command === 'log'), history: all, contacts, config, session, now, batch, batchOf: (id) => (id ? readBatch(paths.dataDir, id) : null) });
   if (res.status === 'refused' && !res.repeat && !res.unlogged) {
     const scope = res.scope ?? action;
     await write([mkRow('budget.refusal', { target: scope, detail: `period=${res.period ?? 'day'};reason=${res.reason}` })]);

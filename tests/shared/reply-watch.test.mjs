@@ -98,3 +98,19 @@ test('LinkedIn messaging and connections pages parse into threads and accepted p
   assert.deepEqual(people.map((p) => [p.name, p.connected]), [['Morgan Mock', 'December 1, 2026'], ['Casey Stub', '3 weeks ago']]);
   assert.deepEqual(parseLinkedInInbox('Home\nMy Network\nMessaging'), []);
 });
+
+// Review fix 2: the stop rule reads only the person's own words. Saved emails with real notification and ATS footers.
+test('a footer unsubscribe link or quoted history is never a stop; a stop in a notification preview is', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const { ownText } = await import('../../lib/shared/reply-watch.mjs');
+  const fix = (f) => readFileSync(join(import.meta.dirname, '..', 'fixtures', 'reply-watch', f), 'utf8');
+  const li = { from: 'LinkedIn <messages-noreply@linkedin.example.com>', subject: 'Jordan Fixture sent you a message', text: fix('linkedin-notification.txt') };
+  assert.equal(replyEvent(li), 'call');
+  assert.doesNotMatch(linkedinNotification(li).preview, /Unsubscribe|LinkedIn Corporation/);
+  assert.equal(replyEvent({ from: 'Riley Sample <riley@example-ats.example.com>', subject: 'Re: State University student', text: fix('ats-relay-reply.txt') }), 'interview', 'a call request, not a stop');
+  assert.equal(replyEvent({ from: 'riley.sample@example.com', subject: 'Re: hello', text: fix('quoted-stop.txt') }), 'question');
+  assert.doesNotMatch(ownText(fix('quoted-stop.txt')), /Do not contact/);
+  assert.equal(replyEvent({ from: 'LinkedIn <messages-noreply@linkedin.example.com>', subject: 'Quinn Example sent you a message', text: fix('linkedin-notification-stop.txt') }), 'stop');
+  for (const t of ['Stop reaching out.', "Please don't reach out to me again.", 'Please take me off your list.', 'Not interested, thanks.']) assert.equal(replyEvent({ from: 'a@example.com', subject: 'Re: hi', text: t }), 'stop', t);
+});

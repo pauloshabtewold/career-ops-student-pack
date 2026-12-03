@@ -27,6 +27,7 @@ import { pageFromHtml } from '../lib/shared/linkedin-guard.mjs';
 import { rankContacts } from '../lib/shared/outreach-plan.mjs';
 import { evaluate } from './budget.mjs';
 import { linkedinGate, observeLinkedIn } from './linkedin-guard.mjs';
+import { splitFrame } from '../lib/shared/linkedin-guard.mjs';
 import { FOUND_FILE, FOUND_HEADER } from './outreach-day.mjs';
 
 export const SEARCH_ACTION = 'linkedin.contact_search';
@@ -59,6 +60,9 @@ export function parsePeople(text, company) {
     }
     out.push({ company, name, headline, degree: m[2].startsWith('1') ? 1 : m[2].startsWith('2') ? 2 : 3, mutual, profile_url: profile });
   }
+  // chrome.mjs read --people lists profile links after the text ("[n] Name ... -> https://www.linkedin.com/in/x").
+  const refs = [...String(text ?? '').matchAll(/^\[\d+\]\s+(.*?)\s+->\s+(https:\/\/www\.linkedin\.com\/in\/[A-Za-z0-9_-]+\/?)/gm)];
+  for (const p of out) if (!p.profile_url) p.profile_url = refs.find((r) => r[1].toLowerCase().startsWith(p.name.toLowerCase()))?.[2] ?? '';
   return out;
 }
 
@@ -124,12 +128,14 @@ async function cmdSearch({ paths, config, flags, now, today, deps, say }) {
     await appendAction(join(paths.dataDir, 'action-log.tsv'), { ts: now.toISOString(), date: today, session: 'contact-search', action: SEARCH_ACTION, target: 'contact-search', company: flags.company, approval: '', detail: '' });
     const runner = deps.runner ?? runText;
     try {
-      text = String(runner(process.execPath, [join(paths.packRoot, 'scripts', 'chrome.mjs'), 'read', url, '--links', '--root', paths.root, '--data-dir', paths.dataDir], { cwd: paths.root, timeout: 120000 }) ?? '');
+      text = String(runner(process.execPath, [join(paths.packRoot, 'scripts', 'chrome.mjs'), 'read', url, '--people', '--frame', '--root', paths.root, '--data-dir', paths.dataDir], { cwd: paths.root, timeout: 120000 }) ?? '');
     } catch (err) {
       say(`contact-search: LinkedIn page not read (${String(err?.stdout ?? err?.message ?? err).split('\n')[0]})`);
       return 7;
     }
-    const seen = await observeLinkedIn({ paths, config, page: { url, title: '', text }, now, today, deps });
+    const page = splitFrame(text, url);
+    text = page.text;
+    const seen = await observeLinkedIn({ paths, config, page, now, today, deps });
     if (seen.mode !== 'run') {
       say(`contact-search: LinkedIn showed a ${seen.verdict.state} page; LinkedIn jobs are ${seen.mode}`);
       return 3;

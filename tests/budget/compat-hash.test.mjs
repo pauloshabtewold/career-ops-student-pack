@@ -81,9 +81,11 @@ test('M-002-S21 compat-hash --write rewrites only budgetSha256, keeping key orde
 // M-001-S13-vuak keep: the usage cap lives in lib/shared/usage-cap.mjs, so scripts/budget.mjs and its pinned hash stay
 // byte-identical to the reviewed tree. The pin moves only with a deliberate budget change: phase 4 outreach (owner
 // decision 2026-11-29) added email_per_day, the two hourly LinkedIn read limits, one active contact per company per
-// channel, the LinkedIn guard and the not_before wait (was 3344ffb0fb6525a4...).
+// channel, the LinkedIn guard and the not_before wait (was 3344ffb0fb6525a4...); the phase 4 review fixes (owner decision
+// 2026-12-03) added the acknowledgement for the fresh-search read, LinkedIn posting opens in the LinkedIn group, the
+// second-referral-ask refusal, the outreach-only email cap and the send window (was c81676705cbf63ff...).
 test('M-001-S13-vuak keep: scripts/budget.mjs and compat.json budgetSha256 stay byte-identical', () => {
-  const PINNED = 'c81676705cbf63ff2a7c85e3ac7038832719afcf34de3ac029909327dc5b6277';
+  const PINNED = '4a2da58fb67c7b9ca1cc1e46b3dabe13b13715b00d9c906138016fe178d0ec68';
   assert.equal(sha(join(PACK_ROOT, 'scripts', 'budget.mjs')), PINNED);
   assert.equal(JSON.parse(readFileSync(join(PACK_ROOT, 'compat.json'), 'utf8')).budgetSha256, PINNED);
 });

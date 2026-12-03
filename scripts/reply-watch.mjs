@@ -15,7 +15,7 @@
 // Exit codes: 0 ok, 2 usage, 3 refused (linkedin: not acknowledged, guard, budget), 4 wait (hourly limit), 7 no Chrome.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { appendAction, readActionLog } from '../lib/action-log.mjs';
+import { appendAction, detailValue, readActionLog } from '../lib/action-log.mjs';
 import { UsageError, isMain, parseArgs, runCli } from '../lib/args.mjs';
 import { writeBatches } from '../lib/batch-file.mjs';
 import { createClock } from '../lib/clock.mjs';
@@ -28,12 +28,13 @@ import { runText } from '../lib/run.mjs';
 import { appendTsv, readTsv } from '../lib/tsv.mjs';
 import { domainOf, patternOf } from '../lib/shared/email-address.mjs';
 import { emailNotBefore, jobIdOf, proposeTimes } from '../lib/shared/outreach-plan.mjs';
-import { assembleEmail, assembleLinkedIn, checkEmail, checkLinkedIn, draftPrompt, parseDrafts, signature, toneOf } from '../lib/shared/outreach-text.mjs';
+import { assembleEmail, assembleLinkedIn, contactNameProblem, draftPrompt, parseDrafts, signature, toneOf } from '../lib/shared/outreach-text.mjs';
 import { bouncedAddress, handoffKit, inboxMessages, interviewSource, linkedinNotification, newMessages, parseAcceptedConnections, parseLinkedInInbox, prepBrief, reactionTo, replyEvent } from '../lib/shared/reply-watch.mjs';
 import { evaluate } from './budget.mjs';
 import { BOUNCES_FILE, splitName } from './email-address.mjs';
 import { linkedinGate, observeLinkedIn } from './linkedin-guard.mjs';
-import { FOUND_FILE, appliedPostings, draftProblems, recordStop } from './outreach-day.mjs';
+import { splitFrame } from '../lib/shared/linkedin-guard.mjs';
+import { FOUND_FILE, appliedPostings, draftProblems, notAfterOf, recordStop, studentFacts } from './outreach-day.mjs';
 
 export const SEEN_FILE = join('outreach', 'reply-seen.json');
 export const INBOX_ACTION = 'linkedin.inbox_read';
@@ -76,6 +77,18 @@ export function matchContact(m, { actionRows = [], found = [] }) {
   const f = found.find((x) => lower(x.email) === addr);
   if (!sent && !f) return null;
   return { name: sent?.target ?? f?.name, company: sent?.company ?? f?.company, channel: 'email', email: addr, headline: f?.headline ?? '', text: m.text };
+}
+
+// What a contact did, in the action log budget.mjs and outreach-state read: every matched reply is a linkedin.reply
+// (once per message key, the same detail budget.mjs log --reply writes), and a stop is also a linkedin.declined, so no
+// nudge, follow-up or second message passes the send check and outreach-drafts drafts nothing more for that person.
+async function logObserved({ paths, actionRows, now, today }, action, who, key = '') {
+  const k = String(key).replace(/[;=\s]/g, '');
+  const same = (r) => r.action === action && lower(r.target) === lower(who.name) && lower(r.company) === lower(who.company) && (action !== 'linkedin.reply' || detailValue(r.detail, 'reply') === k);
+  if (actionRows.some(same)) return;
+  const row = { ts: now.toISOString(), date: today, session: 'reply-watch', action, target: who.name, company: who.company, approval: '', detail: k && action === 'linkedin.reply' ? `reply=${k}` : '' };
+  await appendAction(join(paths.dataDir, 'action-log.tsv'), row);
+  actionRows.push({ ...row, ms: now.getTime() });
 }
 
 const DRAFT_KIND = { thanks: 'thanks', 'invite-reply': 'invite-reply', reply: 'reply' };
@@ -121,10 +134,11 @@ export async function poll({ paths, config, today, now, input, messages: given =
   const actionRows = await readActionLog(join(paths.dataDir, 'action-log.tsv'));
   const { rows: found } = await readTsv(join(paths.dataDir, FOUND_FILE));
   const { rows: contactRows } = await readTsv(join(paths.dataDir, 'contacts.tsv'));
-  const cv = existsSync(join(paths.root, 'cv.md')) ? readFileSync(join(paths.root, 'cv.md'), 'utf8') : '';
-  const studentName = /^#\s+([^:\n]+)/m.exec(cv)?.[1].trim() ?? '';
+  // The same fact source as outreach-day: cv.md, article-digest.md and the profile candidate block.
+  const { cv, digest, candidate, facts } = studentFacts({ ...paths, configDir: paths.configDir ?? join(paths.root, 'config') });
+  const studentName = String(candidate.full_name ?? '').trim() || (/^#\s+([^:\n]+)/m.exec(cv)?.[1].trim() ?? '');
   const sign = signature({ name: studentName, school: config.outreach?.school ?? '', linkedin: config.outreach?.linkedin_url ?? '' });
-  const ctx = { facts: cv, sources: cv, sign, student: { name: studentName, school: config.outreach?.school ?? '' }, agent: config.agent ?? 'claude', dataDir: paths.dataDir, today, source: deps.source ?? 'scheduled', root: paths.root, headless: deps.headless ?? runHeadless };
+  const ctx = { facts, sources: [cv, digest, ...Object.values(candidate).map(String)].join('\n'), sign, student: { name: studentName, school: config.outreach?.school ?? '' }, agent: config.agent ?? 'claude', dataDir: paths.dataDir, today, source: deps.source ?? 'scheduled', root: paths.root, headless: deps.headless ?? runHeadless };
   const applied = appliedPostings(paths.dataDir, actionRows);
   const items = [];
   const notes = [];
@@ -144,12 +158,17 @@ export async function poll({ paths, config, today, now, input, messages: given =
     const who = matchContact(m, { actionRows, found });
     if (!who) continue;
     replies++;
+    const log = { paths, actionRows, now, today };
+    if (!dryRun) await logObserved(log, 'linkedin.reply', who, m.key);
     const reaction = reactionTo(event);
     const history = actionRows.filter((r) => lower(r.company) === lower(who.company));
     const app = applied.get(lower(who.company));
     const posting = { title: app?.title ?? '', url: app?.url ?? '', jobId: jobIdOf({ url: app?.url ?? '' }) };
     if (reaction.stop) {
-      if (!dryRun) await recordStop(paths.dataDir, { name: who.name, company: who.company, date: today });
+      if (!dryRun) {
+        await recordStop(paths.dataDir, { name: who.name, company: who.company, date: today });
+        await logObserved(log, 'linkedin.declined', who);
+      }
       notes.push(`${who.name} at ${who.company} asked to stop: no more messages on any channel`);
       continue;
     }
@@ -178,6 +197,11 @@ export async function poll({ paths, config, today, now, input, messages: given =
       notes.push(`${who.name} at ${who.company}: ${event}; would draft a ${reaction.draft}`);
       continue;
     }
+    const badName = contactNameProblem(who.name);
+    if (badName) {
+      notes.push(`a reply at ${who.company}: ${badName}`);
+      continue;
+    }
     const res = await draftReply({ who, kind: DRAFT_KIND[reaction.draft] ?? 'reply', posting, ctx });
     if (res.flags.length) {
       notes.push(`${who.name} at ${who.company}: reply draft held: ${res.flags.join('; ')}`);
@@ -186,7 +210,7 @@ export async function poll({ paths, config, today, now, input, messages: given =
     const text = who.channel === 'email' ? assembleEmail({ first: first(who.name), body: res.draft.body, sign }) : assembleLinkedIn({ first: first(who.name), body: res.draft.body });
     const kind = res.job.kind;
     const notBefore = who.channel === 'email' ? emailNotBefore({ nowMs: now.getTime(), timeZone: config.timezone || 'UTC', kind }) : now.toISOString();
-    items.push({ company: who.company, role: `${who.name} (${event} ${kind}${who.channel === 'email' ? `, email to ${who.email}` : ''})`, score: null, preview: [text, ...extra].join('\n\n'), link: '', message: text, action: kind === 'reply' ? 'reply' : kind, channel: who.channel, target: who.name, not_before: notBefore, ...(who.channel === 'email' ? { to: who.email, subject: res.draft.subject } : {}) });
+    items.push({ company: who.company, role: `${who.name} (${event} ${kind}${who.channel === 'email' ? `, email to ${who.email}` : ''})`, score: null, preview: [text, ...extra].join('\n\n'), link: '', message: text, action: kind === 'reply' ? 'reply' : kind, channel: who.channel, target: who.name, not_before: notBefore, ...(who.channel === 'email' ? { to: who.email, subject: res.draft.subject, ...(kind === 'reply' || kind === 'thanks' || kind === 'invite-reply' ? {} : { not_after: notAfterOf(notBefore) }) } : {}) });
   }
   if (!dryRun) writeSeen(paths.dataDir, seen);
   for (const n of notes) say(`reply-watch: ${n}`);
@@ -242,12 +266,14 @@ async function cmdLinkedin({ paths, config, now, today, deps, say }) {
     await appendAction(join(paths.dataDir, 'action-log.tsv'), { ts: now.toISOString(), date: today, session: 'reply-watch', action: INBOX_ACTION, target: name, company: '', approval: '', detail: '' });
     let text;
     try {
-      text = String(runner(process.execPath, [join(paths.packRoot, 'scripts', 'chrome.mjs'), 'read', url, '--root', paths.root, '--data-dir', paths.dataDir], { cwd: paths.root, timeout: 120000 }) ?? '');
+      text = String(runner(process.execPath, [join(paths.packRoot, 'scripts', 'chrome.mjs'), 'read', url, '--frame', '--root', paths.root, '--data-dir', paths.dataDir], { cwd: paths.root, timeout: 120000 }) ?? '');
     } catch (err) {
       say(`reply-watch: LinkedIn page not read (${String(err?.stdout ?? err?.message ?? err).split('\n')[0]})`);
       return 7;
     }
-    const seen = await observeLinkedIn({ paths, config, page: { url, title: '', text }, now, today, deps });
+    const page = splitFrame(text, url);
+    text = page.text;
+    const seen = await observeLinkedIn({ paths, config, page, now, today, deps });
     if (seen.mode !== 'run') {
       say(`reply-watch: LinkedIn showed a ${seen.verdict.state} page; LinkedIn jobs are ${seen.mode}`);
       return 3;

@@ -36,6 +36,7 @@ import { append as appendLedger, zeroRow } from '../lib/usage-ledger.mjs';
 import { approvedItem, effectiveLimits } from './budget.mjs';
 import { liveState } from './chrome.mjs';
 import { fitScore } from './fill-plan.mjs';
+import { LINKEDIN_ACK_LINE, ackGiven } from '../lib/shared/linkedin-guard.mjs';
 
 // Positive terms only: a negated phrase once hid real rejection mail. regret, candidates, selected, invitation, invited and
 // call reach outcome mails that name no application, interview or offer (tests/fixtures/quality/outcome-mails.json).
@@ -503,6 +504,7 @@ export async function autopilot({ paths, today, deps = {} }) {
     const recheck = config.chrome_in_schedule !== 'yes' && probeUnsure(paths.dataDir) ? `; the schedule probe could not tell, so ${RECHECK_OFFER}` : '';
     lines.push(`waiting for Chrome: ${waiting.join(', ')}${config.chrome_in_schedule === 'yes' ? ' (the automation Chrome was not open)' : ' (chrome_in_schedule is no)'}${recheck}`);
   }
+  if (!ackGiven(config.outreach?.linkedin_risk_ack)) lines.push(LINKEDIN_ACK_LINE);
   let footer = [];
   try {
     footer = await sectionFooter({ paths, config, waiting, fillWaiting: tally.fillWaiting });

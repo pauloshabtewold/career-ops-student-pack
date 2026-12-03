@@ -10,7 +10,8 @@
 //        [--root R] [--data-dir D] [--json]
 // Exit codes: 0 an address (resolve) or a sample saved, 2 usage, 3 skipped (the reason is printed).
 import { resolveMx as dnsResolveMx } from 'node:dns/promises';
-import { join } from 'node:path';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { readActionLog } from '../lib/action-log.mjs';
 import { UsageError, isMain, parseArgs, runCli } from '../lib/args.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
@@ -33,19 +34,42 @@ const finderKey = (config, env) => {
   return name ? String(env[name] ?? '') : '';
 };
 
+// Finder results per domain, kept FINDER_CACHE_DAYS so a daily run does not pay for the same domain search again.
+export const FINDER_CACHE = join('outreach', 'finder-cache.json');
+const FINDER_CACHE_DAYS = 30;
+async function cachedFinder(dataDir, domain, now, call) {
+  const file = join(dataDir, FINDER_CACHE);
+  let cache = {};
+  try {
+    cache = JSON.parse(readFileSync(file, 'utf8'));
+  } catch {
+    cache = {};
+  }
+  const hit = cache[domain];
+  if (hit && now.getTime() - Date.parse(hit.at) < FINDER_CACHE_DAYS * 86400000) return hit.samples;
+  const samples = await call();
+  if (samples) {
+    cache[domain] = { at: now.toISOString(), samples };
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, `${JSON.stringify(cache)}\n`);
+  }
+  return samples;
+}
+
 /**
  * resolveEmail({ paths, config, name, domain, sourced, now, deps }) -> { email, source, pattern? } | { skip }
  * deps: resolveMx, fetchFn, env (tests inject stubs; the real ones are node:dns and fetch).
  */
-export async function resolveEmail({ paths, config = {}, name, domain, sourced = [], now = new Date(), deps = {} }) {
+export async function resolveEmail({ paths, config = {}, name, domain, sourced = [], now = new Date(), noFinder = false, deps = {} }) {
   const env = deps.env ?? process.env;
   const fetchFn = deps.fetchFn ?? globalThis.fetch;
   const d = String(domain ?? '').trim().toLowerCase();
   const contact = splitName(name);
-  const key = finderKey(config, env);
+  // A direct source needs no finder call; noFinder (a dry run) never spends finder credits.
+  const key = noFinder || sourced.length ? '' : finderKey(config, env);
   const { rows: sampleRows } = await readTsv(join(paths.dataDir, SAMPLES_FILE));
   let samples = sampleRows.filter((r) => domainOf(r.email) === d);
-  const found = key ? await finderSamples(d, { key, fetchFn }) : null;
+  const found = key ? await cachedFinder(paths.dataDir, d, now, () => finderSamples(d, { key, fetchFn })) : null;
   if (found) samples = [...samples, ...found];
   const direct = found?.find((s) => s.first.toLowerCase() === contact.first.toLowerCase() && s.last.toLowerCase() === contact.last.toLowerCase());
   const allSourced = direct ? [...sourced, { email: direct.email, source: 'finder' }] : sourced;

@@ -86,7 +86,11 @@ test('push pings carry counts only; email-self is addressed to the student and l
     const mail = await ping({ dataDir: r.data, config: { outreach: { ping: 'email-self', ping_address: 'student@example.com' } }, line: 'x', now: NOW() });
     const saved = JSON.parse(readFileSync(mail.outbox, 'utf8'));
     assert.equal(saved.to, 'student@example.com');
-    await assert.rejects(ping({ dataDir: r.data, config: { outreach: { ping: 'email-self', ping_address: '' } }, line: 'x', now: NOW() }));
+    // Review NIT 3: an empty ping_address no longer throws (it crashed fresh-scan mid-run); nothing is addressed to
+    // anyone else, no outbox file is written and pings.md says why.
+    const none = await ping({ dataDir: r.data, config: { outreach: { ping: 'email-self', ping_address: '' } }, line: 'x', now: NOW() });
+    assert.equal(none.outbox, null);
+    assert.match(r.read('data/outreach/pings.md'), /email ping skipped: an email ping goes only to your own address/);
   } finally {
     r.cleanup();
   }

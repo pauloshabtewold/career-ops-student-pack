@@ -5,10 +5,11 @@
 // action: signed out pauses LinkedIn jobs until a later read shows a signed-in page (probe reads one page every 30
 // minutes while paused); a checkpoint, captcha or restricted page stops every LinkedIn job with no retries until the
 // student resolves it in the automation Chrome and runs clear.
-// Usage: linkedin-guard.mjs notice | ack [--yes] | status [--json] | check --file PAGE.html [--url URL] | probe | clear [--yes]
+// stop records a checkpoint, captcha or restricted page the agent saw itself while driving LinkedIn in Chrome.
+// Usage: linkedin-guard.mjs notice | ack [--yes] | status [--json] | check --file PAGE.html [--url URL] | probe | stop --state S | clear [--yes]
 //        [--root R] [--data-dir D] [--today YYYY-MM-DD]
-// Exit codes: 0 ok (check: page is ok or unknown), 2 usage, 3 check found a pause or stop page, 5 needs the student
-// (ack or clear without --yes), 7 automation Chrome not running (probe).
+// Exit codes: 0 ok (check: page is ok or unknown), 2 usage, 3 check or probe found a pause or stop page, or stop recorded one, 5 needs the student
+// (ack or clear without --yes, or a probe with no acknowledgement), 7 automation Chrome not running (probe).
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { appendAction, readActionLog } from '../lib/action-log.mjs';
@@ -18,7 +19,7 @@ import { loadStudentConfig, writeConfigKey } from '../lib/config.mjs';
 import { ping } from '../lib/outreach-ping.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { runText } from '../lib/run.mjs';
-import { CLEAR_ACTION, GUARD_ACTION, LINKEDIN_RISK_NOTICE, PROBE_ACTION, ackGiven, classifyLinkedInPage, guardMode, guardRefusal, guardTransition, pageFromHtml, probeDue } from '../lib/shared/linkedin-guard.mjs';
+import { CLEAR_ACTION, GUARD_ACTION, LINKEDIN_RISK_NOTICE, PROBE_ACTION, STOP_STATES, ackGiven, classifyLinkedInPage, splitFrame, guardMode, guardRefusal, guardTransition, pageFromHtml, probeDue } from '../lib/shared/linkedin-guard.mjs';
 
 export const FEED_URL = 'https://www.linkedin.com/feed/';
 const logFile = (paths) => join(paths.dataDir, 'action-log.tsv');
@@ -48,8 +49,8 @@ export async function linkedinGate(paths, config) {
  * observeLinkedIn({ paths, config, page: { url, title, text }, now, today, deps }) -> { verdict, mode, ping }
  * Classifies one LinkedIn page and records a mode change. Callers stop their LinkedIn work unless mode is run.
  */
-export async function observeLinkedIn({ paths, config = {}, page, now = new Date(), today = now.toISOString().slice(0, 10), deps = {} }) {
-  const verdict = classifyLinkedInPage(page);
+export async function observeLinkedIn({ paths, config = {}, page, verdict: given = null, now = new Date(), today = now.toISOString().slice(0, 10), deps = {} }) {
+  const verdict = given ?? classifyLinkedInPage(page);
   const rows = await readActionLog(logFile(paths));
   const step = guardTransition(guardMode(rows), verdict);
   if (step.log) {
@@ -109,6 +110,11 @@ async function cmdProbe({ paths, config, now, today, deps, say }) {
     say(`linkedin-guard: stopped after a ${mode.state} page; only clear lifts it, so no probe`);
     return 3;
   }
+  // The probe is an automated LinkedIn read, so it needs the acknowledgement like every other one.
+  if (mode.mode === 'paused' && !ackGiven(config?.outreach?.linkedin_risk_ack)) {
+    say('linkedin-guard: paused (signed out), and the risk notice is not acknowledged, so no automated probe; after you sign in, save the LinkedIn page and run linkedin-guard.mjs check --file PAGE.html, or acknowledge with linkedin-guard.mjs ack --yes');
+    return 5;
+  }
   if (!probeDue(rows, now.getTime())) {
     say(`linkedin-guard: ${mode.mode === 'run' ? 'running; no probe needed' : 'paused; next probe not due yet'}`);
     return 0;
@@ -117,14 +123,24 @@ async function cmdProbe({ paths, config, now, today, deps, say }) {
   const runner = deps.runner ?? runText;
   let text;
   try {
-    text = String(runner(process.execPath, [join(paths.packRoot, 'scripts', 'chrome.mjs'), 'read', FEED_URL, '--root', paths.root, '--data-dir', paths.dataDir], { cwd: paths.root, timeout: 120000 }) ?? '');
+    text = String(runner(process.execPath, [join(paths.packRoot, 'scripts', 'chrome.mjs'), 'read', FEED_URL, '--frame', '--root', paths.root, '--data-dir', paths.dataDir], { cwd: paths.root, timeout: 120000 }) ?? '');
   } catch (err) {
     say(`linkedin-guard: probe could not read LinkedIn (${String(err?.stdout ?? err?.message ?? err).split('\n')[0]})`);
     return 7;
   }
-  const res = await observeLinkedIn({ paths, config, page: { url: FEED_URL, title: '', text }, now, today, deps });
+  const res = await observeLinkedIn({ paths, config, page: splitFrame(text, FEED_URL), now, today, deps });
   say(`linkedin-guard: probe read ${res.verdict.state}; guard ${res.mode}`);
   return res.mode === 'run' ? 0 : 3;
+}
+
+// A stop page the agent saw while it drove LinkedIn in Chrome (sending approved requests or messages, opening postings):
+// recorded like a read page, so every LinkedIn job stops until clear, instead of a warning that lifts the next day.
+async function cmdStop({ paths, flags, config, now, today, deps, say }) {
+  const state = String(flags.state ?? '').trim();
+  if (!STOP_STATES.includes(state)) throw new UsageError(`stop needs --state, one of ${STOP_STATES.join(', ')}`);
+  const res = await observeLinkedIn({ paths, config, page: { url: flags.url ?? '', title: '', text: '' }, verdict: { state, evidence: 'seen by the agent in Chrome' }, now, today, deps });
+  say(`linkedin-guard: recorded a ${state} page; guard ${res.mode}; every LinkedIn job stays stopped until you resolve it in the automation Chrome and run clear --yes`);
+  return 3;
 }
 
 async function cmdClear({ paths, flags, now, today, say }) {
@@ -142,10 +158,10 @@ async function cmdClear({ paths, flags, now, today, say }) {
   return 0;
 }
 
-const COMMANDS = { notice: cmdNotice, ack: cmdAck, status: cmdStatus, check: cmdCheck, probe: cmdProbe, clear: cmdClear };
+const COMMANDS = { notice: cmdNotice, ack: cmdAck, status: cmdStatus, check: cmdCheck, probe: cmdProbe, stop: cmdStop, clear: cmdClear };
 
 export async function main(argv = process.argv.slice(2), deps = {}) {
-  const { command, flags } = parseArgs(argv, { commands: Object.keys(COMMANDS), flags: { yes: 'boolean', file: 'string', url: 'string' } });
+  const { command, flags } = parseArgs(argv, { commands: Object.keys(COMMANDS), flags: { yes: 'boolean', file: 'string', url: 'string', state: 'string' } });
   if (!command) throw new UsageError(`use one of ${Object.keys(COMMANDS).join(', ')}`);
   const paths = resolvePaths({ root: flags.root, dataDir: flags.dataDir });
   const config = (await loadStudentConfig({ root: paths.root })) ?? {};
