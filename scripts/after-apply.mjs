@@ -26,7 +26,7 @@ import { resolvePaths } from '../lib/paths.mjs';
 import { runResult } from '../lib/run.mjs';
 import { writeAtomic } from '../lib/tsv.mjs';
 import { afterApply, emptyStore, matchStories } from '../lib/shared/after-apply.mjs';
-import { calendarEvent, parseIcs, toIcs } from '../lib/shared/calendar-ics.mjs';
+import { calendarEvent, toIcs } from '../lib/shared/calendar-ics.mjs';
 
 export const COMMANDS = ['oa', 'oa-done', 'plan', 'invite', 'interview', 'interviewed', 'followup-sent', 'offer', 'rejected', 'due', 'calendar'];
 export const STORE_FILE = 'after-apply.json';
@@ -157,7 +157,7 @@ export async function runAfterApply(command, input, opts = {}) {
   return { ...res, written, notices };
 }
 
-// One .ics per event plus the pending list for the Google Calendar connector; each file is read back before it counts.
+// One .ics per event plus the pending list for the Google Calendar connector.
 export function writeCalendar(dataDir, inputs, nowMs) {
   const dir = join(dataDir, 'calendar');
   const pendingFile = join(dir, 'pending.json');
@@ -166,7 +166,6 @@ export function writeCalendar(dataDir, inputs, nowMs) {
   for (const input of inputs) {
     const event = calendarEvent(input);
     const text = toIcs([event], { now: nowMs });
-    parseIcs(text);
     const file = join(dir, `${event.iCalUID.replace(/@.*$/, '')}.ics`);
     writeAtomic(file, text);
     written.push(file);
