@@ -10,6 +10,10 @@ One section per pack release, newest first. The release workflow writes each sec
 - Bullet bank: `data/bullet-bank.yml` and `scripts/bank.mjs` (sync, list, add, questions, suggest, approve); AI suggestions stay pending until approved.
 - Per-job tailoring: every planned application gets a resume reworded from the bank in one writing call, with locked facts (numbers, tools, names, scope words) checked per bullet, one repair call at most, per-bullet restore, and the job held in Pending when a hard check still fails; never the untailored cv. Soft notes (keyword coverage, verb repeats, tense, page fill, short wrap lines) ride on the plan.
 - The fresh-context review reads the tailored resume and runs for every planned application; `reviewer` is on by default. The T4 tailored-resume reuse path is removed from fill-plan.
+- Job alerts: `lib/shared/alert-parsers.mjs` parses LinkedIn, Indeed, Handshake and Glassdoor alert emails (job title, company, location, job id from the link, with anchors pairing titles to links); `scripts/alert-mail.mjs` reads alert mail through the automation Chrome each day when `chrome_in_schedule` is yes and hands it to the inbox step; Glassdoor joins the alert senders and the nursing and engineering presets.
+- LinkedIn fresh search rotates through up to 5 saved searches (`linkedin_searches`, else one per track), still one page an hour in total; the turn is kept in `data/linkedin-rotation.json`, and `freshScan` takes a `linkedinGuard` dependency asked before the budget check.
+- Weekly full ATS sweep: the hourly run starts `scripts/ats-sweep.mjs` detached once a week; it runs upstream `scan-ats-full.mjs --json --dry-run`, proposes untracked boards, audits them with `audit-portals.mjs --file` and writes `data/board-proposals.md`. Nothing is added to `portals.yml` on its own.
+- Look-alike companies: `scripts/lookalike.mjs` (Sundays) suggests companies whose postings resemble the ones you liked, in `data/lookalike-suggestions.md`.
 
 ## v0.13.1 (2026-11-23)
 
