@@ -42,6 +42,9 @@ Everything career-ops itself does works when asked in plain words. Say any phras
 - "remove my schedule": uninstalls the schedule (`AGENTS.student.md`).
 - "change my triage budget": shows the cost estimate before changing the number of rows scored (`AGENTS.student.md`).
 - "update the pack": updates the pack and career-ops together (`AGENTS.student.md`).
+- "resume settings" or "change a setting": shows or changes a setting from your own words, for example "make my bullets more technical" or "10 applications a day is too many" (`modes/settings.md`). Safety limits only go down this way.
+- "skill list": skills to learn, things to build and resume additions from the jobs in your queue (`scripts/skill-list.mjs`). It also comes on its own every 50 applications.
+- "health check": today's one-line health report with model usage against the daily cap (`scripts/health-line.mjs`).
 - "Handshake pass": runs the Handshake saved-search pass (`modes/handshake.md`).
 - "stop handshake": turns the Handshake pass off (`AGENTS.student.md`).
 

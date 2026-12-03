@@ -14,13 +14,15 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fillPlans, planRow } from '../../scripts/fill-plan.mjs';
 import { EXIT_WAIT } from '../../scripts/build-resume.mjs';
 import { listBatches, readBatch } from '../../lib/batch-file.mjs';
 import { HeadlessError } from '../../lib/headless.mjs';
 import { append, ledgerRow } from '../../lib/usage-ledger.mjs';
 import { bulletLines, echoReply, tailorStubs } from '../helpers/tailor-stubs.mjs';
+import { loadOrSync, saveBank } from '../../lib/bank-store.mjs';
+import { addCoursework } from '../../lib/shared/fill-check.mjs';
 import { PACK_ROOT } from '../helpers/script-harness.mjs';
 
 const TODAY = new Date().toISOString().slice(0, 10);
@@ -309,4 +311,52 @@ test('M-003-S10-vuak normal: with the shipped config defaults the reviewer runs 
   const reviews = reviewCalls(s.calls);
   assert.equal(reviews.length, 2, 'one review per planned row');
   for (const c of reviews) assert.ok(String(c.prompt).includes('robot fleets'), 'each review carries its posting');
+});
+
+// P1X-B1: a short page first takes the student's own courses as a Relevant Coursework line, then asks questions.
+const fillByText = (fill) => async (built) => {
+  const text = readFileSync(join(dirname(built.pdf), 'cv.md'), 'utf8');
+  return { ok: true, problems: [], fill: { fill: fill(text), pages: 1 }, wraps: [] };
+};
+
+test('P1X-B1 a short page with no named courses keeps its text and lists targeted questions in resumeChecks.fillQuestions', async (t) => {
+  const r = scratch(t);
+  const s = stubs(r.dataDir);
+  s.deps.atsCheck = fillByText(() => 0.6);
+  const plan = await planRow(row(31), ctxFor(r, s.deps, { form: { url: row(31).url, fields: FIELDS } }));
+  assert.equal(plan.inBatch, true, JSON.stringify(plan.flags));
+  assert.ok(plan.resumeChecks.fillQuestions.length >= 3, JSON.stringify(plan.resumeChecks));
+  assert.ok(plan.resumeChecks.notes.some((n) => /page fill 0\.60 \(under 0\.9\)/.test(n)));
+  assert.ok(plan.resumeChecks.notes.some((n) => /question\(s\) for you in resumeChecks\.fillQuestions/.test(n)));
+  assert.ok(!plan.resumeText.includes('Relevant Coursework'), 'no course was named: nothing is added');
+});
+
+test('P1X-B1 a short page with named courses renders once more with the Relevant Coursework line and keeps it', async (t) => {
+  const r = scratch(t);
+  const { bank } = loadOrSync({ dataDir: r.dataDir, cvText: CV });
+  saveBank(r.dataDir, addCoursework(bank, 'Data Structures, Databases', { today: TODAY }).bank);
+  const s = stubs(r.dataDir);
+  s.deps.atsCheck = fillByText((text) => (text.includes('Relevant Coursework') ? 0.93 : 0.85));
+  const plan = await planRow(row(32), ctxFor(r, s.deps, { form: { url: row(32).url, fields: FIELDS } }));
+  assert.ok(plan.resumeText.includes('- Relevant Coursework: Data Structures, Databases'), plan.resumeText);
+  assert.ok(s.builds.at(-1).cv.includes('Relevant Coursework'), 'the file on disk is the coursework version');
+  assert.equal(plan.resumeChecks.fill, 0.93);
+  assert.equal(plan.resumeChecks.fillQuestions, undefined, 'the page is full: no questions');
+  assert.ok(plan.resumeChecks.notes.some((n) => /added Relevant Coursework from your own courses/.test(n)));
+});
+
+test('P1X-B1 a browser slot that turns busy after the first passing render keeps that resume (no hold, cv.md put back)', async (t) => {
+  const r = scratch(t);
+  const { bank } = loadOrSync({ dataDir: r.dataDir, cvText: CV });
+  saveBank(r.dataDir, addCoursework(bank, 'Data Structures, Databases', { today: TODAY }).bank);
+  const base = tailorStubs({ text: 'x' }).buildResume;
+  let n = 0;
+  const s = stubs(r.dataDir, { build: (opts) => (++n === 1 ? base(opts) : { code: 4, error: 'slot busy' }) });
+  s.deps.atsCheck = fillByText(() => 0.85);
+  const ctx = ctxFor(r, s.deps, { form: { url: row(33).url, fields: FIELDS } });
+  const plan = await planRow(row(33), ctx);
+  assert.equal(plan.inBatch, true, JSON.stringify(plan.flags));
+  assert.ok(!plan.resumeText.includes('Relevant Coursework'), 'the first passing text is kept');
+  assert.equal(readFileSync(join(ctx.outDir, 'cv.md'), 'utf8'), plan.resumeText, 'cv.md matches the kept resume');
+  assert.ok(plan.resumeChecks.notes.some((n2) => /page fill 0\.85/.test(n2)));
 });

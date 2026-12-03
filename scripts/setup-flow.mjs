@@ -19,6 +19,8 @@ import { resolvePaths } from '../lib/paths.mjs';
 import { RECHECK_OFFER, probeUnsure, readProbeState, writeProbeState } from '../lib/probe-state.mjs';
 import { matchQuestion, normalize, readProfileAnswers } from '../lib/profile-answers.mjs';
 import { runResult } from '../lib/run.mjs';
+import { bankFromCv } from '../lib/shared/bullet-bank.mjs';
+import { fillCheck } from '../lib/shared/fill-check.mjs';
 import { append, zeroRow } from '../lib/usage-ledger.mjs';
 
 export const STATE_FILE = 'setup-state.json';
@@ -184,6 +186,10 @@ export async function setupFlow({ paths: given, flags = {}, today, deps = {} }) 
       const check = await d.atsCheck({ pdf: built.pdf, html: built.html });
       if (!check?.ok) return say(`setup: resume built but failed the ATS check: ${(check?.problems ?? []).join('; ')}`), false;
       say('setup: resume built from the template and passed the ATS check');
+      // A near-empty bullet bank cannot fill a page, so setup points at the guided intake; it never blocks setup.
+      const cvText = readFileSync(cvFile, 'utf8');
+      const gap = fillCheck({ fill: check.fill?.fill ?? null, pages: check.fill?.pages ?? 1, cvText, bank: bankFromCv(cvText) });
+      if (gap.status === 'intake') say(`setup: your resume has few bullets yet, so a guided intake of ${gap.questions.length} questions fills it from your own facts; I'll ask them one at a time, approve? Type: node student/scripts/bank.mjs fill`);
       return true;
     }],
     ['chrome', async () => {

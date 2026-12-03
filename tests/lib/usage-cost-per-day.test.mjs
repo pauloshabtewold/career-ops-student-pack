@@ -1,6 +1,6 @@
 // SYNTHETIC FIXTURE: placeholder companies, postings and cv text only.
 // M-005 digest additions: the per-day token estimate (lib/usage-cost.mjs perDayEstimate, triage-budget.mjs status
-// --per-day) and the Sunday skill-gap section the daily digest builds from saved job text of matched rows. Fake upstream
+// --per-day) and the skill list the daily digest builds every 50 submitted applications. Fake upstream
 // only; no model call.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -47,25 +47,51 @@ function runDaily(up, today) {
   return readFileSync(join(up.root, 'data', 'digest', `student-${today}.md`), 'utf8');
 }
 
-test('the Sunday digest lists a requirement seen in 3 matched postings and absent from cv.md; a weekday digest has no skill-gap section', () => {
+// P1X: a Sunday alone makes no list; 50 submitted applications
+// with 15 or more postings ranked into the queue make one, with applied postings counted double.
+test('the digest has no Sunday skill-gap section; after 50 submitted applications it carries the skill list, and every digest ends with the health line', () => {
   const up = createFakeUpstream();
   try {
     writeFileSync(join(up.root, 'config', 'student.yml'), 'timezone: America/Chicago\nautomation: scheduled-discovery\npresets: []\n');
     writeFileSync(join(up.root, 'cv.md'), '# Sam Placeholder\n\n## Skills\n\n- SQL\n- Excel\n');
     mkdirSync(join(up.root, 'data', 'jds'), { recursive: true });
-    const skills = [['SQL', 'Tableau', 'Docker'], ['SQL', 'Tableau', 'Docker'], ['SQL', 'Tableau'], ['Tableau']];
-    const processed = skills.map((s, i) => {
-      writeFileSync(join(up.root, 'data', 'jds', `jd${i + 1}.txt`), posting(s));
-      // The fourth row is below the matched floor, so its posting does not count.
-      return line(jobUrl(i + 1), `Company ${i + 1} Example`, 'Data Analyst Intern', 'Remote', `triage=${i === 3 ? '3.0' : '4.5'}; jd=jd${i + 1}.txt`).replace('- [ ]', '- [x]');
+    const processed = Array.from({ length: 16 }, (_, i) => {
+      writeFileSync(join(up.root, 'data', 'jds', `jd${i + 1}.txt`), posting(i < 12 ? ['SQL', 'Tableau'] : ['Docker', 'SQL']));
+      // The last row is below the 3.5 queue floor, so its posting does not count.
+      return line(jobUrl(i + 1), `Company ${i + 1} Example`, 'Data Analyst Intern', 'Remote', `triage=${i === 15 ? '3.0' : '4.0'}; jd=jd${i + 1}.txt`).replace('- [ ]', '- [x]');
     });
     writeFileSync(join(up.root, 'data', 'pipeline.md'), pipelineText({ processed }));
     const sunday = runDaily(up, SUNDAY);
-    const section = sunday.slice(sunday.indexOf('## Skill gaps this week'));
-    assert.ok(sunday.includes('## Skill gaps this week'), sunday);
-    assert.match(section, /^- tableau \(in 3 matched postings\): publish one dashboard/m);
-    assert.doesNotMatch(section, /docker|^- sql/im);
-    assert.doesNotMatch(runDaily(up, MONDAY), /Skill gaps/);
+    assert.doesNotMatch(sunday, /Skill gaps|## Skill list/);
+    assert.match(sunday, /\n## Health\nhealth 2026-11-22: (OK|WARN|FAIL) \| applied \d+ \|.* \| usage \d+\/180 calls/);
+    const header = 'ts\tdate\tsession\taction\ttarget\tcompany\tapproval\tdetail';
+    const submits = Array.from({ length: 50 }, (_, i) => `2026-11-2${i < 25 ? 2 : 3}T1${i % 10}:00:00.000Z\t2026-11-23\ts\tapply.submit\t${jobUrl(i < 3 ? 13 + i : 100 + i)}\tCompany\tb#${i}\t`);
+    writeFileSync(join(up.root, 'data', 'action-log.tsv'), `${header}\n${submits.join('\n')}\n`);
+    const monday = runDaily(up, MONDAY);
+    const section = monday.slice(monday.indexOf('## Skill list'));
+    assert.ok(monday.includes('## Skill list'), monday);
+    assert.match(section, /^- Skill list \(50 submitted applications\): from 15 posting\(s\) ranked into the queue, 3 applied/m);
+    assert.match(section, /^ {2}- tableau \(weight 12: 12 posting\(s\), 0 applied\)$/m);
+    assert.match(section, /^ {2}- docker \(weight 6: 3 posting\(s\), 3 applied\)$/m, 'applied postings count double');
+    assert.doesNotMatch(section.split('Things to build')[0], /- sql/, 'on the resume: not a skill to learn');
+  } finally {
+    rmSync(up.root, { recursive: true, force: true });
+  }
+});
+
+test('an unreadable bullet bank on a skill-list day costs one line; the Today summary is still built', () => {
+  const up = createFakeUpstream();
+  try {
+    writeFileSync(join(up.root, 'config', 'student.yml'), 'timezone: America/Chicago\nautomation: scheduled-discovery\npresets: []\n');
+    writeFileSync(join(up.root, 'cv.md'), '# Sam Placeholder\n\n## Skills\n\n- SQL\n');
+    writeFileSync(join(up.root, 'data', 'bullet-bank.yml'), 'bullets: [unclosed\n  : : :\n');
+    const header = 'ts\tdate\tsession\taction\ttarget\tcompany\tapproval\tdetail';
+    const submits = Array.from({ length: 50 }, (_, i) => `2026-11-23T10:00:00.000Z\t2026-11-23\ts\tapply.submit\t${jobUrl(100 + i)}\tCompany\tb#${i}\t`);
+    writeFileSync(join(up.root, 'data', 'action-log.tsv'), `${header}\n${submits.join('\n')}\n`);
+    const out = runDaily(up, MONDAY);
+    assert.doesNotMatch(out, /summary not built/, out);
+    assert.match(out, /^- applied: \d+$/m);
+    assert.match(out, /Skill list not built \(/);
   } finally {
     rmSync(up.root, { recursive: true, force: true });
   }

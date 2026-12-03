@@ -18,7 +18,7 @@ The autopilot needs `chrome_in_schedule`: setup-flow runs tools/schedule-probe.m
 - Passwords, card numbers and API keys are never typed. Sign-ins are the student's.
 - The automation Chrome profile is separate from the default profile because Chrome blocks remote debugging on the default one. The debugging endpoint is accepted on loopback only.
 - Every PDF render and Chrome launch asks the browser-slot command first (`BROWSER_SLOT_CMD`, else `browser.slot_cmd`); any non-zero answer means wait (exit 4) and nothing is launched.
-- Every model call appends a row to data/usage-ledger.tsv, and the daily run adds zero-token rows for its code-only steps (digest, catch-up, reply rates, Sunday skill gaps).
+- Every model call appends a row to data/usage-ledger.tsv, and the daily run adds zero-token rows for its code-only steps (digest, catch-up, reply rates, the skill list every 50 submits).
 - Every student-facing message ends with Next, Type and Why lines, says the student can ask for more, and offers "I'll do X, approve?" before asking the student to do anything by hand.
 
 ## Token levers and the quality gate

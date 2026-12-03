@@ -40,7 +40,7 @@ test('M-006-S10 presetPortals(id) returns the same YAML', async () => {
 test('M-006-S11 every resume fixture is marked SYNTHETIC FIXTURE with example emails and 555-01xx numbers', () => {
   const dir = join(PACK_ROOT, 'tests', 'fixtures', 'resumes');
   const files = readdirSync(dir).filter((f) => f.endsWith('.md')).sort();
-  assert.deepEqual(files, ['cs.md', 'finance.md', 'mechanical.md', 'mis.md', 'nursing.md']);
+  assert.deepEqual(files, ['accounting.md', 'consulting.md', 'cs.md', 'cybersecurity.md', 'electrical.md', 'finance.md', 'marketing.md', 'mechanical.md', 'mis.md', 'nursing.md', 'policy.md', 'statistics.md', 'supply-chain.md']);
   for (const f of files) {
     const text = readFileSync(join(dir, f), 'utf8');
     assert.ok(text.split('\n').slice(0, 5).join('\n').includes('SYNTHETIC FIXTURE'), `${f} marker`);

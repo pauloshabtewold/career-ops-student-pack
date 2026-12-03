@@ -43,6 +43,7 @@ import { check as factCheck } from '../lib/fact-gate.mjs';
 import { checkAndReview } from '../lib/self-check.mjs';
 import { activeBullets, cvBullets, cvVocabulary, insertBankBullets } from '../lib/shared/bullet-bank.mjs';
 import { pageFill, shortWrapLines, softChecks, FILL_MIN } from '../lib/shared/resume-checks.mjs';
+import { fillCheck } from '../lib/shared/fill-check.mjs';
 import { applyRewrites, checkRewrites, lengthenedIds, mergeRepair, namedIds, orderAndDrop, parseTailorReply, repairPrompt, restoreBullets, tailorPrompt } from '../lib/shared/resume-tailor.mjs';
 import { JOB_RESERVE_CALLS, UsageCapError, remainingCalls } from '../lib/shared/usage-cap.mjs';
 import { writeAtomic } from '../lib/tsv.mjs';
@@ -288,6 +289,7 @@ async function repairOnce(ctx, { row, settings, vocabulary, bankById, base, orde
 async function resumeFor({ row, cv, outDir, root, deps, date, dataDir, agent, settings }) {
   const ctx = { agent, dataDir, date, outDir, root, deps, build: deps.buildResume ?? buildResume, checker: deps.atsCheck ?? atsCheck, headless: deps.headless ?? runHeadless };
   const { bank } = loadOrSync({ dataDir, cvText: cv });
+  ctx.bank = bank;
   const base = insertBankBullets(cv, bank);
   const vocabulary = cvVocabulary(cv);
   const bankById = new Map(activeBullets(bank).map((b) => [b.id, b]));
@@ -315,7 +317,7 @@ async function resumeFor({ row, cv, outDir, root, deps, date, dataDir, agent, se
     if (out.wait) return { wait: true, flags: [`resume not rendered: ${out.error}`] };
     if (out.problems.length) throw new HeldError(`resume failed ATS check ${out.problems[0]}`);
   }
-  return resumeResult(row, applyRewrites(ordered, passed), out, settings, vocabulary, { status: 'tailored', repaired, restored, ...(repairError ? { repairError } : {}) });
+  return resumeResult(ctx, row, applyRewrites(ordered, passed), out, settings, vocabulary, { status: 'tailored', repaired, restored, ...(repairError ? { repairError } : {}) });
 }
 
 // A CV with no bank bullets has nothing to reword: it is rendered and checked as-is, with no model call.
@@ -323,16 +325,51 @@ async function finishResume(ctx, row, text, settings, vocabulary, tailoring) {
   const out = await renderAndCheck(ctx, text);
   if (out.wait) return { wait: true, flags: [`resume not rendered: ${out.error}`] };
   if (out.problems.length) throw new HeldError(`resume failed ATS check ${out.problems[0]}`);
-  return resumeResult(row, text, out, settings, vocabulary, tailoring);
+  return resumeResult(ctx, row, text, out, settings, vocabulary, tailoring);
 }
 
-function resumeResult(row, text, out, settings, vocabulary, tailoring) {
+const shortPage = (fill) => Boolean(fill && fill.pages === 1 && fill.fill < FILL_MIN);
+
+// A short page first tries the student's own courses as a Relevant Coursework line (lib/shared/fill-check.mjs), with
+// no model call; kept only when it still passes every check on one page. A render that fails is redone with the
+// original text, so the files on disk always match the text returned. A busy browser slot on the coursework try keeps
+// the first result, which already passed (only cv.md is put back, since nothing was rendered); a busy slot on that
+// redo means waiting, as everywhere else. Whatever is still short gets targeted questions for the student in
+// checks.fillQuestions, never invented bullets.
+async function fillGap(ctx, text, out) {
+  const fill = out.res.fill ?? null;
+  if (!shortPage(fill) || !ctx.bank) return { text, out, questions: [], coursework: null };
+  const gap = fillCheck({ fill: fill.fill, pages: fill.pages, cvText: text, bank: ctx.bank });
+  if (gap.coursework) {
+    const again = await renderAndCheck(ctx, gap.coursework.text);
+    if (again.wait) {
+      writeFileSync(join(ctx.outDir, 'cv.md'), text);
+      return { text, out, questions: gap.questions, coursework: null };
+    }
+    if (!again.problems.length && again.res.fill?.pages === 1) {
+      const after = shortPage(again.res.fill) ? fillCheck({ fill: again.res.fill.fill, pages: 1, cvText: gap.coursework.text, bank: ctx.bank }).questions : [];
+      return { text: gap.coursework.text, out: again, questions: after, coursework: gap.coursework.courses };
+    }
+    const back = await renderAndCheck(ctx, text);
+    if (back.wait) return { wait: true, error: back.error };
+    if (back.problems.length) throw new HeldError(`resume re-render after the coursework try failed: ${back.error ?? back.problems[0]}`);
+    return { text, out: back, questions: gap.questions, coursework: null };
+  }
+  return { text, out, questions: gap.questions, coursework: null };
+}
+
+async function resumeResult(ctx, row, rendered, first, settings, vocabulary, tailoring) {
+  const gapped = await fillGap(ctx, rendered, first);
+  if (gapped.wait) return { wait: true, flags: [`resume not rendered: ${gapped.error}`] };
+  const { text, out, questions, coursework } = gapped;
   const fill = out.res.fill ?? null;
   const notes = softChecks(text, row.jobText, settings, { vocabulary });
   if (!fill) notes.push('page fill not measured');
   else if (fill.pages === 1 && fill.fill < FILL_MIN) notes.push(`page fill ${fill.fill.toFixed(2)} (under ${FILL_MIN})`);
+  if (coursework) notes.push(`page fill: added Relevant Coursework from your own courses (${coursework.join(', ')})`);
+  if (questions.length) notes.push(`page fill: ${questions.length} question(s) for you in resumeChecks.fillQuestions; answers become bullets with node student/scripts/bank.mjs add`);
   for (const w of out.res.wraps ?? []) notes.push(`short wrap line: "${w}"`);
-  return { ok: true, path: out.built.pdf, text, tailoring, checks: { notes, fill: fill?.fill ?? null, wraps: out.res.wraps ?? [] } };
+  return { ok: true, path: out.built.pdf, text, tailoring, checks: { notes, fill: fill?.fill ?? null, wraps: out.res.wraps ?? [], ...(questions.length ? { fillQuestions: questions } : {}) } };
 }
 
 // Adds jd=<file> to the row's note in pipeline.md under the pipeline lock.
