@@ -14,7 +14,7 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { fillPlans, formNeeds, planRow } from '../../scripts/fill-plan.mjs';
 import { readBatch } from '../../lib/batch-file.mjs';
-import { readMatches } from '../../lib/answer-matches.mjs';
+import { readMatches } from '../../lib/shared/form-answers.mjs';
 import { IDS_FILE } from '../../lib/shared/app-package.mjs';
 import { wordCount } from '../../lib/shared/application-writing.mjs';
 import { bulletLines, tailorStubs } from '../helpers/tailor-stubs.mjs';

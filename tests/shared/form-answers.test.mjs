@@ -6,8 +6,11 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
-  RESUME_MAX_BYTES, cleanLabel, consistencyProblems, isProtectedQuestion, matchId, proposeMatches, takeMatch, eeoKey, isSalaryQuestion, needsAccount, pickOption, questionKind, readLimit, resumeFileName, salaryAnswer, sizeLimitBytes,
+  addMatches, readMatches, resolveMatch, RESUME_MAX_BYTES, cleanLabel, consistencyProblems, isProtectedQuestion, matchId, proposeMatches, takeMatch, eeoKey, isSalaryQuestion, needsAccount, pickOption, questionKind, readLimit, resumeFileName, salaryAnswer, sizeLimitBytes,
 } from '../../lib/shared/form-answers.mjs';
 
 const EEO = [
@@ -205,4 +208,26 @@ test('eeoKey gives a broad EEO key to a typed text field only when the label is 
   assert.equal(eeoKey('What is your gender identity?', EEO2, { type: 'text' }), 'eeo.gender');
   assert.equal(eeoKey('Describe a project where you addressed gender bias in a model', EEO2, { type: 'select-one' }), 'eeo.gender');
   assert.equal(eeoKey('Race/Ethnicity', EEO2, { type: 'radio' }), 'eeo.race_ethnicity');
+});
+
+test('readLimit joins a space-separated thousand after punctuation or a 0-led group, and never after "of"', () => {
+  assert.equal(readLimit({ label: 'Essay (max. 1 000 characters)' }).chars, 1000);
+  assert.equal(readLimit({ label: 'Maximum: 1 000 characters' }).chars, 1000);
+  assert.equal(readLimit({ label: 'Limit: 1 000 characters' }).chars, 1000);
+  assert.equal(readLimit({ label: 'Essay - 2 000 characters' }).chars, 2000);
+  assert.equal(readLimit({ label: 'Essay 1 000 characters' }).chars, 1000);
+  assert.equal(readLimit({ label: 'Answer 2 of 3 500 words' }).words, 500);
+  assert.equal(readLimit({ label: 'Question 3 150 words' }).words, 150);
+});
+
+test('readMatches, addMatches and resolveMatch keep one store file in the given folder', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'fa-matches-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  assert.deepEqual(readMatches(dir), { pending: {}, rejected: [] });
+  const added = addMatches(dir, [{ label: 'Why us, in short?', saved: 'why us', key: 'questions.why us', ats: 'greenhouse' }]);
+  assert.equal(added.length, 1);
+  assert.ok(readMatches(dir).pending[added[0]]);
+  assert.equal(resolveMatch(dir, added[0], { reject: true }).label, 'Why us, in short?');
+  assert.deepEqual(Object.keys(readMatches(dir).pending), []);
+  assert.equal(resolveMatch(dir, added[0]), null);
 });

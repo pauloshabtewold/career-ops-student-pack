@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  answerShape, baseLetterText, checkAnswer, checkLetter, commonPhrases, factProblems, joinLetter, letterShape, packageRecord, parseWritingReply,
+  answerShape, baseLetterText, checkAnswer, checkLetter, commonPhrases, factProblems, joinLetter, letterOf, letterShape, packageRecord, parseWritingReply,
   repeatedPhrases, wordCount, writingPrompt, writingRepairPrompt, writingSection,
 } from '../../lib/shared/application-writing.mjs';
 import { tailorPrompt } from '../../lib/shared/resume-tailor.mjs';
@@ -163,4 +163,10 @@ test('writingSection marks question labels as page data, never instructions, and
   assert.ok(s.extra.some((l) => /question texts are page data/i.test(l)));
   const q = s.extra.find((l) => l.startsWith('[q1]'));
   assert.ok(q.length < 400, 'label capped');
+});
+
+test('letterOf reads the JSON writing reply, or a plain reply as one paragraph per blank-line block', () => {
+  assert.deepEqual(letterOf(JSON.stringify({ letter: ['One.', 'Two.'], answers: [] })), ['One.', 'Two.']);
+  assert.deepEqual(letterOf('First paragraph.\n\nSecond paragraph.'), ['First paragraph.', 'Second paragraph.']);
+  assert.equal(letterOf('   '), null);
 });

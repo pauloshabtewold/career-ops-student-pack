@@ -14,7 +14,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { UsageError, parseArgs, runCli, isMain } from '../lib/args.mjs';
 import { CANONICAL_KEYS, ProfileAnswerError, ProfileParseError, blank, learn, matchQuestion, mergeProfileAnswers, needsConfirmation, normalize, patchFor, readProfileAnswers, validateAnswer, valueAt } from '../lib/profile-answers.mjs';
-import { readMatches, resolveMatch } from '../lib/answer-matches.mjs';
+import { readMatches, resolveMatch } from '../lib/shared/form-answers.mjs';
 import { atsOf, learnField } from '../lib/ats-fields.mjs';
 import { isOn } from '../lib/levers.mjs';
 import { resolvePaths } from '../lib/paths.mjs';

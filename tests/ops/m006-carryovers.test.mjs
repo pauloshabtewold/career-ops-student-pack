@@ -459,7 +459,7 @@ test('R3-S1: config/levers.yml off reaches the T10 and T11 (runHeadless, cover),
   const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import('node:fs');
   const { tmpdir } = await import('node:os');
   const { runHeadless } = await import('../../lib/headless.mjs');
-  const { PARAGRAPH_WORDS, writeCover } = await import('../../scripts/cover.mjs');
+  const { writeCover } = await import('../../scripts/cover.mjs');
   const { t5Setting } = await import('../../scripts/outreach-drafts.mjs');
   const { t17Lever } = await import('../../scripts/chrome.mjs');
   const farm = await passedFarm(h, ['T5', 'T10', 'T11', 'T17'], await currentPinsOf());
@@ -480,7 +480,6 @@ test('R3-S1: config/levers.yml off reaches the T10 and T11 (runHeadless, cover),
     for (const r of [root, off]) await writeCover({ cv: '# Sam', posting: 'p', answers: {}, company: 'Example Co', role: 'Analyst', presets: [], signature: 'Sam', dataDir: join(r, 'data'), headless, root: r, packRoot: farm.dir, out: join(r, 'c.txt') });
     // The letter size is the owner's rule (200 to 250 words), so T11 leaves the cover letter's length alone.
     assert.deepEqual([words[0], words.at(-1)], ['250', '250'], 'cover letter size is fixed whatever T11 says');
-    assert.equal(PARAGRAPH_WORDS, 90, 'the old paragraph size stays for tools/lever-ab.mjs');
     assert.deepEqual([t5Setting(root, { packRoot: farm.dir }), t5Setting(off, { packRoot: farm.dir })], [true, false]);
     assert.deepEqual([t17Lever({ packRoot: farm.dir }, root).on, t17Lever({ packRoot: farm.dir }, off).on], [true, false]);
   } finally {

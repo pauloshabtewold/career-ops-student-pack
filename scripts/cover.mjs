@@ -20,7 +20,7 @@ import { check as factCheck, stripInvisible } from '../lib/fact-gate.mjs';
 import { runHeadless } from '../lib/headless.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { readProfileAnswers } from '../lib/profile-answers.mjs';
-import { baseLetterText, checkLetter, letterShape, parseWritingReply, writingPrompt, writingRepairPrompt } from '../lib/shared/application-writing.mjs';
+import { baseLetterText, checkLetter, letterOf, letterShape, writingPrompt, writingRepairPrompt } from '../lib/shared/application-writing.mjs';
 import { cvBullets, cvVocabulary } from '../lib/shared/bullet-bank.mjs';
 
 const PACK_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -97,14 +97,6 @@ const slug = (s) => String(s ?? '').replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-
 
 // Default letter file: data/covers/<company>-<role>.txt.
 export const coverPath = (dataDir, company, role) => join(dataDir, 'covers', `${slug(company)}-${slug(role)}.txt`);
-
-// A reply that is not the JSON shape is read as the letter body itself, one paragraph per blank-line block.
-function letterOf(text) {
-  const parsed = parseWritingReply(text);
-  if (parsed.ok) return parsed.letter;
-  const paras = String(text ?? '').split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean);
-  return paras.length ? paras : null;
-}
 
 // Hard problems of one letter: the shared locked facts, size and shape, plus the fact gate of lib/fact-gate.mjs.
 function letterProblems(paragraphs, shape, ctx) {
