@@ -19,6 +19,9 @@ Everything career-ops itself does works when asked in plain words. Say any phras
 ## Outreach
 
 - "outreach": drafts today's outreach batch for you to approve: connection requests, warm first messages, replies, follow-ups and the one email per application (`modes/outreach.md`).
+- "find contacts at <Company>": reads the LinkedIn people search for that company, or prints web-search queries when LinkedIn cannot be read (`modes/outreach.md`).
+- "linkedin notice" or "acknowledge the LinkedIn risk": shows the LinkedIn risk notice once and records your yes (`modes/outreach.md`).
+- "linkedin status" or "clear the LinkedIn stop": shows whether LinkedIn jobs run, are paused or are stopped, and clears a stop after you resolved it in Chrome (`modes/outreach.md`).
 - "follow up with <Company> at <email>": gives the address for an application follow-up that is waiting for one, and adds it to today's batch (`modes/outreach.md`).
 - "send all" or "send 1,4,7": sends only the numbered messages you name (`modes/outreach.md`).
 - "drafts only": switches outreach from `on` to drafts, so nothing is sent (`AGENTS.student.md`). It only lowers the switch: from `off`, edit `switches.outreach: drafts` in `config/student.yml` yourself.

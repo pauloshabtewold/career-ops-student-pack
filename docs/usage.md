@@ -160,6 +160,17 @@ The list header counts rows hidden by track rules or a reserved slot as blocked,
 - `resume`: per-job tailoring settings. `wording` is `technical` (the default) or `balanced`; `verb_repeat_max` (2) is how many bullets one opening verb may start before a note; `gpa_min` (3.0) notes a GPA shown below it; `max_drops` (2) is how many bullets the tailoring may leave out; `links` (`[linkedin]`) lists the hosts your contact line should show. Bullets come from the bullet bank; see the bank commands in [commands.md](commands.md).
 - `research_cache_days`: how many days a company research note counts as fresh, a whole number of 1 or more (the default is 30). Notes live in `data/research/` on your computer; `node student/scripts/research-cache.mjs get "<company>"` prints a fresh note (exit 3 stale, exit 4 none), `put "<company>"` stores one, `list` shows them and `prune` deletes the stale ones (`--dry-run` lists first). A cached note is a lead only: the session re-checks any claim from it before it goes into a letter.
 
+## Outreach settings (`outreach:` in `config/student.yml`)
+
+- `linkedin_risk_ack`: the date you acknowledged the LinkedIn risk notice (`linkedin-guard.mjs ack --yes` writes it). Empty means no automated LinkedIn reads.
+- `school`: your school as LinkedIn shows it; alumni engineers are found by it.
+- `warm_from` and `warm_to` (11 and 50): the queue ranks whose companies get warm-up contacts.
+- `connect_notes` (`"off"`): connection requests go with no note; `"on"` brings back notes under the free-note limit.
+- `linkedin_name` and `linkedin_url`: your LinkedIn name and profile URL; the URL is the one link in an email signature.
+- `email_finder_key_env`: the name of an environment variable that holds an email finder key (only the name is stored, never the key). Without it no verifier runs and only sourced or two-sample pattern addresses are used.
+- `ping` (`"off"`), `ping_address` and `ping_push_url_env`: how a new reply or a LinkedIn stop reaches you. `push` posts counts only (no names) to the https URL in the environment variable you name; `email-self` builds an email to your own address only and leaves it in `data/outreach/ping-outbox/` (career-ops sends no email by itself).
+- `limits.email_per_day` (10): emails a day, never more than 10.
+
 ## Turning things off
 
 - "stop outreach" turns LinkedIn outreach off; "drafts only" keeps drafts without sending.

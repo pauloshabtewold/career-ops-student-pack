@@ -96,7 +96,7 @@ browser:
 # ping_address, your own address only) or push (a phone push with counts and no names).
 outreach:
   linkedin_risk_ack: ""
-  # off sends connection requests with no note (acceptance was the same either way); on restores notes.
+  # off (the default) sends connection requests with no note; on restores notes under the free-note limit.
   connect_notes: "off"
   school: ""
   warm_from: 11

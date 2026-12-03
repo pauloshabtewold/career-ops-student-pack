@@ -15,7 +15,7 @@
 // The model writes bodies only, one call per company, from cv.md and article-digest.md; code checks the shape
 // (lib/shared/outreach-text.mjs) and the facts (lib/shared/locked-facts.mjs) and asks once more, then holds the draft.
 // Every item goes into a batch in data/batches/ for the student's approval; this script sends nothing.
-// Usage: outreach-day.mjs [--queue FILE.json] [--dry-run] [--root R] [--data-dir D] [--today YYYY-MM-DD] [--json]
+// Usage: outreach-day.mjs [--queue FILE.json] [--dry-run] [--source session|scheduled] [--root R] [--data-dir D] [--today YYYY-MM-DD] [--json]
 //   --queue: a JSON list of { company, title, url, notes?, posted_days? } in queue order (default: rank-queue.mjs).
 // Exit codes: 0 done (also when nothing was due), 2 usage.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -338,12 +338,12 @@ export async function recordStop(dataDir, { name, company, date }) {
 export { isStopRequest };
 
 export async function main(argv = process.argv.slice(2), deps = {}) {
-  const { flags } = parseArgs(argv, { flags: { queue: 'string', 'dry-run': 'boolean' } });
+  const { flags } = parseArgs(argv, { flags: { queue: 'string', 'dry-run': 'boolean', source: 'string' } });
   const paths = resolvePaths({ root: flags.root, dataDir: flags.dataDir });
   const config = (await loadStudentConfig({ root: paths.root })) ?? {};
   const today = createClock({ today: flags.today, timezone: config.timezone }).today();
   const say = deps.say ?? ((l) => console.log(l));
-  const res = await outreachDay({ paths, today, flags: { queue: flags.queue, dryRun: flags.dryRun }, deps, say });
+  const res = await outreachDay({ paths, today, flags: { queue: flags.queue, dryRun: flags.dryRun }, deps: { source: flags.source, ...deps }, say });
   if (flags.json) say(JSON.stringify(res));
   return 0;
 }
