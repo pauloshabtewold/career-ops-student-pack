@@ -344,3 +344,19 @@ test('P1X-B1 a short page with named courses renders once more with the Relevant
   assert.equal(plan.resumeChecks.fillQuestions, undefined, 'the page is full: no questions');
   assert.ok(plan.resumeChecks.notes.some((n) => /added Relevant Coursework from your own courses/.test(n)));
 });
+
+test('P1X-B1 a browser slot that turns busy after the first passing render keeps that resume (no hold, cv.md put back)', async (t) => {
+  const r = scratch(t);
+  const { bank } = loadOrSync({ dataDir: r.dataDir, cvText: CV });
+  saveBank(r.dataDir, addCoursework(bank, 'Data Structures, Databases', { today: TODAY }).bank);
+  const base = tailorStubs({ text: 'x' }).buildResume;
+  let n = 0;
+  const s = stubs(r.dataDir, { build: (opts) => (++n === 1 ? base(opts) : { code: 4, error: 'slot busy' }) });
+  s.deps.atsCheck = fillByText(() => 0.85);
+  const ctx = ctxFor(r, s.deps, { form: { url: row(33).url, fields: FIELDS } });
+  const plan = await planRow(row(33), ctx);
+  assert.equal(plan.inBatch, true, JSON.stringify(plan.flags));
+  assert.ok(!plan.resumeText.includes('Relevant Coursework'), 'the first passing text is kept');
+  assert.equal(readFileSync(join(ctx.outDir, 'cv.md'), 'utf8'), plan.resumeText, 'cv.md matches the kept resume');
+  assert.ok(plan.resumeChecks.notes.some((n2) => /page fill 0\.85/.test(n2)));
+});

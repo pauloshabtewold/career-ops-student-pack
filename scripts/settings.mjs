@@ -9,7 +9,7 @@
 import { isMain, parseArgs, runCli, UsageError } from '../lib/args.mjs';
 import { loadStudentConfig, writeConfigKey } from '../lib/config.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
-import { DEFAULT_CAP } from '../lib/shared/usage-cap.mjs';
+import { DEFAULT_CAP, effectiveCap } from '../lib/shared/usage-cap.mjs';
 import { catalogProblems, findSetting, parseRequest, planChange } from '../lib/shared/settings-change.mjs';
 import { CEILINGS, effectiveLimits } from './budget.mjs';
 
@@ -40,6 +40,9 @@ const get = (obj, dotted) => dotted.split('.').reduce((n, k) => (n && typeof n =
 export function currentOf(config, entry) {
   if (entry.name === 'applications_per_day') return Math.min(config.daily_target ?? 10, effectiveLimits(config).values.submit_per_day);
   if (entry.keys[0].startsWith('limits.')) return effectiveLimits(config).values[entry.keys[0].slice(7)];
+  // The usage cap in force, so an unset key still compares against the net the code applies.
+  if (entry.keys[0] === 'usage_cap.calls_per_day') return effectiveCap(config.usage_cap ?? {}).cap.callsPerDay;
+  if (entry.keys[0] === 'usage_cap.tokens_per_day') return effectiveCap(config.usage_cap ?? {}).cap.tokensPerDay;
   return get(config, entry.keys[0]);
 }
 
@@ -49,6 +52,7 @@ function apply(paths, config, entry, value, say) {
   if (plan.action === 'refused') return EXIT.refused;
   if (plan.action === 'invalid') return EXIT.usage;
   if (plan.action === 'set') for (const key of entry.keys) writeConfigKey({ root: paths.root }, key, plan.value);
+  if (plan.action === 'set' && entry.name === 'reviewer' && plan.value === 'off') say('settings: with the reviewer off, each application skips the fresh-context review before it goes in your batch; turn it back on with: node student/scripts/settings.mjs set reviewer on');
   return EXIT.ok;
 }
 

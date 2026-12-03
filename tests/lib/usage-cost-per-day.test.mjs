@@ -1,6 +1,6 @@
 // SYNTHETIC FIXTURE: placeholder companies, postings and cv text only.
 // M-005 digest additions: the per-day token estimate (lib/usage-cost.mjs perDayEstimate, triage-budget.mjs status
-// --per-day) and the skill list the daily digest builds every 50 submitted applications (it replaced the Sunday list). Fake upstream
+// --per-day) and the skill list the daily digest builds every 50 submitted applications. Fake upstream
 // only; no model call.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -47,7 +47,7 @@ function runDaily(up, today) {
   return readFileSync(join(up.root, 'data', 'digest', `student-${today}.md`), 'utf8');
 }
 
-// P1X: the skill list replaced the Sunday skill-gap list. A Sunday alone makes no list; 50 submitted applications
+// P1X: a Sunday alone makes no list; 50 submitted applications
 // with 15 or more postings ranked into the queue make one, with applied postings counted double.
 test('the digest has no Sunday skill-gap section; after 50 submitted applications it carries the skill list, and every digest ends with the health line', () => {
   const up = createFakeUpstream();
@@ -74,6 +74,24 @@ test('the digest has no Sunday skill-gap section; after 50 submitted application
     assert.match(section, /^ {2}- tableau \(weight 12: 12 posting\(s\), 0 applied\)$/m);
     assert.match(section, /^ {2}- docker \(weight 6: 3 posting\(s\), 3 applied\)$/m, 'applied postings count double');
     assert.doesNotMatch(section.split('Things to build')[0], /- sql/, 'on the resume: not a skill to learn');
+  } finally {
+    rmSync(up.root, { recursive: true, force: true });
+  }
+});
+
+test('an unreadable bullet bank on a skill-list day costs one line; the Today summary is still built', () => {
+  const up = createFakeUpstream();
+  try {
+    writeFileSync(join(up.root, 'config', 'student.yml'), 'timezone: America/Chicago\nautomation: scheduled-discovery\npresets: []\n');
+    writeFileSync(join(up.root, 'cv.md'), '# Sam Placeholder\n\n## Skills\n\n- SQL\n');
+    writeFileSync(join(up.root, 'data', 'bullet-bank.yml'), 'bullets: [unclosed\n  : : :\n');
+    const header = 'ts\tdate\tsession\taction\ttarget\tcompany\tapproval\tdetail';
+    const submits = Array.from({ length: 50 }, (_, i) => `2026-11-23T10:00:00.000Z\t2026-11-23\ts\tapply.submit\t${jobUrl(100 + i)}\tCompany\tb#${i}\t`);
+    writeFileSync(join(up.root, 'data', 'action-log.tsv'), `${header}\n${submits.join('\n')}\n`);
+    const out = runDaily(up, MONDAY);
+    assert.doesNotMatch(out, /summary not built/, out);
+    assert.match(out, /^- applied: \d+$/m);
+    assert.match(out, /Skill list not built \(/);
   } finally {
     rmSync(up.root, { recursive: true, force: true });
   }

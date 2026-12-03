@@ -61,3 +61,13 @@ test('planChange: a preference moves either way', () => {
   assert.equal(planChange({ entry: CATALOG[1], current: 'technical', value: 'flowery' }).action, 'invalid');
   assert.equal(planChange({ entry: CATALOG[2], current: 2, value: 3 }).action, 'set');
 });
+
+test('parseRequest: a negated request sets nothing and asks; of two named values the first one named wins', () => {
+  const neg = parseRequest("don't make my bullets more technical", CATALOG);
+  assert.equal(neg.entry.name, 'resume_wording');
+  assert.equal(neg.value, null);
+  assert.equal(neg.direction, null);
+  const onoff = [{ name: 'reviewer', keys: ['reviewer'], type: 'enum', values: ['off', 'on'], aliases: ['reviewer'] }];
+  assert.equal(parseRequest("turn the reviewer on, it's off", onoff).value, 'on');
+  assert.equal(parseRequest('switch the reviewer off', onoff).value, 'off');
+});

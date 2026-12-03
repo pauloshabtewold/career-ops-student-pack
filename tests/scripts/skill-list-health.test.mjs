@@ -34,8 +34,11 @@ test('P1X-L on request: 14 postings make no list and keep the state; 15 make one
     const res = await skillList({ root: r.root, dataDir: r.data, today: TODAY });
     assert.equal(res.made, true);
     assert.ok(res.lines.some((l) => /^ {2}- tableau \(weight 15/.test(l)), res.lines.join('\n'));
-    assert.deepEqual(readState(r.data), { submitted_at_list: 0, last_list_date: TODAY });
+    const state = readState(r.data);
+    assert.deepEqual([state.submitted_at_list, state.last_list_date, state.counted.length], [0, TODAY, 15]);
+    assert.ok(Number.isFinite(state.last_list_at));
     assert.equal((await skillList({ root: r.root, dataDir: r.data, today: TODAY, trigger: 'auto' })).made, false, 'auto waits for 50 submits');
+    assert.equal((await skillList({ root: r.root, dataDir: r.data, today: TODAY })).made, false, 'the 15 postings were counted; the next list needs new ones');
   } finally {
     r.cleanup();
   }
@@ -53,6 +56,28 @@ test('P1X-H the health line reads the digest and the usage ledger; writeHealth a
     assert.match(health, /^health 2026-12-03: OK \| applied 1 \| replies 0 \| failed steps 0 .*\| usage 0\/180 calls \(0%\)/);
     assert.ok(readFileSync(join(r.data, 'digest', `student-${TODAY}.md`), 'utf8').endsWith(`## Health\n${health}\n`));
     assert.ok(existsSync(join(r.data, 'run-log.md')) && readFileSync(join(r.data, 'run-log.md'), 'utf8').includes(health));
+  } finally {
+    r.cleanup();
+  }
+});
+
+test('P1X-L auto: a due list short of postings prints nothing; a send logged twice counts once', async () => {
+  const r = makeRoot();
+  try {
+    r.write('cv.md', '# Sam Placeholder\n\n## Skills\n\n- SQL\n');
+    seedQueue(r, 3);
+    const header = 'ts\tdate\tsession\taction\ttarget\tcompany\tapproval\tdetail';
+    const rows = Array.from({ length: 50 }, (_, i) => `2026-12-03T10:00:00.000Z\t${TODAY}\ts\tapply.submit\t${jobUrl(100 + (i % 49))}\tCo\tb1\titem=${i}`);
+    writeFileSync(join(r.data, 'action-log.tsv'), `${header}\n${rows.join('\n')}\n`);
+    const res = await skillList({ root: r.root, dataDir: r.data, today: TODAY, trigger: 'auto' });
+    assert.equal(res.submitted, 49, 'the repeated target counts once');
+    assert.deepEqual(res.lines, []);
+    rows.push(`2026-12-03T11:00:00.000Z\t${TODAY}\ts\tapply.submit\t${jobUrl(200)}\tCo\tb1\titem=50`);
+    writeFileSync(join(r.data, 'action-log.tsv'), `${header}\n${rows.join('\n')}\n`);
+    const due = await skillList({ root: r.root, dataDir: r.data, today: TODAY, trigger: 'auto' });
+    assert.equal(due.submitted, 50);
+    assert.deepEqual(due.lines, [], 'due but only 3 postings: no digest line');
+    assert.equal(due.made, false);
   } finally {
     r.cleanup();
   }

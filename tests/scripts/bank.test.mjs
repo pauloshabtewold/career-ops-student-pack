@@ -145,7 +145,7 @@ test('M-002-S9-vuak normal: bank questions lists the bullets with no number on t
 }));
 
 // P1X: the AI suggests right after the student adds a bullet; rewording goes in, a new fact waits for an OK.
-test('P1X-B2 add runs one suggest call focused on that entry; a reword is stored active, a new fact pending', () => withRoot(PERSONAL_CV, async (r) => {
+test('P1X-B2 add runs one suggest call focused on that entry with its bullets; a reword is an ai-reword alternate, a new fact pending', () => withRoot(PERSONAL_CV, async (r) => {
   const calls = [];
   const printed = [];
   const say = (l) => printed.push(String(l));
@@ -160,10 +160,12 @@ test('P1X-B2 add runs one suggest call focused on that entry; a reword is stored
   assert.equal(code, 0, printed.join('\n'));
   assert.equal(calls.length, 1, 'one suggest call right after the add');
   assert.match(calls[0].prompt, /just added a bullet under "Acme Robotics/);
+  assert.match(calls[0].prompt, /<<<BULLETS[\s\S]*Paired with the QA team on release checks\.[\s\S]*BULLETS>>>/, 'the prompt carries the bullet just added');
   assert.equal(byText(readBank(r), reword)?.status, 'active');
-  assert.equal(byText(readBank(r), reword)?.source?.auto, 'reword');
+  assert.equal(byText(readBank(r), reword)?.source?.kind, 'ai-reword');
+  assert.equal(byText(readBank(r), reword)?.source?.alternateOf, byText(readBank(r), PIPELINE)?.id);
   assert.equal(byText(readBank(r), newFact)?.status, 'pending');
-  assert.ok(printed.some((l) => /1 reword\(s\).*active; 1 suggestion\(s\) that add a fact stored pending/.test(l)), printed.join('\n'));
+  assert.ok(printed.some((l) => /1 reword\(s\).*alternate wordings.*; 1 suggestion\(s\) that add a fact stored pending/.test(l)), printed.join('\n'));
   const failing = async () => { throw new Error('usage-cap: daily net reached'); };
   const again = await main(['add', '--entry', acmeEntry, '--text', 'Wrote the release notes.', '--root', r.root, '--data-dir', r.data, '--today', TODAY], { headless: failing, say });
   assert.equal(again, 0, 'a failed suggest after an add keeps the add');

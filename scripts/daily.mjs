@@ -6,7 +6,7 @@
 // --dry-run prints the planned steps and writes nothing. --via-scheduled is passed only by scheduled.mjs.
 // Files: data/.student-daily.lock (run lock), data/.snapshots/<date>/, data/digest/student-<date>.md, data/run-log.md
 // The digest's Today section comes from lib/digest.mjs: applied, outreach this week, replies waiting, missed runs
-// (data/.missed-runs.txt from scheduled.mjs), the day's token estimate and, on Sundays, the skill gaps.
+// (data/.missed-runs.txt from scheduled.mjs), the day's token estimate and, every 50 submitted applications, the skill list.
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { UsageError, parseArgs, runCli, isMain } from '../lib/args.mjs';
@@ -154,14 +154,23 @@ function appliedSinceLastDigest(actions, dataDir, today) {
   return actions.filter((r) => SEND_ACTIONS.has(r.action) && (r.date === today || (Number.isFinite(since) && r.date < today && r.ms > since))).length;
 }
 
+// The skill list every 50 submitted applications (scripts/skill-list.mjs). It has its own guard so an unreadable bank or
+// job text costs one line, not the whole Today summary.
+async function autoSkillList({ root, dataDir, today }) {
+  try {
+    return await skillList({ root, dataDir, today, trigger: 'auto' });
+  } catch (err) {
+    return { made: false, lines: [`Skill list not built (${oneLine(err.message)})`] };
+  }
+}
+
 // The code-built summary (lib/digest.mjs). Any read failure becomes one line; the run never fails on it. Steps waiting
 // for Chrome are appended by the autopilot, which knows whether Chrome was reached.
 async function digestSummary({ root, dataDir, today, nowMs, config, limits }) {
   try {
     const actions = await readActionLog(join(dataDir, 'action-log.tsv'));
     const state = await outreachState(dataDir, nowMs);
-    // The skill list replaced the Sunday skill-gap list: it comes every 50 submitted applications (scripts/skill-list.mjs).
-    const skill = await skillList({ root, dataDir, today, trigger: 'auto' });
+    const skill = await autoSkillList({ root, dataDir, today });
     return { skillMade: skill.made, lines: summaryLines({
       applied: appliedSinceLastDigest(actions, dataDir, today),
       outreach: { ...weeklySentBy(actions, nowMs), connectLimit: limits.connect_per_rolling_7d },

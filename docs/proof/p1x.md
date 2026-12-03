@@ -52,7 +52,6 @@ Things to build:
 Resume additions (a bullet in your bank already shows these; add them to your Skills line):
   - none
 auto again right after: made=false (waits for 50 more)
-data/skill-list.json: {"submitted_at_list":50,"last_list_date":"2026-12-03"}
 ```
 
 SQL and Python are on the resume, so they are not listed. The 49-submit and 14-posting cases are in `tests/scripts/skill-list-health.test.mjs` and `tests/lib/usage-cost-per-day.test.mjs`.
@@ -99,3 +98,53 @@ health 2026-12-03: FAIL | applied 16 | replies 0 | failed steps 5 | missed runs 
 ```
 
 The same line closes the digest under `## Health` and is in `data/run-log.md`. `node student/scripts/health-line.mjs` prints it on request (exit 1 on FAIL).
+
+## 5. Rerun after review
+
+Same fake student in a fresh temp folder.
+
+Suggestions after `bank.mjs add` (one real suggest call through the headless helper, 6.6 s):
+
+```
+$ bank.mjs add --entry "Data Intern, Example Analytics Co | Jun 2025 - Aug 2025" --text "Documented the SQL report queries in a shared team wiki"
+bfef2c98959  pending  ai-suggested  ...: Wrote SQL queries to produce weekly reports used by a 12-person sales team
+b01edc0cb99  pending  ai-suggested  ...: Used Python to clean survey data across two separate projects
+b02576d8d29  pending  ai-suggested  ...: Used Python to replace a manual monthly Excel dashboard process for the sales team with an automated one
+bd1348bbca0  pending  ai-suggested  ...: Created written documentation of report queries in a shared wiki so teammates could reference them
+bank: 0 reword(s) of your own facts kept as alternate wordings (never added next to their bullet); 4 suggestion(s) that add a fact stored pending; approve one with: node student/scripts/bank.mjs approve <id>
+```
+
+Each adds at least one word that the entry's own cv and user bullets do not have ("queries", "separate", "replace",
+"teammates"), so each waits for `approve`. A suggestion counts as a reword only when every content word, tool, title,
+employer, number and scope word is in that entry's cv or user bullets (never in earlier AI bullets). It is then
+stored as `ai-reword`, an alternate wording of the bullet it shares most words with, never shown next to it, and the
+fill check does not count it as a new fact. The prompt carries the entry's cv and user bullets, the new one included.
+
+Skill list on request, twice:
+
+```
+Skill list (on request): from 16 posting(s) ranked into the queue, 0 applied (counted double).
+Skills to learn:
+  - tableau (weight 16: 16 posting(s), 0 applied)
+  - docker (weight 5: 5 posting(s), 0 applied)
+...
+on request right after: made=false; Skill list (on request): not made: only 0 posting(s) ranked into the queue since the last list; the list needs at least 15.
+data/skill-list.json: submitted_at_list 0, last_list_date 2026-12-03, last_list_at set: true, counted 16 posting key(s)
+```
+
+A posting is counted once. In the daily run the list has its own guard, so a list that throws is one "Skill list not
+built (...)" line and Today is still written (`tests/lib/usage-cost-per-day.test.mjs`).
+
+Settings:
+
+```
+> request "cut the usage cap to 170"
+settings: model_calls_per_day: 180 -> 170   (exit 0)
+> request "raise the usage cap to 175"
+settings: model_calls_per_day is a safety limit: lowering it works by request, but raising it from 170 to 175 is a deliberate config edit. If you mean it, edit usage_cap.calls_per_day in config/student.yml yourself (at most 180).   (exit 3)
+> request "don't make my bullets more technical"
+settings: resume_wording is "technical" (how technical the tailored bullets read). What should it be? Then: node student/scripts/settings.mjs set resume_wording <value>   (exit 5)
+> set reviewer off
+settings: reviewer: "on" -> "off"
+settings: with the reviewer off, each application skips the fresh-context review before it goes in your batch; turn it back on with: node student/scripts/settings.mjs set reviewer on   (exit 0)
+```

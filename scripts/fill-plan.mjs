@@ -332,27 +332,36 @@ const shortPage = (fill) => Boolean(fill && fill.pages === 1 && fill.fill < FILL
 
 // A short page first tries the student's own courses as a Relevant Coursework line (lib/shared/fill-check.mjs), with
 // no model call; kept only when it still passes every check on one page. A render that fails is redone with the
-// original text, so the files on disk always match the text returned. Whatever is still short gets targeted questions
-// for the student in checks.fillQuestions, never invented bullets.
+// original text, so the files on disk always match the text returned. A busy browser slot on the coursework try keeps
+// the first result, which already passed (only cv.md is put back, since nothing was rendered); a busy slot on that
+// redo means waiting, as everywhere else. Whatever is still short gets targeted questions for the student in
+// checks.fillQuestions, never invented bullets.
 async function fillGap(ctx, text, out) {
   const fill = out.res.fill ?? null;
   if (!shortPage(fill) || !ctx.bank) return { text, out, questions: [], coursework: null };
   const gap = fillCheck({ fill: fill.fill, pages: fill.pages, cvText: text, bank: ctx.bank });
   if (gap.coursework) {
     const again = await renderAndCheck(ctx, gap.coursework.text);
-    if (!again.wait && !again.problems.length && again.res.fill?.pages === 1) {
+    if (again.wait) {
+      writeFileSync(join(ctx.outDir, 'cv.md'), text);
+      return { text, out, questions: gap.questions, coursework: null };
+    }
+    if (!again.problems.length && again.res.fill?.pages === 1) {
       const after = shortPage(again.res.fill) ? fillCheck({ fill: again.res.fill.fill, pages: 1, cvText: gap.coursework.text, bank: ctx.bank }).questions : [];
       return { text: gap.coursework.text, out: again, questions: after, coursework: gap.coursework.courses };
     }
     const back = await renderAndCheck(ctx, text);
-    if (back.wait || back.problems.length) throw new HeldError(`resume re-render after the coursework try failed: ${back.error ?? back.problems[0]}`);
+    if (back.wait) return { wait: true, error: back.error };
+    if (back.problems.length) throw new HeldError(`resume re-render after the coursework try failed: ${back.error ?? back.problems[0]}`);
     return { text, out: back, questions: gap.questions, coursework: null };
   }
   return { text, out, questions: gap.questions, coursework: null };
 }
 
 async function resumeResult(ctx, row, rendered, first, settings, vocabulary, tailoring) {
-  const { text, out, questions, coursework } = await fillGap(ctx, rendered, first);
+  const gapped = await fillGap(ctx, rendered, first);
+  if (gapped.wait) return { wait: true, flags: [`resume not rendered: ${gapped.error}`] };
+  const { text, out, questions, coursework } = gapped;
   const fill = out.res.fill ?? null;
   const notes = softChecks(text, row.jobText, settings, { vocabulary });
   if (!fill) notes.push('page fill not measured');

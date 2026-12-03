@@ -9,8 +9,8 @@
 //   add        a bullet in the student's own words under an existing entry, then one suggest call for more (the AI
 //              suggests right after the student adds; --no-suggest skips it)
 //   questions  questions that would make thin bullets stronger; each is asked once (recorded in the bank)
-//   suggest    one model call proposing bullets for thin entries: a reword of banked facts is stored active, a
-//              suggestion that adds a fact is stored pending (lib/shared/bank-suggest.mjs)
+//   suggest    one model call proposing bullets for thin entries: a reword of banked facts is kept as an
+//              alternate wording of its bullet (kind ai-reword, never inserted), a suggestion that adds a fact is stored pending (lib/shared/bank-suggest.mjs)
 //   approve    makes one pending suggestion usable
 //   fill       the fill check (lib/shared/fill-check.mjs): a page under 90% gets targeted questions, a near-empty bank
 //              the guided intake; --fill is a measured share, --pdf measures a rendered resume
@@ -25,7 +25,7 @@ import { loadStudentConfig } from '../lib/config.mjs';
 import { MID, runHeadless } from '../lib/headless.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { extractPdfLayout } from '../lib/pdf-text.mjs';
-import { focusLine, storeSuggestions } from '../lib/shared/bank-suggest.mjs';
+import { focusBlock, storeSuggestions } from '../lib/shared/bank-suggest.mjs';
 import { addUserBullet, approve, bankQuestions, cvVocabulary, parseSuggestReply, suggestPrompt } from '../lib/shared/bullet-bank.mjs';
 import { addCoursework, fillCheck } from '../lib/shared/fill-check.mjs';
 import { pageFill } from '../lib/shared/resume-checks.mjs';
@@ -125,7 +125,7 @@ export function fillLines(r, fill) {
 // One suggest call. Returns true when the reply was stored.
 async function suggestMore({ bank, cvText, config, paths, today, deps, say, focus = null }) {
   const agent = config.agent ?? 'claude';
-  const prompt = focus === null ? suggestPrompt(bank, cvText) : `${focusLine(focus)}\n\n${suggestPrompt(bank, cvText)}`;
+  const prompt = focus === null ? suggestPrompt(bank, cvText) : `${focusBlock(bank, focus)}\n\n${suggestPrompt(bank, cvText)}`;
   let reply;
   try {
     reply = await (deps.headless ?? runHeadless)({ agent, model: MID.claude, effort: MID.codex, prompt, step: 'bank-suggest', feature: 'B1', dataDir: paths.dataDir, date: today, source: 'session' });
@@ -141,7 +141,7 @@ async function suggestMore({ bank, cvText, config, paths, today, deps, say, focu
   const res = storeSuggestions(bank, parsed.suggestions, { today, vocabulary: cvVocabulary(cvText) });
   saveBank(paths.dataDir, res.bank);
   for (const id of [...res.active, ...res.pending]) say(listLine(res.bank.bullets.find((b) => b.id === id)));
-  say(`bank: ${res.active.length} reword(s) of your own facts stored active; ${res.pending.length} suggestion(s) that add a fact stored pending; approve one with: node student/scripts/bank.mjs approve <id>`);
+  say(`bank: ${res.active.length} reword(s) of your own facts kept as alternate wordings (never added next to their bullet); ${res.pending.length} suggestion(s) that add a fact stored pending; approve one with: node student/scripts/bank.mjs approve <id>`);
   return true;
 }
 

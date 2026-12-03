@@ -54,3 +54,16 @@ test('buildSkillList: applied postings count double; learn, build and resume add
   assert.match(lines[0], /^Skill list \(50 submitted applications\): from 15 posting\(s\).*4 applied/);
   assert.ok(lines.includes('  - kubernetes (weight 9: 5 posting(s), 4 applied)'), lines.join('\n'));
 });
+
+test('eligiblePostings: a posting saved later on the list day counts (time, not date); a key counted before does not', () => {
+  const at = Date.parse('2026-12-03T15:00:00Z');
+  const state = nextState({ submitted: 50, date: '2026-12-03', at, counted: ['k1'] });
+  assert.deepEqual(state, { submitted_at_list: 50, last_list_date: '2026-12-03', last_list_at: at, counted: ['k1'] });
+  const ps = [
+    { text: 'a', date: '2026-12-03', at: at + 1000, key: 'k2' },
+    { text: 'b', date: '2026-12-03', at: at - 1000, key: 'k3' },
+    { text: 'c', date: '2026-12-04', at: at + 5000, key: 'k1' },
+  ];
+  assert.deepEqual(eligiblePostings(ps, state).map((p) => p.text), ['a']);
+  assert.deepEqual(nextState({ submitted: 100, date: '2026-12-09', at, counted: ['k2'], state }).counted, ['k1', 'k2']);
+});

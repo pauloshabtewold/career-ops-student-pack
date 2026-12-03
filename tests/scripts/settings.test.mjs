@@ -58,3 +58,23 @@ test('P1X-S wording follows "more technical" and "less technical"; locked facts 
     r.cleanup();
   }
 });
+
+test('P1X-S an unset usage cap compares against the cap in force; reviewer off says each application skips the review; a negated request asks', async () => {
+  const r = makeRoot();
+  try {
+    const cut = await run(r, ['request', 'cut the usage cap to 170']);
+    assert.equal(cut.code, EXIT.ok);
+    assert.match(cut.out, /model_calls_per_day: 180 -> 170/);
+    const raise = await run(r, ['request', 'raise the usage cap to 175']);
+    assert.equal(raise.code, EXIT.refused);
+    assert.match(raise.out, /raising it from 170 to 175 is a deliberate config edit/);
+    const off = await run(r, ['set', 'reviewer', 'off']);
+    assert.equal(off.code, EXIT.ok);
+    assert.match(off.out, /each application skips the fresh-context review/);
+    const neg = await run(r, ['request', "don't make my bullets more technical"]);
+    assert.equal(neg.code, EXIT.ask);
+    assert.equal(neg.config.resume?.wording, undefined, 'nothing written');
+  } finally {
+    r.cleanup();
+  }
+});

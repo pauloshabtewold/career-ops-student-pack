@@ -36,7 +36,8 @@ export function readState(dataDir) {
 
 const writeState = (dataDir, state) => writeFileSync(join(dataDir, STATE_FILE), `${JSON.stringify(state)}\n`);
 
-// Postings ranked into the queue: { text, applied, date }, the date being the day the job text was saved.
+// Postings ranked into the queue: { text, applied, date, at, key }; at is when the job text was saved (ms) and key the
+// posting's URL key, so a list counts each posting once.
 export function queuePostings(dataDir, appliedKeys = new Set()) {
   const doc = parsePipeline(readIf(join(dataDir, 'pipeline.md')) || '# Pipeline\n');
   const out = [];
@@ -45,7 +46,9 @@ export function queuePostings(dataDir, appliedKeys = new Set()) {
     if (!jd || !(Number(row.notes.get('triage')) >= QUEUE_MIN)) continue;
     const file = join(dataDir, 'jds', jd);
     if (!existsSync(file)) continue;
-    out.push({ text: readFileSync(file, 'utf8'), applied: appliedKeys.has(urlKey(row.url)), date: new Date(statSync(file).mtimeMs).toISOString().slice(0, 10) });
+    const at = statSync(file).mtimeMs;
+    const key = urlKey(row.url);
+    out.push({ text: readFileSync(file, 'utf8'), applied: appliedKeys.has(key), date: new Date(at).toISOString().slice(0, 10), at, key });
   }
   return out;
 }
@@ -69,14 +72,18 @@ const listInput = (root, dataDir, postings) => {
  */
 export async function skillList({ root, dataDir, today, trigger = 'request' }) {
   const actions = (await readActionLog(join(dataDir, 'action-log.tsv')).catch(() => [])).filter((r) => SEND_ACTIONS.has(r.action));
-  const submitted = actions.length;
+  // One application per target: a send logged twice (the browser's own row and a manual log) counts once.
+  const submitted = new Set(actions.map((r) => urlKey(r.target) || `${r.ts}|${r.target}`)).size;
   const state = readState(dataDir);
   const due = listDue({ submitted, state });
   if (trigger === 'auto' && !due.due) return { made: false, lines: [], list: null, submitted };
   const applied = new Set(actions.map((r) => urlKey(r.target)).filter(Boolean));
-  const list = buildSkillList(listInput(root, dataDir, eligiblePostings(queuePostings(dataDir, applied), state)));
+  const postings = eligiblePostings(queuePostings(dataDir, applied), state);
+  const list = buildSkillList(listInput(root, dataDir, postings));
+  // A due list still short of postings is retried each day; the digest says nothing until it can be made.
+  if (trigger === 'auto' && !list.ok) return { made: false, lines: [], list, submitted };
   const lines = renderSkillList(list, { trigger: trigger === 'auto' ? `${submitted} submitted applications` : 'on request' });
-  if (list.ok) writeState(dataDir, nextState({ submitted, date: today }));
+  if (list.ok) writeState(dataDir, nextState({ submitted, date: today, at: Date.now(), counted: postings.map((p) => p.key), state }));
   return { made: list.ok, lines, list, submitted };
 }
 
