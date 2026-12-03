@@ -51,6 +51,8 @@ import { writeAtomic } from '../lib/tsv.mjs';
 import { urlKey } from '../lib/url-key.mjs';
 import { append, zeroRow } from '../lib/usage-ledger.mjs';
 import { effectiveLimits } from './budget.mjs';
+import { applyTriageFile, parseResults } from './apply-triage.mjs';
+import { dailyCap } from './rank-queue.mjs';
 import { DEFAULT_ORDER, EXIT_WAIT, buildResume } from './build-resume.mjs';
 import { sourceContacts, sourceWords, textLayerProblems } from './check-resume.mjs';
 import { writeCover } from './cover.mjs';
@@ -60,8 +62,8 @@ import { buildReviewPrompt } from './review-app.mjs';
 export { NO_JOB_TEXT };
 const JD_CHARS = 6000;
 
-// The 0-5 fit score of a ranked row: its triage score. rank-queue's score is the weighted rank (about 40-60), which
-// would show "fit 47.0" on the batch page and never meet budget.mjs's score floor.
+// The 0-5 fit score of a ranked row: its triage score. rank-queue's score is the adjusted rank (score plus nudges), so
+// the batch page shows the triage fit, not the rank value.
 // A row without a triage score (a hand-made row list) keeps its score.
 export const fitScore = (row) => Number(row.triage ?? row.score ?? 0) || 0;
 
@@ -463,8 +465,9 @@ export function defaultFetch(paths, config) {
   return (url) => fetchPosting({ root: paths.root, row: { url }, runner: defaultRunner, mayFetch });
 }
 
+// The ranked picks at the daily count, then as many spares, so a held or closed job's slot goes to the next row.
 function defaultRows(paths, n) {
-  const res = runResult(process.execPath, [join(paths.packRoot, 'scripts', 'rank-queue.mjs'), '--json', '--n', String(n), '--root', paths.root, '--data-dir', paths.dataDir], { cwd: paths.root });
+  const res = runResult(process.execPath, [join(paths.packRoot, 'scripts', 'rank-queue.mjs'), '--json', '--n', String(n), '--spares', String(n), '--root', paths.root, '--data-dir', paths.dataDir], { cwd: paths.root });
   return res.code === 0 ? JSON.parse(res.stdout || '[]') : [];
 }
 
@@ -524,8 +527,9 @@ function logHeld(dataDir, label, reason) {
   return line;
 }
 
-// The default live check: check-liveness.mjs on one url, API only (--no-fallback opens no browser) and recording nothing.
-// expired is 'dead', active is 'live', anything else (uncertain, a failed run) is 'unknown'.
+// The default live check: check-liveness.mjs on one url with --no-fallback (no headed retry) and a 60-second limit. It
+// records an expired posting in scan-history the way check-liveness always does. expired is 'dead', active is 'live',
+// anything else (uncertain, a failed or timed-out run) is 'unknown'.
 export function defaultIsLive(paths, runner = runResult) {
   return async (row) => {
     if (!/^https?:\/\//i.test(row.url ?? '')) return 'unknown';
@@ -533,7 +537,7 @@ export function defaultIsLive(paths, runner = runResult) {
       return await withTempDir('fill-live-', (tmp) => {
         const file = join(tmp, 'url.txt');
         writeFileSync(file, `${row.url}\n`);
-        const res = runner(process.execPath, ['check-liveness.mjs', '--no-fallback', '--no-record', '--file', file], { cwd: paths.root });
+        const res = runner(process.execPath, ['check-liveness.mjs', '--no-fallback', '--file', file], { cwd: paths.root, timeout: LIVE_CHECK_MS });
         const hit = parseLiveness(String(res.stdout ?? '')).find((r) => r.url === row.url);
         return hit?.status === 'expired' ? 'dead' : hit?.status === 'active' ? 'live' : 'unknown';
       });
@@ -543,8 +547,19 @@ export function defaultIsLive(paths, runner = runResult) {
   };
 }
 
+const LIVE_CHECK_MS = 60 * 1000;
+
+// A dead row leaves Pending for Skipped (TRIAGE: EXPIRED through apply-triage), so it is not ranked and checked again.
+export function defaultCloseRow(paths, today) {
+  return async (row) => {
+    const verdicts = parseResults(`TRIAGE: EXPIRED | ${row.url} | 0.0/5 | closed at the live check ${today}`);
+    await applyTriageFile({ pipelineFile: join(paths.dataDir, 'pipeline.md'), verdicts }).catch(() => null);
+  };
+}
+
 /**
- * deps: fieldsFor(row) -> raw form fields or a saved read (formRead), fetchJob(row), isLive(row) -> 'live' | 'dead' |
+ * deps: fieldsFor(row) -> raw form fields or a saved read (formRead), fetchJob(row), closeRow(row) (moves a dead row out
+ * of Pending), isLive(row) -> 'live' | 'dead' |
  * 'unknown' (the live check right before applying; a dead row frees its slot), headless, writeCover, buildResume,
  * atsCheck, runner. A row kept out for no job text is recorded in data/kept-out.json (lib/kept-out.mjs), so the
  * autopilot does not rank it again until job text is saved. With limit, rows are taken in order until limit of them are
@@ -564,6 +579,7 @@ export async function fillPlans({ paths, rows, today, limit = Infinity, deps = {
     // next ranked row. 'unknown' keeps the row, because a failed check is not evidence that a posting closed.
     if (deps.isLive && (await deps.isLive(row)) === 'dead') {
       used -= 1;
+      await deps.closeRow?.(row);
       say(`fill-plan: ${row.company} | ${row.role ?? row.title}: closed at the live check; the next ranked job takes its slot`);
       continue;
     }
@@ -634,10 +650,10 @@ async function main() {
     else console.log(`fill-plan: item ${flags.item} of ${flags.batchId} not rebuilt and not submitted: ${res.reasons.join('; ')}`);
     return res.code;
   }
-  const n = flags.n ?? effectiveLimits(config).values.submit_per_day;
-  // Twice the limit is read so a held job's slot goes to the next ranked row.
-  const rows = flags.rows ? JSON.parse(readFileSync(flags.rows, 'utf8')) : defaultRows(paths, n * 2);
-  return (await fillPlans({ paths, rows: rows.slice(0, n * 2), today, limit: n, deps: { fieldsFor, fetchJob, isLive: defaultIsLive(paths) } })).code;
+  // daily_target, capped by submit_per_day: the count the student was told about and can lower.
+  const n = flags.n ?? dailyCap(config);
+  const rows = flags.rows ? JSON.parse(readFileSync(flags.rows, 'utf8')) : defaultRows(paths, n);
+  return (await fillPlans({ paths, rows: rows.slice(0, n * 2 + 20), today, limit: n, deps: { fieldsFor, fetchJob, isLive: defaultIsLive(paths), closeRow: defaultCloseRow(paths, today) } })).code;
 }
 
 if (isMain(import.meta.url)) await runCli(main);

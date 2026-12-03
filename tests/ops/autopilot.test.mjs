@@ -144,3 +144,21 @@ test('M-005-S15-osdr autopilot submits only items whose budget check apply.submi
     r.cleanup();
   }
 });
+
+// Rework phase 2 review fixes: the prepared count follows daily_target (capped by submit_per_day), the ranked list is
+// measured at that count, and spares go to fill-plan so a dead job's slot is refilled.
+test('P2 autopilot ranks at daily_target and hands fill-plan spares past it', async () => {
+  const r = makePilotRoot('chrome_in_schedule: no\n');
+  try {
+    const { calls } = await runPilot(r);
+    const rank = calls.find((c) => scriptOf(c.args) === 'rank-queue.mjs');
+    assert.equal(flag(rank.args, '--n'), '5', 'daily_target 5, not submit_per_day 10');
+    assert.ok(Number(flag(rank.args, '--spares')) >= 5, rank.args.join(' '));
+    const fill = calls.find((c) => scriptOf(c.args) === 'fill-plan.mjs');
+    const rows = JSON.parse(r.read(`data/.autopilot-rows-${TODAY}.json`));
+    assert.ok(fill, 'fill-plan ran');
+    assert.ok(rows.length > 5, `spares go with the picks: ${rows.length} rows`);
+  } finally {
+    r.cleanup();
+  }
+});

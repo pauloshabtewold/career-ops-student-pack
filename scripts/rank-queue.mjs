@@ -294,7 +294,7 @@ function scoreRow({ row, triage, key, age, state, closesIn }, { weights, marquee
   return {
     url: row.url, company: row.company, title: row.title, location: row.location, triage, score: weights.triage * triage, nudge,
     ageDays: age.realPosted ? age.age : null, reposts: Number(row.notes.get('reposts')) || 0, referral: Boolean(state.referred), warm: Boolean(state.warm || connections.get(key)),
-    whyExtra: why, tiebreak: closesIn ?? Infinity, closesIn, key, applied: appliedBefore.has(key), track: isIntern(row.title) ? 'intern' : 'fulltime', roleType: `${roleFamily(row.title)}-${isIntern(row.title) ? 'intern' : 'fulltime'}`,
+    anomaly: /^ANOMALY/i.test(row.notes.get('reason') ?? ''), whyExtra: why, tiebreak: closesIn ?? Infinity, closesIn, key, applied: appliedBefore.has(key), track: isIntern(row.title) ? 'intern' : 'fulltime', roleType: `${roleFamily(row.title)}-${isIntern(row.title) ? 'intern' : 'fulltime'}`,
   };
 }
 
@@ -325,12 +325,22 @@ function blockRules({ config, pending, keyOf, history, submitted }) {
   };
 }
 
+// A configured rank.weights map. The scale before rework phase 2 had triage about 10 and age about 4; such a map is
+// divided by its triage weight so the score stays on the 0-5 scale the shared ranker reads. A map without a ghost key
+// keeps the default ghost penalty.
+export function normalizeWeights(given = {}) {
+  if (!Object.keys(given).length) return DEFAULT_WEIGHTS;
+  const w = { triage: 0, age: 0, marquee: 0, metro: 0, warm: 0, referral: 0, effort: 0, ghost: DEFAULT_WEIGHTS.ghost, ...given };
+  if (!(w.triage > 2)) return w;
+  return Object.fromEntries(Object.entries(w).map(([k, v]) => [k, k === 'ghost' && given.ghost === undefined ? v : v / w.triage]));
+}
+
 // Scoring inputs shared by every row: weights, hosts, marquee names, metro tests, connections, history and reply rates.
 function scoringContext({ config, keyOf, connectionsText, applicationsText }) {
   const given = config.rank?.weights ?? {};
   const apps = trackerApps(applicationsText);
   return {
-    weights: Object.keys(given).length ? { triage: 0, age: 0, marquee: 0, metro: 0, warm: 0, referral: 0, effort: 0, ...given } : DEFAULT_WEIGHTS,
+    weights: normalizeWeights(given),
     easyHosts: (config.rank?.easy_apply_hosts ?? DEFAULT_EASY_HOSTS).map((h) => h.toLowerCase()),
     marquee: new Set((config.rank?.marquee ?? []).map(keyOf)),
     metroTests: metroTests(config.rank?.metros ?? [], config.rank?.metro_match ?? 'word'),
@@ -363,7 +373,11 @@ function rowOutcome(row, { closes, today, keyOf, rules, contacts, holdOnConnect,
   return isHeld(state, age.age, today, holdOnConnect) ? 'held' : scoreRow({ row, triage, key, age, state, closesIn }, scoring);
 }
 
-export function rankQueue({ doc, config, today, actionRows = [], contactsText = '', connectionsText = '', applicationsText = '', sidecarText = '', n }) {
+// Applications prepared a day: daily_target (the setting students are told about and can lower), never above the
+// submit_per_day ceiling.
+export const dailyCap = (config = {}) => Math.min(Number.isInteger(config.daily_target) ? config.daily_target : 10, effectiveLimits(config).values.submit_per_day);
+
+export function rankQueue({ doc, config, today, actionRows = [], contactsText = '', connectionsText = '', applicationsText = '', sidecarText = '', n, spares = 0 }) {
   const { values: limits } = effectiveLimits(config);
   const pending = sectionRows(doc, 'Pending');
   const parents = config.rank?.parent_companies ?? {};
@@ -389,6 +403,7 @@ export function rankQueue({ doc, config, today, actionRows = [], contactsText = 
   const w = scoring.weights;
   const ranked = rankJobs(scored, {
     n,
+    spares,
     perCompany: limits.per_company_per_day,
     appliedToday: submitCounts(actionRows, keyOf, today),
     maxPerCompany: { get: (k) => rules.remainder(k) },
@@ -397,12 +412,13 @@ export function rankQueue({ doc, config, today, actionRows = [], contactsText = 
     ghostPenalty: w.ghost ?? 0,
   });
   // score is the adjusted rank value on the 0-5 triage scale; triage stays the 0-5 fit the fill plan and batch page read.
-  const picks = ranked.picks.map(({ adjusted, nudge, whyExtra, tiebreak, ageDays, reposts, referral, warm, ghost, fresh, tier, rank, roleType, ...r }) => ({ ...r, score: Math.round(adjusted * 10) / 10 }));
-  return { picks, eligible: scored.length - ranked.held.length, held: counts.held, inProcess: ranked.held.length, blocked: counts.blocked, closed: counts.closed, untriaged: counts.untriaged, contactsMissing };
+  const shape = ({ adjusted, nudge, whyExtra, tiebreak, ageDays, reposts, referral, warm, ghost, fresh, tier, rank, roleType, anomaly, ...r }) => ({ ...r, score: Math.round(adjusted * 10) / 10 });
+  const picks = ranked.picks.map(shape);
+  return { picks, spares: ranked.spares.map((r) => ({ ...shape(r), spare: true })), eligible: scored.length - ranked.held.length, held: counts.held, inProcess: ranked.held.filter((h) => !h.anomaly).length, review: ranked.held.filter((h) => h.anomaly).length, blocked: counts.blocked, closed: counts.closed, untriaged: counts.untriaged, contactsMissing };
 }
 
 async function main() {
-  const { flags } = parseArgs(process.argv.slice(2), { flags: { n: 'int' } });
+  const { flags } = parseArgs(process.argv.slice(2), { flags: { n: 'int', spares: 'int' } });
   const paths = resolvePaths({ root: flags.root, dataDir: flags.dataDir });
   const config = await loadStudentConfig({ root: paths.root });
   if (!config) throw new Error('config/student.yml is missing: start the personalization interview first');
@@ -417,17 +433,20 @@ async function main() {
     connectionsText: read('Connections.csv'),
     applicationsText: read('applications.md'),
     sidecarText: read('student-rows.tsv'),
-    n: flags.n ?? config.daily_target,
+    n: flags.n ?? dailyCap(config),
+    spares: flags.spares ?? 0,
   });
   if (res.contactsMissing.length) {
     console.error(`rank-queue: contacts.tsv has no ${res.contactsMissing.join(' or ')} column for contacts_format status-notes; contact state ignored`);
   }
-  if (flags.json) console.log(JSON.stringify(res.picks, null, 2));
+  // --json prints the picks, then any spares (marked spare: true) for the live check to fall back on.
+  if (flags.json) console.log(JSON.stringify([...res.picks, ...res.spares], null, 2));
   else {
     const blocked = res.blocked > 0 ? `, ${res.blocked} blocked by caps, track or reserved-slot rules` : '';
     const closed = res.closed > 0 ? `, ${res.closed} closed` : '';
     const process = res.inProcess > 0 ? `, ${res.inProcess} held at companies you are in process with` : '';
-    console.log(`Top ${res.picks.length} of ${res.eligible} eligible (${res.held} waiting on referral timing)${blocked}${closed}${process}`);
+    const review = res.review > 0 ? `, ${res.review} held for your review (the posting text addressed the AI)` : '';
+    console.log(`Top ${res.picks.length} of ${res.eligible} eligible (${res.held} waiting on referral timing)${blocked}${closed}${process}${review}`);
     res.picks.forEach((r, i) => console.log(`${String(i + 1).padStart(2)}. ${r.score}  ${r.triage.toFixed(1)}  ${r.company} | ${r.title}${r.why ? `  [${r.why}]` : ''}\n    ${r.url}`));
     console.log(dailyCountLine(Math.min(config.daily_target, effectiveLimits(config).values.submit_per_day)));
   }
