@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { makePack, readLog, run } from '../helpers/budget-harness.mjs';
 
 test('a second fresh-search log inside the hour is refused and adds no row', async () => {
-  // Every automated LinkedIn read needs the risk acknowledgement (owner decision 2026-12-03).
+  // Every automated LinkedIn read needs the risk acknowledgement (plan reading, lead decision 2026-12-03).
   const p = await makePack({ config: 'outreach:\n  linkedin_risk_ack: "2026-12-01"\n', rows: [] });
   try {
     const first = run(p, ['log', 'linkedin.fresh_search', '--target', 'fresh-search']);

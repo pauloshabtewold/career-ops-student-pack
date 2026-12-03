@@ -228,8 +228,9 @@ function windowRefusal({ action, args, group, local, refuse }) {
   return null;
 }
 
-// Every automated LinkedIn read needs the one-time LinkedIn risk acknowledgement before it runs (owner decision
-// 2026-12-03: the hourly fresh-search read too, not only the Phase 4 reads).
+// Every automated LinkedIn read needs the one-time LinkedIn risk acknowledgement before it runs (plan reading,
+// lead decision 2026-12-03: the hourly fresh-search read too, not only the Phase 4 reads; the owner accepted the
+// LinkedIn account risk 2026-12-03).
 const ACK_ACTIONS = ['linkedin.fresh_search', 'linkedin.contact_search', 'linkedin.inbox_read'];
 
 // The LinkedIn guard first: a stopped or paused guard refuses every LinkedIn action without a refusal row, so the guard

@@ -26,7 +26,7 @@ test('M-003-S7-osdr the 13th Easy Apply of a day exits 3 and a second fresh sear
 
   const eleven = await makePack({ rows: easyRows(11) });
   const twelve = await makePack({ rows: easyRows(12) });
-  // Every automated LinkedIn read needs the risk acknowledgement (owner decision 2026-12-03).
+  // Every automated LinkedIn read needs the risk acknowledgement (plan reading, lead decision 2026-12-03).
   const recent = await makePack({ config: 'outreach:\n  linkedin_risk_ack: "2026-12-01"\n', rows: [liRow({ ts: at(DAY, 11, 20), action: 'linkedin.fresh_search', target: 'fresh-search' })] });
   const older = await makePack({ config: 'outreach:\n  linkedin_risk_ack: "2026-12-01"\n', rows: [liRow({ ts: at(DAY, 10, 40), action: 'linkedin.fresh_search', target: 'fresh-search' })] });
   try {
