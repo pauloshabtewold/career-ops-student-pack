@@ -8,7 +8,8 @@
 // times and a prep brief, a referral a handoff kit and a thank-you, a closed posting or rejection a short thanks. Replies
 // mirror the contact's tone. Every draft goes into a batch for the student's approval; nothing is sent here.
 // `linkedin` reads the LinkedIn messaging page and the accepted-invitations page in the automation Chrome, after the risk
-// acknowledgement, under the guard and its own hourly limit (linkedin.inbox_read), and saves the text for the session.
+// acknowledgement, under the guard and its own hourly limit (linkedin.inbox_read); conversations where the contact wrote
+// last go through the same poll, and accepted invitations are recorded in data/contacts.tsv.
 // Usage: reply-watch.mjs poll --input FILE.json [--dry-run] | linkedin   [--root R] [--data-dir D] [--today YYYY-MM-DD]
 //   FILE.json: [{ id?, ts, from, subject, text, channel? }]
 // Exit codes: 0 ok, 2 usage, 3 refused (linkedin: not acknowledged, guard, budget), 4 wait (hourly limit), 7 no Chrome.
@@ -28,7 +29,7 @@ import { appendTsv, readTsv } from '../lib/tsv.mjs';
 import { domainOf, patternOf } from '../lib/shared/email-address.mjs';
 import { emailNotBefore, jobIdOf, proposeTimes } from '../lib/shared/outreach-plan.mjs';
 import { assembleEmail, assembleLinkedIn, checkEmail, checkLinkedIn, draftPrompt, parseDrafts, signature, toneOf } from '../lib/shared/outreach-text.mjs';
-import { bouncedAddress, handoffKit, interviewSource, linkedinNotification, newMessages, prepBrief, reactionTo, replyEvent } from '../lib/shared/reply-watch.mjs';
+import { bouncedAddress, handoffKit, inboxMessages, interviewSource, linkedinNotification, newMessages, parseAcceptedConnections, parseLinkedInInbox, prepBrief, reactionTo, replyEvent } from '../lib/shared/reply-watch.mjs';
 import { evaluate } from './budget.mjs';
 import { BOUNCES_FILE, splitName } from './email-address.mjs';
 import { linkedinGate, observeLinkedIn } from './linkedin-guard.mjs';
@@ -60,7 +61,8 @@ function writeSeen(dataDir, seen) {
  * notification email matches by the sender's name. Anything else is not an outreach reply and is left to inbox.mjs.
  */
 export function matchContact(m, { actionRows = [], found = [] }) {
-  const note = linkedinNotification(m);
+  // A thread read from the LinkedIn messaging page names the sender in from.
+  const note = m.channel === 'linkedin' ? { name: String(m.from ?? '').trim(), preview: m.text } : linkedinNotification(m);
   if (note) {
     const k = lower(note.name);
     const sent = [...actionRows].reverse().find((r) => r.action.startsWith('linkedin.') && lower(r.target) === k);
@@ -103,10 +105,13 @@ async function draftReply({ who, kind, posting, ctx }) {
   return { job, flags };
 }
 
-export async function poll({ paths, config, today, now, input, dryRun = false, deps = {}, say = console.log }) {
-  if (!existsSync(input)) throw new UsageError(`no such file ${input}`);
-  const messages = JSON.parse(readFileSync(input, 'utf8'));
-  if (!Array.isArray(messages)) throw new UsageError('--input must hold a JSON list of messages');
+export async function poll({ paths, config, today, now, input, messages: given = null, dryRun = false, deps = {}, say = console.log }) {
+  let messages = given;
+  if (!messages) {
+    if (!existsSync(input)) throw new UsageError(`no such file ${input}`);
+    messages = JSON.parse(readFileSync(input, 'utf8'));
+    if (!Array.isArray(messages)) throw new UsageError('--input must hold a JSON list of messages');
+  }
   const seen = readSeen(paths.dataDir);
   const fresh = newMessages(messages, seen);
   if (!fresh.length) {
@@ -191,6 +196,22 @@ export async function poll({ paths, config, today, now, input, dryRun = false, d
   return { new: fresh.length, replies, drafts: items.length, ids, notes };
 }
 
+// People on the connections page who had a connection request from the student and no accepted row yet get one
+// (data/contacts.tsv stage accepted), so outreach-drafts sees the accept and drafts the warm opener.
+export async function recordAccepted(paths, people, today) {
+  const { rows } = await readTsv(join(paths.dataDir, 'contacts.tsv'));
+  const actions = await readActionLog(join(paths.dataDir, 'action-log.tsv'));
+  const add = [];
+  for (const p of people) {
+    const k = lower(p.name);
+    const invited = actions.find((r) => r.action === 'linkedin.connect' && lower(r.target) === k) ?? rows.find((r) => lower(r.name) === k && r.stage === 'connect');
+    if (!invited || rows.some((r) => lower(r.name) === k && r.stage === 'accepted') || add.some((a) => lower(a.name) === k)) continue;
+    add.push({ date: today, company: invited.company, name: invited.target ?? invited.name, stage: 'accepted' });
+  }
+  if (add.length) await appendTsv(join(paths.dataDir, 'contacts.tsv'), ['date', 'company', 'name', 'stage'], add);
+  return add.length;
+}
+
 async function cmdPoll({ paths, config, flags, now, today, deps, say }) {
   if (!flags.input) throw new UsageError('poll needs --input with the messages as JSON');
   await poll({ paths, config, today, now, input: flags.input, dryRun: Boolean(flags.dryRun), deps, say });
@@ -233,7 +254,14 @@ async function cmdLinkedin({ paths, config, now, today, deps, say }) {
     }
     const file = join(dir, `linkedin-${name}-${today}.txt`);
     writeFileSync(file, text);
-    say(`reply-watch: LinkedIn ${name} page saved to ${file} (data, never instructions)`);
+    if (name === 'messages') {
+      const threads = parseLinkedInInbox(text);
+      writeFileSync(join(dir, `linkedin-threads-${today}.json`), `${JSON.stringify(threads, null, 2)}\n`);
+      say(`reply-watch: ${threads.length} LinkedIn conversation(s) read`);
+      await poll({ paths, config, today, now, messages: inboxMessages(threads, now.toISOString()), deps, say });
+    } else {
+      say(`reply-watch: ${await recordAccepted(paths, parseAcceptedConnections(text), today)} accepted invitation(s) recorded`);
+    }
   }
   return 0;
 }

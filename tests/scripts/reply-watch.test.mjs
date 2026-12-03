@@ -117,11 +117,35 @@ test('the LinkedIn inbox read needs the acknowledgement and keeps its hourly lim
   try {
     const reads = [];
     const runner = (cmd, args) => (reads.push(args), 'Messaging\nJordan Fixture: thanks for connecting');
-    assert.equal((await run(r, ['linkedin'], { runner })).code, 0);
+    assert.equal((await run(r, ['linkedin'], { runner, headless: headless([]) })).code, 0);
     assert.equal(reads.length, 2);
     const again = await run(r, ['linkedin'], { runner });
     assert.equal(again.code, 4);
     assert.equal(reads.length, 2);
+  } finally {
+    r.cleanup();
+  }
+});
+
+test('the LinkedIn inbox read parses conversations into the poll and records accepted invitations (saved pages)', async () => {
+  const { htmlLines } = await import('../../lib/shared/reply-watch.mjs');
+  const { PACK_ROOT } = await import('../helpers/script-harness.mjs');
+  const fix = join(PACK_ROOT, 'tests', 'fixtures', 'linkedin-guard');
+  const r = setup('  linkedin_risk_ack: "2026-12-01"\n');
+  try {
+    writeFileSync(join(r.data, 'contacts.tsv'), serializeTsv(['date', 'company', 'name', 'stage'], [{ date: '2026-11-28', company: 'Example Robotics', name: 'Morgan Mock', stage: 'connect' }]));
+    const pages = { messaging: htmlLines(readFileSync(join(fix, 'messaging.html'), 'utf8')), connections: htmlLines(readFileSync(join(fix, 'connections.html'), 'utf8')) };
+    const runner = (cmd, args) => (args.some((a) => a.includes('/messaging/')) ? pages.messaging : pages.connections);
+    const calls = [];
+    const res = await run(r, ['linkedin'], { runner, headless: headless(calls) });
+    assert.equal(res.code, 0, res.out);
+    assert.match(res.out, /3 LinkedIn conversation\(s\) read/);
+    assert.equal(calls.length, 1, 'one draft: Jordan Fixture is an outreach contact; Riley Sample has no LinkedIn send');
+    const batch = JSON.parse(readFileSync(join(r.data, 'batches', '2026-12-03-outreach-1.json'), 'utf8'));
+    assert.equal(batch.items[0].target, 'Jordan Fixture');
+    assert.match(batch.items[0].preview, /Times to offer/, 'a call request gets proposed times');
+    assert.match(res.out, /1 accepted invitation\(s\) recorded/);
+    assert.match(r.read('data/contacts.tsv'), /Example Robotics\tMorgan Mock\taccepted/);
   } finally {
     r.cleanup();
   }

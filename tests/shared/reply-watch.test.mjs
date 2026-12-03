@@ -81,3 +81,20 @@ test('prep brief and handoff kit are built from records only', () => {
   assert.match(kit, /job ID R-1042/);
   assert.equal((kit.match(/^- /gm) ?? []).length, 3, 'at most three blurb lines');
 });
+
+test('LinkedIn messaging and connections pages parse into threads and accepted people (saved fixture pages)', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { join, dirname } = await import('node:path');
+  const { fileURLToPath } = await import('node:url');
+  const { htmlLines, parseLinkedInInbox, parseAcceptedConnections, inboxMessages } = await import('../../lib/shared/reply-watch.mjs');
+  const fix = join(dirname(fileURLToPath(import.meta.url)), '..', 'fixtures', 'linkedin-guard');
+  const threads = parseLinkedInInbox(htmlLines(readFileSync(join(fix, 'messaging.html'), 'utf8')));
+  assert.deepEqual(threads.map((t) => [t.name, t.from]), [['Jordan Fixture', 'them'], ['Morgan Mock', 'me'], ['Riley Sample', 'them']]);
+  assert.equal(threads[0].preview, 'Happy to help! Want to hop on a quick call next week?');
+  const msgs = inboxMessages(threads, '2026-12-03T15:00:00Z');
+  assert.deepEqual(msgs.map((m) => m.from), ['Jordan Fixture', 'Riley Sample'], 'only threads where they wrote last');
+  assert.equal(msgs[0].channel, 'linkedin');
+  const people = parseAcceptedConnections(htmlLines(readFileSync(join(fix, 'connections.html'), 'utf8')));
+  assert.deepEqual(people.map((p) => [p.name, p.connected]), [['Morgan Mock', 'December 1, 2026'], ['Casey Stub', '3 weeks ago']]);
+  assert.deepEqual(parseLinkedInInbox('Home\nMy Network\nMessaging'), []);
+});
