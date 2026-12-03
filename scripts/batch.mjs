@@ -9,7 +9,7 @@
 import { join } from 'node:path';
 import { UsageError, isMain, parseArgs, runCli } from '../lib/args.mjs';
 import { parse } from '../lib/approval-grammar.mjs';
-import { listBatches, readBatch, renderBatch, updateBatch } from '../lib/batch-file.mjs';
+import { approvable, listBatches, readBatch, renderBatch, updateBatch } from '../lib/batch-file.mjs';
 import { createClock } from '../lib/clock.mjs';
 import { readActionLog, detailValue } from '../lib/action-log.mjs';
 import { guidedFooter } from '../lib/next-step.mjs';
@@ -50,6 +50,10 @@ async function cmdApprove({ paths, positionals, say, today, runner }) {
   const [id, words] = positionals;
   if (!id || !words) throw new UsageError('usage: batch.mjs approve <id> "<your words>"');
   const batch = mustRead(paths.dataDir, id);
+  if (!approvable(batch).length) {
+    say(`batch: ${id} has nothing to approve; nothing was logged`);
+    return 0;
+  }
   const res = parse(words, batch.items.length);
   if (res.error) {
     say(`batch: ${res.error}`);
@@ -118,7 +122,7 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     const ids = listBatches(paths.dataDir);
     for (const id of ids) {
       const b = readBatch(paths.dataDir, id);
-      say(`${id}: ${b.items.length} item(s), ${b.approved ? `approved ${b.approved.items.join(',')}` : 'waiting for approval'}`);
+      say(`${id}: ${b.items.length} item(s), ${b.approved ? `approved ${b.approved.items.join(',')}` : approvable(b).length ? 'waiting for approval' : 'nothing to approve'}`);
     }
     if (!ids.length) say('batch: no batches yet');
     return 0;
