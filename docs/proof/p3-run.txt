@@ -1,0 +1,39 @@
+root: $R   form: $URL (local fixture form; chromium 156.0.8078.4 via Playwright)
+--- form read (lib/cdp.mjs readApplicationForm): label | type | maxlength | options
+First Name * | text
+Last Name * | text
+Email * | email
+Resume/CV * | file
+Cover Letter (optional) | file
+How did you hear about us? | select-one | options: Select one / Job board (LinkedIn, Indeed) / Career fair / Referral
+Why do you want to work at Globex Logistics? (100 words max) | textarea | maxlength 800 | hint: Up to 100 words.
+What is your current salary? | text
+--- plan: inBatch true; selfCheck ok true; flags: []; writing calls: 2
+note: question flagged, not answered: "What is your current salary?" (you decide how to answer, or skip the job)
+unknown (asked of the student): ["What is your current salary?"]; traps: ["What is your current salary?"]
+--- cover letter (215 words, 3 paragraphs)
+I am applying for the Software Engineer Intern role at Globex Logistics because I like building software that people rely on every day, and route planning tools for delivery fleets are that kind of software. I grew up helping at my family's delivery business on weekends, so delivery work is familiar to me, and I would like to build the tools behind it.
+
+At Acme Widgets I built a Flask service that served widget catalog data to 3 internal teams. I wrote pytest regression tests for the catalog API and wired them into GitHub Actions CI. I also cut page load time by 40% by caching catalog queries in Redis. In my Test Harness Kit project I added Selenium end-to-end tests that run on every push in CI. That work lines up with what your interns do: build backend services for the dispatch board, write tests, keep CI green and speed up slow queries.
+
+I would bring that same care to Globex Logistics from the start, writing code that is tested and easy for the next person to change. I would enjoy learning from the dispatch team and seeing my work used by drivers each day. Thank you for considering my application; I would be glad to talk about how I can help the team.
+--- why-us (100 words, 723 chars; limit 100 words, maxlength 800)
+Globex Logistics builds route planning software used by delivery fleets across the Midwest. I grew up helping at my family's delivery business on weekends, so dependable dispatch software matters to me. At Acme Widgets I built a Flask service delivering widget catalog data to 3 internal teams, wrote pytest regression tests covering the catalog API, and integrated them into GitHub Actions continuous integration. I would contribute backend development, automated regression testing, Selenium tests, property-based parser testing and PostgreSQL storage experience. I would apply that same development approach to your dispatch applications, from maintainable automated integration pipelines to responsive database queries.
+--- dropdown "How did you hear about us?": saved answer "LinkedIn" -> option "Job board (LinkedIn, Indeed)"
+--- package: Jordan-Testwell-Cover-Letter.txt, Jordan-Testwell-Resume.pdf, answers.json, full.md, manifest.json, talk.md; full view: yes; uploads: ["Jordan-Testwell-Resume.pdf","Jordan-Testwell-Cover-Letter.txt"]
+--- fill (chrome.mjs fillPlan): code 0, problems []
+--- read-back before approval:
+First Name *: ok (text kept)
+Last Name *: ok (text kept)
+Email *: ok (text kept)
+How did you hear about us?: ok (option chosen)
+Why do you want to work at Globex Logistics? (100 words max): ok (text kept)
+upload Jordan-Testwell-Resume.pdf: ok (file attached)
+upload Jordan-Testwell-Cover-Letter.txt: ok (file attached)
+read-back ok: true
+--- submit clicked: false (the driver never clicks Submit)
+--- ledger:
+date	step	feature	agent	model	rows	input	cache_read	cache_write	output	source
+2026-12-03	tailor-resume	G7	claude	<sonnet-id>	1	2	3387	3387	23795	scheduled
+2026-12-03	cover	M8	claude	<sonnet-id>	1	2	3387	2774	1891	scheduled
+2026-12-03	review	H2	claude	<sonnet-id>	1	2	3387	4700	2146	scheduled
