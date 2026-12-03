@@ -30,6 +30,10 @@ const SNAPSHOT = {
   invite_withdraw_days: {value:21,tighten:'down'},
   rounds_per_day: {value:1,tighten:'down'},
   linkedin_fresh_search_per_hour: {value:1,tighten:'down'},
+  // Phase 4 outreach (owner decision 2026-11-29): new ceilings, added with the deliberate budget change.
+  linkedin_contact_search_per_hour: {value:3,tighten:'down'},
+  linkedin_inbox_read_per_hour: {value:2,tighten:'down'},
+  email_per_day: {value:10,tighten:'down'},
   submit_per_day: {value:10,tighten:'down'},
   first_week_submit_per_session: {value:3,tighten:'down'},
   first_week_days: {value:7,tighten:'down'},

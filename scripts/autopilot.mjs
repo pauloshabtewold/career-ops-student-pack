@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // The daily autopilot, run by scheduled.mjs after the daily steps: ranks today's rows, prepares fill plans and cover
-// letters (fill-plan.mjs), outreach drafts and due follow-ups (outreach-drafts.mjs) as one-page batches, and nothing goes
+// letters (fill-plan.mjs), the day's outreach (outreach-day.mjs), outreach drafts and due follow-ups (outreach-drafts.mjs) as one-page batches, and nothing goes
 // out until the student approves a batch. Rows and contacts already in a batch that waits for approval are not prepared
 // again. When the schedule reaches Chrome (chrome_in_schedule yes and the automation Chrome is up) it also fills and
 // submits approved, unsent items of apply batches through `chrome.mjs fill --plan` and `chrome.mjs submit`, whose
@@ -37,6 +37,7 @@ import { approvedItem } from './budget.mjs';
 import { dailyCap } from './rank-queue.mjs';
 import { liveState } from './chrome.mjs';
 import { fitScore } from './fill-plan.mjs';
+import { LINKEDIN_ACK_LINE, ackGiven } from '../lib/shared/linkedin-guard.mjs';
 
 // Positive terms only: a negated phrase once hid real rejection mail. regret, candidates, selected, invitation, invited and
 // call reach outcome mails that name no application, interview or offer (tests/fixtures/quality/outcome-mails.json).
@@ -485,6 +486,13 @@ export async function autopilot({ paths, today, deps = {} }) {
   }
   if (live && rows.length) await step('read forms', () => readForms({ paths, child, rows }));
   await step('prepare applications', () => prepareApplications({ paths, today, child, rows, cap }));
+  // Phase 4: new contacts, same-day messages, referral asks by job id and recruiter emails first; warm openers, replies
+  // and follow-ups stay with outreach-drafts. Both write batches only; nothing is sent before the student approves.
+  await step('outreach day', async () => {
+    const text = child('outreach-day.mjs', ['--source', 'scheduled']);
+    const report = String(text).split('\n').filter((l) => /^outreach-day: \d+ item/.test(l)).map((l) => l.replace(/^outreach-day: /, ''));
+    return report.length ? report : [lastLine(text) || 'done'];
+  });
   await step('outreach drafts', async () => {
     const text = child('outreach-drafts.mjs', ['--source', 'scheduled', '--skip-waiting']);
     const report = String(text).split('\n').filter((l) => DRAFTS_REPORT.test(l)).map((l) => l.replace(/^outreach-drafts: /, ''));
@@ -501,6 +509,7 @@ export async function autopilot({ paths, today, deps = {} }) {
     const recheck = config.chrome_in_schedule !== 'yes' && probeUnsure(paths.dataDir) ? `; the schedule probe could not tell, so ${RECHECK_OFFER}` : '';
     lines.push(`waiting for Chrome: ${waiting.join(', ')}${config.chrome_in_schedule === 'yes' ? ' (the automation Chrome was not open)' : ' (chrome_in_schedule is no)'}${recheck}`);
   }
+  if (!ackGiven(config.outreach?.linkedin_risk_ack)) lines.push(LINKEDIN_ACK_LINE);
   let footer = [];
   try {
     footer = await sectionFooter({ paths, config, waiting, fillWaiting: tally.fillWaiting });

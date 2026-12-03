@@ -3,8 +3,9 @@
 // (LinkedIn, Gmail, Handshake), driven over the DevTools port by lib/cdp.mjs. Chrome 136+ refuses remote debugging on the
 // default profile, and a separate profile keeps the student's everyday browsing out of reach, so the default profile is
 // never touched. Claude Code, Codex and a scheduled run all reach the same browser through this one CLI.
-// Usage: chrome.mjs open [--headless] | status [--json] | read <url> [--links] | read-form --url URL | close
+// Usage: chrome.mjs open [--headless] | status [--json] | read <url> [--links] [--people] [--frame] | read-form --url URL | close
 //        chrome.mjs fill --plan FILE | submit --batch-id ID --item N [--kind apply|easy-apply]   [--root R] [--data-dir D]
+// read --frame starts the output with URL: and TITLE: lines; read --people adds profile (/in/) links to --links.
 // read --links lists only the page's LinkedIn job and company links (jobs/view and company hrefs), up to 200.
 // read-form reads the posting's application form (labels, names, types and selectors, never values) into
 // data/form-fields/<url key>.json for fill-plan; it never types or clicks, and a CAPTCHA (exit 6) or a password field
@@ -348,10 +349,13 @@ async function cmdRead({ dataDir, paths, positionals, flags, deps, say }) {
     const { sessionId, targetId } = await openPage(client, url);
     try {
       const body = await readText(client, sessionId);
+      // --frame: the final address and title first, so the LinkedIn guard sees a redirect to a checkpoint or sign-in page.
+      const frame = flags.frame ? [`URL: ${(await evaluate(client, sessionId, 'location.href')) ?? ''}`, `TITLE: ${String((await evaluate(client, sessionId, 'document.title')) ?? '').replace(/\s+/g, ' ')}`] : [];
+      const selector = flags.people ? PEOPLE_SELECTOR : REF_SELECTOR;
       // T17 (off until its A/B verdict): page text capped at the tested character limit, then the link refs.
       const t17 = t17Lever(deps, paths?.root ?? null);
-      if (t17.on) return [cappedText(body, t17.value), '', ...(await linkRefs(client, sessionId))].join('\n');
-      return flags.links ? [body, '', ...(await linkRefs(client, sessionId))].join('\n') : body;
+      if (t17.on) return [...frame, cappedText(body, t17.value), '', ...(await linkRefs(client, sessionId, REF_LIMIT, selector))].join('\n');
+      return [...frame, ...(flags.links || flags.people ? [body, '', ...(await linkRefs(client, sessionId, REF_LIMIT, selector))] : [body])].join('\n');
     } finally {
       await client.send('Target.closeTarget', { targetId }).catch(() => {});
     }
@@ -369,8 +373,10 @@ export const READ_CAP_CHARS = 6000;
 // The page text T17 hands an agent: at most cap characters (READ_CAP_CHARS when its verdict recorded none).
 export const cappedText = (body, cap) => String(body ?? '').slice(0, Number(cap) || READ_CAP_CHARS);
 export const REF_SELECTOR = 'a[href*="/jobs/view/"], a[href*="/company/"]';
-export const linkRefs = async (client, sessionId, limit = REF_LIMIT) =>
-  (await evaluate(client, sessionId, `[...document.querySelectorAll(${JSON.stringify(REF_SELECTOR)})].slice(0, ${limit}).map((a, i) => '[' + (i + 1) + '] ' + a.innerText.replace(/\\s+/g, ' ').trim().slice(0, 60) + ' -> ' + a.href)`)) ?? [];
+// --people (contact search): profile links too, so a found contact keeps its profile_url.
+export const PEOPLE_SELECTOR = `${REF_SELECTOR}, a[href*="/in/"]`;
+export const linkRefs = async (client, sessionId, limit = REF_LIMIT, selector = REF_SELECTOR) =>
+  (await evaluate(client, sessionId, `[...document.querySelectorAll(${JSON.stringify(selector)})].slice(0, ${limit}).map((a, i) => '[' + (i + 1) + '] ' + a.innerText.replace(/\\s+/g, ' ').trim().slice(0, 60) + ' -> ' + a.href)`)) ?? [];
 
 // Stops only the PID this CLI recorded, never anything found by name, and only while recordedChromeAlive confirms it:
 // the state file outlives a crash or reboot, after which the recorded PID can belong to another process. The state file
@@ -1070,7 +1076,7 @@ export function afterClick({ clicked, plan, paths, flags, action, dataDir, deps 
 
 export const HANDLERS = { open: cmdOpen, status: cmdStatus, read: cmdRead, 'read-form': cmdReadForm, close: cmdClose, fill: cmdFill, submit: cmdSubmit };
 export const COMMANDS = Object.keys(HANDLERS);
-export const FLAGS = { headless: 'boolean', plan: 'string', 'batch-id': 'string', item: 'int', kind: 'string', links: 'boolean', url: 'string' };
+export const FLAGS = { headless: 'boolean', plan: 'string', 'batch-id': 'string', item: 'int', kind: 'string', links: 'boolean', url: 'string', frame: 'boolean', people: 'boolean' };
 
 // Config is optional: status must work before setup has written config/student.yml.
 async function readConfig(root) {

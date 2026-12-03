@@ -645,9 +645,11 @@ export function draftJobs({ due, followups, replies = [], t6On, noteSlots = 0, n
 }
 
 // Connection notes the student can still send: premium has no weekly cap; free has notes_free_per_rolling_7d less the
-// notes logged in the last 7 days. noteChars is the tier's note length limit.
+// notes logged in the last 7 days. noteChars is the tier's note length limit. outreach.connect_notes off (the shipped
+// default since phase 4) sends every request with no note: acceptance was the same either way in the outreach data.
 function noteBudget(config, actionRows, nowMs) {
   const { values: L } = effectiveLimits(config);
+  if (config.outreach?.connect_notes === 'off') return { noteSlots: 0, noteChars: L.note_len_free };
   if (config.linkedin_tier === 'premium') return { noteSlots: Infinity, noteChars: L.note_len_premium };
   const used = actionRows.filter((r) => r.action === 'linkedin.connect' && r.ms > nowMs - 7 * DAY_MS && Number(detailValue(r.detail, 'note')) > 0).length;
   return { noteSlots: Math.max(0, L.notes_free_per_rolling_7d - used), noteChars: L.note_len_free };
@@ -747,11 +749,13 @@ function waitingKeys(dataDir) {
   for (const id of listBatches(dataDir)) {
     const b = readBatch(dataDir, id);
     if (b?.kind !== 'outreach' || b.approved) continue;
-    for (const it of b.items ?? []) keys.add(`${lower(it.company)}|${lower(it.target)}|${it.action}`);
+    for (const it of b.items ?? []) keys.add(`${lower(it.company)}|${lower(it.target)}`);
   }
   return keys;
 }
-const jobKey = (j) => `${lower(j.contact?.company ?? j.application?.company)}|${lower(j.application?.target ?? j.contact?.name)}|${j.action}`;
+// One waiting draft per person: outreach-day.mjs drafts same-day messages and referral asks under its own action names,
+// so the key leaves the action out and a person with any draft waiting gets no second one.
+const jobKey = (j) => `${lower(j.contact?.company ?? j.application?.company)}|${lower(j.application?.target ?? j.contact?.name)}`;
 
 // deps.skipWaiting (the autopilot's --skip-waiting): a due item already on an outreach batch waiting for approval is not
 // drafted again, so an unattended day does not pay for the same drafts twice.

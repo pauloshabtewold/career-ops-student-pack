@@ -84,6 +84,7 @@ function fakeRunner({ page = '' } = {}) {
     calls.push({ cmd, args, opts, script });
     if (script === 'chrome.mjs' && args.includes('read')) return page;
     if (script === 'budget.mjs') return 'ok';
+    if (script === 'linkedin-guard.mjs') return 'linkedin-guard: probe read ok; guard run';
     if (script === 'chrome.mjs') return '';
     throw new Error(`unexpected child process in test: ${cmd} ${args.join(' ')}`);
   };
@@ -477,4 +478,27 @@ test('fresh-scan linkedinJobs never takes the previous card\'s Remote location a
   const split = splitNew(jobs, { seen: new Set(), pipelineRows: [] });
   assert.deepEqual(split.fresh.map((j) => j.url), [LI(4434210024), LI(4459777883), LI(4490435027)]);
   assert.deepEqual(split.repeats, []);
+});
+
+// Phase 4: the LinkedIn guard reads the fresh page. A checkpoint page adds no postings, logs a linkedin.guard row and
+// stops LinkedIn jobs; budget.mjs then refuses the next LinkedIn read until the student clears it.
+test('fresh-scan: a checkpoint page on the LinkedIn read stops LinkedIn jobs and adds no postings', async () => {
+  const page = 'Security Verification\nWe noticed some unusual activity on your account\n[1] Software Engineering Intern -> https://www.linkedin.com/jobs/view/4100000009/';
+  await withScan({}, async (r, scan) => {
+    await scan({ page, linkedinOnly: true });
+    assert.deepEqual(pendingUrls(r), []);
+    assert.match(r.read('data/action-log.tsv'), /linkedin\.guard\t.*state=checkpoint/);
+    assert.match(digestText(r), /checkpoint page; LinkedIn jobs are stopped/);
+  });
+});
+
+// Review fix 4: a signed-out pause lifts only after a signed-in read, so the hourly run starts the guard's sign-in probe
+// while paused (the probe itself checks the acknowledgement and its 30-minute spacing).
+test('fresh-scan: while LinkedIn jobs are paused the hourly run starts the sign-in probe', async () => {
+  await withScan({ config: 'outreach:\n  linkedin_risk_ack: "2026-12-01"\n' }, async (r, scan) => {
+    r.write('data/action-log.tsv', 'ts\tdate\tsession\taction\ttarget\tcompany\tapproval\tdetail\n2026-11-30T15:00:00.000Z\t2026-11-30\ts\tlinkedin.guard\t\t\t\tstate=logged-out\n');
+    const { calls } = await scan({ page: 'Feed\nMy Network Messaging Notifications', linkedinOnly: true });
+    assert.ok(calls.some((c) => c.script === 'linkedin-guard.mjs' && c.args.includes('probe')), calls.map((c) => c.script).join(','));
+    assert.match(digestText(r), /sign-in probe: linkedin-guard: probe read ok/);
+  });
 });
