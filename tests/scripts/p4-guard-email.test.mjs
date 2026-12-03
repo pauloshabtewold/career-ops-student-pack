@@ -70,7 +70,7 @@ test('the guard pings once per change, not on every read', async () => {
   }
 });
 
-test('push pings carry counts only; email-self is addressed to the student and left in the outbox', async () => {
+test('push pings carry counts only; email-self keeps the ping in pings.md and writes no other file', async () => {
   const r = makeRoot();
   try {
     const calls = [];
@@ -83,14 +83,14 @@ test('push pings carry counts only; email-self is addressed to the student and l
     const skipped = await ping({ dataDir: r.data, config, line: 'x', fetchFn, env: { PING_URL: 'http://insecure.example.com' }, now: NOW() });
     assert.equal(skipped.pushed, false);
     assert.equal(calls.length, 1);
-    const mail = await ping({ dataDir: r.data, config: { outreach: { ping: 'email-self', ping_address: 'student@example.com' } }, line: 'x', now: NOW() });
-    const saved = JSON.parse(readFileSync(mail.outbox, 'utf8'));
-    assert.equal(saved.to, 'student@example.com');
-    // Review NIT 3: an empty ping_address no longer throws (it crashed fresh-scan mid-run); nothing is addressed to
-    // anyone else, no outbox file is written and pings.md says why.
-    const none = await ping({ dataDir: r.data, config: { outreach: { ping: 'email-self', ping_address: '' } }, line: 'x', now: NOW() });
-    assert.equal(none.outbox, null);
-    assert.match(r.read('data/outreach/pings.md'), /email ping skipped: an email ping goes only to your own address/);
+    // Scope trim: nothing read the ping-outbox files, so email-self keeps the ping in pings.md (and the digest) only. Review
+    // NIT 3 still holds: an empty ping_address does not throw (it crashed fresh-scan mid-run).
+    for (const address of ['student@example.com', '']) {
+      const mail = await ping({ dataDir: r.data, config: { outreach: { ping: 'email-self', ping_address: address } }, line: `email-self ${address || 'none'}`, now: NOW() });
+      assert.equal(mail.kept, true);
+    }
+    assert.equal(r.exists('data/outreach/ping-outbox'), false);
+    assert.match(r.read('data/outreach/pings.md'), /email-self student@example\.com[\s\S]*email-self none/);
   } finally {
     r.cleanup();
   }

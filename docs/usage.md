@@ -168,7 +168,7 @@ The list header counts rows hidden by track rules or a reserved slot as blocked,
 - `connect_notes` (`"off"`): connection requests go with no note; `"on"` brings back notes under the free-note limit.
 - `linkedin_name` and `linkedin_url`: your LinkedIn name and profile URL; the URL is the one link in an email signature.
 - `email_finder_key_env`: the name of an environment variable that holds an email finder key (only the name is stored, never the key). Without it no verifier runs and only sourced or two-sample pattern addresses are used.
-- `ping` (`"off"`), `ping_address` and `ping_push_url_env`: how a new reply or a LinkedIn stop reaches you. `push` posts counts only (no names) to the https URL in the environment variable you name; `email-self` builds an email to your own address only and leaves it in `data/outreach/ping-outbox/` (career-ops sends no email by itself; the ping waits there until you send it, and `pings.md` and the digest carry the same line). With `email-self` and no `ping_address`, the ping stays in `pings.md` with a note.
+- `ping` (`"off"`), `ping_address` and `ping_push_url_env`: how a new reply or a LinkedIn stop reaches you. `push` posts counts only (no names) to the https URL in the environment variable you name; `email-self` keeps the ping in `pings.md` and the digest (career-ops sends no email by itself).
 - `limits.email_per_day` (10): outreach emails a day, never more than 10. Application follow-ups and answers to someone who already wrote back (an interview invite, a thank-you) do not count. A morning intro email may go out only in its two-hour window; outside it the send waits for the next weekday morning.
 
 ## Turning things off

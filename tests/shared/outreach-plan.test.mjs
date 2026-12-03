@@ -5,7 +5,7 @@
 // Run:  node --test tests/shared/outreach-plan.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { channelFor, contactKind, emailNotBefore, holdDecision, linkedinKind, onePerChannel, outreachAhead, proposeTimes, rankContacts, splitBudget, spreadTimes, tieScore, warmTargets, zonedMs, zonedParts } from '../../lib/shared/outreach-plan.mjs';
+import { contactKind, emailNotBefore, holdDecision, linkedinKind, outreachAhead, proposeTimes, rankContacts, splitBudget, spreadTimes, tieScore, warmTargets, zonedMs, zonedParts } from '../../lib/shared/outreach-plan.mjs';
 
 const school = 'State University';
 
@@ -33,20 +33,6 @@ test('moderately weak ties rank first inside a lane', () => {
     { name: 'E', headline: 'VP Engineering' },
   ], { school });
   assert.deepEqual(ranked.map((c) => `${c.name}:${c.kind}`), ['C:university-recruiter', 'D:alumni-engineer', 'B:early-career-engineer', 'A:early-career-engineer']);
-});
-
-test('recruiter with a sourced address goes by email, the rest by LinkedIn; one active contact per company per channel', () => {
-  assert.equal(channelFor({ kind: 'university-recruiter', email: 'r@example.com' }), 'email');
-  assert.equal(channelFor({ kind: 'university-recruiter' }), 'linkedin');
-  assert.equal(channelFor({ kind: 'alumni-engineer', email: 'x@example.com' }), 'linkedin');
-  const items = [
-    { company: 'Acme', channel: 'email', name: 'R' },
-    { company: 'Acme', channel: 'linkedin', name: 'E1' },
-    { company: 'acme', channel: 'linkedin', name: 'E2' },
-    { company: 'Beta', channel: 'linkedin', name: 'B1' },
-  ];
-  assert.deepEqual(onePerChannel(items).map((i) => i.name), ['R', 'E1', 'B1']);
-  assert.deepEqual(onePerChannel(items, new Set(['beta|linkedin'])).map((i) => i.name), ['R', 'E1']);
 });
 
 const queue = Array.from({ length: 80 }, (_, i) => ({ company: `Co${String(Math.floor(i / 2)).padStart(2, '0')}`, url: `u${i}` }));

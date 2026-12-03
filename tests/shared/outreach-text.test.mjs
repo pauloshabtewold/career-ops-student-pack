@@ -54,6 +54,18 @@ test('a mutual contact is named only with permission', () => {
   assert.ok(checkLinkedIn({ kind: 'advice', text: 'Alex Friend mentioned you. What do you enjoy most?', mutuals }).length === 1);
 });
 
+// Scope trim: no caller has a permission source, so a draft that leans on a mutual contact is flagged with no list at
+// all; a draft that mentions nobody passes.
+test('a draft that mentions a mutual contact is flagged when no permission is recorded', () => {
+  const flagged = (body) => checkEmail({ subject: 'Hi', body: `${intro} ${body}`, jobId: 'R-1042' }).some((p) => /mutual contact/.test(p));
+  assert.ok(flagged('Alex Friend suggested I reach out to you.'));
+  assert.ok(flagged('We both know Alex from the robotics club.'));
+  assert.ok(flagged('A mutual friend said your team is hiring.'));
+  assert.ok(checkLinkedIn({ kind: 'advice', text: 'Jordan mentioned you might have advice. What do you enjoy most?' }).some((p) => /mutual contact/.test(p)));
+  assert.equal(flagged('I read about your team on the company blog.'), false);
+  assert.equal(checkEmail({ subject: 'Hi', body: `${intro} Bo Okay suggested I reach out.`, mutuals: [{ name: 'Bo Okay', permission: true }], jobId: 'R-1042' }).length, 0);
+});
+
 // Review fix 2: a bare "unsubscribe" is a mail footer word, not a request, so it moved from the true list to the false
 // list; "unsubscribe me" in the person's own sentence is the request.
 test('stop requests are recognized', () => {
