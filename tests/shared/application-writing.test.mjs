@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  answerShape, baseLetterText, checkAnswer, checkLetter, commonPhrases, factProblems, idsLine, joinLetter, letterShape, packageRecord, parseWritingReply,
+  answerShape, baseLetterText, checkAnswer, checkLetter, commonPhrases, factProblems, joinLetter, letterShape, packageRecord, parseWritingReply,
   repeatedPhrases, wordCount, writingPrompt, writingRepairPrompt, writingSection,
 } from '../../lib/shared/application-writing.mjs';
 import { tailorPrompt } from '../../lib/shared/resume-tailor.mjs';
@@ -127,17 +127,17 @@ test('repeatedPhrases and commonPhrases catch letters that sound the same', () =
 });
 
 test('baseLetterText fills the proof from bank bullets and keeps company and role generic', () => {
-  const t = baseLetterText('I want to build at {company} as a {role}.\n\nIn {field} work I {proof_1}, and I {proof_2}.\n\n<!-- note -->Thank you.', { field: 'software', bullets: ['built a Flask service.', 'cut load time by 40%'] });
+  const t = baseLetterText('I want to build at {company} as a {role}.\n\nIn {field} work I {proof_1}, and I {proof_2}.\n\n<!-- note -->Thank you.', { field: 'software', bullets: ['Built a Flask service.', 'cut load time by 40%'] });
   assert.match(t, /\[Company\] as a \[Role\]/);
   assert.match(t, /I built a Flask service, and I cut load time by 40%\./);
   assert.doesNotMatch(t, /note/);
 });
 
-test('packageRecord and idsLine record content ids for a later outcome join', () => {
+test('packageRecord records content ids for a later outcome join', () => {
   const r = packageRecord({ url: 'https://boards.greenhouse.io/globex/jobs/1', company: 'Globex', role: 'Intern', date: '2026-12-03', bulletIds: ['b1', 'b2'], letter: 'Body.', answers: [{ label: 'Why?', text: 'Because.' }] });
   assert.match(r.letterId, /^l[0-9a-f]{10}$/);
   assert.match(r.answerIds[0].id, /^a[0-9a-f]{10}$/);
-  assert.equal(idsLine(r).split('\t').length, 7);
+  assert.deepEqual(r.bulletIds, ['b1', 'b2']);
   assert.equal(packageRecord({ url: 'u', company: 'c', role: 'r', date: 'd', letter: 'Body.' }).letterId, r.letterId);
   assert.equal(wordCount('  a b  c '), 3);
   assert.equal(joinLetter([' One. ', '', 'Two.']), 'One.\n\nTwo.');
