@@ -446,6 +446,7 @@ async function main() {
     const review = res.review > 0 ? `, ${res.review} held for your review (the posting text addressed the AI)` : '';
     console.log(`Top ${res.picks.length} of ${res.eligible} eligible (${res.held} waiting on referral timing)${blocked}${closed}${process}${review}`);
     res.picks.forEach((r, i) => console.log(`${String(i + 1).padStart(2)}. ${r.score}  ${r.triage.toFixed(1)}  ${r.company} | ${r.title}${r.why ? `  [${r.why}]` : ''}\n    ${r.url}`));
+    if (res.spares.length) console.log(`Spares (used when a pick turns out closed):\n${res.spares.map((r) => `  - ${r.score}  ${r.triage.toFixed(1)}  ${r.company} | ${r.title}\n    ${r.url}`).join('\n')}`);
     console.log(dailyCountLine(Math.min(config.daily_target, effectiveLimits(config).values.submit_per_day)));
   }
   return 0;

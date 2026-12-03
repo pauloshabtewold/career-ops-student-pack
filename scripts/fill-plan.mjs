@@ -61,7 +61,7 @@ import { DEFAULT_ORDER, EXIT_WAIT, buildResume } from './build-resume.mjs';
 import { sourceContacts, sourceWords, textLayerProblems } from './check-resume.mjs';
 import { ensureBaseLetter, markBaseShown, personalTies, writeCover } from './cover.mjs';
 import { createFetchGate, fetchPosting } from './daily-triage.mjs';
-import { buildReviewPrompt, flaggedAnswers } from './review-app.mjs';
+import { buildReviewPrompt, flaggedAnswers, reviewFindings } from './review-app.mjs';
 
 export { NO_JOB_TEXT };
 const JD_CHARS = 6000;
@@ -448,9 +448,14 @@ async function noteJd(dataDir, url, token) {
 const withTies = (cv, ties = []) => (ties.length ? `${cv.trimEnd()}\n\n## Personal ties (stated by the student in config/profile.yml)\n${ties.map((t) => `- ${t}`).join('\n')}\n` : cv);
 export const reviewWith = (deps, { cv, agent, dataDir, date }) => async (plan) => {
   const drafts = (plan.fields ?? []).filter((f) => f.drafted && f.drafted !== 'cover' && f.value).map((f, i) => ({ id: `a${i + 1}`, label: f.label, text: f.value }));
-  const res = await (deps.headless ?? runHeadless)({ agent, prompt: buildReviewPrompt({ cv: withTies(cv, deps.ties), posting: plan.jobText, resume: plan.resumeText ?? '', cover: plan.letter ?? (plan.cover && existsSync(plan.cover) ? readFileSync(plan.cover, 'utf8') : ''), drafts }), step: 'review', feature: 'H2', dataDir, date });
-  const ok = /VERDICT:\s*CLEAN/.test(res.text);
-  const flagged = flaggedAnswers(res.text).map((id) => drafts.find((d) => d.id === id)?.label).filter(Boolean);
+  const cover = plan.letter ?? (plan.cover && existsSync(plan.cover) ? readFileSync(plan.cover, 'utf8') : '');
+  // No letter means the form has no cover slot (a form with one gets a letter or is held before the review).
+  const coverSlot = Boolean(String(cover).trim());
+  const res = await (deps.headless ?? runHeadless)({ agent, prompt: buildReviewPrompt({ cv: withTies(cv, deps.ties), posting: plan.jobText, resume: plan.resumeText ?? '', cover, drafts, coverSlot }), step: 'review', feature: 'H2', dataDir, date });
+  // A REVISE whose only findings are no-op edits or cover lines for a form with no cover slot holds nothing.
+  const { held, ignored } = reviewFindings(res.text, { coverSlot });
+  const ok = /VERDICT:\s*CLEAN/.test(res.text) || (/VERDICT:\s*REVISE/.test(res.text) && ignored.length > 0 && held.length === 0);
+  const flagged = flaggedAnswers(held.join('\n')).map((id) => drafts.find((d) => d.id === id)?.label).filter(Boolean);
   return { ok, flagged, notes: ok ? [] : res.text.split('\n').filter((l) => /^UNGROUNDED|^EDIT/.test(l)).slice(0, 3) };
 };
 
