@@ -46,3 +46,11 @@ test('M-002-S3-osdr an answer saved once with profile-answers learn fills the sa
     r.cleanup();
   }
 });
+
+test('P3 learn refuses an EEO, demographic, health or accommodation question: those answers are set as EEO items or given by hand', async () => {
+  const { learn, ProfileAnswerError } = await import('../../lib/profile-answers.mjs');
+  for (const q of ['What is your gender identity?', 'Ethnic background', 'Will you require a reasonable accommodation?', 'Do you have any medical conditions?']) {
+    assert.throws(() => learn(q, 'fake answer'), ProfileAnswerError, q);
+  }
+  assert.deepEqual(learn('Why do you want to work here?', 'Fake reason'), { questions: { 'why do you want to work here': 'Fake reason' } });
+});

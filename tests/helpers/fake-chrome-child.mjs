@@ -36,6 +36,12 @@ function evaluatePage(expr) {
     save(s);
     return true;
   }
+  // The read-back of a filled field (lib/cdp.mjs readField): what the fake page now holds.
+  if (expr.includes('el.selectedIndex')) {
+    if (!s.present[sel]) return null;
+    const v = s.values[sel];
+    return { type: s.present[sel].type ?? 'text', value: Array.isArray(v) ? '' : (v ?? ''), text: null, checked: false, files: Array.isArray(v) ? v.map((f) => String(f).split(/[\\/]/).pop()) : [] };
+  }
   if (expr.includes('el.files')) return s.present[sel] ? (s.values[sel] ?? '') : null;
   if (expr.includes('autocomplete: (el.autocomplete')) {
     if (sel === SUBMIT) return s.submitButton ? { tag: 'button', type: 'submit', autocomplete: '' } : null;
