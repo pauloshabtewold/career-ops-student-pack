@@ -20,10 +20,10 @@ const HEADER = 'date\tsource\trows\toutcome\n';
 const ledger = (dir, ...rows) => writeFileSync(join(dir, 'triage-usage.tsv'), HEADER + rows.map((r) => `${r}\n`).join(''));
 
 // M-001-S1
-test('M-001-S1 an empty config resolves a daily budget of 20, a first-run budget of 60 and no calibration', () => {
-  assert.deepEqual(resolveTriageBudget({}), { daily: 20, firstRun: 60, calibration: null });
-  assert.deepEqual(resolveTriageBudget(), { daily: 20, firstRun: 60, calibration: null });
-  assert.deepEqual(resolveTriageBudget({ triage_budget: {} }), { daily: 20, firstRun: 60, calibration: null });
+test('M-001-S1 an empty config resolves a daily budget of 100 (rework phase 2), a first-run budget of 60 and no calibration', () => {
+  assert.deepEqual(resolveTriageBudget({}), { daily: 100, firstRun: 60, calibration: null });
+  assert.deepEqual(resolveTriageBudget(), { daily: 100, firstRun: 60, calibration: null });
+  assert.deepEqual(resolveTriageBudget({ triage_budget: {} }), { daily: 100, firstRun: 60, calibration: null });
 });
 
 // M-001-S1

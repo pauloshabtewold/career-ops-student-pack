@@ -56,9 +56,10 @@ test('M-002-S12 scheduledRun keeps 60 min for a one-chunk budget and scales the 
 // run_lock_hours 1 caps the computed timeout at 30 min, so it differs from the 60-minute fallback.
 const ONE_LOCK_HOUR = 'limits:\n  run_lock_hours: 1\n';
 
-test('W-024-A5-10-1 260 untriaged rows with the default daily budget of 20 size the child for one chunk (60 min), not 13', async () => {
+// Rework phase 2: the default daily budget is 100 rows, five chunks of 25 minutes each plus 10 minutes of margin.
+test('W-024-A5-10-1 260 untriaged rows with the default daily budget of 100 size the child for five chunks (135 min), not 13', async () => {
   const seen = await timeouts(260, PLUS);
-  assert.equal(seen['daily-triage.mjs'], 60 * MIN);
+  assert.equal(seen['daily-triage.mjs'], 135 * MIN);
 });
 
 test('W-024-A5-10-2 a daily budget of 60 over 260 rows sizes the child for three chunks (85 min)', async () => {
