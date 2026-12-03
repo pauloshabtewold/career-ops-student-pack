@@ -25,19 +25,21 @@ const CV = [
   '',
 ].join('\n');
 
-test('cvEducation returns the Education lines and nothing else', () => {
-  assert.deepEqual(cvEducation(CV), ['### Example State University', 'Bachelor of Science in Nursing (BSN), expected May 2027']);
+test('cvEducation returns the Education and credential sections and nothing else', () => {
+  assert.deepEqual(cvEducation(CV), ['Education:', '### Example State University', 'Bachelor of Science in Nursing (BSN), expected May 2027']);
   assert.deepEqual(cvEducation('# X\n\n## Experience\n\n- Did a thing\n'), []);
+  const lic = `${CV}\n## Licenses & Certifications\n\n- BLS (American Heart Association)\n\n## Skills\n\n- CNA certificate\n`;
+  assert.deepEqual(cvEducation(lic).slice(3), ['Licenses & Certifications:', '- BLS (American Heart Association)'], 'a credentials section is read; Skills is not');
 });
 
 test('the score prompt carries an Education section, or says the cv has none', () => {
   const posting = { url: jobUrl(1), company: 'Example Health', title: 'RN Resident', text: 'BSN required.' };
   const p = buildScorePrompt({ bullets: ['Took vitals'], education: ['Bachelor of Science in Nursing (BSN)'], postings: [posting], nonce: 'n1' });
-  assert.match(p, /## Education\nBachelor of Science in Nursing \(BSN\)\n/);
+  assert.match(p, /## Education and credentials\nBachelor of Science in Nursing \(BSN\)\n/);
   assert.match(p, /never call one missing when it is listed there/);
-  assert.ok(p.indexOf('## Education') < p.indexOf('## Postings'), 'education sits outside the posting fences');
-  assert.match(buildScorePrompt({ bullets: [], postings: [posting], nonce: 'n1' }), /## Education\n\(no Education section in the CV\)/);
-  assert.match(buildPrompt({ brief: 'rules', education: ['BSN, expected May 2027'], postings: [posting], nonce: 'n2' }), /## Education\nBSN, expected May 2027\n/);
+  assert.ok(p.indexOf('## Education and credentials') < p.indexOf('## Postings'), 'education sits outside the posting fences');
+  assert.match(buildScorePrompt({ bullets: [], postings: [posting], nonce: 'n1' }), /## Education and credentials\n\(no Education section in the CV\)/);
+  assert.match(buildPrompt({ brief: 'rules', education: ['BSN, expected May 2027'], postings: [posting], nonce: 'n2' }), /## Education and credentials\nBSN, expected May 2027\n/);
 });
 
 test('triageBank reads Education from cv.md even when a saved bank exists, and the cache key follows it', () => {
@@ -64,7 +66,7 @@ test('the daily triage call sends the Education lines to the model', async () =>
     const { runner, calls } = makeRunner(r);
     await dailyTriage({ ...args(r), runner });
     assert.equal(calls.claude.length, 1);
-    assert.match(calls.claude[0].opts.input, /## Education\n### Example State University\nBachelor of Science in Nursing \(BSN\), expected May 2027\n/);
+    assert.match(calls.claude[0].opts.input, /## Education and credentials\nEducation:\n### Example State University\nBachelor of Science in Nursing \(BSN\), expected May 2027\n/);
   } finally {
     r.cleanup();
   }
