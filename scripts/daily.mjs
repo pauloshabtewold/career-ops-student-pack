@@ -6,7 +6,7 @@
 // --dry-run prints the planned steps and writes nothing. --via-scheduled is passed only by scheduled.mjs.
 // Files: data/.student-daily.lock (run lock), data/.snapshots/<date>/, data/digest/student-<date>.md, data/run-log.md
 // The digest's Today section comes from lib/digest.mjs: applied, outreach this week, replies waiting, missed runs
-// (data/.missed-runs.txt from scheduled.mjs), the day's token estimate and, on Sundays, the skill gaps.
+// (data/.missed-runs.txt from scheduled.mjs), the day's token estimate and, every 50 submitted applications, the skill list.
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { UsageError, parseArgs, runCli, isMain } from '../lib/args.mjs';
@@ -24,7 +24,8 @@ import { readActionLog } from '../lib/action-log.mjs';
 import { listBatches, readBatch } from '../lib/batch-file.mjs';
 import { summaryLines, waitingCounts } from '../lib/digest.mjs';
 import { weeklySentBy } from '../lib/outreach-state.mjs';
-import { skillGaps } from '../lib/skill-gap.mjs';
+import { writeHealth } from './health-line.mjs';
+import { skillList } from './skill-list.mjs';
 import { perDayEstimate } from '../lib/usage-cost.mjs';
 import { append as appendLedger, read as readLedger, zeroRow } from '../lib/usage-ledger.mjs';
 import { MISSED_FILE } from './scheduled.mjs';
@@ -143,19 +144,6 @@ function healthLines({ dataDir, today, results }) {
   }
 }
 
-// Saved job text of matched (triage 4.0 and up) rows whose jd= file changed in the last 7 days, for the skill-gap list.
-function recentMatchedTexts(dataDir, nowMs) {
-  const doc = parsePipeline(readIf(join(dataDir, 'pipeline.md')) || '# Pipeline\n');
-  const texts = [];
-  for (const { row } of [...sectionRows(doc, 'Pending'), ...sectionRows(doc, 'Processed')]) {
-    const jd = row.notes.get('jd');
-    if (!jd || !(Number(row.notes.get('triage')) >= 4)) continue;
-    const file = join(dataDir, 'jds', jd);
-    if (existsSync(file) && nowMs - statSync(file).mtimeMs <= 7 * DAY_MS) texts.push(readFileSync(file, 'utf8'));
-  }
-  return texts;
-}
-
 // data/.digest-mark is "<date>\t<written at>\t<written at on the day before>": when the last digest was written, so the
 // next day's digest can count submits made after it (the autopilot submits after the day's digest).
 const DIGEST_MARK = '.digest-mark';
@@ -178,26 +166,35 @@ function appliedSinceLastDigest(actions, dataDir, today) {
   return actions.filter((r) => SEND_ACTIONS.has(r.action) && (r.date === today || (Number.isFinite(since) && r.date < today && r.ms > since))).length;
 }
 
+// The skill list every 50 submitted applications (scripts/skill-list.mjs). It has its own guard so an unreadable bank or
+// job text costs one line, not the whole Today summary.
+async function autoSkillList({ root, dataDir, today }) {
+  try {
+    return await skillList({ root, dataDir, today, trigger: 'auto' });
+  } catch (err) {
+    return { made: false, lines: [`Skill list not built (${oneLine(err.message)})`] };
+  }
+}
+
 // The code-built summary (lib/digest.mjs). Any read failure becomes one line; the run never fails on it. Steps waiting
 // for Chrome are appended by the autopilot, which knows whether Chrome was reached.
 async function digestSummary({ root, dataDir, today, nowMs, config, limits }) {
   try {
     const actions = await readActionLog(join(dataDir, 'action-log.tsv'));
     const state = await outreachState(dataDir, nowMs);
-    const sunday = isSunday(today);
-    return summaryLines({
+    const skill = await autoSkillList({ root, dataDir, today });
+    return { skillMade: skill.made, lines: summaryLines({
       applied: appliedSinceLastDigest(actions, dataDir, today),
       outreach: { ...weeklySentBy(actions, nowMs), connectLimit: limits.connect_per_rolling_7d },
       replies: state.due.filter((d) => d.action === 'reply' || d.action === 'referral-ask').length,
       missed: readIf(join(dataDir, MISSED_FILE)).trim() || null,
       // PD-028: the 7-day mean of the usage ledger once it holds measured days, else the constants; still an estimate.
       estimate: perDayEstimate(config, { ledgerRows: await readLedger(dataDir).catch(() => []), today }),
-      sunday,
-      skillGaps: sunday ? skillGaps(recentMatchedTexts(dataDir, nowMs), readIf(join(root, 'cv.md'))) : [],
+      skillList: skill.lines,
       ...waitingCounts(listBatches(dataDir).map((id) => readBatch(dataDir, id))),
-    });
+    }) };
   } catch (err) {
-    return ['## Today', `- summary not built (${oneLine(err.message)})`, ''];
+    return { skillMade: false, lines: ['## Today', `- summary not built (${oneLine(err.message)})`, ''] };
   }
 }
 
@@ -254,11 +251,11 @@ async function lockedRun({ root, dataDir, packRoot, today, now, config, limits, 
   const results = [];
   const flags = [];
   runSteps({ root, dataDir, packRoot, today, config, limits, runner, results, flags });
-  const summary = config ? await digestSummary({ root, dataDir, today, nowMs: now().getTime(), config, limits }) : [];
+  const { lines: summary, skillMade } = config ? await digestSummary({ root, dataDir, today, nowMs: now().getTime(), config, limits }) : { lines: [], skillMade: false };
   const failedCount = writeDigest({ dataDir, today, results, notes, flags, summary });
   if (config) {
     const zero = (step, feature) => zeroRow({ date: today, step, feature, rows: 1 });
-    await appendLedger(dataDir, [zero('digest', 'U5'), zero('catch-up', 'G5'), zero('reply-rates', 'G4'), ...(isSunday(today) ? [zero('skill-gap', 'H5')] : [])]);
+    await appendLedger(dataDir, [zero('digest', 'U5'), zero('catch-up', 'G5'), zero('reply-rates', 'G4'), ...(skillMade ? [zero('skill-gap', 'H5')] : [])]);
   }
   return { failedCount, ran: results.length };
 }
@@ -293,6 +290,8 @@ export async function dailyRun({ root, dataDir, packRoot, today, now, logFile, r
     const { failedCount, ran } = await lockedRun({ root, dataDir, packRoot, today, now, config, limits, runner, notes });
     log(`END ${stamp()} student-daily ok=${ran - failedCount} failed=${failedCount}`);
     say(`student-daily: ${ran - failedCount} step(s) ok, ${failedCount} failed; digest at data/digest/student-${today}.md`);
+    // The health line reads the digest just written; a failure to build it never fails the run.
+    say(await writeHealth({ root, dataDir, date: today }).catch((err) => `health ${today}: not built (${oneLine(err.message)})`));
   } catch (err) {
     log(`END ${stamp()} student-daily error=${oneLine(err.message)}`);
     say(`student-daily: stopped early (${oneLine(err.message)})`);

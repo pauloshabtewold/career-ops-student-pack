@@ -56,6 +56,7 @@ Every outward action goes through `node student/scripts/budget.mjs`: run `check 
 | `modes/handshake.md` | the user says "Handshake pass" and the switch is on |
 | `modes/inbox.md` | the user says "check my inbox" or "check my mail", or answers the digest; "turn off the inbox pass" sets `mailbox.schedule` to `off` |
 | `modes/daily-run.md` | the user says "what ran today" or "daily run" |
+| `modes/settings.md` | "resume settings", "change a setting", or a plain request to change one. "skill list" and "health check" run `scripts/skill-list.mjs` and `scripts/health-line.mjs` |
 | `docs/commands.md` | the user says "help" or "what can you do": show it from the student folder as written, grouped, and say "help" shows it again; answer with the guide only (Session start rule 0) |
 | `scripts/profile-answers.mjs` | the user says "change a saved answer": run `node student/scripts/profile-answers.mjs set <key> <value>`; never copy an EEO value anywhere else |
 | `scripts/schedule.mjs` | the user says "change my schedule" (run `install --time HH:MM`), "check my schedule" (run `verify`), "pause my schedule" (run `pause`), "resume my schedule" (run `resume`) or "remove my schedule" (run `remove`); "check my schedule's Chrome" runs `node student/tools/schedule-probe.mjs` |
