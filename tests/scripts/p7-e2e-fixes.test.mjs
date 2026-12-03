@@ -49,8 +49,8 @@ test('p7 bug 2: "REST APIs" is grounded by the cv\'s "REST API" and "backend" na
 
 const RN_CV = '# Taylor Bedside\n\n## Education\n\nBrookfield Example College of Nursing, B.S.N. Nursing, expected May 2027\n\n## Experience\n\n- Example Community Clinic, volunteer: front desk and intake.\n\n## Skills\n\nPatient assessment, charting, CPR certification\n';
 const RN = {
-  cv: RN_CV, answers: {}, company: 'Mass General Brigham', role: 'Registered Nurse New Graduate Residency - Med/Surg',
-  posting: 'Mass General Brigham RN New Graduate Residency, Med/Surg, Boston, MA. Start July 2027. Requirements: BSN by start date; RN license (NCLEX) within 90 days of hire; BLS.',
+  cv: RN_CV, answers: {}, company: 'Lakeside Example Health', role: 'Registered Nurse New Graduate Residency - Med/Surg', target: ['new grad RN residency'],
+  posting: 'Lakeside Example Health RN New Graduate Residency, Med/Surg, Boston, MA. Start July 2027. Requirements: BSN by start date; RN license (NCLEX) within 90 days of hire; BLS.',
 };
 
 test('p7 bug 3: the wanted role\'s words (RN, Med/Surg, residency, your first-year cohort) pass in a wish; claimed as experience they fail', () => {
@@ -59,12 +59,27 @@ test('p7 bug 3: the wanted role\'s words (RN, Med/Surg, residency, your first-ye
   assert.deepEqual(factCheck('I completed a residency in Med/Surg.', RN), ['residency', 'Med', 'Surg']);
   assert.ok(factCheck('I worked as an RN at Example Clinic.', RN).includes('Example Clinic'));
   assert.ok(factCheck('I hold an NCLEX license.', RN).includes('NCLEX'), 'a requirement the cv lacks');
-  assert.ok(factCheck('Mass General Brigham hired me as an RN.', { ...RN, company: undefined }).includes('RN'), 'no wish word: target words are not exempt');
+  assert.ok(factCheck('Lakeside Example Health hired me as an RN.', { ...RN, company: undefined }).includes('RN'), 'no wish word: target words are not exempt');
   // Preset vocabulary (sources.target) counts as target words only.
   const bare = { cv: RN_CV, answers: {}, posting: 'Graduate nurse opening.', company: 'Example Health', role: 'Graduate Nurse' };
   assert.deepEqual(factCheck('I would be glad to start as an RN.', bare), ['RN']);
   assert.deepEqual(factCheck('I would be glad to start as an RN.', { ...bare, target: ['new grad RN residency'] }), []);
   assert.deepEqual(factCheck('I worked as an RN.', { ...bare, target: ['new grad RN residency'] }), ['RN']);
+});
+
+// Review round: target words come from the role and sources.target only, never from the posting's title sentence, and
+// an experience slot (my/at/from/with before, experience/rotation/... after) is never a wish.
+test('p7 bug 3 review: a site, unit, team or product named in the posting\'s title sentence is not exempt', () => {
+  const nurse = { cv: RN_CV, answers: {}, company: 'Lakeside Example Health', role: 'New Grad RN Residency', target: ['new grad RN residency'], posting: "New Grad RN Residency - Children's Hospital Kansas City, Telemetry and ICU. Requirements: BSN." };
+  const sw = { cv: SW_CV, answers: {}, company: 'Initech', role: 'Software Engineering Intern', posting: 'Software Engineering Intern, Payments Infrastructure, Stripe Atlas team - San Francisco. Requirements: Python.' };
+  assert.notDeepEqual(factCheck("I would love to join your residency after my clinical rotation at Children's Hospital Kansas City.", nurse), [], 'an invented clinical site');
+  assert.ok(factCheck('My ICU clinical rotation taught me calm under pressure, and I would love to join your residency.', nurse).includes('ICU'), 'an invented rotation');
+  assert.ok(factCheck('I would be glad to bring my Telemetry experience to your unit.', nurse).includes('Telemetry'), 'invented experience');
+  assert.notDeepEqual(factCheck('I would love to bring my Payments Infrastructure experience from Stripe Atlas to Initech.', sw), [], 'an invented employer');
+  // Role words in an owned-experience slot are claims too.
+  const tele = { ...nurse, role: 'Telemetry RN Residency' };
+  assert.ok(factCheck('I would be glad to bring my Telemetry experience to your unit.', tele).includes('Telemetry'));
+  assert.deepEqual(factCheck('I would be glad to join your Telemetry residency as an RN.', tele), []);
 });
 
 test('p7 bug 4: the base letter drops a bullet\'s "Employer, title:" lead-in and carries no stock motivation', () => {
@@ -76,23 +91,49 @@ test('p7 bug 4: the base letter drops a bullet\'s "Employer, title:" lead-in and
   assert.match(baseLetterText('I {proof_1}.', { bullets: ['Built a scheduler: Python, Flask.'] }), /^I built a scheduler: Python, Flask\.$/, 'a colon with no employer lead-in stays');
 });
 
+test('p7 bug 4 review: a verb-led lead-in before the colon is the action and stays', () => {
+  assert.equal(baseLetterText('I {proof_1}.', { bullets: ['Designed, built and tested a line-following robot: placed 2nd of 30 teams.'] }), 'I designed, built and tested a line-following robot: placed 2nd of 30 teams.');
+  assert.equal(baseLetterText('I {proof_1}.', { bullets: ['Cleaned survey data in R, Python: cut report time by half.'] }), 'I cleaned survey data in R, Python: cut report time by half.');
+  assert.equal(baseLetterText('I {proof_1}.', { bullets: ['Built, tested and shipped a CLI: 200 users.'] }), 'I built, tested and shipped a CLI: 200 users.');
+});
+
 test('p7 bug 5: an approved user bullet reaches a flat cv under the section it names, else the first work section', () => {
   const user = { id: 'u1', status: 'active', section: '', entry: 'Experience', text: 'Checked in about 25 patients per shift at the clinic front desk.', source: { kind: 'user', date: '2026-12-03' } };
   const proj = { id: 'u2', status: 'active', section: 'Projects', entry: '', text: 'Ran a blood pressure screening day.', source: { kind: 'ai-approved', date: '2026-12-03' } };
-  const odd = { id: 'u3', status: 'active', section: '', entry: 'Volunteering', text: 'Sorted donations weekly.', source: { kind: 'user', date: '2026-12-03' } };
+  const odd = { id: 'u3', status: 'active', section: '', entry: '', text: 'Sorted donations weekly.', source: { kind: 'user', date: '2026-12-03' } };
+  const gone = { id: 'u5', status: 'active', section: '', entry: 'Volunteering', text: 'Packed food boxes.', source: { kind: 'user', date: '2026-12-03' } };
   const pending = { id: 'u4', status: 'pending', section: '', entry: 'Experience', text: 'A pending suggestion.', source: { kind: 'ai-suggested' } };
-  const out = insertBankBullets(FLAT_CV, flatBank([user, proj, odd, pending]));
+  const out = insertBankBullets(FLAT_CV, flatBank([user, proj, odd, gone, pending]));
   const lines = out.split('\n');
   const at = (t) => lines.findIndex((l) => l.includes(t));
   assert.equal(at('Checked in about 25'), at('Example Robotics Co') + 1);
   assert.equal(lines[at('Checked in about 25')], `- ${user.text}`);
   assert.equal(at('Ran a blood pressure'), at('Churn model') + 1);
-  assert.ok(at('Sorted donations') > at('## Experience') && at('Sorted donations') < at('## Projects'), 'no named section: the work section');
+  assert.ok(at('Sorted donations') > at('## Experience') && at('Sorted donations') < at('## Projects'), 'no section or entry named: the work section');
   assert.equal(at('A pending suggestion'), -1);
+  assert.equal(at('Packed food boxes'), -1, 'an entry the cv does not have: not placed');
   assert.equal(insertBankBullets(out, flatBank([user, proj, odd])), out, 'already present: not inserted twice');
   // A cv with entry titles keeps the exact-entry rule: an unmatched bullet is not inserted.
   const titled = '# X\n\n## Experience\n\n### Example Co\n- Built a tool.\n';
   assert.equal(insertBankBullets(titled, { bullets: [user] }), titled);
+});
+
+test('p7 bug 5 review: a bullet for a job the cv no longer lists never lands in another section', () => {
+  const cv = '# X\n\n## Experience\n\n### Alpha Co\n- Built a tool.\n\n## Volunteer Experience\n\n- Sorted donations weekly.\n';
+  const orphan = { id: 'o1', status: 'active', section: 'Experience', entry: 'Beta Co', text: 'Ran payroll for 40 staff at Beta.', source: { kind: 'user', date: '2026-12-03' } };
+  const loose = { id: 'o2', status: 'active', section: 'Experience', entry: '', text: 'Answered phones.', source: { kind: 'user', date: '2026-12-03' } };
+  assert.equal(insertBankBullets(cv, { bullets: [orphan, loose] }), cv, 'titled cv: no first-work-section fallback, no orphan placement');
+  const named = { id: 'o3', status: 'active', section: '', entry: 'Volunteer Experience', text: 'Led a food drive.', source: { kind: 'user', date: '2026-12-03' } };
+  assert.match(insertBankBullets(cv, { bullets: [named] }), /- Sorted donations weekly\.\n- Led a food drive\./, 'a bullet naming the flat section still goes there');
+  const flat = insertBankBullets(FLAT_CV, flatBank([{ ...orphan, section: '', entry: 'Beta Co' }]));
+  assert.equal(flat, FLAT_CV, 'flat cv: a bullet for a named entry it does not have is not inserted');
+});
+
+test('p7 bug 6 review: hold notes list only the findings that hold', async () => {
+  const text = 'EDIT resume | FIND: A | REPLACE: A | WHY: none\n- UNGROUNDED resume | led a team | WHY: not in CV\nVERDICT: REVISE';
+  const res = await review(text);
+  assert.equal(res.ok, false);
+  assert.deepEqual(res.notes, ['UNGROUNDED resume | led a team | WHY: not in CV']);
 });
 
 const review = (text, plan) => reviewWith({ headless: async () => ({ text }) }, { cv: '# X\n\n- Python', agent: 'claude', dataDir: '/nonexistent', date: '2026-12-03' })({ fields: [], jobText: 'posting', resumeText: 'resume', letter: '', ...plan });

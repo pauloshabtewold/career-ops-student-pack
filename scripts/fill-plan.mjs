@@ -456,7 +456,7 @@ export const reviewWith = (deps, { cv, agent, dataDir, date }) => async (plan) =
   const { held, ignored } = reviewFindings(res.text, { coverSlot });
   const ok = /VERDICT:\s*CLEAN/.test(res.text) || (/VERDICT:\s*REVISE/.test(res.text) && ignored.length > 0 && held.length === 0);
   const flagged = flaggedAnswers(held.join('\n')).map((id) => drafts.find((d) => d.id === id)?.label).filter(Boolean);
-  return { ok, flagged, notes: ok ? [] : res.text.split('\n').filter((l) => /^UNGROUNDED|^EDIT/.test(l)).slice(0, 3) };
+  return { ok, flagged, notes: ok ? [] : held.slice(0, 3) };
 };
 
 // The letter for a form with a cover slot. writeCover returns a path, or { path, flags | flagged } (cover.mjs writeCover).
