@@ -381,7 +381,8 @@ function gmailRule(ctx) {
   const { args, L, rows, refuse, cap, count, isToday } = ctx;
   if (args.email && declinedEmails(rows).has(lower(args.email))) return refuse(`${args.email} belongs to a contact who declined; no more messages`, { unlogged: true });
   // The daily email cap is for outreach: an application follow-up, or an answer to someone who already wrote back (an
-  // interview invite, a thank-you), neither counts nor is held back by it.
+  // interview invite, a thank-you), neither counts nor is held back by it (plan reading, lead decision 2026-12-03: the
+  // cap is part of outreach email, and those are not cold outreach).
   const repliedBefore = (r, ms) => rows.some((x) => x.action === 'linkedin.reply' && lower(x.target) === lower(r.target) && sameCompany(r.company)(x) && x.ms <= ms);
   const outreachEmail = (r) => r.action === 'gmail.send' && !isAppFollowup(r) && !repliedBefore(r, r.ms);
   if (!args.followup && !repliedBefore({ target: args.target, company: args.company }, ctx.nowMs)) {
