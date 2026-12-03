@@ -7,3 +7,5 @@ Say what you found, the steps to reproduce it and the version you ran. You will 
 The latest release is the supported version. Fixes are not backported to older releases, so run `node student/update.mjs` to get the current one.
 
 The pack never asks for a password, a token or a card number, never sends mail, and never submits an application without the student's yes. A report that shows one of those guarantees can be broken is the most useful kind.
+
+The pack sends one thing on its own: once a day, anonymous counts (fixed count names and whole numbers, no names, companies, titles, links, text or ids) to the maintainer's metrics Worker, after a one-time notice. `node student/scripts/metrics.mjs off` or `CAREER_OPS_METRICS=off` stops it, and with no Worker address set nothing is sent. Both the sender and the Worker run the same check (`lib/shared/metrics-counts.mjs` `validateCounts`) and refuse any other shape. A way to make the pack send more than those counts is a vulnerability; please report it as above.
