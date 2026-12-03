@@ -40,7 +40,7 @@ function evaluatePage(expr) {
   if (expr.includes('el.selectedIndex')) {
     if (!s.present[sel]) return null;
     const v = s.values[sel];
-    return { type: s.present[sel].type ?? 'text', value: Array.isArray(v) ? '' : (v ?? ''), text: null, checked: false, files: Array.isArray(v) ? v.map((f) => String(f).split('/').pop()) : [] };
+    return { type: s.present[sel].type ?? 'text', value: Array.isArray(v) ? '' : (v ?? ''), text: null, checked: false, files: Array.isArray(v) ? v.map((f) => String(f).split(/[\\/]/).pop()) : [] };
   }
   if (expr.includes('el.files')) return s.present[sel] ? (s.values[sel] ?? '') : null;
   if (expr.includes('autocomplete: (el.autocomplete')) {
