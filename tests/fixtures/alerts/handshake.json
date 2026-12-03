@@ -1,0 +1,12 @@
+{
+  "note": "Synthetic fixture modeled on the layout of a Handshake job alert email; companies and ids are invented.",
+  "id": "fx-handshake-1",
+  "from": "Handshake <no-reply@joinhandshake.com>",
+  "subject": "New jobs for you: Software Engineering Intern and more",
+  "text": "New jobs for you\nBased on your saved search \"software intern\"\n\nSoftware Engineering Intern\nDelta Fieldworks\nInternship · Seattle, WA\n\nFirmware Engineering Co-op\nEcho Valley Instruments\nCo-op · Boise, ID\n\nView all jobs\nManage notification settings",
+  "anchors": [
+    { "text": "Software Engineering Intern", "href": "https://app.joinhandshake.com/stu/jobs/9100001?ref=email" },
+    { "text": "Firmware Engineering Co-op", "href": "https://link.joinhandshake.com/ls/click?upn=aHR0cHM6Ly9hcHAuam9pbmhhbmRzaGFrZS5jb20vam9icy85MTAwMDAyP3V0bV9zb3VyY2U9ZW1haWw" },
+    { "text": "View all jobs", "href": "https://app.joinhandshake.com/stu/postings" }
+  ]
+}

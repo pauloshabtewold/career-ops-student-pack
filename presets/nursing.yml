@@ -53,6 +53,14 @@ sources:
       how: "Create alerts for new grad RN, nurse residency and nurse extern."
       site: linkedin
       search: "new grad RN"
+    - name: "Indeed job alerts"
+      how: "Hospital systems post graduate nurse roles on Indeed even when their own site is hard to read; the inbox step reads the alert mail."
+      site: indeed
+      search: "new grad registered nurse"
+    - name: "Glassdoor job alerts"
+      how: "Glassdoor carries hospital and clinic postings by city; the inbox step reads the alert mail."
+      site: glassdoor
+      search: "graduate nurse residency"
 search_terms:
   - "new grad RN residency"
   - "nurse residency program"

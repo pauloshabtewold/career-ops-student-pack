@@ -12,6 +12,7 @@ import { parseArgs, runCli, isMain } from '../lib/args.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { loadMerged } from '../lib/presets.mjs';
+import { linkedinSearchUrl, normalizeSearches } from '../lib/shared/search-rotation.mjs';
 
 const enc = encodeURIComponent;
 const TRACK_WORD = { internship: 'intern', coop: 'intern', newgrad: 'new grad' };
@@ -23,14 +24,18 @@ function queryFor(archetype, kind, override) {
   return override ?? `${archetype} ${TRACK_WORD[kind] ?? 'intern'}`;
 }
 
-// LinkedIn's posted-in-the-last-hour filter; fresh-scan reads one page of this search per hour.
-// skipRedirect=true: since 2026-11 LinkedIn redirects /jobs/search/ to the AI /jobs/search-results/ page, which drops the
-// past-hour and location filters and renders cards with no /jobs/view anchors, so fresh-scan found 0 cards. LinkedIn
-// says it is retiring classic search, so a 0-card read later means this page is gone too.
-export function freshSearchUrl({ config, archetypes }) {
+// The saved searches the hourly fresh scan rotates through (lib/shared/search-rotation.mjs): linkedin_searches from the
+// config, else one per role archetype (at most 5), each for the first track kind and the first location.
+export function savedSearches({ config, archetypes }) {
   const kind = config.tracks?.[0]?.kind ?? 'internship';
-  const q = queryFor(archetypes[0] ?? 'entry level', kind);
-  return `https://www.linkedin.com/jobs/search/?keywords=${enc(q)}&location=${enc(config.locations?.[0] ?? '')}&f_E=${LINKEDIN_LEVEL[kind] ?? 1}&f_TPR=r3600&sortBy=DD&skipRedirect=true`;
+  const given = (config.linkedin_searches ?? []).filter((s) => String(s ?? '').trim());
+  const list = given.length ? given : (archetypes.length ? archetypes : ['entry level']).map((a) => queryFor(a, kind));
+  return normalizeSearches(list, { location: config.locations?.[0] ?? '', level: LINKEDIN_LEVEL[kind] ?? 1 });
+}
+
+// The first saved search's past-hour URL, the one a fresh rotation reads first.
+export function freshSearchUrl({ config, archetypes }) {
+  return linkedinSearchUrl(savedSearches({ config, archetypes })[0]);
 }
 
 export const INSTANT_ALERT_STEPS = Object.freeze([
@@ -91,6 +96,15 @@ export function alertPlan({ config, archetypes, merged }) {
       button: 'Get new jobs by email',
     },
   ];
+  items.push({
+    site: 'glassdoor',
+    title: 'Glassdoor job alert',
+    purpose: 'Glassdoor emails you new postings by city, including hospitals, clinics and engineering firms.',
+    recommended: Boolean(searchFor('glassdoor')),
+    reason: 'strong for health and engineering employers that do not use a public board; the inbox step reads its alert mail',
+    urls: urls((q) => `https://www.glassdoor.com/Job/jobs.htm?sc.keyword=${enc(q)}&locKeyword=${enc(loc)}`, 'glassdoor'),
+    button: 'Create job alert',
+  });
   if ((config.presets ?? []).includes('policy-government')) {
     items.push({
       site: 'usajobs',
@@ -128,7 +142,8 @@ async function main() {
   const archetypes = readArchetypes(paths.dataDir);
   const plan = alertPlan({ config, archetypes, merged: loadMerged(config.presets ?? [], { root: paths.root }) });
   console.log(formatPlan(plan).join('\n'));
-  console.log(['', 'Fresh LinkedIn jobs (past hour, read once an hour in the automation Chrome):', `   open: ${freshSearchUrl({ config, archetypes })}`, ...INSTANT_ALERT_STEPS.map((s, i) => `   ${i + 1}. ${s}`)].join('\n'));
+  const searches = savedSearches({ config, archetypes });
+  console.log(['', `Fresh LinkedIn jobs (past hour, one page an hour in the automation Chrome, rotating through ${searches.length} saved search(es)):`, ...searches.map((x) => `   open: ${linkedinSearchUrl(x)}`), ...INSTANT_ALERT_STEPS.map((s, i) => `   ${i + 1}. ${s}`)].join('\n'));
   return 0;
 }
 

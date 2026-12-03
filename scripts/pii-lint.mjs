@@ -48,8 +48,11 @@ const ALLOWED_EMAIL_DOMAINS = new Set(['example.com', 'example.org', 'example.ne
 const ALLOWED_EMAIL_ADDRESSES = new Set([
   'alert@indeed.com',
   'alerts@simplify.jobs',
+  'jobalerts-noreply@linkedin.com',
+  'messages-noreply@linkedin.com',
   'no-reply@joinhandshake.com',
   'no-reply@usajobs.gov',
+  'noreply@glassdoor.com',
   'noreply@indeedemail.com',
 ]);
 

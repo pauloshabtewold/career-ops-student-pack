@@ -46,10 +46,11 @@ test('M-001-S11-cdel alert-plan prints numbered LinkedIn, Handshake, Simplify an
     const r = run(s);
     assert.equal(r.code, 0, r.stdout + r.stderr);
     const { blocks } = parse(r.stdout);
-    assert.equal(blocks.length, 4, r.stdout);
-    const sites = ['LinkedIn', 'Handshake', 'Simplify', 'Indeed'];
+    // Phase 6 added Glassdoor, whose alert mail the inbox step now parses; it is optional unless the preset names a search.
+    assert.equal(blocks.length, 5, r.stdout);
+    const sites = ['LinkedIn', 'Handshake', 'Simplify', 'Indeed', 'Glassdoor'];
     sites.forEach((site, i) => assert.match(blocks[i], new RegExp(site), `item ${i + 1} is ${site}`));
-    const kinds = ['recommended', 'recommended', 'optional', 'optional'];
+    const kinds = ['recommended', 'recommended', 'optional', 'optional', 'optional'];
     kinds.forEach((kind, i) => assert.match(blocks[i], new RegExp(`\\(${kind}\\b`), `${sites[i]} is ${kind}`));
     for (const [i, b] of blocks.entries()) assert.match(b, /https:\/\//, `${sites[i]} has a URL`);
     assert.match(blocks[0], /Set alert/);
@@ -69,7 +70,11 @@ test('extra check: the search URLs are prefilled from the first archetype, the t
     assert.match(stdout, new RegExp(`https://app\\.joinhandshake\\.com/job-search\\?query=${q}`));
     assert.match(stdout, new RegExp(`https://simplify\\.jobs/jobs\\?query=${q}`));
     assert.match(stdout, new RegExp(`https://www\\.indeed\\.com/jobs\\?q=${q}&l=${enc('Austin, TX')}`));
-    assert.doesNotMatch(stdout, /Event(%20|\+| )Planner/, 'only the first archetype is used');
+    // The alert setup uses the first archetype only; the fresh past-hour block below it rotates one search per archetype.
+    const [alerts, fresh] = stdout.split('Fresh LinkedIn jobs');
+    assert.doesNotMatch(alerts, /Event(%20|\+| )Planner/, 'only the first archetype is used');
+    assert.match(fresh, /rotating through 2 saved search\(es\)/);
+    assert.match(fresh, /keywords=Event%20Planner%20intern&.*f_TPR=r3600/);
   } finally {
     s.cleanup();
   }
@@ -123,4 +128,18 @@ test('extra check: the fresh past-hour URL keeps classic search (skipRedirect) w
   assert.equal(url.searchParams.get('skipRedirect'), 'true');
   assert.equal(url.searchParams.get('f_TPR'), 'r3600');
   assert.equal(url.searchParams.get('sortBy'), 'DD');
+});
+
+test('P6 normal: a nursing student gets Indeed and Glassdoor alerts prefilled with the preset searches, Glassdoor recommended', () => {
+  const s = setup({ presets: ['nursing'] });
+  try {
+    const { stdout } = run(s);
+    const { blocks } = parse(stdout);
+    const glassdoor = blocks.find((b) => /^Glassdoor job alert/.test(b));
+    assert.match(glassdoor, /\(recommended\)/);
+    assert.match(glassdoor, new RegExp(`sc\\.keyword=${enc('graduate nurse residency')}`));
+    assert.match(blocks.find((b) => /^Indeed/.test(b)), new RegExp(`q=${enc('new grad registered nurse')}`));
+  } finally {
+    s.cleanup();
+  }
 });
