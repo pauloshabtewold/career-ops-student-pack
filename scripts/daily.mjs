@@ -25,6 +25,7 @@ import { listBatches, readBatch } from '../lib/batch-file.mjs';
 import { summaryLines, waitingCounts } from '../lib/digest.mjs';
 import { weeklySentBy } from '../lib/outreach-state.mjs';
 import { skillGaps } from '../lib/skill-gap.mjs';
+import { weeklyFilterReport } from './filter-report.mjs';
 import { perDayEstimate } from '../lib/usage-cost.mjs';
 import { append as appendLedger, read as readLedger, zeroRow } from '../lib/usage-ledger.mjs';
 import { MISSED_FILE } from './scheduled.mjs';
@@ -182,6 +183,7 @@ async function digestSummary({ root, dataDir, today, nowMs, config, limits }) {
       estimate: perDayEstimate(config, { ledgerRows: await readLedger(dataDir).catch(() => []), today }),
       sunday,
       skillGaps: sunday ? skillGaps(recentMatchedTexts(dataDir, nowMs), readIf(join(root, 'cv.md'))) : [],
+      filterReport: sunday ? (await weeklyFilterReport({ dataDir, today })).lines : null,
       ...waitingCounts(listBatches(dataDir).map((id) => readBatch(dataDir, id))),
     });
   } catch (err) {

@@ -39,6 +39,8 @@ import { formatRow, getSection, parsePipeline, sectionRows, serializePipeline } 
 import { guardPosting } from '../lib/posting-guard.mjs';
 import { blank, matchQuestion, readProfileAnswers, valueAt } from '../lib/profile-answers.mjs';
 import { runResult } from '../lib/run.mjs';
+import { withTempDir } from '../lib/temp-dir.mjs';
+import { parseLiveness } from './liveness-sweep.mjs';
 import { check as factCheck } from '../lib/fact-gate.mjs';
 import { checkAndReview } from '../lib/self-check.mjs';
 import { activeBullets, cvBullets, cvVocabulary, insertBankBullets } from '../lib/shared/bullet-bank.mjs';
@@ -522,8 +524,28 @@ function logHeld(dataDir, label, reason) {
   return line;
 }
 
+// The default live check: check-liveness.mjs on one url, API only (--no-fallback opens no browser) and recording nothing.
+// expired is 'dead', active is 'live', anything else (uncertain, a failed run) is 'unknown'.
+export function defaultIsLive(paths, runner = runResult) {
+  return async (row) => {
+    if (!/^https?:\/\//i.test(row.url ?? '')) return 'unknown';
+    try {
+      return await withTempDir('fill-live-', (tmp) => {
+        const file = join(tmp, 'url.txt');
+        writeFileSync(file, `${row.url}\n`);
+        const res = runner(process.execPath, ['check-liveness.mjs', '--no-fallback', '--no-record', '--file', file], { cwd: paths.root });
+        const hit = parseLiveness(String(res.stdout ?? '')).find((r) => r.url === row.url);
+        return hit?.status === 'expired' ? 'dead' : hit?.status === 'active' ? 'live' : 'unknown';
+      });
+    } catch {
+      return 'unknown';
+    }
+  };
+}
+
 /**
- * deps: fieldsFor(row) -> raw form fields or a saved read (formRead), fetchJob(row), headless, writeCover, buildResume,
+ * deps: fieldsFor(row) -> raw form fields or a saved read (formRead), fetchJob(row), isLive(row) -> 'live' | 'dead' |
+ * 'unknown' (the live check right before applying; a dead row frees its slot), headless, writeCover, buildResume,
  * atsCheck, runner. A row kept out for no job text is recorded in data/kept-out.json (lib/kept-out.mjs), so the
  * autopilot does not rank it again until job text is saved. With limit, rows are taken in order until limit of them are
  * not held, so a held job frees its slot for the next ranked row in the same run.
@@ -538,6 +560,13 @@ export async function fillPlans({ paths, rows, today, limit = Infinity, deps = {
   for (const [i, row] of rows.entries()) {
     if (used >= limit) break;
     used += 1;
+    // The live check right before applying (rework phase 2): a posting that closed since triage frees its slot for the
+    // next ranked row. 'unknown' keeps the row, because a failed check is not evidence that a posting closed.
+    if (deps.isLive && (await deps.isLive(row)) === 'dead') {
+      used -= 1;
+      say(`fill-plan: ${row.company} | ${row.role ?? row.title}: closed at the live check; the next ranked job takes its slot`);
+      continue;
+    }
     if (formGaveUp(join(paths.dataDir, FIELDS_DIR), row.url)) {
       say(`fill-plan: ${row.company} | ${row.role ?? row.title}: kept out: finish these yourself: no application form found in ${EMPTY_READ_TRIES} reads of ${row.url}`);
       continue;
@@ -608,7 +637,7 @@ async function main() {
   const n = flags.n ?? effectiveLimits(config).values.submit_per_day;
   // Twice the limit is read so a held job's slot goes to the next ranked row.
   const rows = flags.rows ? JSON.parse(readFileSync(flags.rows, 'utf8')) : defaultRows(paths, n * 2);
-  return (await fillPlans({ paths, rows: rows.slice(0, n * 2), today, limit: n, deps: { fieldsFor, fetchJob } })).code;
+  return (await fillPlans({ paths, rows: rows.slice(0, n * 2), today, limit: n, deps: { fieldsFor, fetchJob, isLive: defaultIsLive(paths) } })).code;
 }
 
 if (isMain(import.meta.url)) await runCli(main);
