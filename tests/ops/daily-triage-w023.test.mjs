@@ -148,7 +148,8 @@ test('W-023-A6-1 buildPrompt asks for the ANOMALY marker and wraps every posting
   ];
   const prompt = buildPrompt({ brief: 'Rules', postings, nonce: 'abc123' });
   assert.match(prompt, /ANOMALY:/);
-  assert.match(prompt, /MARGINAL/);
+  // Rework phase 2 review: an anomaly is answered as PASS with the ANOMALY: prefix, the form apply-triage holds for a person.
+  assert.match(prompt, /use PASS and start the reason with `ANOMALY:`/);
   assert.match(prompt, /data/i);
   const inside = fences(prompt, 'abc123');
   assert.equal(inside.length, 2);

@@ -26,6 +26,7 @@ import { summaryLines, waitingCounts } from '../lib/digest.mjs';
 import { weeklySentBy } from '../lib/outreach-state.mjs';
 import { writeHealth } from './health-line.mjs';
 import { skillList } from './skill-list.mjs';
+import { weeklyFilterReport } from './filter-report.mjs';
 import { perDayEstimate } from '../lib/usage-cost.mjs';
 import { append as appendLedger, read as readLedger, zeroRow } from '../lib/usage-ledger.mjs';
 import { MISSED_FILE } from './scheduled.mjs';
@@ -191,6 +192,7 @@ async function digestSummary({ root, dataDir, today, nowMs, config, limits }) {
       // PD-028: the 7-day mean of the usage ledger once it holds measured days, else the constants; still an estimate.
       estimate: perDayEstimate(config, { ledgerRows: await readLedger(dataDir).catch(() => []), today }),
       skillList: skill.lines,
+      filterReport: isSunday(today) ? (await weeklyFilterReport({ dataDir, today })).lines : null,
       ...waitingCounts(listBatches(dataDir).map((id) => readBatch(dataDir, id))),
     }) };
   } catch (err) {

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { evaluate } from '../../scripts/budget.mjs';
+import { CEILINGS, evaluate } from '../../scripts/budget.mjs';
 import { DAY, at, shiftDate, row, many, baseConfig } from '../helpers/budget-harness.mjs';
 
 const rng = () => 0.5;
@@ -36,15 +36,18 @@ test('M-002-S10 a batch above 3 refuses', () => {
   refused(ev('apply.submit', { args: { ...args, batch: 4 }, history: seasoned }));
 });
 
-test('M-002-S10 a score below the floor refuses and the floor itself passes', () => {
+// Rework phase 2 (owner decision 2026-11-30): scores only rank, so no score refuses a submit; the 3.5 floor is gone.
+test('P2 M-002-S10 rework: no score floor, a low score submits and a legacy score_floor in config is ignored', () => {
   assert.equal(ev('apply.submit', { args: { ...args, score: 3.5 }, history: seasoned }).status, 'ok');
-  refused(ev('apply.submit', { args: { ...args, score: 3.4 }, history: seasoned }));
+  assert.equal(ev('apply.submit', { args: { ...args, score: 1.2 }, history: seasoned }).status, 'ok');
+  const config = baseConfig({ score_floor: 4.0 });
+  assert.equal(ev('apply.submit', { args: { ...args, score: 3.8 }, history: seasoned, config }).status, 'ok');
+  assert.equal(CEILINGS.score_floor, undefined);
 });
 
-test('M-002-S10 a configured floor above the ceiling raises the effective floor', () => {
-  const config = baseConfig({ score_floor: 4.0 });
-  refused(ev('apply.submit', { args: { ...args, score: 3.8 }, history: seasoned, config }));
-  assert.equal(ev('apply.submit', { args: { ...args, score: 4.0 }, history: seasoned, config }).status, 'ok');
+test('P2 a submit without --score is still refused: the score is recorded with every submit', () => {
+  const { score, ...noScore } = args;
+  refused(ev('apply.submit', { args: noScore, history: seasoned }));
 });
 
 // M-002-S11

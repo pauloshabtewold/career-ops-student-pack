@@ -17,7 +17,8 @@ const withRoot = async (opts, fn) => {
     r.cleanup();
   }
 };
-const pendingFor = (urls) => urls.map((u) => line(u, 'Example Robotics', 'Data Intern', 'Remote', 'src=handshake'));
+// Each url gets its own title: the same company and title on two boards is one opening listed twice (rework phase 2).
+const pendingFor = (urls) => urls.map((u, i) => line(u, 'Example Robotics', `Data Intern ${i + 1}`, 'Remote', 'src=handshake'));
 const promptUrls = (input) => [...String(input).matchAll(/^### (\S+)$/gm)].map((m) => m[1]);
 const passAll = (_a, opts) => promptUrls(opts.input).map((u) => verdict('PASS', u, '4.5')).join('\n');
 

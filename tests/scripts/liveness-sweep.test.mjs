@@ -9,7 +9,7 @@ import { readFileSync } from 'node:fs';
 import { sweep } from '../../scripts/liveness-sweep.mjs';
 import { makeRoot, line, pipelineText, urlsOf, jobUrl, TODAY } from '../helpers/script-harness.mjs';
 
-const CONFIG = { score_floor: 3.5 };
+const CONFIG = {};
 const eligible = Array.from({ length: 120 }, (_, i) => i + 1);
 const status = (n) => (n % 10 === 0 ? 'expired' : n % 7 === 0 ? 'uncertain' : 'active');
 const expiredOf = (ns) => ns.filter((n) => status(n) === 'expired').map(jobUrl);
@@ -30,7 +30,7 @@ function setup() {
   const r = makeRoot();
   const pending = [
     ...eligible.map((n) => line(jobUrl(n), 'Example Robotics', `Role ${n}`, 'Remote', 'triage=4.0')),
-    line(jobUrl(500), 'Example Robotics', 'Low score', 'Remote', 'triage=2.0'),
+    line(jobUrl(503), 'Example Robotics', 'Low score', 'Remote', 'triage=2.0'),
     line('https://www.linkedin.com/jobs/view/12345', 'Example Robotics', 'Linkedin role', 'Remote', 'triage=4.5'),
     '- [ ] needs-url | Example Robotics | No url role | Remote | note: triage=4.5',
   ];
@@ -44,7 +44,8 @@ test('M-004-S13 calls check-liveness with --no-fallback in batches of at most 50
   try {
     const { runner, calls } = stubRunner();
     await sweep({ dataDir: r.data, root: r.root, config: CONFIG, runner, today: TODAY });
-    assert.deepEqual(calls.map((c) => c.urls.length), [50, 50, 20]);
+    // Rework phase 2: no score floor, so the triage=2.0 row is checked too (121 rows).
+    assert.deepEqual(calls.map((c) => c.urls.length), [50, 50, 21]);
     for (const c of calls) {
       assert.ok(c.argv.includes('check-liveness.mjs'));
       assert.ok(c.argv.includes('--no-fallback'));
@@ -52,7 +53,7 @@ test('M-004-S13 calls check-liveness with --no-fallback in batches of at most 50
       assert.equal(c.cwd, r.root);
     }
     const checked = calls.flatMap((c) => c.urls).sort();
-    assert.deepEqual(checked, eligible.map(jobUrl).sort());
+    assert.deepEqual(checked, [...eligible, 503].map(jobUrl).sort());
   } finally {
     r.cleanup();
   }
@@ -69,7 +70,7 @@ test('M-004-S13 moves only expired rows to Skipped and keeps active and uncertai
     const pending = urlsOf(text, 'Pending');
     assert.equal(pending.length, 120 - expiredOf(eligible).length + 2);
     assert.ok(pending.includes(jobUrl(7)), 'uncertain row stays');
-    assert.ok(pending.includes(jobUrl(500)));
+    assert.ok(pending.includes(jobUrl(503)));
     assert.ok(pending.includes('https://www.linkedin.com/jobs/view/12345'));
     assert.match(text, /needs-url \| Example Robotics/);
   } finally {

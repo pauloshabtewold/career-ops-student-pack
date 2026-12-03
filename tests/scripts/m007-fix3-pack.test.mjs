@@ -382,7 +382,9 @@ test('M-007-fix3-N3-3a rows kept out for no job text or a given-up form take no 
     jd.save(r.dataDir, job(1), POSTING);
     const seen2 = { chrome: [] };
     await autopilot({ paths: r.paths, today: '2026-11-04', deps: { runner: rankRunner(ranked, seen2), out: () => {} } });
-    assert.deepEqual(seen2.rows, [job(1), job(3)]);
+    // Rework phase 2: the ranked rows past the cap go along as spares for fill-plan's live check; the cap still holds.
+    assert.deepEqual(seen2.rows.slice(0, 2), [job(1), job(3)]);
+    assert.deepEqual(seen2.rows.slice(2), [job(4)]);
   } finally {
     r.cleanup();
   }

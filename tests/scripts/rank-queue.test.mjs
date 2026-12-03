@@ -26,7 +26,8 @@ const rank = (r, extra = []) => {
 };
 
 // M-004-S11
-test('M-004-S11 orders by configured weights, at most 2 per company, none below the effective floor', () => {
+// Rework phase 2: no score floor, so the 3.2 row ranks last instead of being cut.
+test('M-004-S11 orders by configured weights, at most 2 per company, no score floor', () => {
   const r = setup([
     row(1, 'Alpha Co', '4.9'),
     row(2, 'Alpha Co', '4.8'),
@@ -36,7 +37,7 @@ test('M-004-S11 orders by configured weights, at most 2 per company, none below 
     row(6, 'Delta Co', '3.2'),
   ]);
   try {
-    assert.deepEqual(rank(r), [jobUrl(5), jobUrl(1), jobUrl(2), jobUrl(4)]);
+    assert.deepEqual(rank(r), [jobUrl(5), jobUrl(1), jobUrl(2), jobUrl(4), jobUrl(6)]);
   } finally {
     r.cleanup();
   }

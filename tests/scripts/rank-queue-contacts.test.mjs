@@ -20,10 +20,11 @@ function rank({ contactsText, rankCfg = {}, rows = pending() }) {
 const SN = { contacts_format: 'status-notes' };
 
 // M-003-S10
-test('M-003-S10 status:referred in a status-notes file adds the referral weight and why referral ready', () => {
+// Rework phase 2: a referral is a tier in the shared ranker (it goes first) instead of points added to the score.
+test('M-003-S10 status:referred in a status-notes file puts the row in the referral tier with why referral ready', () => {
   const res = rank({ contactsText: notes(['Acme', 'status:referred']), rankCfg: SN });
   assert.equal(res.picks.length, 1);
-  assert.ok(Math.abs(res.picks[0].score - 9.5) < 1e-9, String(res.picks[0].score));
+  assert.ok(Math.abs(res.picks[0].score - 4.5) < 1e-9, String(res.picks[0].score));
   assert.match(res.picks[0].why, /referral ready/);
   assert.deepEqual(res.contactsMissing, []);
 });
