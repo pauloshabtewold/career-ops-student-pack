@@ -88,3 +88,20 @@ browser:
   automation_profile: ""
   # Command run before every automation Chrome launch; any non-zero exit means wait. BROWSER_SLOT_CMD overrides it.
   slot_cmd: ""
+# Outreach on LinkedIn and email (scripts/outreach-day.mjs, contact-search.mjs, reply-watch.mjs). Every send still waits
+# for an approved batch. linkedin_risk_ack is the date you acknowledged the LinkedIn risk notice (node
+# student/scripts/linkedin-guard.mjs ack --yes); empty keeps LinkedIn search and inbox reading off. warm_from and warm_to
+# are the ranks of the companies warmed ahead of their applications. email_finder_key_env and ping_push_url_env name
+# environment variables (the variable holds the key or push URL; this file never does). ping: off, email-self (to
+# ping_address, your own address only) or push (a phone push with counts and no names).
+outreach:
+  linkedin_risk_ack: ""
+  school: ""
+  warm_from: 11
+  warm_to: 50
+  linkedin_name: ""
+  linkedin_url: ""
+  email_finder_key_env: ""
+  ping: "off"
+  ping_address: ""
+  ping_push_url_env: ""

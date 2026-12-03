@@ -7,7 +7,12 @@
 // the student approved: `log batch.approve` records the approval in the student's words, and a check of a send kind passes
 // only for a listed item not yet sent by any kind (approvedItem). Outreach hygiene (one active contact per company, one
 // first message per person, nothing after a no or an unanswered follow-up) uses closedStage() from lib/outreach-state.mjs,
-// the same close rule outreach-state due follows.
+// the same close rule outreach-state due follows. One active contact per company counts per channel (LinkedIn and email),
+// so a recruiter email and one engineer on LinkedIn can run at once. Every LinkedIn action first passes the LinkedIn guard
+// (lib/shared/linkedin-guard.mjs over linkedin.guard rows): signed out pauses them, a checkpoint, captcha or restricted
+// page stops them until the owner clears it. Contact search and inbox reads also need the one-time LinkedIn risk
+// acknowledgement (outreach.linkedin_risk_ack) and keep their own hourly limits. An approved item scheduled for later
+// (not_before) waits (exit 4) until its time.
 // Exit codes: 0 ok, 2 usage, 3 refused, 4 wait, 5 needs the user.
 import { appendFileSync, existsSync, readFileSync, statSync, writeFileSync, mkdirSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
@@ -22,6 +27,7 @@ import { withLock } from '../lib/dir-lock.mjs';
 import { readBatch } from '../lib/batch-file.mjs';
 import { FOLLOWUP_MAX_DAYS, FOLLOWUP_MIN_DAYS, closedStage, contactRecords, isAppFollowup, isMessage, isNudge, lower, withPendingSends } from '../lib/outreach-state.mjs';
 import { escapeCell, readTsv } from '../lib/tsv.mjs';
+import { ackGiven, guardMode, guardRefusal } from '../lib/shared/linkedin-guard.mjs';
 
 const entry = (value, unit, tighten, period) => ({ value, unit, tighten, period });
 const down = (value, unit, period) => entry(value, unit, 'down', period);
@@ -40,6 +46,7 @@ export const CEILINGS = deepFreeze({
   window_start: up('08:00', 'time', 'day'),
   window_end: down('22:00', 'time', 'day'),
   contacts_per_company: down(3, 'count', 'company'),
+  // Counted per channel: one active LinkedIn contact and one active email contact per company.
   contacts_active_per_company: down(1, 'count', 'company'),
   first_message_per_target: down(1, 'count', 'target'),
   nudge_per_target: down(1, 'count', 'target'),
@@ -51,6 +58,11 @@ export const CEILINGS = deepFreeze({
   invite_withdraw_days: down(21, 'days', 'invite'),
   rounds_per_day: down(1, 'count', 'day'),
   linkedin_fresh_search_per_hour: down(1, 'count', 'hour'),
+  // Automated LinkedIn reads in the automation Chrome, each under its own hourly limit (phase 4 outreach).
+  linkedin_contact_search_per_hour: down(3, 'count', 'hour'),
+  linkedin_inbox_read_per_hour: down(2, 'count', 'hour'),
+  // Email
+  email_per_day: down(10, 'count', 'day'),
   // Applications
   submit_per_day: down(10, 'count', 'day'),
   first_week_submit_per_session: down(3, 'count', 'session'),
@@ -98,6 +110,8 @@ const CHECKABLE = [
   'linkedin.search_page',
   'linkedin.withdraw',
   'linkedin.fresh_search',
+  'linkedin.contact_search',
+  'linkedin.inbox_read',
   'handshake.page',
   'apply.submit',
   'apply.easy_apply',
@@ -212,7 +226,22 @@ function windowRefusal({ action, args, group, local, refuse }) {
   return null;
 }
 
-const PREFLIGHT = [switchRefusal, warningRefusal, priorRefusal, windowRefusal];
+// Reads that need the one-time LinkedIn risk acknowledgement before they run.
+const ACK_ACTIONS = ['linkedin.contact_search', 'linkedin.inbox_read'];
+
+// The LinkedIn guard first: a stopped or paused guard refuses every LinkedIn action without a refusal row, so the guard
+// rows stay the one record of why and a sign-in lifts a pause at once. Then the acknowledgement for automated reads.
+function guardPreflight({ group, action, rows, config, refuse }) {
+  if (group !== 'linkedin') return null;
+  const reason = guardRefusal(guardMode(rows));
+  if (reason) return refuse(reason, { unlogged: true, scope: 'linkedin' });
+  if (ACK_ACTIONS.includes(action) && !ackGiven(config.outreach?.linkedin_risk_ack)) {
+    return refuse('LinkedIn risk notice not acknowledged; read it with linkedin-guard.mjs notice, then linkedin-guard.mjs ack --yes', { unlogged: true });
+  }
+  return null;
+}
+
+const PREFLIGHT = [switchRefusal, guardPreflight, warningRefusal, priorRefusal, windowRefusal];
 
 function pendingRefusal({ args, L, refuse }) {
   if (typeof args.pending !== 'number') return refuse('pending invite count missing; pass --pending');
@@ -280,18 +309,23 @@ function hygieneRefusal(ctx, action) {
 // A contact is active from the first send on either channel, or a contacts.tsv connect row, until closedStage() from
 // lib/outreach-state.mjs ends them. Each contact is built from their contacts.tsv rows and action-log rows together, so an
 // invite or accept recorded only in the sheet counts here too.
-function activeCompanyRefusal({ args, L, rows, contacts, nowMs, refuse }) {
+// The limit counts per channel: an email contact never holds the company's LinkedIn slot, and the reverse. A contacts.tsv
+// connect row is a LinkedIn contact.
+const channelOf = (action) => (action === 'gmail.send' ? 'email' : 'linkedin');
+function activeCompanyRefusal({ action, args, L, rows, contacts, nowMs, refuse }) {
   if (!args.company) return null;
   const atCompany = (r) => lower(r.company) === lower(args.company);
-  const sends = rows.filter((r) => OUTREACH_SENDS.includes(r.action) && !isAppFollowup(r) && atCompany(r));
-  const names = [...sends.map((r) => r.target), ...contacts.filter((r) => r.stage === 'connect' && atCompany(r)).map((r) => r.name)];
+  const channel = channelOf(action);
+  const sends = rows.filter((r) => OUTREACH_SENDS.includes(r.action) && !isAppFollowup(r) && atCompany(r) && channelOf(r.action) === channel);
+  const sheet = channel === 'linkedin' ? contacts.filter((r) => r.stage === 'connect' && atCompany(r)).map((r) => r.name) : [];
+  const names = [...sends.map((r) => r.target), ...sheet];
   const others = [...new Map(names.filter(Boolean).map((t) => [lower(t), t])).entries()].filter(([k]) => k !== lower(args.target)).map(([, t]) => t);
   const open = (t) => {
     const [contact] = contactRecords(personSheet(contacts, t, args.company), personRows(rows, t, args.company));
     return contact && !closedStage(contact, nowMs, { inviteWithdrawDays: L.invite_withdraw_days, nudgeAfterDays: L.nudge_min_days });
   };
   const active = others.filter(open);
-  return active.length >= L.contacts_active_per_company ? refuse(`${args.company} already has an active contact (${active[0]}); one at a time`, { unlogged: true }) : null;
+  return active.length >= L.contacts_active_per_company ? refuse(`${args.company} already has an active ${channel} contact (${active[0]}); one per channel at a time`, { unlogged: true }) : null;
 }
 
 function messageRule(ctx) {
@@ -341,8 +375,10 @@ function declinedEmails(rows) {
 // after it, once per application; no person rules), --nudge a contact's one follow-up (nudge rules), anything else a
 // message to a contact (hygiene rules). No email goes to an address logged for a contact who declined.
 function gmailRule(ctx) {
-  const { args, rows, refuse } = ctx;
+  const { args, L, rows, refuse, cap, count, isToday } = ctx;
   if (args.email && declinedEmails(rows).has(lower(args.email))) return refuse(`${args.email} belongs to a contact who declined; no more messages`, { unlogged: true });
+  const daily = cap(L.email_per_day, count((r) => r.action === 'gmail.send' && isToday(r)), 'emails today');
+  if (daily) return daily;
   if (args.followup) {
     const app = (r) => lower(r.target) === lower(args.target) && sameCompany(args.company)(r);
     if (rows.some((r) => isAppFollowup(r) && app(r))) return refuse(`${args.target} already had its follow-up email`, { unlogged: true });
@@ -367,6 +403,15 @@ function handshakePageRule(ctx) {
 
 const HOUR_MS = 3600000;
 const FRESH_SPACING_MS = 50 * 60000;
+
+// A read with its own hourly limit (contact search, inbox read) waits, never refuses: the limit frees up within the hour,
+// and a refusal row would stop the read for the rest of the day.
+const hourlyRead = (key) => ({ action, L, rows, nowMs }) => {
+  const recent = rows.filter((r) => r.action === action && r.ms > nowMs - HOUR_MS && r.ms <= nowMs).map((r) => r.ms).sort((a, b) => a - b);
+  if (recent.length < L[key]) return null;
+  const earliest = new Date(recent[recent.length - L[key]] + HOUR_MS).toISOString();
+  return result('wait', `${action}: ${recent.length} of ${L[key]} in the last hour; earliest ${earliest}`, { earliest });
+};
 
 // One past-hour saved-search page per local clock hour, and at least 50 minutes after the last read. The hourly scan
 // waits up to 10 minutes of jitter inside its own clock hour, so its reads land 50 to 70 minutes apart; a rolling 60
@@ -407,6 +452,8 @@ const ACTION_RULES = {
   'apply.jd_browser': (c) => sessionCap(c, c.L.jd_browser_per_session, c.count((r) => r.action === c.action && r.session === c.session), 'browser job descriptions this session'),
   'apply.submit': submitRules,
   'linkedin.fresh_search': freshSearchRule,
+  'linkedin.contact_search': hourlyRead('linkedin_contact_search_per_hour'),
+  'linkedin.inbox_read': hourlyRead('linkedin_inbox_read_per_hour'),
   'apply.easy_apply': easyApplyRule,
   'apply.followup': followupRule,
   'gmail.send': gmailRule,
@@ -434,7 +481,7 @@ export function approvedItem(rows, batchId, item) {
 // A missing approval refuses this one item only: it is marked unlogged so it does not write a budget.refusal row that
 // would stop every other approved item for the rest of the day. batch is the stored batch (data/batches/<id>.json) when
 // it exists: an item that names a target is spent only on that target, so an approval for one person never sends to another.
-function approvalRefusal({ action, args = {}, history = [], batch = null }) {
+function approvalRefusal({ action, args = {}, history = [], batch = null, now = null }) {
   if (!SEND_KINDS.includes(action) || args.recheck) return null;
   const refuse = (reason) => result('refused', reason, { period: 'day', unlogged: true });
   if (!args.batchId || !Number.isInteger(args.item)) return refuse(`${action} needs --batch-id and --item from an approved batch`);
@@ -443,6 +490,9 @@ function approvalRefusal({ action, args = {}, history = [], batch = null }) {
   const listed = batch.items?.[args.item - 1];
   if (!listed) return refuse(`batch ${args.batchId} has no item ${args.item}`);
   if (listed.target && lower(listed.target) !== lower(args.target)) return refuse(`item ${args.item} of batch ${args.batchId} was approved for ${listed.target}, not ${args.target ?? '(no target)'}`);
+  // Sends are spread through the day and emails go on the recipient's weekday morning: an item scheduled for later waits.
+  const at = Date.parse(listed.not_before ?? '');
+  if (now && Number.isFinite(at) && at > now.getTime()) return result('wait', `item ${args.item} of batch ${args.batchId} is scheduled for ${listed.not_before}`, { earliest: new Date(at).toISOString() });
   return null;
 }
 
