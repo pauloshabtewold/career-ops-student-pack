@@ -1,14 +1,16 @@
 // SYNTHETIC FIXTURE data only.
-// lib/shared/bank-suggest.mjs: after the user adds a bullet, an AI suggestion counts as a reword only when every
-// content word is already in its entry's cv or user bullets; it is kept as an ai-reword alternate of that bullet. Any
-// added tool, title, employer, number, scope word or other word, an unknown entry or an unbanked basis stays pending.
+// lib/shared/bank-suggest.mjs: after the user adds a bullet, an AI suggestion counts as a reword only when every locked
+// fact in it traces to its entry's cv or user bullets; common English wording is free, and any other new word may be a
+// tool. A reword is kept as an ai-reword alternate of that bullet. An added tool, title, employer, number or scope word,
+// an unknown entry or an unbanked basis stays pending; a shortened entry name is filed under the one entry it matches.
 //
 // Run:  node --test --test-concurrency=1 tests/shared/bank-suggest.test.mjs
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { activeBullets, bankFromCv, cvVocabulary, insertBankBullets } from '../../lib/shared/bullet-bank.mjs';
-import { NEW_FACT, REWORD, REWORD_KIND, classifySuggestion, focusBlock, storeSuggestions } from '../../lib/shared/bank-suggest.mjs';
+import { NEW_FACT, REWORD, REWORD_KIND, classifySuggestion, focusBlock, resolveEntry, storeSuggestions } from '../../lib/shared/bank-suggest.mjs';
+import { COMMON_WORDS } from '../../lib/common-words.mjs';
 import { fillCheck } from '../../lib/shared/fill-check.mjs';
 
 const CV = ['# Riley Sample', '', '## Skills', '- Python, SQL', '', '## Experience', '', '### Example Labs', '- Built a Python service that cut load time by 30%.', '- Wrote SQL reports for the support team.', ''].join('\n');
@@ -42,14 +44,52 @@ const PROBES = [
   'Wrote integration and load tests for the billing module, catching critical bugs before release.',
 ];
 
-test('classifySuggestion: every review probe is NEW_FACT with the real cvVocabulary', () => {
-  for (const text of PROBES) {
-    const r = classifySuggestion(probeBank, { entry: 'Example Labs', text }, { vocabulary: probeVocabulary });
-    assert.equal(r.kind, NEW_FACT, `${text} -> ${JSON.stringify(r.problems)}`);
+test('classifySuggestion: every review probe is NEW_FACT with the real cvVocabulary, with and without the common-words list', () => {
+  for (const common of [new Set(), COMMON_WORDS]) {
+    for (const text of PROBES) {
+      const r = classifySuggestion(probeBank, { entry: 'Example Labs', text }, { vocabulary: probeVocabulary, common });
+      assert.equal(r.kind, NEW_FACT, `${text} -> ${JSON.stringify(r.problems)}`);
+    }
   }
   const ok = classifySuggestion(probeBank, { entry: 'Example Labs', text: 'Cut lookup time by 40% with an inventory service built in Python.' }, { vocabulary: probeVocabulary });
   assert.equal(ok.kind, REWORD);
   assert.equal(ok.alternateOf, probeBank.bullets[0].id);
+});
+
+test('classifySuggestion: common English wording is free; a new lowercase non-common word may be a tool', () => {
+  const opts = { vocabulary: probeVocabulary, common: COMMON_WORDS };
+  for (const text of [
+    'Wrote clear unit tests to check the billing module.',
+    'Used Python to build an inventory service that made lookup time 40% faster.',
+    'Wrote separate unit tests for the billing module so each part could be checked consistently.',
+  ]) {
+    const r = classifySuggestion(probeBank, { entry: 'Example Labs', text }, opts);
+    assert.equal(r.kind, REWORD, `${text} -> ${JSON.stringify(r.problems)}`);
+  }
+  assert.equal(classifySuggestion(probeBank, { entry: 'Example Labs', text: 'Wrote separate unit tests for the billing module.' }, { vocabulary: probeVocabulary }).kind, NEW_FACT, 'without the list every new word may be a tool');
+  for (const text of ['Wrote unit tests for the billing module with jest.', 'Wrote unit tests for the billing module as team lead.', 'Wrote unit tests for the billing module of the entire platform.']) {
+    assert.equal(classifySuggestion(probeBank, { entry: 'Example Labs', text }, opts).kind, NEW_FACT, text);
+  }
+});
+
+test('resolveEntry and storeSuggestions: a shortened entry name is filed under the one entry it matches; none or several stay unattached', () => {
+  const cv = ['# Riley Sample', '', '## Experience', '', '### Acme Widgets -- Remote', '- Wrote unit tests for the billing module', '', '### Acme Labs -- Austin', '- Cleaned survey data in Python', '', '### Beta Cafe', '- Trained 6 new staff members', ''].join('\n');
+  const b = bankFromCv(cv);
+  assert.equal(resolveEntry(b, 'Acme Widgets -- Remote'), 'Acme Widgets -- Remote');
+  assert.equal(resolveEntry(b, 'Acme Widgets'), 'Acme Widgets -- Remote');
+  assert.equal(resolveEntry(b, 'beta cafe, Sampletown'), 'Beta Cafe');
+  assert.equal(resolveEntry(b, 'Acme'), null, 'two entries match');
+  assert.equal(resolveEntry(b, 'Gamma Corp'), null);
+  const r = storeSuggestions(b, [
+    { entry: 'Acme Widgets', text: 'Wrote clear unit tests for the billing module.' },
+    { entry: 'Acme', text: 'Cleaned survey data in Python and SQL.' },
+  ], { today: '2026-12-03', vocabulary: cvVocabulary(cv), common: COMMON_WORDS });
+  const a = r.bank.bullets.find((x) => x.id === r.active[0]);
+  assert.equal(a.entry, 'Acme Widgets -- Remote');
+  assert.equal(a.source.kind, REWORD_KIND);
+  assert.equal(r.pending.length, 1);
+  assert.deepEqual(r.unattached, r.pending);
+  assert.equal(r.bank.bullets.find((x) => x.id === r.pending[0]).status, 'pending');
 });
 
 test('classifySuggestion: earlier AI bullets are never the source of a reword', () => {

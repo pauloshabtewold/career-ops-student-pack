@@ -103,22 +103,27 @@ The same line closes the digest under `## Health` and is in `data/run-log.md`. `
 
 Same fake student in a fresh temp folder.
 
-Suggestions after `bank.mjs add` (one real suggest call through the headless helper, 6.6 s):
+Suggestions after `bank.mjs add`, under the lead's rule (locked facts must trace, wording is free), one real suggest
+call through the headless helper, 6.5 s:
 
 ```
 $ bank.mjs add --entry "Data Intern, Example Analytics Co | Jun 2025 - Aug 2025" --text "Documented the SQL report queries in a shared team wiki"
-bfef2c98959  pending  ai-suggested  ...: Wrote SQL queries to produce weekly reports used by a 12-person sales team
-b01edc0cb99  pending  ai-suggested  ...: Used Python to clean survey data across two separate projects
-b02576d8d29  pending  ai-suggested  ...: Used Python to replace a manual monthly Excel dashboard process for the sales team with an automated one
-bd1348bbca0  pending  ai-suggested  ...: Created written documentation of report queries in a shared wiki so teammates could reference them
-bank: 0 reword(s) of your own facts kept as alternate wordings (never added next to their bullet); 4 suggestion(s) that add a fact stored pending; approve one with: node student/scripts/bank.mjs approve <id>
+bc227ef2fb3  active  ai-reword     ...: Prepared survey data for analysis by cleaning it in Python across two projects
+becf12bda15  active  ai-reword     ...: Wrote documentation for SQL report queries so teammates could reference them in a shared wiki
+bfef2c98959  pending  ai-suggested ...: Wrote SQL queries to produce weekly reports used by a 12-person sales team
+bd2bedf89e4  pending  ai-suggested ...: Used Python to automate a recurring monthly Excel dashboard, replacing manual updates for the sales team
+bank: 2 reword(s) of your own facts kept as alternate wordings (never added next to their bullet); 2 suggestion(s) that add a fact stored pending; approve one with: node student/scripts/bank.mjs approve <id>
 ```
 
-Each adds at least one word that the entry's own cv and user bullets do not have ("queries", "separate", "replace",
-"teammates"), so each waits for `approve`. A suggestion counts as a reword only when every content word, tool, title,
-employer, number and scope word is in that entry's cv or user bullets (never in earlier AI bullets). It is then
-stored as `ai-reword`, an alternate wording of the bullet it shares most words with, never shown next to it, and the
-fill check does not count it as a new fact. The prompt carries the entry's cv and user bullets, the new one included.
+A suggestion counts as a reword when every locked fact in it (number, tool, title, employer or other name, date,
+scope word) traces to that entry's cv or user bullets (never to earlier AI bullets) and every other new word is common
+English; a lowercase word off `lib/common-words.mjs` may be a tool, so it needs `approve`. The two rewords only add
+common words ("analysis", "documentation", "teammates"). The first pending one turns "a team of 12" into "12-person",
+which the locked-facts check reads as a new token; the second adds "recurring" and "updates". A reword is stored as
+`ai-reword`, an alternate wording of the bullet it shares most words with, never shown next to it, and the fill check
+does not count it as a new fact. The prompt carries the entry's cv and user bullets, the new one included. A job name
+the model shortens is filed under the one bank entry it matches; one matching none or several stays pending and is
+printed as unattached (`tests/scripts/bank.test.mjs`).
 
 Skill list on request, twice:
 
