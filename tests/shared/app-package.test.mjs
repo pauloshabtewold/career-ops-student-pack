@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { IDS_FILE, SHOW_FULL_FIRST, markSent, packageCount, savePackage } from '../../lib/shared/app-package.mjs';
+import { IDS_FILE, SHOW_FULL_FIRST, markSent, packageCount, savePackage, sentCount } from '../../lib/shared/app-package.mjs';
 import { packageRecord } from '../../lib/shared/application-writing.mjs';
 
 function setup() {
@@ -22,7 +22,7 @@ function setup() {
 
 const rec = (n) => packageRecord({ url: `https://boards.greenhouse.io/globex/jobs/${n}`, company: 'Globex', role: 'Intern', date: '2026-12-03', bulletIds: ['b1'], letter: 'Body one.\n\nBody two.', answers: [{ label: 'Why Globex?', text: 'Because.' }] });
 
-test('savePackage saves the files sent under their names, the manifest with ids, one ids line, and the full view for the first 3', () => {
+test('savePackage saves the files sent under their names, the manifest with ids, one ids line, and the full view until 3 are sent', () => {
   const t = setup();
   try {
     const out = [];
@@ -31,7 +31,7 @@ test('savePackage saves the files sent under their names, the manifest with ids,
     }
     assert.ok(out[0].resume.endsWith('Alex-Sample-Resume.pdf') && existsSync(out[0].resume));
     assert.ok(out[0].cover.endsWith('Alex-Sample-Cover-Letter.txt') && existsSync(out[0].cover));
-    assert.deepEqual(out.map((o) => Boolean(o.full)), [true, true, true, false]);
+    assert.deepEqual(out.map((o) => Boolean(o.full)), [true, true, true, true], 'nothing sent yet, so every plan is shown in full');
     assert.match(readFileSync(out[0].full, 'utf8'), /## Drafted answers[\s\S]*Why Globex\?[\s\S]*Because\./);
     const manifest = JSON.parse(readFileSync(out[0].manifest, 'utf8'));
     assert.equal(manifest.status, 'planned');
@@ -54,6 +54,24 @@ test('savePackage names a resume over the site size limit', () => {
   try {
     const res = savePackage({ dataDir: t.dataDir, date: '2026-12-03', key: 'k', record: rec(1), resumePdf: t.pdf, resumeName: 'A-B-Resume.pdf', maxBytes: 4 });
     assert.match(res.problems[0], /over the site's/);
+  } finally {
+    t.cleanup();
+  }
+});
+
+test('the full view counts only sent applications: flagged or unapproved plans never use up the first 3', () => {
+  const t = setup();
+  try {
+    const save = (n) => savePackage({ dataDir: t.dataDir, date: '2026-12-03', key: `k${n}`, record: rec(n), resumePdf: t.pdf, resumeName: 'A-B-Resume.pdf', answers: [{ label: 'Why Globex?', text: 'Because.', company_fact: 'route planning for fleets', tie: 'family business', source: 'https://boards.greenhouse.io/globex/jobs/1' }] });
+    const first = [1, 2, 3, 4, 5].map(save);
+    assert.ok(first.every((o) => o.full), 'five plans, none sent: all shown in full');
+    assert.equal(sentCount(t.dataDir), 0);
+    for (const o of first.slice(0, SHOW_FULL_FIRST)) markSent(o.manifest);
+    assert.equal(sentCount(t.dataDir), SHOW_FULL_FIRST);
+    assert.equal(save(6).full, null, 'after 3 sent, a new plan has no full view');
+    const saved = JSON.parse(readFileSync(join(first[0].dir, 'answers.json'), 'utf8'));
+    assert.deepEqual(saved.drafted[0], { label: 'Why Globex?', text: 'Because.', company_fact: 'route planning for fleets', tie: 'family business', source: 'https://boards.greenhouse.io/globex/jobs/1' });
+    assert.match(readFileSync(first[0].full, 'utf8'), /company fact: route planning for fleets \(https:\/\/boards/);
   } finally {
     t.cleanup();
   }

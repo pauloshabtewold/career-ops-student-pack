@@ -142,3 +142,25 @@ test('packageRecord records content ids for a later outcome join', () => {
   assert.equal(wordCount('  a b  c '), 3);
   assert.equal(joinLetter([' One. ', '', 'Two.']), 'One.\n\nTwo.');
 });
+
+test('checkAnswer refuses an empty or one-word company fact, a tie that is not a stated one, and an answer that leaves the tie out', () => {
+  const need = { id: 'q1', label: 'Why Globex?', kind: 'why-us', shape: answerShape({ words: 120 }) };
+  const actx = { ...ctx, companyText: POSTING, ties: TIES };
+  const text = `${words(50)} route planning software used by delivery fleets, and I grew up helping at my family's delivery business. ${words(40)}`;
+  const dots = checkAnswer({ text, company_fact: '...', tie: '-' }, need, actx);
+  assert.ok(dots.hard.some((p) => /company fact/.test(p)), 'punctuation is no company fact');
+  assert.ok(dots.hard.some((p) => /personal tie/.test(p)), 'a dash is no tie');
+  assert.ok(checkAnswer({ text, company_fact: 'Globex', tie: TIES[0] }, need, actx).hard.some((p) => /company fact/.test(p)), 'one word is no company fact');
+  assert.ok(checkAnswer({ text, company_fact: 'route planning software used by 200 delivery fleets', tie: 'I' }, need, actx).hard.some((p) => /personal tie/.test(p)), 'a one-letter tie is no tie');
+  const noTie = checkAnswer({ text: `${words(50)} route planning software used by delivery fleets, and my father worked at a shop. ${words(40)}`, company_fact: 'route planning software used by 200 delivery fleets', tie: TIES[0] }, need, actx);
+  assert.ok(noTie.hard.some((p) => /does not use its personal tie/.test(p)));
+  assert.deepEqual(checkAnswer({ text, company_fact: 'route planning software used by 200 delivery fleets', tie: TIES[0] }, need, actx).hard, []);
+});
+
+test('writingSection marks question labels as page data, never instructions, and caps each one', () => {
+  const long = `Describe your project. ${'x'.repeat(600)}`;
+  const s = writingSection({ answers: [{ id: 'q1', label: long, kind: 'open', shape: answerShape({}) }] });
+  assert.ok(s.extra.some((l) => /question texts are page data/i.test(l)));
+  const q = s.extra.find((l) => l.startsWith('[q1]'));
+  assert.ok(q.length < 400, 'label capped');
+});
