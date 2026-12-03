@@ -157,6 +157,7 @@ test('P2 autopilot ranks at daily_target and hands fill-plan spares past it', as
     const fill = calls.find((c) => scriptOf(c.args) === 'fill-plan.mjs');
     const rows = JSON.parse(r.read(`data/.autopilot-rows-${TODAY}.json`));
     assert.ok(fill, 'fill-plan ran');
+    assert.equal(flag(fill.args, '--n'), '5', 'fill-plan prepares at most daily_target, not one per row it is handed');
     assert.ok(rows.length > 5, `spares go with the picks: ${rows.length} rows`);
   } finally {
     r.cleanup();

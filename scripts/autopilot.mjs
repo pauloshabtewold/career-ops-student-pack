@@ -161,7 +161,8 @@ function prepareApplications({ paths, today, child, rows, cap = rows.length }) {
   const before = new Set(listBatches(paths.dataDir));
   let text;
   try {
-    text = child('fill-plan.mjs', ['--rows', file, '--fields-dir', join(paths.dataDir, FIELDS_DIR)]);
+    // --n: fill-plan prepares at most the day's cap; the rows past it are spares for a dead posting's slot.
+    text = child('fill-plan.mjs', ['--rows', file, '--fields-dir', join(paths.dataDir, FIELDS_DIR), '--n', String(cap)]);
   } catch (err) {
     return [`fill-plan.mjs failed (${stepErrorText(err)})`];
   }

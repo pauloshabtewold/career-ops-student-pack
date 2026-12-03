@@ -635,7 +635,12 @@ export async function fillPlans({ paths, rows, today, limit = Infinity, deps = {
 }
 
 async function main() {
-  const { flags } = parseArgs(process.argv.slice(2), { flags: { rows: 'string', 'fields-dir': 'string', n: 'int', replan: 'boolean', 'batch-id': 'string', item: 'int' } });
+  return runMain(process.argv.slice(2));
+}
+
+// deps (tests): fillPlans dependencies that replace the defaults (fetchJob, isLive, closeRow, buildResume, ...) and say.
+export async function runMain(argv, deps = {}) {
+  const { flags } = parseArgs(argv, { flags: { rows: 'string', 'fields-dir': 'string', n: 'int', replan: 'boolean', 'batch-id': 'string', item: 'int' } });
   const paths = resolvePaths({ root: flags.root, dataDir: flags.dataDir });
   const config = (await loadStudentConfig({ root: paths.root })) ?? {};
   const today = createClock({ today: flags.today, timezone: config.timezone }).today();
@@ -653,7 +658,8 @@ async function main() {
   // daily_target, capped by submit_per_day: the count the student was told about and can lower.
   const n = flags.n ?? dailyCap(config);
   const rows = flags.rows ? JSON.parse(readFileSync(flags.rows, 'utf8')) : defaultRows(paths, n);
-  return (await fillPlans({ paths, rows: rows.slice(0, n * 2 + 20), today, limit: n, deps: { fieldsFor, fetchJob, isLive: defaultIsLive(paths), closeRow: defaultCloseRow(paths, today) } })).code;
+  const { say, ...over } = deps;
+  return (await fillPlans({ paths, rows: rows.slice(0, n * 2 + 20), today, limit: n, say, deps: { fieldsFor, fetchJob, isLive: defaultIsLive(paths), closeRow: defaultCloseRow(paths, today), ...over } })).code;
 }
 
 if (isMain(import.meta.url)) await runCli(main);
