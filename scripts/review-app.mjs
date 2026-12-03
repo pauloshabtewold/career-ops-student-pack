@@ -67,11 +67,14 @@ export function buildReviewPrompt({ cv, posting, resume, cover = '', answers = '
   ].join('\n');
 }
 
+// A review line without the list marker or quote a model may put before it ("- UNGROUNDED ...", "1. EDIT ...").
+export const reviewLine = (line) => String(line ?? '').trim().replace(/^(?:[-*>•]|\d+[.)])\s*/, '').replace(/^\*\*|\*\*$/g, '');
+
 // The draft answer ids a review reply marks UNGROUNDED or EDITs (`UNGROUNDED answer | [a1] ...`).
 export function flaggedAnswers(text) {
   const ids = new Set();
   for (const line of String(text ?? '').split('\n')) {
-    const m = /^(?:UNGROUNDED|EDIT)\s+answer\b[^[]*\[(a\d+)\]/i.exec(line.trim());
+    const m = /^(?:UNGROUNDED|EDIT)\s+answer\b[^[]*\[(a\d+)\]/i.exec(reviewLine(line));
     if (m) ids.add(m[1]);
   }
   return [...ids];

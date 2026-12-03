@@ -173,3 +173,36 @@ test('sizeLimitBytes reads MB and KB limits, capped at the default', () => {
   assert.equal(sizeLimitBytes('up to 50 MB'), RESUME_MAX_BYTES);
   assert.equal(sizeLimitBytes('Resume'), RESUME_MAX_BYTES);
 });
+
+test('questionKind flags national origin, nationality, ancestry, caste and citizenship status questions as traps', () => {
+  for (const label of ['What is your national origin?', 'What is your nationality?', 'Please describe your ancestry', 'What is your caste?', 'What is your citizenship status?']) {
+    for (const type of ['textarea', 'text']) assert.equal(questionKind({ label, type }), 'trap', `${label} (${type})`);
+    assert.equal(isProtectedQuestion(label), true, label);
+  }
+  assert.equal(isProtectedQuestion('Are you legally authorized to work in the United States?'), false);
+});
+
+test('readLimit never joins a nearby number into a space-separated thousand', () => {
+  assert.equal(readLimit({ label: 'Question 3 150 words' }).words, 150);
+  assert.equal(readLimit({ label: 'Part 2 500 characters' }).chars, 500);
+  assert.equal(readLimit({ label: '1 000 characters' }).chars, 1000);
+  assert.equal(readLimit({ label: 'Essay (1 500 characters)' }).chars, 1500);
+  assert.equal(readLimit({ label: 'Essay, up to 2 000 characters' }).chars, 2000);
+  assert.equal(readLimit({ label: 'Essay, maximum 1 200 characters' }).chars, 1200);
+});
+
+test('pickOption reads "I am not sure" as unsure, never as no', () => {
+  assert.equal(pickOption('I am not sure', ['Yes', 'No']), null);
+  assert.equal(pickOption("I'm not sure", ['Yes', 'No'], { strict: true }), null);
+  assert.equal(pickOption("I don't know", ['Yes', 'No']), null);
+});
+
+test('eeoKey gives a broad EEO key to a typed text field only when the label is the trait itself', () => {
+  const EEO2 = [['eeo.race_ethnicity', /\brace\b|\bracial\b|\bethnic\w*\b/], ['eeo.gender', /\bgender\b|\bsex\b/]];
+  assert.equal(eeoKey('Describe a project where you addressed gender bias in a model', EEO2, { type: 'textarea' }), null);
+  assert.equal(eeoKey('Tell us about your experience working with racial equity groups', EEO2, { type: 'text' }), null);
+  assert.equal(eeoKey('Gender', EEO2, { type: 'text' }), 'eeo.gender');
+  assert.equal(eeoKey('What is your gender identity?', EEO2, { type: 'text' }), 'eeo.gender');
+  assert.equal(eeoKey('Describe a project where you addressed gender bias in a model', EEO2, { type: 'select-one' }), 'eeo.gender');
+  assert.equal(eeoKey('Race/Ethnicity', EEO2, { type: 'radio' }), 'eeo.race_ethnicity');
+});

@@ -10,6 +10,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ANY_ATS, SALARY_KEY, learnField, mapField, mapForm, readLearned } from '../../lib/ats-fields.mjs';
+import { questionKind } from '../../lib/shared/form-answers.mjs';
 
 test('P3-F1 an accommodation question is not the EEO disability question; a salary expectation has its own key', () => {
   assert.equal(mapField({ label: 'Do you have a disability?' }, { ats: 'greenhouse' }).key, 'eeo.disability');
@@ -44,4 +45,14 @@ test('P3-F4 a protected question (accommodation, health, demographic) is never l
     assert.equal(learnField(dataDir, { ats: 'greenhouse', label, key: 'questions.anything', learnedOn: true }), false, label);
   }
   assert.deepEqual(readLearned(dataDir), {});
+});
+
+test('P3-F5 an essay prompt that names a trait is not an EEO field; it falls to the trap', () => {
+  const label = 'Describe a project where you addressed gender bias in a model';
+  assert.equal(mapField({ label, type: 'textarea' }, { ats: 'greenhouse' }).key, null);
+  assert.equal(questionKind({ label, type: 'textarea' }), 'trap');
+  assert.equal(mapField({ label: 'Tell us about your work on racial equity in hiring tools', type: 'text' }, { ats: 'greenhouse' }).key, null);
+  assert.equal(mapField({ label: 'Gender', type: 'select-one' }, { ats: 'greenhouse' }).key, 'eeo.gender');
+  assert.equal(mapField({ label: 'Gender', type: 'text' }, { ats: 'greenhouse' }).key, 'eeo.gender');
+  assert.equal(mapField({ label: 'Race/Ethnicity', type: 'radio' }, { ats: 'greenhouse' }).key, 'eeo.race_ethnicity');
 });

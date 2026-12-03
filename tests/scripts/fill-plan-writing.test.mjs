@@ -224,6 +224,16 @@ test('P3-W7 the one review call also reviews every drafted answer; an answer it 
   assert.ok(!plan.drafted.some((d) => d.label === WHY));
 });
 
+test('P3-W7b a review line with a list prefix ("- UNGROUNDED answer") still drops that answer', async (t) => {
+  const r = scratch(t);
+  const s = stubs({ replies: [(o) => reply(o.prompt)] });
+  const headless = async (opts) => (opts.step === 'review' ? { text: '- UNGROUNDED answer | [a1] grew up helping | WHY: not in CV\n* EDIT answer | [a1] FIND: x | REPLACE: | WHY: y\nVERDICT: REVISE', usage: null, model: 'sonnet' } : s.deps.headless(opts));
+  const plan = await planRow(row(), ctxFor(r, { ...s.deps, headless }));
+  assert.equal(plan.fields.find((f) => f.label === WHY).value, undefined);
+  assert.ok(plan.unknown.includes(WHY));
+  assert.equal(plan.selfCheck.ok, false);
+});
+
 test('P3-W8 only a cover-letter slot gets the letter; a recommendation or reference upload is left for the student', async (t) => {
   const r = scratch(t);
   const fields = [...FIELDS.slice(0, 4), { label: 'Letter of recommendation', name: 'rec', type: 'file' }, { label: 'Reference letter (optional)', name: 'ref', type: 'file' }];
