@@ -172,13 +172,14 @@ test('P1X-B2 add runs one suggest call focused on that entry with its bullets; a
   assert.equal(byText(readBank(r), 'Wrote the release notes.')?.status, 'active');
 }));
 
-test('P1X-B2 a shortened job name is filed under its one entry; common wording is free; an unmatched job is printed unattached', () => withRoot(PERSONAL_CV, async (r) => {
+test('P1X-B2 a shortened job name is filed under its one entry; common wording is free, a listed skill is not; an unmatched job is printed unattached', () => withRoot(PERSONAL_CV, async (r) => {
   const printed = [];
   const say = (l) => printed.push(String(l));
   const acmeEntry = `Acme Robotics ${DASH} San Jose, CA`;
   const reword = 'Cut report time by 40% with a clear Python data pipeline.';
   const stray = 'Wrote unit tests for a payments service.';
-  const headless = async () => ({ text: JSON.stringify({ suggestions: [{ entry: 'Acme Robotics', text: reword, basis: PIPELINE }, { entry: 'Nowhere Inc', text: stray }] }), model: 'stub', usage: null });
+  const fieldSkill = 'Cut report time by 40% with a Python data pipeline using statistics.';
+  const headless = async () => ({ text: JSON.stringify({ suggestions: [{ entry: 'Acme Robotics', text: reword, basis: PIPELINE }, { entry: 'Nowhere Inc', text: stray }, { entry: 'Acme Robotics', text: fieldSkill, basis: PIPELINE }] }), model: 'stub', usage: null });
   const code = await main(['add', '--entry', acmeEntry, '--text', 'Paired with the QA team on release checks.', '--root', r.root, '--data-dir', r.data, '--today', TODAY], { headless, say });
   assert.equal(code, 0, printed.join('\n'));
   const b = byText(readBank(r), reword);
@@ -186,6 +187,7 @@ test('P1X-B2 a shortened job name is filed under its one entry; common wording i
   const s = byText(readBank(r), stray);
   assert.equal(s?.status, 'pending');
   assert.ok(printed.some((l) => l.includes(s.id) && /unattached/.test(l)), printed.join('\n'));
+  assert.equal(byText(readBank(r), fieldSkill)?.status, 'pending', 'a field skill from the skill list is a new tool');
 }));
 
 test('P1X-B1 fill: a short page lists targeted questions; coursework the student named is offered for the gap', () => withRoot(PERSONAL_CV, async (r) => {

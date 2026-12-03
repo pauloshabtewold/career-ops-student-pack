@@ -10,6 +10,8 @@ import { join } from 'node:path';
 import { main as skillMain, readState, skillList } from '../../scripts/skill-list.mjs';
 import { main as healthMain, writeHealth } from '../../scripts/health-line.mjs';
 import { jobUrl, line, makeRoot, pipelineText } from '../helpers/script-harness.mjs';
+import { saveBank } from '../../lib/bank-store.mjs';
+import { bankFromCv } from '../../lib/shared/bullet-bank.mjs';
 
 const TODAY = '2026-12-03';
 const seedQueue = (r, n) => {
@@ -39,6 +41,29 @@ test('P1X-L on request: 14 postings make no list and keep the state; 15 make one
     assert.ok(Number.isFinite(state.last_list_at));
     assert.equal((await skillList({ root: r.root, dataDir: r.data, today: TODAY, trigger: 'auto' })).made, false, 'auto waits for 50 submits');
     assert.equal((await skillList({ root: r.root, dataDir: r.data, today: TODAY })).made, false, 'the 15 postings were counted; the next list needs new ones');
+  } finally {
+    r.cleanup();
+  }
+});
+
+test('P1X-L an ai-reword alternate never shows a skill as the user\'s own; an approved bullet does', async () => {
+  const r = makeRoot();
+  try {
+    const cv = '# Sam Placeholder\n\n## Experience\n\n### City Office\n- Prepared weekly reports for the office.\n\n## Skills\n\n- SQL\n';
+    r.write('cv.md', cv);
+    const bank = bankFromCv(cv);
+    const at = (kind, text) => ({ id: `b${kind}`, section: bank.bullets[0].section, entry: 'City Office', text, source: { kind, date: TODAY }, status: 'active' });
+    saveBank(r.data, { ...bank, bullets: [...bank.bullets, at('ai-reword', 'Prepared weekly Tableau reports for the office.')] });
+    seedQueue(r, 15);
+    const res = await skillList({ root: r.root, dataDir: r.data, today: TODAY });
+    const additions = res.lines.slice(res.lines.findIndex((l) => /^Resume additions/.test(l)));
+    assert.ok(res.lines.some((l) => /^ {2}- tableau \(weight/.test(l)), res.lines.join('\n'));
+    assert.ok(!additions.some((l) => /tableau/.test(l)), res.lines.join('\n'));
+    saveBank(r.data, { ...bank, bullets: [...bank.bullets, at('ai-approved', 'Prepared weekly Tableau reports for the office.')] });
+    seedQueue(r, 30);
+    const approved = await skillList({ root: r.root, dataDir: r.data, today: TODAY });
+    const add2 = approved.lines.slice(approved.lines.findIndex((l) => /^Resume additions/.test(l)));
+    assert.ok(add2.some((l) => /tableau/.test(l)), approved.lines.join('\n'));
   } finally {
     r.cleanup();
   }

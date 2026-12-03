@@ -27,6 +27,7 @@ import { resolvePaths } from '../lib/paths.mjs';
 import { extractPdfLayout } from '../lib/pdf-text.mjs';
 import { focusBlock, storeSuggestions } from '../lib/shared/bank-suggest.mjs';
 import { COMMON_WORDS } from '../lib/common-words.mjs';
+import { KEYWORDS } from '../lib/skill-gap.mjs';
 import { addUserBullet, approve, bankQuestions, cvVocabulary, parseSuggestReply, suggestPrompt } from '../lib/shared/bullet-bank.mjs';
 import { addCoursework, fillCheck } from '../lib/shared/fill-check.mjs';
 import { pageFill } from '../lib/shared/resume-checks.mjs';
@@ -139,7 +140,7 @@ async function suggestMore({ bank, cvText, config, paths, today, deps, say, focu
     say(`bank: suggest reply not stored: ${parsed.error}`);
     return false;
   }
-  const res = storeSuggestions(bank, parsed.suggestions, { today, vocabulary: cvVocabulary(cvText), common: COMMON_WORDS });
+  const res = storeSuggestions(bank, parsed.suggestions, { today, vocabulary: [...cvVocabulary(cvText), ...KEYWORDS], common: COMMON_WORDS });
   saveBank(paths.dataDir, res.bank);
   for (const id of [...res.active, ...res.pending]) say(listLine(res.bank.bullets.find((b) => b.id === id)));
   say(`bank: ${res.active.length} reword(s) of your own facts kept as alternate wordings (never added next to their bullet); ${res.pending.length} suggestion(s) that add a fact stored pending; approve one with: node student/scripts/bank.mjs approve <id>`);

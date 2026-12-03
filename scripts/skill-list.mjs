@@ -14,7 +14,8 @@ import { createClock } from '../lib/clock.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { parsePipeline, sectionRows } from '../lib/pipeline-md.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
-import { activeBullets, cvVocabulary } from '../lib/shared/bullet-bank.mjs';
+import { cvVocabulary } from '../lib/shared/bullet-bank.mjs';
+import { factBullets } from '../lib/shared/fill-check.mjs';
 import { buildSkillList, eligiblePostings, listDue, nextState, renderSkillList } from '../lib/shared/skill-list.mjs';
 import { SUGGESTIONS, requirementPhrases } from '../lib/skill-gap.mjs';
 import { urlKey } from '../lib/url-key.mjs';
@@ -58,7 +59,8 @@ const listInput = (root, dataDir, postings) => {
   return {
     postings,
     resumeText: cv,
-    bankText: activeBullets(loadBank(dataDir)).map((b) => b.text).join('\n'),
+    // Facts only (cv, user, approved): an ai-reword alternate is AI wording, so it never shows a skill as the user's.
+    bankText: factBullets(loadBank(dataDir)).map((b) => b.text).join('\n'),
     skillsText: cvVocabulary(cv).join(', '),
     phrasesOf: requirementPhrases,
     suggestionOf: (p) => SUGGESTIONS[p] ?? null,

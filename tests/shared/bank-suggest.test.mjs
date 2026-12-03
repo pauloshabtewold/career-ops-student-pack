@@ -11,6 +11,7 @@ import assert from 'node:assert/strict';
 import { activeBullets, bankFromCv, cvVocabulary, insertBankBullets } from '../../lib/shared/bullet-bank.mjs';
 import { NEW_FACT, REWORD, REWORD_KIND, classifySuggestion, focusBlock, resolveEntry, storeSuggestions } from '../../lib/shared/bank-suggest.mjs';
 import { COMMON_WORDS } from '../../lib/common-words.mjs';
+import { KEYWORDS } from '../../lib/skill-gap.mjs';
 import { fillCheck } from '../../lib/shared/fill-check.mjs';
 
 const CV = ['# Riley Sample', '', '## Skills', '- Python, SQL', '', '## Experience', '', '### Example Labs', '- Built a Python service that cut load time by 30%.', '- Wrote SQL reports for the support team.', ''].join('\n');
@@ -70,6 +71,24 @@ test('classifySuggestion: common English wording is free; a new lowercase non-co
   for (const text of ['Wrote unit tests for the billing module with jest.', 'Wrote unit tests for the billing module as team lead.', 'Wrote unit tests for the billing module of the entire platform.']) {
     assert.equal(classifySuggestion(probeBank, { entry: 'Example Labs', text }, opts).kind, NEW_FACT, text);
   }
+});
+
+// The re-review's probes: a title reached through an agent noun, a reach or sole-work claim, lowercase go, and a field
+// skill made of common words. Each must stay a new fact.
+test('classifySuggestion: agent-noun titles, reach and sole-work claims, go and field skills are NEW_FACT', () => {
+  const opts = { vocabulary: [...probeVocabulary, ...KEYWORDS], common: COMMON_WORDS };
+  const base = 'Wrote unit tests for the billing module';
+  for (const tail of ['as the developer', 'as the tester', 'as the programmer', 'as the analyst', 'as the researcher', 'as the designer',
+    'as the organizer', 'as the reviewer', 'as the maintainer', 'as team leader', 'across the company', 'for the national team',
+    'as the only developer', 'on my own', 'for key clients', 'for daily customer use', 'of a major service', 'of the core service', 'in go']) {
+    const r = classifySuggestion(probeBank, { entry: 'Example Labs', text: `${base} ${tail}.` }, opts);
+    assert.equal(r.kind, NEW_FACT, `${tail} -> ${JSON.stringify(r.problems)}`);
+  }
+  const office = bankFromCv(['# Riley Sample', '', '## Experience', '', '### City Office', '- Prepared weekly reports on program spending for the office.', ''].join('\n'));
+  for (const text of ['Prepared weekly reports on program spending with data visualization for the office.', 'Prepared weekly policy analysis reports on program spending for the office.', 'Prepared weekly reports on program spending using statistics for the office.']) {
+    assert.equal(classifySuggestion(office, { entry: 'City Office', text }, opts).kind, NEW_FACT, text);
+  }
+  assert.equal(classifySuggestion(office, { entry: 'City Office', text: 'Prepared clear weekly reports on program spending for the office.' }, opts).kind, REWORD);
 });
 
 test('resolveEntry and storeSuggestions: a shortened entry name is filed under the one entry it matches; none or several stay unattached', () => {
