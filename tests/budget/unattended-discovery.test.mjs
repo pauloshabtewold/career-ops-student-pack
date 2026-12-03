@@ -52,7 +52,7 @@ test('M-002-S16 every entry carries a tighten direction of down or up', () => {
 });
 
 test('M-002-S16 minimum-style ceilings tighten upward', () => {
-  for (const name of ['request_gap_ms', 'crawl_delay_cap_s', 'backoff_ms_per_attempt', 'github_min_active_per_kind', 'gap_min_s', 'nudge_min_days', 'score_floor', 'window_start']) {
+  for (const name of ['request_gap_ms', 'crawl_delay_cap_s', 'backoff_ms_per_attempt', 'github_min_active_per_kind', 'gap_min_s', 'nudge_min_days', 'window_start']) {
     assert.equal(get(name).tighten, 'up', name);
   }
 });
@@ -88,7 +88,6 @@ test('M-002-S16 LinkedIn and application ceilings equal the design values', () =
     first_week_submit_per_session: 3,
     first_week_days: 7,
     batch_size: 3,
-    score_floor: 3.5,
     per_company_per_day: 2,
     jd_browser_per_session: 10,
     tracks_per_company: 1,

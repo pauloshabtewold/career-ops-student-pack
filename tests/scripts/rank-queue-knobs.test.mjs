@@ -55,8 +55,9 @@ test('M-003-S1 the earlier-wave fixture prints the same picks and header with no
       row(6, 'Delta Co', 'Intern 6', '3.2'),
     ],
   });
-  assert.deepEqual(out.urls, [jobUrl(5), jobUrl(1), jobUrl(2), jobUrl(4)]);
-  assert.equal(out.header, 'Top 4 of 5 eligible (0 waiting on referral timing)');
+  // Rework phase 2: no score floor, so the 3.2 row is eligible and ranks last.
+  assert.deepEqual(out.urls, [jobUrl(5), jobUrl(1), jobUrl(2), jobUrl(4), jobUrl(6)]);
+  assert.equal(out.header, 'Top 5 of 6 eligible (0 waiting on referral timing)');
 });
 
 // M-003-S2

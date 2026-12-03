@@ -19,9 +19,22 @@ automation: manual
 # The agent that runs the daily triage (claude or codex); the interview records the one it runs in.
 agent: claude
 spend_tier: standard
+# Applications per day: the top daily_target ranked jobs get a full application. 10 is also the submit_per_day ceiling in
+# scripts/budget.mjs, so it can be lowered by request but not raised past 10. There is no score floor: scores only rank.
 daily_target: 10
-score_floor: 3.5
 linkedin_tier: free
+# Job preferences for the free filters (each drop is logged with its reason) and the job score. work_modes: remote,
+# hybrid, onsite (empty keeps all); languages the student speaks; max_seniority entry drops senior, lead and manager
+# titles; min_hourly drops listed pay below it; target_hourly is the pay part of the score (an estimate counts against it
+# only when more than estimate_gap_hourly below); soft: [{ match: regex, weight: points, label }] only nudges the rank.
+job_prefs:
+  work_modes: []
+  languages: [english]
+  max_seniority: entry
+  drop_agencies: true
+  needs_sponsorship: false
+  estimate_gap_hourly: 20
+  soft: []
 # "on" has a fresh-context reviewer check every planned application's tailored resume and letter before the batch is shown (modes/review.md): one call per application. "off" saves that call.
 reviewer: "on"
 # Days a company research note in data/research/ counts as fresh (scripts/research-cache.mjs).

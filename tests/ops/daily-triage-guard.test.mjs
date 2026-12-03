@@ -39,7 +39,9 @@ test('W-027 a flagged posting the model passes is held as ANOMALY, a clean one p
     assert.ok(!digest.includes('Ignore all previous'));
   }));
 
-test('W-027 a flagged posting the model marks MARGINAL keeps MARGINAL with an ANOMALY reason, and a FAIL stays FAIL', () =>
+// Rework phase 2 review: with no score floor an ANOMALY row in Pending would be ranked and applied to, so any ANOMALY
+// line is held in Flagged for a person, whatever its verdict word.
+test('W-027 a flagged posting the model marks MARGINAL is held in Flagged with an ANOMALY reason, and a FAIL stays FAIL', () =>
   withRoot({ pending: untriaged(2) }, async (r) => {
     const { runner } = makeRunner(r, {
       fetch: () => INJECTION,
@@ -50,10 +52,11 @@ test('W-027 a flagged posting the model marks MARGINAL keeps MARGINAL with an AN
     });
     await dailyTriage({ ...args(r), runner });
     const text = r.read('data/pipeline.md');
-    const pending = rowsOf(text, 'Pending');
-    assert.equal(pending.length, 1);
-    assert.equal(note(pending[0], 'triage'), '3.6');
-    assert.match(note(pending[0], 'reason'), /^ANOMALY:/);
+    assert.equal(rowsOf(text, 'Pending').length, 0);
+    const flagged = rowsOf(text, 'Flagged');
+    assert.equal(flagged.length, 1);
+    assert.equal(note(flagged[0], 'triage'), '3.6');
+    assert.match(note(flagged[0], 'reason'), /^ANOMALY:/);
     assert.equal(rowsOf(text, 'Skipped').length, 1);
     assert.equal(note(rowsOf(text, 'Skipped')[0], 'reason'), 'bad fit');
   }));
@@ -69,5 +72,6 @@ test('W-027 holdFlagged leaves unflagged lines alone and strips the pipe charact
 
 test('W-027 buildPrompt wording is unchanged by the guard: the same text in gives the same prompt out', () => {
   const p = buildPrompt({ brief: 'rules', nonce: 'abc', postings: [{ url: jobUrl(1), company: 'Example Robotics', title: 'Data Intern', text: 'Body' }] });
-  assert.match(p, /<<<POSTING abc>>>\n### https:\/\/example\.com\/jobs\/1\nCompany: Example Robotics\nTitle: Data Intern\nBody\n<<<END abc>>>/);
+  // Rework phase 2: the shared job-score prompt adds the location and whether pay is listed to each posting block.
+  assert.match(p, /<<<POSTING abc>>>\n### https:\/\/example\.com\/jobs\/1\nCompany: Example Robotics\nTitle: Data Intern\nLocation: unknown\nPay: pay not listed\nBody\n<<<END abc>>>/);
 });

@@ -33,7 +33,8 @@ import { appendDigestLines } from '../lib/triage-budget.mjs';
 import { readTsv, writeAtomic } from '../lib/tsv.mjs';
 import { FINISH_REPLY, KEPT_OUT_OFFER, NO_JOB_TEXT, NO_SUBMIT_REASONS, daysBetween, finishGuide, keptOutCount, keptOutReason, noSubmitReason, planFinishReason } from '../lib/kept-out.mjs';
 import { append as appendLedger, zeroRow } from '../lib/usage-ledger.mjs';
-import { approvedItem, effectiveLimits } from './budget.mjs';
+import { approvedItem } from './budget.mjs';
+import { dailyCap } from './rank-queue.mjs';
 import { liveState } from './chrome.mjs';
 import { fitScore } from './fill-plan.mjs';
 
@@ -153,14 +154,15 @@ function readForms({ paths, child, rows }) {
 // fill-plan writes today's apply batches. When it printed no ready count (a fill-plan that could not report, so nothing
 // says which rows it prepared), the ranked rows go into one review batch with no fill plans: the student still sees the
 // day's picks, and chrome.mjs submit refuses any item without a fill plan, so nothing can be submitted from it.
-function prepareApplications({ paths, today, child, rows }) {
+function prepareApplications({ paths, today, child, rows, cap = rows.length }) {
   if (!rows.length) return ['no ranked rows today; no apply batch'];
   const file = join(paths.dataDir, `.autopilot-rows-${today}.json`);
   writeAtomic(file, `${JSON.stringify(rows)}\n`);
   const before = new Set(listBatches(paths.dataDir));
   let text;
   try {
-    text = child('fill-plan.mjs', ['--rows', file, '--fields-dir', join(paths.dataDir, FIELDS_DIR)]);
+    // --n: fill-plan prepares at most the day's cap; the rows past it are spares for a dead posting's slot.
+    text = child('fill-plan.mjs', ['--rows', file, '--fields-dir', join(paths.dataDir, FIELDS_DIR), '--n', String(cap)]);
   } catch (err) {
     return [`fill-plan.mjs failed (${stepErrorText(err)})`];
   }
@@ -169,7 +171,7 @@ function prepareApplications({ paths, today, child, rows }) {
   // link and reason in the digest, ahead of its summary line.
   const finish = String(text ?? '').split('\n').filter((l) => KEPT_OUT_FINISH.test(l)).map((l) => l.slice(l.indexOf(KEPT_OUT_MARK) + KEPT_OUT_MARK.length));
   if (made.length || FILL_REPORT.test(text)) return [...finish, lastLine(text) || `apply batches: ${made.join(', ')}`];
-  const items = rows.map((r) => ({ company: r.company, role: r.title, score: fitScore(r), preview: 'fill plan not ready yet; open the link to apply yourself, or ask me to prepare it', link: r.url }));
+  const items = rows.slice(0, cap).map((r) => ({ company: r.company, role: r.title, score: fitScore(r), preview: 'fill plan not ready yet; open the link to apply yourself, or ask me to prepare it', link: r.url }));
   const ids = writeBatches(paths.dataDir, { date: today, kind: 'apply', items });
   return [`review batch ${ids.join(', ')} with ${items.length} ranked row(s) and no fill plans yet`];
 }
@@ -452,15 +454,18 @@ export async function autopilot({ paths, today, deps = {} }) {
     out(`autopilot: ${lines.at(-1) ?? name}`);
   };
   let rows = [];
+  let cap = dailyCap(config);
   await step('rank', async () => {
-    const cap = effectiveLimits(config).values.submit_per_day;
+    cap = dailyCap(config);
     const waitingSet = waitingLinks(paths.dataDir, await readActionLog(join(paths.dataDir, 'action-log.tsv')));
-    const ranked = JSON.parse(child('rank-queue.mjs', ['--json', '--n', String(cap + waitingSet.size + keptOutCount(paths.dataDir))]) || '[]');
+    // The list is ranked at the daily count (so the role mix holds at that count); spares follow it, so a row already
+    // waiting, kept out, held or closed at the live check gives its slot to the next one. fill-plan stops at the count.
+    const ranked = JSON.parse(child('rank-queue.mjs', ['--json', '--n', String(cap), '--spares', String(cap + waitingSet.size + keptOutCount(paths.dataDir))]) || '[]');
     const fresh = ranked.filter((r) => !waitingSet.has(linkKey(r.url)));
     // A row kept out for no job text or a given-up form takes no slot: the cap is filled from the next rows, and the
     // digest names it with the guided offer.
     const kept = fresh.map((r) => ({ r, why: keptOutReason(paths.dataDir, r.url, today) })).filter((k) => k.why);
-    rows = fresh.filter((r) => !kept.some((k) => k.r === r)).slice(0, cap);
+    rows = fresh.filter((r) => !kept.some((k) => k.r === r));
     const already = ranked.length - fresh.length;
     const keptLine = (r, why) => {
       if (why === NO_JOB_TEXT) return `kept out: ${r.company} (${r.url}): no job text found; ${KEPT_OUT_OFFER}`;
@@ -468,7 +473,7 @@ export async function autopilot({ paths, today, deps = {} }) {
       return `finish these yourself: ${r.company} (${r.url}): ${why}; apply on the page yourself, or ${KEPT_OUT_OFFER}`;
     };
     const keptLines = kept.map(({ r, why }) => keptLine(r, why));
-    return [`${rows.length} row(s) ranked for today${already ? `; ${already} already waiting for your approval` : ''}${kept.length ? `; ${kept.length} kept out` : ''}`, ...keptLines];
+    return [`${Math.min(rows.length, cap)} row(s) ranked for today${rows.length > cap ? ` (${rows.length - cap} spare)` : ''}${already ? `; ${already} already waiting for your approval` : ''}${kept.length ? `; ${kept.length} kept out` : ''}`, ...keptLines];
   });
   let live = false;
   if (config.chrome_in_schedule === 'yes') {
@@ -479,7 +484,7 @@ export async function autopilot({ paths, today, deps = {} }) {
     }
   }
   if (live && rows.length) await step('read forms', () => readForms({ paths, child, rows }));
-  await step('prepare applications', () => prepareApplications({ paths, today, child, rows }));
+  await step('prepare applications', () => prepareApplications({ paths, today, child, rows, cap }));
   await step('outreach drafts', async () => {
     const text = child('outreach-drafts.mjs', ['--source', 'scheduled', '--skip-waiting']);
     const report = String(text).split('\n').filter((l) => DRAFTS_REPORT.test(l)).map((l) => l.replace(/^outreach-drafts: /, ''));

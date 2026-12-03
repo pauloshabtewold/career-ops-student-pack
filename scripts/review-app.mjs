@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Fresh-context review of a 4.0+ application's drafts (modes/review.md). Read-only: it writes no file, and the reviewer
+// Fresh-context review of an application's drafts, run for every application (modes/review.md). Read-only: it writes no file, and the reviewer
 // agent gets no tools. The prompt holds exactly four inputs and nothing else: cv.md, the posting text, the drafted resume
 // and cover letter, and the student's chat answers when a file of them is given. No config, tracker, contact or other
 // student file is read.

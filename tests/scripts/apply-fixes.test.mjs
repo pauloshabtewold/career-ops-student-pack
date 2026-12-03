@@ -9,7 +9,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { fillPlans, planRow } from '../../scripts/fill-plan.mjs';
+import { fillPlans, planRow, runMain as fillPlanMain } from '../../scripts/fill-plan.mjs';
 import { EXIT_WAIT } from '../../scripts/build-resume.mjs';
 import { CACHE_FILE, setupFlow } from '../../scripts/setup-flow.mjs';
 import { main as batchMain } from '../../scripts/batch.mjs';
@@ -236,6 +236,24 @@ test('NIT setup-flow with a broken config/profile.yml ends with a guided message
     const res = await setupFlow({ paths: r.paths, flags: { slotCmd: '' }, today: TODAY, deps });
     assert.ok(res.next, 'a next step is still given');
     assert.ok(lines.some((l) => /profile\.yml could not be read/.test(l)), lines.join('\n'));
+  } finally {
+    r.cleanup();
+  }
+});
+
+// Rework phase 2 re-review: fill-plan's own default cap. Handed 5 rows with no --n, it prepares daily_target (2), not
+// submit_per_day (10) and not one per row. Every resume, letter and live check is an injected fake.
+test('P2 fill-plan main with daily_target 2 and submit_per_day 10 plans 2 of 5 rows', async () => {
+  const r = scratch();
+  try {
+    writeFileSync(join(r.root, 'config', 'student.yml'), 'timezone: America/Chicago\nonboarding:\n  complete: true\ndaily_target: 2\nlimits:\n  submit_per_day: 10\n');
+    const rows = join(r.root, 'rows.json');
+    writeFileSync(rows, JSON.stringify([1, 2, 3, 4, 5].map(row)));
+    const { deps } = fakes(r.dataDir);
+    const code = await fillPlanMain(['--rows', rows, '--root', r.root, '--data-dir', r.dataDir, '--today', TODAY], { ...deps, fetchJob: async () => JOB_TEXT, isLive: async () => 'live', closeRow: async () => {}, say: () => {} });
+    assert.equal(code, 0);
+    const planned = listBatches(r.dataDir).flatMap((id) => readBatch(r.dataDir, id).items);
+    assert.equal(planned.length, 2, `planned ${planned.length}`);
   } finally {
     r.cleanup();
   }

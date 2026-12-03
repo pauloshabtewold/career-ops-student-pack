@@ -1,4 +1,5 @@
 // M-001-S9 keep: the literal values and tighten directions of every CEILINGS key except triage_daily, taken from base a698221.
+// Rework phase 2 removed score_floor on purpose (owner decision 2026-11-30: scores only rank); every other key is unchanged.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -35,7 +36,6 @@ const SNAPSHOT = {
   batch_size: {value:3,tighten:'down'},
   approval_batch_max: {value:10,tighten:'down'},
   easy_apply_per_day: {value:12,tighten:'down'},
-  score_floor: {value:3.5,tighten:'up'},
   per_company_per_day: {value:2,tighten:'down'},
   jd_browser_per_session: {value:10,tighten:'down'},
   tracks_per_company: {value:1,tighten:'down'},

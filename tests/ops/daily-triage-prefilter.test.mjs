@@ -65,7 +65,7 @@ test('M-003-S5-osdr a row without job text keeps the title-only prompt line', ()
       assert.equal(sent.has(jobUrl(2)), false, 'the jd rules are active in this run: the years row is not sent');
       assert.equal(sent.has(jobUrl(1)), true, 'the row with no job text is not dropped by the rules');
       const prompt = calls.claude.map((c) => c.opts.input).join('\n');
-      assert.match(prompt, /### https:\/\/example\.com\/jobs\/1\nCompany: Sample Labs\nTitle: Backend Engineering Intern\n\(posting text unavailable: judge on the title and company only\)\n/);
+      assert.match(prompt, /### https:\/\/example\.com\/jobs\/1\nCompany: Sample Labs\nTitle: Backend Engineering Intern\nLocation: [^\n]*\nPay: pay not listed\n\(posting text unavailable: judge on the title and company only\)\n/);
     },
   ));
 

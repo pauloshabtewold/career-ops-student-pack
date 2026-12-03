@@ -79,11 +79,11 @@ test('M-002-S4 status prints the daily and first-run budgets, rows sent today by
     writeLedger(r, [rowOf('scheduled', 5), rowOf('session', 3), rowOf('first-run', 10, '2026-10-20')]);
     const res = cli(r, ['status']);
     assert.equal(res.code, 0, out(res));
-    assert.match(res.stdout, /daily\D{0,20}\b20\b/i);
+    assert.match(res.stdout, /daily\D{0,20}\b100\b/i);
     assert.match(res.stdout, /first-run\D{0,40}\b60\b/i);
     assert.match(res.stdout, /scheduled\D{0,12}\b5\b/);
     assert.match(res.stdout, /session\D{0,12}\b3\b/);
-    assert.match(res.stdout, /left\D{0,12}\b12\b|\b12\b\D{0,12}left/i);
+    assert.match(res.stdout, /left\D{0,12}\b92\b|\b92\b\D{0,12}left/i);
     assert.match(res.stdout, /estimate/);
   }));
 

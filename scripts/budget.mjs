@@ -58,7 +58,6 @@ export const CEILINGS = deepFreeze({
   batch_size: down(3, 'count', 'batch'),
   approval_batch_max: down(10, 'count', 'batch'),
   easy_apply_per_day: down(12, 'count', 'day'),
-  score_floor: up(3.5, 'score', 'submit'),
   per_company_per_day: down(2, 'count', 'day'),
   jd_browser_per_session: down(10, 'count', 'session'),
   tracks_per_company: down(1, 'count', 'company'),
@@ -129,7 +128,6 @@ const toMinutes = (hhmm) => {
 // Effective limits: a configured number may only tighten its ceiling. Looser values are reported as clamps.
 export function effectiveLimits(config = {}) {
   const configured = { ...(config.limits ?? {}) };
-  if (typeof config.score_floor === 'number') configured.score_floor = Math.max(config.score_floor, configured.score_floor ?? -Infinity);
   const values = Object.fromEntries(Object.entries(CEILINGS).map(([k, e]) => [k, e.value]));
   const clamps = [];
   for (const [key, cfg] of Object.entries(configured)) {
@@ -390,7 +388,7 @@ function freshSearchRule({ action, L, rows, nowMs, config, local }) {
 
 // Easy Apply keeps its own daily cap on top of every submit rule. It also counts inside submit_per_day: chrome.mjs logs
 // an apply.pending row before every click, Easy Apply included, and submitRows counts a pending row that has no
-// apply.submit. The score floor applies when --score is given; chrome.mjs submit always passes the fill plan's score.
+// apply.submit. A --score is recorded with the submit; chrome.mjs submit always passes the fill plan's score.
 function easyApplyRule(ctx) {
   const { action, args, L, count, isToday, cap } = ctx;
   const scored = typeof args.score === 'number' ? ctx : { ...ctx, args: { ...args, recheck: true } };
@@ -486,10 +484,8 @@ function submitRules({ rows, args, config, L, session, nowMs, isToday, cap, refu
   const company = (args.company ?? '').toLowerCase();
   const sameCompany = submits.filter((r) => (r.company ?? '').toLowerCase() === company);
   if (args.batch > L.batch_size) return refuse(`batch of ${args.batch} exceeds ${L.batch_size}`);
-  if (!args.recheck) {
-    if (typeof args.score !== 'number') return refuse('score missing; pass --score');
-    if (args.score < L.score_floor) return refuse(`score ${args.score} is below the floor of ${L.score_floor}`);
-  }
+  // The score is recorded, never a gate: scores only rank until outcomes calibrate them (rework phase 2).
+  if (!args.recheck && typeof args.score !== 'number') return refuse('score missing; pass --score');
   const stop =
     cap(L.submit_per_day, submits.filter(isToday).length, 'submits today') ||
     cap(L.per_company_per_day, sameCompany.filter(isToday).length, `submits to ${args.company} today`);

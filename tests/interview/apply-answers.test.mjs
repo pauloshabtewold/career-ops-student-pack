@@ -73,7 +73,8 @@ for (const k of SETS) {
       assert.equal(cfg.timezone, answers.timezone);
       assert.deepEqual([...cfg.locations], answers.locations);
       assert.equal(cfg.daily_target, answers.daily_target);
-      assert.equal(cfg.score_floor, answers.score_floor);
+      // Rework phase 2: no score floor. An answer set that still carries one is not written to student.yml.
+      assert.equal(cfg.score_floor, undefined);
       assert.equal(cfg.automation, answers.automation);
       assert.equal(cfg.mailbox.backend, answers.mailbox_backend);
       assert.equal(cfg.schedule.time, answers.schedule_time);

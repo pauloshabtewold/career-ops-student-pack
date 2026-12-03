@@ -62,36 +62,37 @@ test('M-002-S2 every claude call of a chunked run carries --setting-sources proj
   }));
 
 // M-002-S5
-test('M-002-S5 with the default budget and 20 rows already in today\'s ledger no fetch and no agent call happens and the digest says the budget is used', () =>
+// Rework phase 2: the default daily budget is 100 rows.
+test('M-002-S5 with the default budget and 100 rows already in today\'s ledger no fetch and no agent call happens and the digest says the budget is used', () =>
   withRoot({ config: PLUS, pending: untriaged(30) }, async (r) => {
-    writeLedger(r, [rowOf('scheduled', 12), rowOf('session', 8)]);
+    writeLedger(r, [rowOf('scheduled', 60), rowOf('session', 40)]);
     const before = r.read('data/pipeline.md');
     const { runner, calls } = makeRunner(r, { claude: passAll });
     await dailyTriage({ ...args(r), runner });
     assert.equal(calls.fetch.length, 0);
     assert.equal(calls.claude.length, 0);
     assert.equal(r.read('data/pipeline.md'), before);
-    assert.match(r.read(digestFile(r)), /daily triage: budget of 20 rows already used today \(20 sent\); the next run is tomorrow/);
+    assert.match(r.read(digestFile(r)), /daily triage: budget of 100 rows already used today \(100 sent\); the next run is tomorrow/);
   }));
 
 // M-002-S5
-test('M-002-S5 with 12 rows already logged today the run sends only 8 rows', () =>
+test('M-002-S5 with 92 rows already logged today the run sends only 8 rows', () =>
   withRoot({ config: PLUS, pending: untriaged(30) }, async (r) => {
-    writeLedger(r, [rowOf('session', 12)]);
+    writeLedger(r, [rowOf('session', 92)]);
     const { runner, calls } = makeRunner(r, { claude: passAll });
     await dailyTriage({ ...args(r), runner });
     assert.deepEqual(sizes(calls), [8]);
     assert.equal(calls.fetch.length, 8);
-    assert.deepEqual(readLedger(r), [rowOf('session', 12), rowOf('scheduled', 8)]);
+    assert.deepEqual(readLedger(r), [rowOf('session', 92), rowOf('scheduled', 8)]);
   }));
 
 // M-002-S5
 test('M-002-S5 ledger rows of an earlier date do not reduce today\'s budget', () =>
   withRoot({ config: PLUS, pending: untriaged(30) }, async (r) => {
-    writeLedger(r, [rowOf('scheduled', 20, 'ok', '2026-10-26')]);
+    writeLedger(r, [rowOf('scheduled', 100, 'ok', '2026-10-26')]);
     const { runner, calls } = makeRunner(r, { claude: passAll });
     await dailyTriage({ ...args(r), runner });
-    assert.deepEqual(sizes(calls), [20]);
+    assert.deepEqual(sizes(calls), [20, 10]);
   }));
 
 // M-002-S6

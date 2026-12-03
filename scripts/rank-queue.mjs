@@ -1,9 +1,13 @@
 #!/usr/bin/env node
 // Ranked daily apply list. Read-only: it never writes a file.
-// Pending rows at or above the effective score floor are scored by the weights in config.rank.weights
-// (triage fit, posting age, marquee employer, metro match, warm contact, referral state), then at most
-// per_company_per_day rows per company are listed, after folding parent companies together.
-// Optional rank config: company_caps, intern_only, one_track_per_company and ignore_words narrow the list; weights.effort,
+// Every triaged Pending row can rank: there is no score floor (rework phase 2), scores only order the list. The order
+// and the pick come from the shared ranker (lib/shared/job-rank.mjs): referrals first, then warm contacts, then the
+// triage score nudged by soft preferences (rank.weights marquee, metro and effort, the reply-rate nudge), a boost for a
+// posting 3 days old or less by its real posted date (weights.age; no boost when the date is unknown) and a penalty for
+// a likely ghost (weights.ghost). At most per_company_per_day rows per company, after folding parent companies
+// together, a mix of role types, and companies the student is in process with (Responded through Offer, or Applied in
+// the last 21 days) are held unless rank.company_caps names them.
+// Optional rank config: company_caps, intern_only, one_track_per_company and ignore_words narrow the list; weights,
 // easy_apply_hosts, contacts_format, metro_match and hold_on_pending_connect tune scoring and contact parsing (docs/usage.md).
 // Pending rows may carry a hold=YYYY-MM-DD note (held until that date; free text after the date is allowed) or a reserved-slot
 // note (free text after the key is allowed; the company's other Pending rows are blocked, not held).
@@ -17,17 +21,21 @@ import { parseArgs, runCli, isMain } from '../lib/args.mjs';
 import { ISO_DATE, createClock, isRealDate } from '../lib/clock.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { readActionLog } from '../lib/action-log.mjs';
-import { companyKey } from '../lib/company-key.mjs';
+import { keyOfFromConfig } from '../lib/job-prefs.mjs';
 import { parsePipeline, sectionRows } from '../lib/pipeline-md.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { parseTsv } from '../lib/tsv.mjs';
 import { urlKey } from '../lib/url-key.mjs';
 import { baseRate, replyRates } from '../lib/reply-rates.mjs';
-import { CEILINGS, effectiveLimits } from './budget.mjs';
+import { effectiveLimits } from './budget.mjs';
+import { parseTracker, trackerIndex } from '../lib/shared/job-filters.mjs';
+import { dailyCountLine, rankJobs } from '../lib/shared/job-rank.mjs';
 
-// Used only when config.rank.weights is empty; a configured map replaces it, so unlisted factors weigh nothing.
+// Used only when config.rank.weights is empty; a configured map replaces it, so unlisted factors weigh nothing. All but
+// triage are score points on the 0-5 triage scale: age is the boost for a posting 3 days old or less, ghost the penalty
+// for a likely ghost. Referral and warm contacts are tiers in the shared ranker, so their weights no longer add points.
 // effort defaults to 0 so default scores ignore it; a student opts in through rank.weights.
-export const DEFAULT_WEIGHTS = Object.freeze({ triage: 10, age: 4, marquee: 2, metro: 1, warm: 2, referral: 5, effort: 0 });
+export const DEFAULT_WEIGHTS = Object.freeze({ triage: 1, age: 0.3, marquee: 0.2, metro: 0.1, ghost: 0.5, effort: 0 });
 const DAY_MS = 86400000;
 // A hold value is a leading date, then end of value or whitespace and free text; '2026-11-05x' is not a date.
 const HOLD_DATE = /^(\d{4}-\d{2}-\d{2})(?:\s|$)/;
@@ -121,14 +129,16 @@ function contactState(text, keyOf, { format = 'stage', today } = {}) {
   return format === 'status-notes' ? statusNotesState(text, keyOf, today) : { state: stageState(text, keyOf), missing: [] };
 }
 
-// Posting age in days from a posted~<N>d token, else from a posted=<date> or imported=<date> token.
+// Posting age in days from a posted~<N>d token, else from a posted=<date> or imported=<date> token. realPosted says
+// whether it came from the posting's own date: an import date says when the row arrived, not when the job was posted.
 function postingAge(notes, today) {
   for (const k of notes.keys()) {
     const m = /^posted~(\d+)d$/.exec(k);
-    if (m) return Number(m[1]);
+    if (m) return { age: Number(m[1]), realPosted: true };
   }
-  const date = notes.get('posted') ?? notes.get('imported');
-  return ISO_DATE.test(date ?? '') ? daysBetween(date, today) : null;
+  if (ISO_DATE.test(notes.get('posted') ?? '')) return { age: daysBetween(notes.get('posted'), today), realPosted: true };
+  const date = notes.get('imported');
+  return { age: ISO_DATE.test(date ?? '') ? daysBetween(date, today) : null, realPosted: false };
 }
 
 // Close dates from the notes column of data/student-rows.tsv, keyed by canonical url.
@@ -272,37 +282,20 @@ export function replyBoost(row, rates, base) {
   return deltas.length ? REPLY_WEIGHT * (deltas.reduce((a, b) => a + b, 0) / deltas.length) : 0;
 }
 
+// The shared ranker's input for one row: the base score (weights.triage x triage), the repo's own nudges (marquee,
+// metro, effort and reply rate, in score points), the contact tier flags and the posting's real age. Closing soon wins
+// ties through tiebreak.
 function scoreRow({ row, triage, key, age, state, closesIn }, { weights, marquee, metroTests, connections, appliedBefore, easyHosts, rates, base }) {
   const why = [];
-  const fresh = age === null ? 0.4 : age <= 3 ? 1 : age <= 7 ? 0.8 : age <= 14 ? 0.55 : 0.3;
-  const referral = state.referred ? 1 : 0;
-  const warm = state.warm || connections.get(key) ? 1 : 0;
-  if (state.referred) why.push('referral ready');
-  if (warm) why.push('warm contact');
-  if (age !== null && age <= 3) why.push('fresh');
   if (closesIn !== null) why.push(closesIn === 0 ? 'closes today' : `closes in ${closesIn} day${closesIn === 1 ? '' : 's'}`);
   const inMetro = metroTests.some((test) => test(row.location)) ? 1 : 0;
-  const score =
-    weights.triage * triage + weights.age * fresh + weights.marquee * (marquee.has(key) ? 1 : 0) + weights.metro * inMetro + weights.warm * warm + weights.referral * referral + weights.effort * effortFactor(row, easyHosts) +
-    (rates ? replyBoost(row, rates, base) : 0);
+  const nudge = weights.marquee * (marquee.has(key) ? 1 : 0) + weights.metro * inMetro + weights.effort * effortFactor(row, easyHosts) + (rates ? replyBoost(row, rates, base) : 0);
   // track goes into the fill plan, so chrome.mjs submit passes --track and budget.mjs runs its other-track check.
-  return { url: row.url, company: row.company, title: row.title, location: row.location, triage, score: Math.round(score * 10) / 10, why: why.join(', '), closesIn, key, applied: appliedBefore.has(key), track: isIntern(row.title) ? 'intern' : 'fulltime' };
-}
-
-// remainder(key) is the room a company cap leaves (Infinity without one); company_caps can only lower the per-day limit, never raise it.
-function pickTop(scored, appliedToday, perDay, n, remainder = () => Infinity) {
-  const perCompany = new Map(appliedToday);
-  const picked = new Map();
-  const picks = [];
-  for (const r of scored) {
-    const mine = picked.get(r.key) ?? 0;
-    if ((perCompany.get(r.key) ?? 0) >= perDay || mine >= remainder(r.key)) continue;
-    picked.set(r.key, mine + 1);
-    perCompany.set(r.key, (perCompany.get(r.key) ?? 0) + 1);
-    picks.push(r);
-    if (picks.length >= n) break;
-  }
-  return picks;
+  return {
+    url: row.url, company: row.company, title: row.title, location: row.location, triage, score: weights.triage * triage, nudge,
+    ageDays: age.realPosted ? age.age : null, reposts: Number(row.notes.get('reposts')) || 0, referral: Boolean(state.referred), warm: Boolean(state.warm || connections.get(key)),
+    anomaly: /^ANOMALY/i.test(row.notes.get('reason') ?? ''), whyExtra: why, tiebreak: closesIn ?? Infinity, closesIn, key, applied: appliedBefore.has(key), track: isIntern(row.title) ? 'intern' : 'fulltime', roleType: `${roleFamily(row.title)}-${isIntern(row.title) ? 'intern' : 'fulltime'}`,
+  };
 }
 
 // Cap, track and reserved-slot inputs. The cap count is the larger of the tracker rows and the logged submits, so a
@@ -332,12 +325,22 @@ function blockRules({ config, pending, keyOf, history, submitted }) {
   };
 }
 
+// A configured rank.weights map. The scale before rework phase 2 had triage about 10 and age about 4; such a map is
+// divided by its triage weight so the score stays on the 0-5 scale the shared ranker reads. A map without a ghost key
+// keeps the default ghost penalty.
+export function normalizeWeights(given = {}) {
+  if (!Object.keys(given).length) return DEFAULT_WEIGHTS;
+  const w = { triage: 0, age: 0, marquee: 0, metro: 0, warm: 0, referral: 0, effort: 0, ghost: DEFAULT_WEIGHTS.ghost, ...given };
+  if (!(w.triage > 2)) return w;
+  return Object.fromEntries(Object.entries(w).map(([k, v]) => [k, k === 'ghost' && given.ghost === undefined ? v : v / w.triage]));
+}
+
 // Scoring inputs shared by every row: weights, hosts, marquee names, metro tests, connections, history and reply rates.
 function scoringContext({ config, keyOf, connectionsText, applicationsText }) {
   const given = config.rank?.weights ?? {};
   const apps = trackerApps(applicationsText);
   return {
-    weights: Object.keys(given).length ? { triage: 0, age: 0, marquee: 0, metro: 0, warm: 0, referral: 0, effort: 0, ...given } : DEFAULT_WEIGHTS,
+    weights: normalizeWeights(given),
     easyHosts: (config.rank?.easy_apply_hosts ?? DEFAULT_EASY_HOSTS).map((h) => h.toLowerCase()),
     marquee: new Set((config.rank?.marquee ?? []).map(keyOf)),
     metroTests: metroTests(config.rank?.metros ?? [], config.rank?.metro_match ?? 'word'),
@@ -348,13 +351,13 @@ function scoringContext({ config, keyOf, connectionsText, applicationsText }) {
   };
 }
 
-// Order: score floor, closed, blocked, hold=DATE, contact-state hold, scoring. Blocked rows are permanent company rules
+// Order: untriaged, closed, blocked, hold=DATE, contact-state hold, scoring. Blocked rows are permanent company rules
 // (reserved-slot, intern_only, one track, caps); a reserving row is itself evaluated normally. Blocked precedes holds
 // so a permanently blocked row is never reported as held and never looks like it will lift. Returns the scored row or the
 // name of the count it adds to.
-function rowOutcome(row, { floor, closes, today, keyOf, rules, contacts, holdOnConnect, scoring }) {
+function rowOutcome(row, { closes, today, keyOf, rules, contacts, holdOnConnect, scoring }) {
   const triage = Number(row.notes.get('triage'));
-  if (!Number.isFinite(triage) || triage < floor) return 'below';
+  if (!row.notes.has('triage') || !Number.isFinite(triage)) return 'untriaged';
   // A passed close date ends the row before any other rule, so a closed posting is never reported as held or blocked.
   const closeOn = closeDate(row, closes);
   const left = closeOn ? daysBetween(today, closeOn) : null;
@@ -367,40 +370,53 @@ function rowOutcome(row, { floor, closes, today, keyOf, rules, contacts, holdOnC
   if (holdUntil && holdUntil > today) return 'held';
   const age = postingAge(row.notes, today);
   const state = contacts.get(key) ?? {};
-  return isHeld(state, age, today, holdOnConnect) ? 'held' : scoreRow({ row, triage, key, age, state, closesIn }, scoring);
+  return isHeld(state, age.age, today, holdOnConnect) ? 'held' : scoreRow({ row, triage, key, age, state, closesIn }, scoring);
 }
 
-export function rankQueue({ doc, config, today, actionRows = [], contactsText = '', connectionsText = '', applicationsText = '', sidecarText = '', n }) {
+// Applications prepared a day: daily_target (the setting students are told about and can lower), never above the
+// submit_per_day ceiling.
+export const dailyCap = (config = {}) => Math.min(Number.isInteger(config.daily_target) ? config.daily_target : 10, effectiveLimits(config).values.submit_per_day);
+
+export function rankQueue({ doc, config, today, actionRows = [], contactsText = '', connectionsText = '', applicationsText = '', sidecarText = '', n, spares = 0 }) {
   const { values: limits } = effectiveLimits(config);
   const pending = sectionRows(doc, 'Pending');
-  const floor = Math.max(CEILINGS.score_floor.value, limits.score_floor);
-  const parents = config.rank?.parent_companies ?? {};
-  const ignore = (config.rank?.ignore_words ?? []).map((w) => w.toLowerCase());
-  const keyOf = (name) => companyKey(name, parents, ignore);
+  const keyOf = keyOfFromConfig(config);
   const history = appliedHistory(applicationsText, keyOf);
   const scoring = scoringContext({ config, keyOf, connectionsText, applicationsText });
   const { state: contacts, missing: contactsMissing } = contactState(contactsText, keyOf, { format: config.rank?.contacts_format, today });
   const closes = sidecarCloses(sidecarText);
   const holdOnConnect = config.rank?.hold_on_pending_connect !== false;
   const rules = blockRules({ config, pending, keyOf, history, submitted: submitCounts(actionRows, keyOf) });
+  // A company the student set an explicit cap for is governed by that cap, not by the in-process hold.
+  const inProcess = trackerIndex(parseTracker(applicationsText), { today, keyOf, exempt: new Set(rules.caps.keys()) }).inProcess;
 
-  const ctx = { floor, closes, today, keyOf, rules, contacts, holdOnConnect, scoring };
+  const ctx = { closes, today, keyOf, rules, contacts, holdOnConnect, scoring };
   const scored = [];
-  const counts = { held: 0, blocked: 0, closed: 0, below: 0 };
+  const counts = { held: 0, blocked: 0, closed: 0, untriaged: 0 };
   for (const { row } of pending) {
     const out = rowOutcome(row, ctx);
     if (typeof out === 'string') counts[out]++;
     else scored.push(out);
   }
-  const { held, blocked, closed } = counts;
-  // Equal scores: the sooner closing date (within 7 days) first, then triage. url as the last key keeps the list identical between runs on the same files.
-  scored.sort((a, b) => b.score - a.score || (a.closesIn ?? Infinity) - (b.closesIn ?? Infinity) || b.triage - a.triage || a.url.localeCompare(b.url));
-  const picks = pickTop(scored, submitCounts(actionRows, keyOf, today), limits.per_company_per_day, n, rules.remainder);
-  return { picks, eligible: scored.length, held, blocked, closed, contactsMissing };
+  const w = scoring.weights;
+  const ranked = rankJobs(scored, {
+    n,
+    spares,
+    perCompany: limits.per_company_per_day,
+    appliedToday: submitCounts(actionRows, keyOf, today),
+    maxPerCompany: { get: (k) => rules.remainder(k) },
+    inProcess: new Set(inProcess.keys()),
+    freshBoost: w.age ?? 0,
+    ghostPenalty: w.ghost ?? 0,
+  });
+  // score is the adjusted rank value on the 0-5 triage scale; triage stays the 0-5 fit the fill plan and batch page read.
+  const shape = ({ adjusted, nudge, whyExtra, tiebreak, ageDays, reposts, referral, warm, ghost, fresh, tier, rank, roleType, anomaly, ...r }) => ({ ...r, score: Math.round(adjusted * 10) / 10 });
+  const picks = ranked.picks.map(shape);
+  return { picks, spares: ranked.spares.map((r) => ({ ...shape(r), spare: true })), eligible: scored.length - ranked.held.length, held: counts.held, inProcess: ranked.held.filter((h) => !h.anomaly).length, review: ranked.held.filter((h) => h.anomaly).length, blocked: counts.blocked, closed: counts.closed, untriaged: counts.untriaged, contactsMissing };
 }
 
 async function main() {
-  const { flags } = parseArgs(process.argv.slice(2), { flags: { n: 'int' } });
+  const { flags } = parseArgs(process.argv.slice(2), { flags: { n: 'int', spares: 'int' } });
   const paths = resolvePaths({ root: flags.root, dataDir: flags.dataDir });
   const config = await loadStudentConfig({ root: paths.root });
   if (!config) throw new Error('config/student.yml is missing: start the personalization interview first');
@@ -415,17 +431,22 @@ async function main() {
     connectionsText: read('Connections.csv'),
     applicationsText: read('applications.md'),
     sidecarText: read('student-rows.tsv'),
-    n: flags.n ?? config.daily_target,
+    n: flags.n ?? dailyCap(config),
+    spares: flags.spares ?? 0,
   });
   if (res.contactsMissing.length) {
     console.error(`rank-queue: contacts.tsv has no ${res.contactsMissing.join(' or ')} column for contacts_format status-notes; contact state ignored`);
   }
-  if (flags.json) console.log(JSON.stringify(res.picks, null, 2));
+  // --json prints the picks, then any spares (marked spare: true) for the live check to fall back on.
+  if (flags.json) console.log(JSON.stringify([...res.picks, ...res.spares], null, 2));
   else {
     const blocked = res.blocked > 0 ? `, ${res.blocked} blocked by caps, track or reserved-slot rules` : '';
     const closed = res.closed > 0 ? `, ${res.closed} closed` : '';
-    console.log(`Top ${res.picks.length} of ${res.eligible} eligible (${res.held} waiting on referral timing)${blocked}${closed}`);
+    const process = res.inProcess > 0 ? `, ${res.inProcess} held at companies you are in process with` : '';
+    const review = res.review > 0 ? `, ${res.review} held for your review (the posting text addressed the AI)` : '';
+    console.log(`Top ${res.picks.length} of ${res.eligible} eligible (${res.held} waiting on referral timing)${blocked}${closed}${process}${review}`);
     res.picks.forEach((r, i) => console.log(`${String(i + 1).padStart(2)}. ${r.score}  ${r.triage.toFixed(1)}  ${r.company} | ${r.title}${r.why ? `  [${r.why}]` : ''}\n    ${r.url}`));
+    console.log(dailyCountLine(Math.min(config.daily_target, effectiveLimits(config).values.submit_per_day)));
   }
   return 0;
 }
