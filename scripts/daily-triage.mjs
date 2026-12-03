@@ -55,8 +55,7 @@ import { defaultRunner } from '../lib/upstream.mjs';
 import { formatCostLine } from '../lib/usage-cost.mjs';
 import { effectiveLimits } from './budget.mjs';
 import { loadBank } from '../lib/bank-store.mjs';
-import { appendDrops, prefsFromConfig } from '../lib/job-prefs.mjs';
-import { companyKey } from '../lib/company-key.mjs';
+import { appendDrops, keyOfFromConfig, prefsFromConfig } from '../lib/job-prefs.mjs';
 import { activeBullets, bankFromCv } from '../lib/shared/bullet-bank.mjs';
 import { filterRows, parsePay, parseTracker, ruleHit, trackerIndex } from '../lib/shared/job-filters.mjs';
 import { bankFingerprint, buildScorePrompt, readAnswer, scorePosting } from '../lib/shared/job-score.mjs';
@@ -617,9 +616,7 @@ export async function dailyTriage({ root, dataDir, packRoot, today, runner = def
 export function freeFilters({ config, root, dataDir, today, left, levers }) {
   const all = selectUntriagedRows(dataDir, Infinity);
   const t13 = resolveLever('T13', levers).on ? dedupeRows(all) : { keep: all, dupes: [] };
-  const parents = config.rank?.parent_companies ?? {};
-  const ignore = (config.rank?.ignore_words ?? []).map((w) => w.toLowerCase());
-  const keyOf = (name) => companyKey(name, parents, ignore);
+  const keyOf = keyOfFromConfig(config);
   const exempt = new Set(Object.keys(config.rank?.company_caps ?? {}).map(keyOf));
   const index = trackerIndex(parseTracker(readIf(join(dataDir, 'applications.md'))), { today, keyOf, urlKeyOf: (u) => urlKey(u) ?? u, exempt });
   const { profile } = prefsFromConfig(config);

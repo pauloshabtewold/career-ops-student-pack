@@ -22,7 +22,7 @@ export const defaultRunner = async (argv, { cwd }) => runResult(process.execPath
 export function selectRows(doc) {
   return sectionRows(doc, 'Pending')
     .map(({ row }) => row)
-    .filter((row) => Number.isFinite(Number(row.notes.get('triage'))) && row.notes.has('triage'))
+    .filter((row) => Number.isFinite(Number(row.notes.get('triage'))))
     .filter((row) => /^https?:\/\//i.test(row.url) && !/(^|\.)linkedin\.com$/i.test(new URL(row.url).hostname));
 }
 

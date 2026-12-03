@@ -21,7 +21,7 @@ import { parseArgs, runCli, isMain } from '../lib/args.mjs';
 import { ISO_DATE, createClock, isRealDate } from '../lib/clock.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { readActionLog } from '../lib/action-log.mjs';
-import { companyKey } from '../lib/company-key.mjs';
+import { keyOfFromConfig } from '../lib/job-prefs.mjs';
 import { parsePipeline, sectionRows } from '../lib/pipeline-md.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { parseTsv } from '../lib/tsv.mjs';
@@ -380,9 +380,7 @@ export const dailyCap = (config = {}) => Math.min(Number.isInteger(config.daily_
 export function rankQueue({ doc, config, today, actionRows = [], contactsText = '', connectionsText = '', applicationsText = '', sidecarText = '', n, spares = 0 }) {
   const { values: limits } = effectiveLimits(config);
   const pending = sectionRows(doc, 'Pending');
-  const parents = config.rank?.parent_companies ?? {};
-  const ignore = (config.rank?.ignore_words ?? []).map((w) => w.toLowerCase());
-  const keyOf = (name) => companyKey(name, parents, ignore);
+  const keyOf = keyOfFromConfig(config);
   const history = appliedHistory(applicationsText, keyOf);
   const scoring = scoringContext({ config, keyOf, connectionsText, applicationsText });
   const { state: contacts, missing: contactsMissing } = contactState(contactsText, keyOf, { format: config.rank?.contacts_format, today });

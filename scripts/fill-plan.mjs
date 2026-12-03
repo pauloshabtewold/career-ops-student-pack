@@ -659,7 +659,7 @@ export async function runMain(argv, deps = {}) {
   const n = flags.n ?? dailyCap(config);
   const rows = flags.rows ? JSON.parse(readFileSync(flags.rows, 'utf8')) : defaultRows(paths, n);
   const { say, ...over } = deps;
-  return (await fillPlans({ paths, rows: rows.slice(0, n * 2 + 20), today, limit: n, say, deps: { fieldsFor, fetchJob, isLive: defaultIsLive(paths), closeRow: defaultCloseRow(paths, today), ...over } })).code;
+  return (await fillPlans({ paths, rows, today, limit: n, say, deps: { fieldsFor, fetchJob, isLive: defaultIsLive(paths), closeRow: defaultCloseRow(paths, today), ...over } })).code;
 }
 
 if (isMain(import.meta.url)) await runCli(main);
