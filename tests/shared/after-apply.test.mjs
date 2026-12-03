@@ -1,0 +1,240 @@
+// lib/shared/after-apply.mjs: deadlines, OA reminders and workload plan, interview slots and scheduling links, follow-up
+// timing, stale close-outs, bulk-mail guard, story matching and the afterApply command runner. Fake data only.
+//
+// Run:  node --test --test-concurrency=1 tests/shared/after-apply.test.mjs
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  addDays, afterApply, assessmentPhrase, bulkMail, emptyStore, followupDue, localParts, matchStories, oaReminders, parseDeadline,
+  proposeSlots, schedulingLink, slotLabel, staleRows, withAfterApplyActivity, workloadPlan, zonedMs,
+} from '../../lib/shared/after-apply.mjs';
+
+const TZ = 'America/Los_Angeles';
+const RECEIVED = '2026-12-03T17:05:00Z'; // Thursday 09:05 in Los Angeles
+const NOW = Date.parse(RECEIVED);
+
+test('parseDeadline reads relative windows, dates, weekdays and ISO dates, and answers null when none is stated', () => {
+  const d = (t, r = RECEIVED) => parseDeadline(t, { received: r, tz: TZ })?.date ?? null;
+  assert.equal(d('Please complete the assessment within 7 days.'), '2026-12-10');
+  assert.equal(d('You will have seven days to finish.'), '2026-12-10');
+  assert.equal(d('The link expires in five business days.'), '2026-12-10');
+  assert.equal(d('a 14-day window to finish'), '2026-12-17');
+  assert.equal(d('within 2 weeks'), '2026-12-17');
+  assert.equal(d('Complete it by Friday, December 11.'), '2026-12-11');
+  assert.equal(d('deadline is 12/15'), '2026-12-15');
+  assert.equal(d('Due 2026-12-20, sent 2026-12-01'), '2026-12-20', 'an ISO date before the mail date is skipped');
+  assert.equal(d('due by Monday'), '2026-12-07');
+  assert.equal(d('Complete by January 5'), '2027-01-05', 'a month before the mail date rolls to next year');
+  assert.equal(d('Thanks for applying. We will be in touch.'), null);
+  const hours = parseDeadline('You have 72 hours to complete it.', { received: RECEIVED, tz: TZ });
+  assert.deepEqual([hours.date, hours.time], ['2026-12-06', '09:05'], 'an hours window keeps the received time');
+  assert.equal(parseDeadline('within 48 hours', { received: '2026-12-03', tz: TZ }).date, '2026-12-05', 'date-only mail rounds hours up to days');
+  assert.equal(parseDeadline('within 7 days', { received: 'not a date' }), null);
+});
+
+test('review 3: an explicit date beats a relative phrase, and a timed-test duration is not a deadline', () => {
+  const d = (t, r = RECEIVED) => parseDeadline(t, { received: r, tz: TZ });
+  assert.equal(d('You will have 2 hours to complete the test once you begin. Please complete it by December 10.').date, '2026-12-10');
+  assert.equal(d('Interviews will take place in 2 weeks. Complete the assessment by Dec 9').date, '2026-12-09');
+  assert.equal(d('You will have 90 minutes, or 2 hours to complete the test once you begin.'), null, 'a duration alone states no deadline');
+  assert.equal(d('Interviews will take place in 2 weeks.'), null, 'a bare "in 2 weeks" is not a deadline');
+  assert.equal(d('Complete it by 12/15 or by December 20.').date, '2026-12-15', 'the earliest explicit date wins');
+  assert.equal(d('deadline is 10/12/2026').note, 'read as month/day', 'a date both orders could read is flagged (US order)');
+  assert.equal(d('deadline is 1/5').date, '2027-01-05', 'a date with no year before the mail date rolls to next year');
+  assert.equal(d('deadline is 1/5/2026').date, '2026-01-05', 'an explicit year never rolls over (the caller reports it as passed)');
+});
+
+test('review 6: an RFC 2822 mail date works as the received date on any weekday', () => {
+  for (const [received, due] of [['Mon, 30 Nov 2026 10:00:00 -0500', '2026-12-07'], ['Thu, 03 Dec 2026 10:00:00 -0500', '2026-12-10'], ['Tue, 01 Dec 2026 10:00:00 -0500', '2026-12-08']]) {
+    assert.equal(parseDeadline('Please complete within 7 days.', { received, tz: 'America/New_York' })?.date, due, received);
+    const oa = afterApply('oa', { store: emptyStore(), input: { company: 'Fabrikam', text: 'Please complete within 7 days.', received }, nowMs: NOW, tz: 'America/New_York' });
+    assert.deepEqual([oa.store.oas[0].arrived, oa.store.oas[0].deadline], [addDays(due, -7), due], received);
+  }
+});
+
+test('oaReminders: arrival, 3 days and 1 day before; a reminder already past at arrival is left out', () => {
+  assert.deepEqual(oaReminders({ arrived: '2026-12-03', deadline: '2026-12-10' }).map((r) => `${r.kind} ${r.date}`), ['arrival 2026-12-03', '3d 2026-12-07', '1d 2026-12-09']);
+  assert.deepEqual(oaReminders({ arrived: '2026-12-03', deadline: '2026-12-05' }).map((r) => r.kind), ['arrival', '1d']);
+  assert.deepEqual(oaReminders({ arrived: '2026-12-03', deadline: null }).map((r) => r.kind), ['arrival']);
+});
+
+test('workloadPlan orders by deadline then rank, keeps blocks in the OA hours clear of busy times, and leaves an impossible OA unplaced', () => {
+  const oas = [
+    { company: 'Alder', deadline: '2026-12-05', rank: 2 },
+    { company: 'Birch', deadline: '2026-12-05', rank: 1 },
+    { company: 'Cedar', deadline: '2026-12-04' },
+    { company: 'Done Co', deadline: '2026-12-01' },
+  ];
+  const busy = [{ start: '2026-12-04T02:00:00Z', end: '2026-12-04T03:00:00Z' }]; // Dec 3 18:00-19:00 local
+  const plan = workloadPlan(oas, { nowMs: NOW, tz: TZ, hours: ['18:00-21:00'], busy });
+  assert.deepEqual(plan.map((p) => p.company), ['Done Co', 'Cedar', 'Birch', 'Alder']);
+  assert.match(plan[0].unplaced, /passed/);
+  const local = (ms) => localParts(ms, TZ);
+  assert.deepEqual([local(plan[1].prep.start).date, local(plan[1].prep.start).time, local(plan[1].work.end).time], ['2026-12-03', '19:00', '21:00'], 'Cedar starts after the busy hour');
+  assert.equal(local(plan[2].prep.start).date, '2026-12-04', 'Birch (rank 1) gets the day before');
+  assert.equal(plan[3].onDeadlineDay, true, 'Alder only fits on the deadline day');
+  for (const p of plan.filter((x) => x.work)) assert.ok(p.work.start === p.prep.end, 'prep sits right before the work block');
+  const none = workloadPlan([{ company: 'Tight', deadline: '2026-12-03' }], { nowMs: zonedMs('2026-12-03', '20:30', TZ), tz: TZ, hours: ['18:00-21:00'] });
+  assert.match(none[0].unplaced, /no 120-minute opening/);
+});
+
+test('proposeSlots: one per day on Tue to Thu mid-morning, buffers around busy times, never the last start of a day', () => {
+  const slots = proposeSlots({ nowMs: NOW, tz: TZ, busy: [{ start: '2026-12-08T17:30:00Z', end: '2026-12-08T18:30:00Z' }] });
+  assert.equal(slots.length, 3);
+  const days = slots.map((s) => localParts(s.start, TZ));
+  assert.deepEqual(days.map((d) => d.weekday), ['Wed', 'Thu', 'Tue'], 'Tue Dec 8 is busy at 9:30-10:30 so the next Tue is used');
+  assert.ok(days.every((d) => d.time >= '09:30' && d.time < '10:30'), days.map((d) => d.time).join(','));
+  assert.equal(new Set(days.map((d) => d.date)).size, 3, 'one slot per day');
+  const late = proposeSlots({ nowMs: NOW, tz: TZ, days: ['Mon', 'Fri'], hours: ['14:00-16:00'], minutes: 60, count: 2 });
+  assert.deepEqual(late.map((s) => [localParts(s.start, TZ).weekday, localParts(s.start, TZ).time]), [['Fri', '14:00'], ['Mon', '14:00']], 'best hours override the default; 15:00 is the last start and never offered');
+  assert.match(slotLabel(slots[0], TZ), /^Wednesday, December 9, 9:30 AM to 10:15 AM PST$/);
+});
+
+test('schedulingLink finds booking pages, never a plain careers link', () => {
+  assert.equal(schedulingLink('Pick a time: https://calendly.com/northwind-recruiting/30min. Thanks'), 'https://calendly.com/northwind-recruiting/30min');
+  assert.equal(schedulingLink('Book here https://app.goodtime.io/book/abc123'), 'https://app.goodtime.io/book/abc123');
+  assert.equal(schedulingLink('Schedule via https://jobs.ashbyhq.com/northwind/interview/schedule/xyz'), 'https://jobs.ashbyhq.com/northwind/interview/schedule/xyz');
+  assert.equal(schedulingLink('See https://northwind.example.com/careers and https://jobs.ashbyhq.com/northwind'), null);
+});
+
+test('review 5: a job-posting link on an ATS host is not a booking page', () => {
+  for (const url of ['https://jobs.lever.co/acme/1b2c3d4e-0000-4000-8000-000000000001', 'https://job-boards.greenhouse.io/acme/jobs/4100001', 'https://jobs.ashbyhq.com/acme/6100003', 'https://acme.rippling.com/careers/1', 'https://jobs.ashbyhq.com/acme/booking-engineer']) {
+    assert.equal(schedulingLink(`We would like to interview you for ${url}. What times work?`), null, url);
+  }
+  assert.equal(schedulingLink('Pick a slot https://app.greenhouse.io/interviews/self_schedule/abc'), 'https://app.greenhouse.io/interviews/self_schedule/abc');
+  const invite = afterApply('invite', { store: emptyStore(), input: { company: 'Acme', text: 'Interview for https://jobs.lever.co/acme/1b2c3d4e. What times work?' }, nowMs: NOW, tz: TZ, busy: [], busyKnown: true });
+  assert.match(invite.drafts[0].name, /-slots\.md$/, 'the 3-slot reply is drafted, not a booking');
+});
+
+test('review 2: stale close-out skips rows with live after-apply items, uses their dates, and never mass-closes', () => {
+  const at = zonedMs('2026-12-12', '09:00', TZ);
+  const store = { ...emptyStore(), interviews: [{ key: 'k1', company: 'Iv Co', state: 'scheduled', date: '2026-12-20' }], offers: [{ key: 'k2', company: 'Offer Co', deadline: '2027-01-20', received: '2026-11-11' }], oas: [{ key: 'k3', company: 'Oa Co', arrived: '2026-11-01', deadline: '2026-11-08', done: true }] };
+  const tracker = [
+    { num: '1', company: 'Iv Co', status: 'Interview', lastDate: '2026-11-10', fromLog: true },
+    { num: '2', company: 'Offer Co', status: 'Offer', lastDate: '2026-11-11', fromLog: true },
+    { num: '3', company: 'Oa Co', status: 'Assessment', lastDate: '2026-10-01', fromLog: true },
+  ];
+  assert.deepEqual(withAfterApplyActivity(tracker, store, '2026-12-12').map((r) => r.lastDate), ['2026-12-12', '2026-12-12', '2026-11-01']);
+  const due = afterApply('due', { store, nowMs: at, tz: TZ, tracker });
+  assert.deepEqual(due.statusChanges.map((c) => c.num), ['3'], 'only the row with nothing live is closed');
+  const noLog = afterApply('due', { store: emptyStore(), nowMs: at, tz: TZ, tracker: [{ num: '9', company: 'Hand Co', status: 'Applied', lastDate: '2026-09-01', fromLog: false }] });
+  assert.deepEqual(noLog.statusChanges, [], 'a row with no status history is proposed, not changed');
+  assert.match(noLog.lines.join('\n'), /stale: Hand Co looks stale \(Applied \d+ days\); proposed Discarded, not changed: no status history/);
+  const many = Array.from({ length: 5 }, (_, i) => ({ num: String(20 + i), company: `Old ${i}`, status: 'Applied', lastDate: '2026-09-01', fromLog: true }));
+  const mass = afterApply('due', { store: emptyStore(), nowMs: at, tz: TZ, tracker: many });
+  assert.deepEqual(mass.statusChanges, [], 'more than stale_max_per_run rows at once are all proposals');
+  assert.equal(mass.lines.filter((l) => /proposed Discarded, not changed: 5 rows look stale at once \(limit 3 a run\)/.test(l)).length, 5);
+});
+
+test('review 9: a follow-up is drafted once per step, not again every day', () => {
+  let store = afterApply('interviewed', { store: emptyStore(), input: { company: 'Northwind Robotics', role: 'SWE Intern', date: '2026-12-09' }, nowMs: NOW, tz: TZ }).store;
+  const tracker = [{ num: '7', company: 'Northwind Robotics', role: 'SWE Intern', status: 'Interview', lastDate: '2026-12-09', fromLog: true }];
+  const day1 = afterApply('due', { store, nowMs: zonedMs('2026-12-19', '08:00', TZ), tz: TZ, tracker });
+  assert.equal(day1.drafts.filter((d) => /followup-1/.test(d.name)).length, 1);
+  const day2 = afterApply('due', { store: day1.store, nowMs: zonedMs('2026-12-20', '08:00', TZ), tz: TZ, tracker });
+  assert.equal(day2.drafts.filter((d) => /followup-1/.test(d.name)).length, 0);
+  store = day2.store;
+});
+
+test('followupDue, staleRows, bulkMail and assessmentPhrase', () => {
+  assert.deepEqual(followupDue({ interviewDate: '2026-12-08' }), { thankYouBy: '2026-12-09', next: '2026-12-18', sentCount: 0, done: false });
+  assert.equal(followupDue({ interviewDate: '2026-12-08', sent: ['2026-12-18'] }).next, '2026-12-25');
+  assert.equal(followupDue({ interviewDate: '2026-12-08', sent: ['2026-12-18', '2026-12-25', '2027-01-01'] }).done, true, 'at most 1 plus 2 more');
+  const rows = [
+    { num: '1', company: 'A', status: 'Applied', lastDate: '2026-10-01' },
+    { num: '2', company: 'B', status: 'Applied', lastDate: '2026-11-30' },
+    { num: '3', company: 'C', status: 'Rejected', lastDate: '2026-01-01' },
+    { num: '4', company: 'D', status: 'Interview', lastDate: '2026-11-01' },
+  ];
+  assert.deepEqual(staleRows(rows, { today: '2026-12-03', staleDays: { Applied: 45, Interview: 30 } }).map((r) => [r.num, r.days]), [['1', 63], ['4', 32]]);
+  assert.deepEqual(staleRows(rows, { today: '2026-12-03', staleDays: { Applied: 0 } }), [], '0 never closes');
+  assert.ok(bulkMail('Tips to ace your interview ... Unsubscribe | Manage preferences'));
+  assert.ok(!bulkMail('We would like to invite you to an interview next week.'));
+  assert.ok(assessmentPhrase('Please complete the online assessment'));
+  assert.ok(!assessmentPhrase('Thanks for applying'));
+});
+
+test('matchStories ranks story-bank blocks by words shared with the posting and shows titles only', () => {
+  const bank = [
+    '# Story Bank', '', '## Stories', '',
+    '### [Testing] Flaky test triage', '**A (Action):** Built a retry dashboard in Python for the CI suite.', '**R (Result):** Cut flaky reruns by 40%.', '**Best for questions about:** debugging, automation',
+    '', '### [Team] Club treasurer', '**A (Action):** Ran the budget spreadsheet.', '**Best for questions about:** ownership',
+  ].join('\n');
+  const got = matchStories(bank, 'We need Python automation for CI and debugging skills.');
+  assert.equal(got[0].title, '[Testing] Flaky test triage');
+  for (const w of ['automation', 'debugging', 'python']) assert.ok(got[0].matched.includes(w), w);
+  assert.ok(!JSON.stringify(got).includes('40%'), 'no figure from a story reaches the pack');
+  assert.equal(got.length, 1, 'a story sharing no word is left out');
+});
+
+test('afterApply oa: deadline read, reminders, a calendar event; no deadline asks once', () => {
+  const r = afterApply('oa', { store: emptyStore(), input: { company: 'Northwind Robotics', role: 'SWE Intern', text: 'Please complete the CodeSignal assessment within 7 days.', received: RECEIVED }, nowMs: NOW, tz: TZ, name: 'Riley' });
+  assert.equal(r.store.oas[0].deadline, '2026-12-10');
+  assert.match(r.lines[0], /due 2026-12-10 .*reminders arrival 2026-12-03, 3d 2026-12-07, 1d 2026-12-09\. No help is given during an OA/);
+  assert.deepEqual(r.events[0].reminders, [4320, 1440]);
+  assert.equal(r.events[0].date, '2026-12-10');
+  const a = afterApply('oa', { store: emptyStore(), input: { company: 'Contoso', text: 'Here is your assessment link.', received: RECEIVED }, nowMs: NOW, tz: TZ });
+  assert.ok(a.lines.some((l) => /^ask: Contoso OA has no deadline/.test(l)));
+  const again = afterApply('oa', { store: a.store, input: { company: 'Contoso', text: 'Reminder: assessment link.', received: RECEIVED }, nowMs: NOW, tz: TZ });
+  assert.ok(!again.lines.some((l) => l.startsWith('ask:')), 'asked only once');
+  const given = afterApply('oa', { store: again.store, input: { company: 'Contoso', deadline: '2026-12-12' }, nowMs: NOW, tz: TZ });
+  assert.equal(given.store.oas.length, 1, 'the answer updates the same OA');
+  assert.equal(given.store.oas[0].deadline, '2026-12-12');
+});
+
+test('afterApply plan breaks a deadline tie by the tracker score: the higher-scored OA gets the earlier block', () => {
+  let store = emptyStore();
+  for (const company of ['Low Co', 'High Co']) store = afterApply('oa', { store, input: { company, deadline: '2026-12-08' }, nowMs: NOW, tz: TZ }).store;
+  const tracker = [{ num: '1', company: 'Low Co', score: '3.6/5' }, { num: '2', company: 'High Co', score: '4.4/5' }];
+  const plan = afterApply('plan', { store, nowMs: NOW, tz: TZ, tracker });
+  assert.deepEqual(plan.lines.map((l) => /^oa plan: (\w+ Co)/.exec(l)?.[1]), ['High Co', 'Low Co']);
+});
+
+test('afterApply plan drafts an extension request for an OA that cannot fit, and invite drafts 3 slots or prepares a booking', () => {
+  let store = afterApply('oa', { store: emptyStore(), input: { company: 'Tight Co', deadline: '2026-12-03' }, nowMs: zonedMs('2026-12-03', '20:30', TZ), tz: TZ }).store;
+  const plan = afterApply('plan', { store, nowMs: zonedMs('2026-12-03', '20:30', TZ), tz: TZ, name: 'Riley' });
+  assert.match(plan.lines[0], /Tight Co due 2026-12-03: no 120-minute opening/);
+  assert.match(plan.drafts[0].name, /tight-co-oa-extension\.md$/);
+  assert.match(plan.drafts[0].text, /extend the deadline/);
+  assert.match(plan.drafts[0].text, /Draft only: nothing is sent without your OK/);
+  const invite = afterApply('invite', { store: emptyStore(), input: { company: 'Northwind Robotics', role: 'SWE Intern', contact: 'Sam Lee', text: 'We would like to invite you to an interview. What times work?' }, nowMs: NOW, tz: TZ, name: 'Riley', busy: [], busyKnown: true });
+  assert.match(invite.drafts[0].text, /^Subject: Re: interview for SWE Intern at Northwind Robotics/);
+  assert.equal((invite.drafts[0].text.match(/^- \w+day, /gm) ?? []).length, 3, 'three slots offered');
+  assert.match(invite.drafts[0].text, /Hi Sam,/);
+  assert.match(invite.drafts[0].text, /Times checked against your calendar/);
+  const link = afterApply('invite', { store: emptyStore(), input: { company: 'Northwind Robotics', text: 'Book a slot: https://calendly.com/northwind/interview' }, nowMs: NOW, tz: TZ });
+  assert.match(link.lines[0], /booking prepared for your OK/);
+  assert.match(link.drafts[0].text, /Nothing is booked before your OK/);
+  store = link.store;
+  assert.equal(store.interviews[0].state, 'invited');
+});
+
+test('afterApply interview writes a 1-day and 1-hour reminder event and the prep pack; due closes stale rows and drafts follow-ups', () => {
+  const iv = afterApply('interview', { store: emptyStore(), input: { company: 'Northwind Robotics', role: 'SWE Intern', at: '2026-12-09T10:00', prep: { resume: 'data/output/r.pdf', posting: 'data/jds/x.txt', stories: [] } }, nowMs: NOW, tz: TZ });
+  assert.deepEqual(iv.events[0].reminders, [1440, 60]);
+  assert.equal(iv.events[0].start, zonedMs('2026-12-09', '10:00', TZ));
+  assert.match(iv.prep.text, /# Interview prep: Northwind Robotics, SWE Intern/);
+  assert.match(iv.prep.text, /Resume: data\/output\/r\.pdf/);
+  assert.match(iv.prep.text, /Cover letter: none on file/);
+  assert.match(iv.prep.text, /No research note yet/);
+  assert.match(iv.prep.text, /interview\/practice mode/);
+  const done = afterApply('interviewed', { store: iv.store, input: { company: 'Northwind Robotics', role: 'SWE Intern', date: '2026-12-09' }, nowMs: NOW, tz: TZ, name: 'Riley' });
+  assert.match(done.drafts[0].name, /thank-you\.md$/);
+  const later = zonedMs('2026-12-19', '08:00', TZ);
+  const tracker = [{ num: '7', company: 'Northwind Robotics', role: 'SWE Intern', status: 'Interview', lastDate: '2026-12-09' }, { num: '8', company: 'Old Co', role: 'Analyst', status: 'Applied', lastDate: '2026-10-01', fromLog: true }];
+  const due = afterApply('due', { store: done.store, nowMs: later, tz: TZ, name: 'Riley', tracker });
+  assert.ok(due.drafts.some((d) => /followup-1\.md$/.test(d.name)), due.lines.join('\n'));
+  assert.deepEqual(due.statusChanges, [{ num: '8', status: 'Discarded', note: 'closed as stale: Applied for 79 days (limit 45); prior status Applied' }]);
+  const rejected = afterApply('due', { store: done.store, nowMs: later, tz: TZ, tracker: [{ ...tracker[0], status: 'Rejected' }] });
+  assert.ok(!rejected.drafts.length, 'no follow-up once the process moved on');
+});
+
+test('afterApply offer and rejected: deadline tracked with compare and negotiate pointers; feedback ask, keep-warm and cooldown', () => {
+  const offer = afterApply('offer', { store: emptyStore(), input: { company: 'Northwind Robotics', text: 'We are pleased to extend an offer. Please let us know by December 14.', received: RECEIVED }, nowMs: NOW, tz: TZ });
+  assert.match(offer.lines[0], /decide by 2026-12-14\. Compare offers with the ofertas mode and prepare with the offer-prep mode/);
+  assert.equal(offer.events[0].date, '2026-12-14');
+  const rej = afterApply('rejected', { store: emptyStore(), input: { company: 'Contoso', contact: 'Dana Wu' }, nowMs: NOW, tz: TZ, name: 'Riley' });
+  assert.deepEqual(rej.drafts.map((d) => d.name.replace(/^\d{4}-\d{2}-\d{2}-/, '')), ['contoso-feedback-ask.md', 'contoso-keep-warm.md']);
+  assert.equal(rej.store.rejections[0].reapplyAfter, '2027-06-01');
+  assert.throws(() => afterApply('nope', { nowMs: NOW, tz: TZ }), /unknown after-apply command/);
+});

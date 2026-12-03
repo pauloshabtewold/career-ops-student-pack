@@ -32,7 +32,9 @@ test('M-005-S16-osdr the scheduled inbox pass runs inbox.mjs with --classify-out
 // The T7-on order, injected through inboxDeps.t7On so it does not depend on the shipped verdicts: the rules decide the
 // own-domain rejection without an agent call, and only the relay mail the rules cannot tie to the company goes to the
 // classifier, whose answer stays a proposal.
-test('M-005-S16-osdr with T7 on the scheduled inbox pass applies a rule-matched outcome without the classifier and sends only unmatched mail to it', async () => {
+// Phase 5 review 1 changed this case: with T7 on the classifier still checks a mail the rules and sender would set (a
+// set needs all three), and T7 saves the call on mail that stays a proposal anyway.
+test('M-005-S16-osdr with T7 on the scheduled inbox pass sends only the rule-and-sender-matched mail to the classifier, sets it when the classifier agrees, and leaves relay mail a proposal with no call', async () => {
   const r = makeInboxRoot();
   try {
     const relay = msg('o-602', 'Contoso Analytics <no-reply@ats-relay.example.com>', 'Your Contoso Analytics application', 'Thank you for applying to Contoso Analytics. We have decided to move forward with other candidates.');
@@ -44,11 +46,11 @@ test('M-005-S16-osdr with T7 on the scheduled inbox pass applies a rule-matched 
     };
     const { calls, statusCalls } = await runPass(r, { inboxPass, handlers: { claude }, inboxDeps: { t7On: true } });
     const classifierCalls = calls.claude.filter((c) => !c.args.includes('stream-json'));
-    assert.equal(classifierCalls.length, 1, 'only the relay mail goes to the classifier');
-    assert.ok(!classified.some((t) => t.includes('o-601') || t.includes('Northwind')), 'the rule-matched mail is not classified');
+    assert.equal(classifierCalls.length, 1, 'only the rule-and-sender-matched mail goes to the classifier');
+    assert.ok(!classified.some((t) => t.includes('o-602') || t.includes('Contoso')), 'the relay mail, a proposal anyway, is not classified');
     const setCalls = statusCalls.filter((c) => c.argv[0] === 'set-status.mjs');
     assert.equal(setCalls.length, 1, `one row changes: ${JSON.stringify(setCalls.map((c) => c.argv))}`);
-    assert.ok(setCalls[0].argv.includes('Rejected') && setCalls[0].argv.includes('1'), 'the Northwind Robotics row is set to Rejected by the rules');
+    assert.ok(setCalls[0].argv.includes('Rejected') && setCalls[0].argv.includes('1'), 'the Northwind Robotics row is set to Rejected once the classifier agrees');
     const digest = r.read(digestFile);
     assert.match(digest, /o-602 Contoso Analytics/, 'the relay mail is a proposal in the digest');
   } finally {

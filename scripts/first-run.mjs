@@ -27,6 +27,7 @@ import { resolvePaths } from '../lib/paths.mjs';
 import { PresetError, loadMerged } from '../lib/presets.mjs';
 import { ALL, CHUNK_ROWS, DEFAULT_FIRST_RUN, readTriageUsage, resolveTriageBudget, rowsLeft } from '../lib/triage-budget.mjs';
 import { oneLine, stepErrorText } from '../lib/text.mjs';
+import { showNotice } from './metrics.mjs';
 import { defaultRunner } from '../lib/upstream.mjs';
 
 const DEFAULT_SHOWN = 20;
@@ -87,7 +88,7 @@ export function queueView(pipelineText, merged, sidecarText = '') {
 
 // Returns 1 only when config/student.yml is missing. A failed ingest step is a report line and the run goes on, so the
 // student always gets a list of rows to triage.
-export async function firstRun({ root, dataDir, packRoot, today, shown = DEFAULT_SHOWN, listOnly = false, queue = false, step = null, runner = defaultRunner, out = (s) => console.log(s) }) {
+export async function firstRun({ root, dataDir, packRoot, today, shown = DEFAULT_SHOWN, listOnly = false, queue = false, step = null, runner = defaultRunner, out = (s) => console.log(s), env = process.env }) {
   const config = await loadStudentConfig({ root });
   if (!config) {
     out('INTERVIEW: run student/interview/interview.md before anything else');
@@ -111,6 +112,12 @@ export async function firstRun({ root, dataDir, packRoot, today, shown = DEFAULT
   const used = readTriageUsage(dataDir, today).firstRun;
   const report = formatFirstRunReport(summarizePending(existsSync(file) ? readFileSync(file, 'utf8') : '', readSidecar(dataDir)), Math.min(shown, rowsLeft(budget, used)), { budget, used });
   for (const line of report) out(line);
+  // The metrics setup notice, once, before the daily run could send anything (scripts/metrics.mjs showNotice).
+  try {
+    showNotice({ dataDir, config, env, today, say: out });
+  } catch (err) {
+    out(`metrics notice not shown (${oneLine(err.message)})`);
+  }
   return 0;
 }
 

@@ -28,6 +28,9 @@ Everything career-ops itself does works when asked in plain words. Say any phras
 
 - "check my inbox" or "check my mail": reads alert emails and company replies now (`modes/inbox.md`).
 - "turn off the inbox pass": stops the scheduled inbox pass (`modes/inbox.md`).
+- "my OA plan": lists open online assessments by deadline and rank in your OA hours, with reminders and any extension request drafted (`scripts/after-apply.mjs`).
+- "interview prep pack": builds the prep pack for a scheduled interview and puts the interview on your calendar with reminders 1 day and 1 hour before (`scripts/after-apply.mjs`).
+- "turn off metrics": stops the anonymous daily counts the pack sends (`scripts/metrics.mjs`).
 
 ## Settings
 

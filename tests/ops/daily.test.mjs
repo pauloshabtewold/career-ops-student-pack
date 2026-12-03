@@ -111,3 +111,26 @@ test('M-008-S5 a live lock younger than 12 hours gives an ABORT line, exit 0 and
     s.cleanup();
   }
 });
+
+// Phase 5 review 4: the after-apply and metrics steps show every line in the digest, so an automatic Discard and the
+// whole metrics notice reach the student; the first send only shows the notice, and sending starts on a later run.
+test('review 4: the digest carries every after-apply set/stale line and the whole metrics notice', () => {
+  const s = setup();
+  try {
+    writeFileSync(join(s.data, 'applications.md'), APPS.replace('| 1 | 2026-10-10 |', '| 1 | 2026-08-01 |'));
+    writeFileSync(join(s.data, 'status-log.tsv'), '1\t2026-08-01\tEvaluated\tApplied\tmanual\t\n');
+    writeFileSync(join(s.data, 'after-apply.json'), JSON.stringify({ v: 1, oas: [{ key: 'k', company: 'Other Co', role: '', arrived: '2026-10-20', deadline: '2026-10-30', done: false }], interviews: [], offers: [], rejections: [], asked: [] }));
+    const argv = [join(PACK_ROOT, 'scripts', 'daily.mjs'), '--root', s.up.root, '--data-dir', s.data, '--today', '2026-10-27'];
+    const out = spawnSync(process.execPath, argv, { cwd: PACK_ROOT, encoding: 'utf8', timeout: 120000, env: { ...process.env, CAREER_OPS_METRICS: 'on', CAREER_OPS_METRICS_URL: 'https://metrics.example.invalid/v1/counts' } });
+    assert.equal(out.status, 0, out.stderr);
+    const digest = readFileSync(join(s.data, 'digest', 'student-2026-10-27.md'), 'utf8');
+    assert.match(digest, /- after-apply: .*reminder: Other Co OA due 2026-10-30 \(3 days left\)|- after-apply: ok \(reminder: Other Co OA due 2026-10-30/);
+    assert.match(digest, /stale: Example Robotics, Data Intern closed as Discarded \(Applied 87 days\)/);
+    assert.match(digest, /set: #1 Discarded/);
+    for (const part of ['Metrics notice: once a day', 'No names, companies, job titles, links', 'metrics.mjs off` or CAREER_OPS_METRICS=off', 'Sending starts on the next run.']) assert.ok(digest.includes(part), `${part}\n${digest}`);
+    assert.ok(existsSync(join(s.data, 'metrics', 'notice-shown')));
+    assert.equal(existsSync(join(s.data, 'metrics', 'last-sent')), false, 'nothing is sent on the run that shows the notice');
+  } finally {
+    s.cleanup();
+  }
+});

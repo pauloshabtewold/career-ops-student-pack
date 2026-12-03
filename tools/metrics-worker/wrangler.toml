@@ -1,0 +1,10 @@
+# Cloudflare Worker config for the pack metrics Worker. Not deployed by the repo: see README.md in this folder.
+# database_id is filled in by the maintainer after `npx wrangler d1 create career-ops-metrics`.
+name = "career-ops-metrics"
+main = "worker.mjs"
+compatibility_date = "2026-11-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "career-ops-metrics"
+database_id = ""

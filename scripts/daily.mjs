@@ -78,8 +78,12 @@ const MONTHLY_STEPS = ['cycle', 'discover-github-lists', 'audit-portals'];
 // Step names in run order. Monthly and Sunday steps are listed only on the days they run.
 export function plannedSteps({ today, markerText, hasConfig, feeds = [] }) {
   if (!hasConfig) return ['config'];
-  return ['snapshot', ...(monthlyDue(today, markerText) ? MONTHLY_STEPS : []), ...ingestStepNames({ sweep: isSunday(today), feeds })];
+  return ['snapshot', ...(monthlyDue(today, markerText) ? MONTHLY_STEPS : []), ...ingestStepNames({ sweep: isSunday(today), feeds }), ...AFTER_STEPS];
 }
+
+// After the ingest: today's after-apply reminders, drafts and stale close-outs, then the anonymous metrics counts (sent
+// only when the switch is on and a Worker URL is set; scripts/metrics.mjs).
+const AFTER_STEPS = ['after-apply', 'metrics'];
 
 // A preset that cannot be read leaves the extra feeds out; github-lists and the scan still run.
 function feedsFor(root, config) {
@@ -94,8 +98,9 @@ function runSteps({ root, dataDir, packRoot, today, config, limits, runner, resu
   const step = (name, fn) => {
     try {
       const out = fn();
-      // github-lists puts its count line first; a time-budget deferral warning is shown as an extra line.
-      const extra = name === 'github-lists' ? String(out ?? '').split('\n').map((l) => l.trim()).filter(Boolean).slice(1) : [];
+      // github-lists puts its count line first; a time-budget deferral warning is shown as an extra line. after-apply and
+      // metrics show every line: an automatic Discard and the whole metrics notice must reach the student.
+      const extra = ['github-lists', ...AFTER_STEPS].includes(name) ? String(out ?? '').split('\n').map((l) => l.trim()).filter(Boolean).slice(1) : [];
       results.push({ name, ok: true, detail: oneLine(out), extra });
     } catch (err) {
       results.push({ name, ok: false, detail: stepErrorText(err) });
@@ -120,6 +125,8 @@ function runSteps({ root, dataDir, packRoot, today, config, limits, runner, resu
     writeFileSync(markerFile, `${today.slice(0, 7)}\n`);
   }
   ingestSteps({ root, dataDir, packRoot, today, runner, step, sweep: isSunday(today), feeds: feedsFor(root, config), flag: (line) => flags.push(line) });
+  step('after-apply', () => pack('after-apply.mjs', ['due', '--today', today]));
+  step('metrics', () => pack('metrics.mjs', ['send', '--today', today]));
 }
 
 // A health check that throws becomes one digest line; it never fails the run.
