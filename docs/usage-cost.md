@@ -4,7 +4,7 @@ The model triage reads each untriaged posting and writes a verdict. It spends yo
 
 ## Your triage budget
 
-- **Daily budget**: how many rows the scheduled triage and any triage in a session may score in one local day. The default is 20. Set any whole number or `all` (every untriaged Pending row, in calls of 20 rows). 0 turns it off.
+- **Daily budget**: how many rows the scheduled triage and any triage in a session may score in one local day. The default is 100 (five calls of 20). Set any whole number or `all` (every untriaged Pending row, in calls of 20 rows). 0 turns it off.
 - **First-run budget**: how many rows the interview's first run may score. The default is 60 (the first 20 plus two more batches of 20), counted across every date.
 
 Look at it, price a value, change it and record rows with the `triage-budget` script in the student folder:
