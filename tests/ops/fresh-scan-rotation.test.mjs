@@ -73,3 +73,29 @@ test('P6 error: a guard that says no pauses the read before budget.mjs is asked,
     assert.deepEqual(keywordsRead(ok.calls), [SEARCHES[0]]);
   });
 });
+
+// Re-review R1: the hour after a failed page read, the same search's window still reaches back to its last good read.
+test('P6 error: a page read that fails leaves the next window anchored at the last good read', async () => {
+  const { freshScan } = await import('../../scripts/fresh-scan.mjs');
+  const one = config.replace(/linkedin_searches:[\s\S]*$/, 'linkedin_searches:\n  - sdet\n');
+  const r = makeRoot({ config: one });
+  r.write('portals.yml', 'tracked_companies: []\n');
+  r.write('data/pipeline.md', pipelineText());
+  try {
+    const paths = resolvePaths({ root: r.root, dataDir: r.data });
+    const windows = [];
+    for (const [h, fail] of [[8, false], [9, true], [10, false]]) {
+      const run = fakeRunner();
+      const runner = (cmd, args = []) => {
+        if (fail && basename(String(args[0] ?? '')) === 'chrome.mjs') { run.calls.push({ script: 'chrome.mjs', args }); throw Object.assign(new Error('page timed out'), { status: 1 }); }
+        return run.runner(cmd, args);
+      };
+      const at = new Date(Date.UTC(2026, 11, 3, h, 5));
+      await freshScan({ paths, today: TODAY, linkedinOnly: true, deps: { runner, sleep: async () => {}, now: () => at, fetchFn: async () => { throw new Error('no fetch'); } } });
+      windows.push(...windowsRead(run.calls));
+    }
+    assert.deepEqual(windows, ['r3600', 'r4200', 'r7800']);
+  } finally {
+    r.cleanup();
+  }
+});

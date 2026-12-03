@@ -41,7 +41,7 @@ import { runText } from '../lib/run.mjs';
 import { appendTsv, readTsv, writeAtomic } from '../lib/tsv.mjs';
 import { urlKey } from '../lib/url-key.mjs';
 import { append as appendLedger, zeroRow } from '../lib/usage-ledger.mjs';
-import { markRead, pickSearch } from '../lib/shared/search-rotation.mjs';
+import { markOk, markRead, pickSearch } from '../lib/shared/search-rotation.mjs';
 import { readArchetypes, savedSearches } from './alert-plan.mjs';
 import { applyTriageFile, parseResults } from './apply-triage.mjs';
 import { CEILINGS, effectiveLimits } from './budget.mjs';
@@ -305,13 +305,17 @@ async function linkedinFresh({ paths, config, runner, notes, nowFn, sleep, force
       return { pages: 0, jobs: [] };
     }
   }
-  // The logged read spends the hour whether or not the page loads, so the rotation moves on with it.
-  writeAtomic(join(paths.dataDir, ROTATION_FILE), `${JSON.stringify(markRead(rotation, pick.search, nowFn(), searches))}\n`);
+  // The logged read spends the hour whether or not the page loads, so the rotation moves on with it; only a page that
+  // loads moves the start of that search's next window (lastOk).
+  const at = nowFn();
+  const marked = markRead(rotation, pick.search, at, searches);
+  writeAtomic(join(paths.dataDir, ROTATION_FILE), `${JSON.stringify(marked)}\n`);
   const read = packScript(paths, runner, 'chrome.mjs', ['read', pick.url, '--links'], 120 * 1000);
   if (!read.ok) {
     notes.push(`fresh scan: LinkedIn page not read (${firstLine(read)})`);
     return { pages: 0, jobs: [] };
   }
+  writeAtomic(join(paths.dataDir, ROTATION_FILE), `${JSON.stringify(markOk(marked, pick.search, at, searches))}\n`);
   notes.push(`fresh scan: LinkedIn search ${pick.index + 1} of ${searches.length} read ("${pick.search.keywords}", past ${Math.round(pick.windowS / 60)} min)`);
   return { pages: 1, jobs: linkedinJobs(read.out) };
 }

@@ -67,6 +67,13 @@ the lock (`tests/scripts/ats-sweep.test.mjs`); two proposals for one company on 
 row (`tests/shared/board-proposals.test.mjs`); a blacklisted look-alike (`tests/scripts/lookalike.test.mjs`). A job link
 on a foreign host still stages only the canonical LinkedIn URL (`tests/shared/alert-parsers.test.mjs`).
 
+Re-review R1 (2026-12-03): the rotation state keeps `lastOk` beside `lastRead`, so a logged read whose page fails moves
+the turn while that search's next window still starts at its last good read (`tests/shared/search-rotation.test.mjs`,
+`tests/ops/fresh-scan-rotation.test.mjs`: windows `r3600`, `r4200`, then `r7800` after a failed hour). Left as
+documented limits: R2 (one page per read, so a broad search with more than a page of cards in its window misses the
+older ones), R3 (the non-alert LinkedIn sender list is fixed; the cap-reached line shows when it matters) and R4 (two
+sweeps finding the same stale lock at the same moment can both remove it).
+
 ## Greenhouse first_published (phase 1)
 
 `lib/ats-boards.mjs` line 42 reads `iso(j.first_published ?? j.updated_at)`; `tests/lib/ats-boards-posted.test.mjs` covers it (personal: `local/v2/tests/scripts/fresh-scan.test.mjs`).
