@@ -325,7 +325,7 @@ function activeCompanyRefusal({ action, args, L, rows, contacts, nowMs, refuse }
     return contact && !closedStage(contact, nowMs, { inviteWithdrawDays: L.invite_withdraw_days, nudgeAfterDays: L.nudge_min_days });
   };
   const active = others.filter(open);
-  return active.length >= L.contacts_active_per_company ? refuse(`${args.company} already has an active ${channel} contact (${active[0]}); one per channel at a time`, { unlogged: true }) : null;
+  return active.length >= L.contacts_active_per_company ? refuse(`${args.company} already has an active contact (${active[0]}) on ${channel}; one per channel at a time`, { unlogged: true }) : null;
 }
 
 function messageRule(ctx) {

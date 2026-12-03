@@ -78,9 +78,9 @@ test('one active contact per company per channel: a recruiter email and one engi
   assert.equal(ev('linkedin.message', { args: { target: 'Jordan Fixture', company: 'Example Robotics', length: 100 }, history: [recruiterMail] }).status, 'ok', 'LinkedIn next to an active email contact');
   const second = ev('linkedin.message', { args: { target: 'Morgan Mock', company: 'Example Robotics', length: 100 }, history: [engineerMsg, recruiterMail] });
   assert.equal(second.status, 'refused');
-  assert.match(second.reason, /active linkedin contact \(Jordan Fixture\)/);
+  assert.match(second.reason, /active contact \(Jordan Fixture\) on linkedin/);
   const secondMail = ev('gmail.send', { args: { target: 'Casey Stub', company: 'Example Robotics', email: 'casey@example.com' }, history: [engineerMsg, recruiterMail] });
-  assert.match(secondMail.reason, /active email contact \(Riley Sample\)/);
+  assert.match(secondMail.reason, /active contact \(Riley Sample\) on email/);
 });
 
 test('an approved item scheduled for later waits until its time', () => {

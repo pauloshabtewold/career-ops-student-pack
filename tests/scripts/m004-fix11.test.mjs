@@ -26,6 +26,9 @@ import { makeRoot } from '../helpers/script-harness.mjs';
 import { serializeTsv } from '../../lib/tsv.mjs';
 import * as od from '../../scripts/outreach-drafts.mjs';
 import { ALICE, APP, CV, DAY, GLOBEX, PROFILE, TITLE, blockIn, draftIn, knownIn, person, round, roundFor } from '../helpers/outreach-verify-harness.mjs';
+// Phase 4 ships connection requests with no note (outreach.connect_notes off); these tests cover the notes path, so
+// they turn it on.
+const NOTES_ON = 'outreach:\n  connect_notes: "on"\n';
 
 const NORA = person('Nora Nudge', 'Umbrella Example', 'follow-up');
 const logOf = (rows) => ({ 'data/action-log.tsv': serializeTsv([...LOG_HEADER], rows.map(([date, action, target, company, detail = '']) => ({ ts: `${date}T12:00:00.000Z`, date, session: 'fixture', action, target, company, approval: '', detail }))) });
@@ -203,7 +206,7 @@ test('fix 11 C draft 2 of 3 throws on its claim check call, or answers malformed
 });
 
 test('fix 11 C through runHeadless: each call carries the short per-call timeout, a timed-out call holds one draft, and the ledger rows of the others stay', async () => {
-  const r = makeRoot();
+  const r = makeRoot({ config: NOTES_ON });
   try {
     r.write('cv.md', CV);
     r.write('config/profile.yml', PROFILE);

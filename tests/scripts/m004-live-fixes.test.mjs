@@ -22,6 +22,9 @@ import { addFollowupTo, outreachDrafts, verifyPrompt } from '../../scripts/outre
 import { LOG_HEADER, at, makePack, row, shiftDate } from '../helpers/budget-harness.mjs';
 import { due, linesFor } from '../helpers/outreach-harness.mjs';
 import { PACK_ROOT, makeRoot } from '../helpers/script-harness.mjs';
+// Phase 4 ships connection requests with no note (outreach.connect_notes off); these tests cover the notes path, so
+// they turn it on.
+const NOTES_ON = 'outreach:\n  connect_notes: "on"\n';
 
 const DAY = '2026-11-22';
 const SUBMITTED = shiftDate(DAY, -8);
@@ -77,7 +80,7 @@ const headlessFor = (texts = {}, claims = {}) => async (opts) => {
 };
 
 function liveRoot({ config = '' } = {}) {
-  const r = makeRoot({ config });
+  const r = makeRoot({ config: `${NOTES_ON}${config}` });
   r.write('cv.md', CV);
   r.write('config/profile.yml', PROFILE);
   r.write('data/contacts.tsv', serializeTsv(['date', 'company', 'name', 'stage', 'role'], [

@@ -134,3 +134,14 @@ test('apply now or wait: hold only for a likely referral, three days at most; we
   assert.equal(holdDecision({ today, connectOn: '2026-11-29', postedDays: 2 }).hold, false);
   assert.equal(holdDecision({ today, postedDays: 1 }).hold, false);
 });
+
+test('job ids come from a note first, then the posting URL', async () => {
+  const { jobIdOf } = await import('../../lib/shared/outreach-plan.mjs');
+  assert.equal(jobIdOf({ url: 'https://boards.greenhouse.io/example/jobs/4012345', notes: 'req=JR-77 posted~2d' }), 'JR-77');
+  assert.equal(jobIdOf({ url: 'https://boards.greenhouse.io/example/jobs/4012345' }), '4012345');
+  assert.equal(jobIdOf({ url: 'https://example.com/careers?gh_jid=55512' }), '55512');
+  assert.equal(jobIdOf({ url: 'https://example.wd5.myworkdayjobs.com/en-US/careers/job/Austin/Software-Intern_R-104233' }), 'R-104233');
+  assert.equal(jobIdOf({ url: 'https://jobs.lever.co/example/0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b' }), '0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b');
+  assert.equal(jobIdOf({ url: 'https://www.linkedin.com/jobs/view/3999123456/' }), '3999123456');
+  assert.equal(jobIdOf({ url: 'https://example.com/careers/software-intern' }), '');
+});

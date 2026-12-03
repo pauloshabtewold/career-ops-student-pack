@@ -83,7 +83,7 @@ test('M-002-S21 compat-hash --write rewrites only budgetSha256, keeping key orde
 // decision 2026-11-29) added email_per_day, the two hourly LinkedIn read limits, one active contact per company per
 // channel, the LinkedIn guard and the not_before wait (was 3344ffb0fb6525a4...).
 test('M-001-S13-vuak keep: scripts/budget.mjs and compat.json budgetSha256 stay byte-identical', () => {
-  const PINNED = '43ef96ae1abcd2b281adb36d7c1d2d9c7c9a53b562e3e38e751cc99228d6732f';
+  const PINNED = 'c81676705cbf63ff2a7c85e3ac7038832719afcf34de3ac029909327dc5b6277';
   assert.equal(sha(join(PACK_ROOT, 'scripts', 'budget.mjs')), PINNED);
   assert.equal(JSON.parse(readFileSync(join(PACK_ROOT, 'compat.json'), 'utf8')).budgetSha256, PINNED);
 });

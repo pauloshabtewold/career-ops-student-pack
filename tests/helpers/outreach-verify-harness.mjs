@@ -11,6 +11,9 @@ import { resolvePaths } from '../../lib/paths.mjs';
 import { serializeTsv } from '../../lib/tsv.mjs';
 import { outreachDrafts } from '../../scripts/outreach-drafts.mjs';
 import { makeRoot } from './script-harness.mjs';
+// Phase 4 ships connection requests with no note (outreach.connect_notes off); these tests cover the notes path, so
+// they turn it on.
+const NOTES_ON = 'outreach:\n  connect_notes: "on"\n';
 
 export const DAY = '2026-11-22';
 export const ACME = 'Acme Example';
@@ -45,7 +48,7 @@ export const SOURCES = `${CV}\nSam Placeholder\nsam@example.com`;
 // drafts(opts, n) answers the n-th drafting call (0-based); verdict(prompt, n) answers the n-th verify call.
 // send: also send item 1 (an email) through sendEmail and return the body the thread archive kept.
 export async function round({ due = [], followups = [], replies = [], drafts, verdict = () => '{"unsupported": []}', cv = CV, send = false, extraFiles = {} }) {
-  const r = makeRoot();
+  const r = makeRoot({ config: NOTES_ON });
   r.write('cv.md', cv);
   r.write('config/profile.yml', PROFILE);
   r.write('data/contacts.tsv', serializeTsv(['date', 'company', 'name', 'stage', 'role'], []));

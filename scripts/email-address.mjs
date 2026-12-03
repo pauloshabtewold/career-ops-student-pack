@@ -1,0 +1,94 @@
+#!/usr/bin/env node
+// Finds an email address for an outreach contact, only from sources (lib/shared/email-address.mjs): an address printed in
+// the posting or on the company page, found in the student's inbox, or returned by the optional finder whose key sits
+// in the environment variable named by outreach.email_finder_key_env. A pattern is used only when two or more real
+// addresses on the domain (data/outreach/email-samples.tsv, or the finder) agree; the domain needs a mail server (free MX
+// lookup); the verifier runs only with the finder key; the first send on a pattern is watched for a bounce
+// (data/outreach/bounces.tsv, written by reply-watch.mjs) before the next. Anything unclear is skipped with a reason.
+// Usage: email-address.mjs resolve --name "First Last" --domain example.com [--email A --source posting|company-page|inbox]
+//        email-address.mjs sample --email A --name "First Last" --source web-sample|inbox|posting|company-page [--url U]
+//        [--root R] [--data-dir D] [--json]
+// Exit codes: 0 an address (resolve) or a sample saved, 2 usage, 3 skipped (the reason is printed).
+import { resolveMx as dnsResolveMx } from 'node:dns/promises';
+import { join } from 'node:path';
+import { readActionLog } from '../lib/action-log.mjs';
+import { UsageError, isMain, parseArgs, runCli } from '../lib/args.mjs';
+import { loadStudentConfig } from '../lib/config.mjs';
+import { resolvePaths } from '../lib/paths.mjs';
+import { appendTsv, readTsv } from '../lib/tsv.mjs';
+import { SOURCES, chooseAddress, domainOf, finderSamples, finderVerify, isEmail, mxCheck, patternOf, patternWatch } from '../lib/shared/email-address.mjs';
+
+export const SAMPLES_FILE = join('outreach', 'email-samples.tsv');
+export const BOUNCES_FILE = join('outreach', 'bounces.tsv');
+const SAMPLE_HEADER = ['email', 'first', 'last', 'source', 'url', 'added'];
+
+export const splitName = (name) => {
+  const parts = String(name ?? '').trim().split(/\s+/).filter(Boolean);
+  return { first: parts[0] ?? '', last: parts.length > 1 ? parts.at(-1) : '' };
+};
+
+// The finder key, read from the variable the student named; never stored or printed.
+const finderKey = (config, env) => {
+  const name = config?.outreach?.email_finder_key_env ?? '';
+  return name ? String(env[name] ?? '') : '';
+};
+
+/**
+ * resolveEmail({ paths, config, name, domain, sourced, now, deps }) -> { email, source, pattern? } | { skip }
+ * deps: resolveMx, fetchFn, env (tests inject stubs; the real ones are node:dns and fetch).
+ */
+export async function resolveEmail({ paths, config = {}, name, domain, sourced = [], now = new Date(), deps = {} }) {
+  const env = deps.env ?? process.env;
+  const fetchFn = deps.fetchFn ?? globalThis.fetch;
+  const d = String(domain ?? '').trim().toLowerCase();
+  const contact = splitName(name);
+  const key = finderKey(config, env);
+  const { rows: sampleRows } = await readTsv(join(paths.dataDir, SAMPLES_FILE));
+  let samples = sampleRows.filter((r) => domainOf(r.email) === d);
+  const found = key ? await finderSamples(d, { key, fetchFn }) : null;
+  if (found) samples = [...samples, ...found];
+  const direct = found?.find((s) => s.first.toLowerCase() === contact.first.toLowerCase() && s.last.toLowerCase() === contact.last.toLowerCase());
+  const allSourced = direct ? [...sourced, { email: direct.email, source: 'finder' }] : sourced;
+  const mx = await mxCheck(d, { resolveMx: deps.resolveMx ?? dnsResolveMx });
+  const actions = await readActionLog(join(paths.dataDir, 'action-log.tsv'));
+  const sends = actions.filter((r) => r.action === 'gmail.send').map((r) => {
+    const email = /(?:^|;)email=([^;]*)/.exec(r.detail ?? '')?.[1] ?? '';
+    return { email, pattern: patternOf(email, splitName(r.target)), ms: r.ms };
+  });
+  const { rows: bounces } = await readTsv(join(paths.dataDir, BOUNCES_FILE));
+  const first = chooseAddress({ contact, domain: d, sourced: allSourced, samples, mx, verify: null, watch: 'unproven' });
+  if (first.skip || first.source !== 'pattern') return first;
+  const watch = patternWatch({ domain: d, pattern: first.pattern, sends, bounces, nowMs: now.getTime() });
+  const verify = key ? await finderVerify(first.email, { key, fetchFn }) : null;
+  return chooseAddress({ contact, domain: d, sourced: allSourced, samples, mx, verify, watch });
+}
+
+async function cmdResolve({ paths, config, flags, deps, say }) {
+  if (!flags.name || !flags.domain) throw new UsageError('resolve needs --name and --domain');
+  if (flags.email && !SOURCES.includes(flags.source ?? '')) throw new UsageError(`--email needs --source, one of ${SOURCES.join(', ')}`);
+  const sourced = flags.email ? [{ email: flags.email, source: flags.source }] : [];
+  const res = await resolveEmail({ paths, config, name: flags.name, domain: flags.domain, sourced, deps });
+  say(flags.json ? JSON.stringify(res) : res.skip ? `email-address: skipped: ${res.skip}` : `email-address: ${res.email} (${res.source}${res.pattern ? `, pattern ${res.pattern}` : ''})`);
+  return res.skip ? 3 : 0;
+}
+
+// A real address seen on the web, in the inbox, a posting or a company page, kept to learn the domain's pattern.
+async function cmdSample({ paths, flags, say }) {
+  if (!isEmail(flags.email) || !flags.name) throw new UsageError('sample needs --email with a real address and --name');
+  if (!SOURCES.includes(flags.source ?? '') || flags.source === 'finder') throw new UsageError('sample needs --source web-sample, inbox, posting or company-page');
+  const { first, last } = splitName(flags.name);
+  if (!last) throw new UsageError('sample needs a first and last name');
+  await appendTsv(join(paths.dataDir, SAMPLES_FILE), SAMPLE_HEADER, [{ email: flags.email.trim().toLowerCase(), first, last, source: flags.source, url: flags.url ?? '', added: new Date().toISOString().slice(0, 10) }]);
+  say(`email-address: sample ${flags.email} saved (${patternOf(flags.email, { first, last }) ?? 'no known pattern'})`);
+  return 0;
+}
+
+export async function main(argv = process.argv.slice(2), deps = {}) {
+  const { command, flags } = parseArgs(argv, { commands: ['resolve', 'sample'], flags: { name: 'string', domain: 'string', email: 'string', source: 'string', url: 'string' } });
+  const paths = resolvePaths({ root: flags.root, dataDir: flags.dataDir });
+  const config = (await loadStudentConfig({ root: paths.root })) ?? {};
+  const say = deps.say ?? ((l) => console.log(l));
+  return (command === 'resolve' ? cmdResolve : cmdSample)({ paths, config, flags, deps, say });
+}
+
+if (isMain(import.meta.url)) await runCli(() => main());
