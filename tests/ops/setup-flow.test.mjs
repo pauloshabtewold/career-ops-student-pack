@@ -85,3 +85,17 @@ test('M-002-S33-osdr setup-flow run with BROWSER_SLOT_CMD set writes that comman
     r.cleanup();
   }
 });
+
+// P1X-B1: a near-empty bullet bank gets the guided intake offer after the resume step; setup goes on.
+test('P1X-B1 setup-flow offers the guided intake when the resume has few bullets, without stopping setup', async () => {
+  const { setupFlow, readSetupState } = await import('../../scripts/setup-flow.mjs');
+  const r = freshInstall();
+  try {
+    const { rec, deps } = fakeDeps(r);
+    await setupFlow({ paths: r.paths, flags: {}, today: '2026-11-03', deps });
+    assert.ok(rec.lines.some((l) => /few bullets yet, so a guided intake of \d+ questions .*bank\.mjs fill/.test(l)), rec.lines.join('\n'));
+    assert.ok(readSetupState(r.dataDir).resume, 'the resume step still counts as done');
+  } finally {
+    r.cleanup();
+  }
+});

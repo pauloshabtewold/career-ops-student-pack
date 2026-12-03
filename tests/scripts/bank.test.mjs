@@ -81,7 +81,7 @@ test('M-002-S4-vuak normal: bank add stores a user bullet dated today, bank sugg
   assert.ok(acme, 'synced bank holds the Acme bullet');
 
   const userText = 'Mentored two new interns on code review.';
-  const add = runScript('bank', ['add', '--entry', acme.entry, '--section', acme.section, '--text', userText], r, { today: '2026-11-28' });
+  const add = runScript('bank', ['add', '--entry', acme.entry, '--section', acme.section, '--text', userText, '--no-suggest'], r, { today: '2026-11-28' });
   assert.equal(add.code, 0, add.stderr);
   const user = byText(readBank(r), userText);
   assert.equal(kindOf(user), 'user');
@@ -142,4 +142,53 @@ test('M-002-S9-vuak normal: bank questions lists the bullets with no number on t
   assert.equal(second.code, 0, second.stderr);
   assert.ok(!second.stdout.includes(DASHBOARDS), `second run does not list it again:\n${second.stdout}`);
   assert.ok(!second.stdout.includes(TRAILMAP), 'second run does not list the project bullet again');
+}));
+
+// P1X: the AI suggests right after the student adds a bullet; rewording goes in, a new fact waits for an OK.
+test('P1X-B2 add runs one suggest call focused on that entry; a reword is stored active, a new fact pending', () => withRoot(PERSONAL_CV, async (r) => {
+  const calls = [];
+  const printed = [];
+  const say = (l) => printed.push(String(l));
+  const acmeEntry = `Acme Robotics ${DASH} San Jose, CA`;
+  const reword = 'Cut report time by 40% with a Python data pipeline.';
+  const newFact = 'Built a Python data pipeline used by 30 analysts.';
+  const headless = async (opts) => {
+    calls.push(opts);
+    return { text: JSON.stringify({ suggestions: [{ entry: acmeEntry, text: reword, basis: PIPELINE }, { entry: acmeEntry, text: newFact, basis: PIPELINE }] }), model: 'sonnet', usage: null };
+  };
+  const code = await main(['add', '--entry', acmeEntry, '--text', 'Paired with the QA team on release checks.', '--root', r.root, '--data-dir', r.data, '--today', TODAY], { headless, say });
+  assert.equal(code, 0, printed.join('\n'));
+  assert.equal(calls.length, 1, 'one suggest call right after the add');
+  assert.match(calls[0].prompt, /just added a bullet under "Acme Robotics/);
+  assert.equal(byText(readBank(r), reword)?.status, 'active');
+  assert.equal(byText(readBank(r), reword)?.source?.auto, 'reword');
+  assert.equal(byText(readBank(r), newFact)?.status, 'pending');
+  assert.ok(printed.some((l) => /1 reword\(s\).*active; 1 suggestion\(s\) that add a fact stored pending/.test(l)), printed.join('\n'));
+  const failing = async () => { throw new Error('usage-cap: daily net reached'); };
+  const again = await main(['add', '--entry', acmeEntry, '--text', 'Wrote the release notes.', '--root', r.root, '--data-dir', r.data, '--today', TODAY], { headless: failing, say });
+  assert.equal(again, 0, 'a failed suggest after an add keeps the add');
+  assert.equal(byText(readBank(r), 'Wrote the release notes.')?.status, 'active');
+}));
+
+test('P1X-B1 fill: a short page lists targeted questions; coursework the student named is offered for the gap', () => withRoot(PERSONAL_CV, async (r) => {
+  const printed = [];
+  const say = (l) => printed.push(String(l));
+  await main(['add', '--entry', `Acme Robotics ${DASH} San Jose, CA`, '--text', 'Paired with the QA team on release checks.', '--no-suggest', '--root', r.root, '--data-dir', r.data, '--today', TODAY], { say });
+  assert.equal(await main(['fill', '--fill', '0.95', '--root', r.root, '--data-dir', r.data, '--today', TODAY], { say }), 0);
+  assert.match(printed.at(-1), /full enough/);
+  printed.length = 0;
+  assert.equal(await main(['coursework', '--text', 'Data Structures, Operating Systems', '--root', r.root, '--data-dir', r.data, '--today', TODAY], { say }), 0);
+  assert.deepEqual(readBank(r).coursework.map((c) => c.name), ['Data Structures', 'Operating Systems']);
+  printed.length = 0;
+  assert.equal(await main(['fill', '--fill', '0.70', '--root', r.root, '--data-dir', r.data, '--today', TODAY], { say }), 0);
+  assert.match(printed[0], /page fill 0\.70 is under 0\.90/);
+  assert.ok(printed.some((l) => /^\d+\. Trailmap: one bullet/.test(l)), printed.join('\n'));
+  assert.match(printed.at(-1), /Relevant Coursework: Data Structures, Operating Systems/);
+}));
+
+test('P1X-B1 fill: a near-empty bank gets the guided intake', () => withRoot(PACK_CV, async (r) => {
+  const printed = [];
+  assert.equal(await main(['fill', '--root', r.root, '--data-dir', r.data, '--today', TODAY], { say: (l) => printed.push(String(l)) }), 0);
+  assert.match(printed[0], /nearly empty .* guided intake/);
+  assert.match(printed[1], /^1\. Education: which 4-6 courses/);
 }));
