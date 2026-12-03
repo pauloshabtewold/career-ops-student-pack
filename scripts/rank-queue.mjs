@@ -23,6 +23,7 @@ import { resolvePaths } from '../lib/paths.mjs';
 import { parseTsv } from '../lib/tsv.mjs';
 import { urlKey } from '../lib/url-key.mjs';
 import { baseRate, replyRates } from '../lib/reply-rates.mjs';
+import { holdDecision } from '../lib/shared/outreach-plan.mjs';
 import { CEILINGS, effectiveLimits } from './budget.mjs';
 
 // Used only when config.rank.weights is empty; a configured map replaces it, so unlisted factors weigh nothing.
@@ -233,12 +234,11 @@ function isBlocked(row, key, rules) {
   return caps.has(key) && appliedCount(key) >= caps.get(key);
 }
 
-// false for setups that only lower the score of a row with a pending invite; the referral-ask wait stays because those setups still honor it.
+// Apply now or wait (lib/shared/outreach-plan.mjs holdDecision): a referral ask gets three days, a fresh connection
+// request at most three days, and a posting a week old with no warm contact is applied to now. holdOnConnect false is for
+// setups that only lower the score of a row with a pending invite; the referral-ask wait stays because those setups still honor it.
 function isHeld(state, age, today, holdOnConnect = true) {
-  // A referral ask gets three days to be answered before the same company is applied to cold.
-  if (state.askedOn && !state.referred && daysBetween(state.askedOn, today) < 3) return true;
-  // A fresh connection request may still become a referral, so the row waits unless the posting is already old.
-  return holdOnConnect && Boolean(state.connectOn && !state.warm && !state.referred && daysBetween(state.connectOn, today) < 5 && !(age !== null && age > 14));
+  return holdDecision({ today, postedDays: age, askedOn: state.askedOn ?? null, connectOn: state.connectOn ?? null, warm: Boolean(state.warm), referred: Boolean(state.referred), holdOnConnect }).hold;
 }
 
 // Role family from title words, shared by tracker rows and pending rows so reply rates line up.

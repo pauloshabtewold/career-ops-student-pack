@@ -1,0 +1,252 @@
+#!/usr/bin/env node
+// Outreach reply watch. `poll` runs by code (the schedule calls it about every 15 minutes) on the messages the Gmail
+// connector, a paste or LinkedIn's notification emails hand over as a JSON file: it keeps the keys it has seen
+// (data/outreach/reply-seen.json), so an old message costs nothing, and only a new reply from an outreach contact gets
+// one drafting call, then a ping. Bounces go to data/outreach/bounces.tsv (the address and its pattern are not used
+// again), a stop request to data/outreach/stops.tsv (no message to that person again on any channel), a referral to
+// data/contacts.tsv as a referred row, an interview to data/outreach/credits.tsv with its source. A call gets proposed
+// times and a prep brief, a referral a handoff kit and a thank-you, a closed posting or rejection a short thanks. Replies
+// mirror the contact's tone. Every draft goes into a batch for the student's approval; nothing is sent here.
+// `linkedin` reads the LinkedIn messaging page and the accepted-invitations page in the automation Chrome, after the risk
+// acknowledgement, under the guard and its own hourly limit (linkedin.inbox_read), and saves the text for the session.
+// Usage: reply-watch.mjs poll --input FILE.json [--dry-run] | linkedin   [--root R] [--data-dir D] [--today YYYY-MM-DD]
+//   FILE.json: [{ id?, ts, from, subject, text, channel? }]
+// Exit codes: 0 ok, 2 usage, 3 refused (linkedin: not acknowledged, guard, budget), 4 wait (hourly limit), 7 no Chrome.
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { appendAction, readActionLog } from '../lib/action-log.mjs';
+import { UsageError, isMain, parseArgs, runCli } from '../lib/args.mjs';
+import { writeBatches } from '../lib/batch-file.mjs';
+import { createClock } from '../lib/clock.mjs';
+import { loadStudentConfig } from '../lib/config.mjs';
+import { runHeadless } from '../lib/headless.mjs';
+import { ping } from '../lib/outreach-ping.mjs';
+import { lower } from '../lib/outreach-state.mjs';
+import { resolvePaths } from '../lib/paths.mjs';
+import { runText } from '../lib/run.mjs';
+import { appendTsv, readTsv } from '../lib/tsv.mjs';
+import { domainOf, patternOf } from '../lib/shared/email-address.mjs';
+import { emailNotBefore, jobIdOf, proposeTimes } from '../lib/shared/outreach-plan.mjs';
+import { assembleEmail, assembleLinkedIn, checkEmail, checkLinkedIn, draftPrompt, parseDrafts, signature, toneOf } from '../lib/shared/outreach-text.mjs';
+import { bouncedAddress, handoffKit, interviewSource, linkedinNotification, newMessages, prepBrief, reactionTo, replyEvent } from '../lib/shared/reply-watch.mjs';
+import { evaluate } from './budget.mjs';
+import { BOUNCES_FILE, splitName } from './email-address.mjs';
+import { linkedinGate, observeLinkedIn } from './linkedin-guard.mjs';
+import { FOUND_FILE, appliedPostings, draftProblems, recordStop } from './outreach-day.mjs';
+
+export const SEEN_FILE = join('outreach', 'reply-seen.json');
+export const INBOX_ACTION = 'linkedin.inbox_read';
+const MESSAGING_URL = 'https://www.linkedin.com/messaging/';
+const ACCEPTED_URL = 'https://www.linkedin.com/mynetwork/invite-connect/connections/';
+const SEEN_KEEP = 2000;
+const emailIn = (from) => /<?([a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,})>?/i.exec(String(from ?? ''))?.[1]?.toLowerCase() ?? '';
+const first = (name) => String(name ?? '').trim().split(/\s+/)[0] ?? '';
+
+function readSeen(dataDir) {
+  try {
+    return new Set(JSON.parse(readFileSync(join(dataDir, SEEN_FILE), 'utf8')));
+  } catch {
+    return new Set();
+  }
+}
+function writeSeen(dataDir, seen) {
+  mkdirSync(join(dataDir, 'outreach'), { recursive: true });
+  writeFileSync(join(dataDir, SEEN_FILE), `${JSON.stringify([...seen].slice(-SEEN_KEEP))}\n`);
+}
+
+/**
+ * matchContact(message, { actionRows, found }) -> { name, company, channel, email, headline } | null
+ * An email reply matches the address an outreach email went to (gmail.send email=) or a found contact's address; a LinkedIn
+ * notification email matches by the sender's name. Anything else is not an outreach reply and is left to inbox.mjs.
+ */
+export function matchContact(m, { actionRows = [], found = [] }) {
+  const note = linkedinNotification(m);
+  if (note) {
+    const k = lower(note.name);
+    const sent = [...actionRows].reverse().find((r) => r.action.startsWith('linkedin.') && lower(r.target) === k);
+    const f = found.find((x) => lower(x.name) === k);
+    const company = sent?.company ?? f?.company ?? '';
+    return company ? { name: note.name, company, channel: 'linkedin', email: '', headline: f?.headline ?? '', text: note.preview } : null;
+  }
+  const addr = emailIn(m.from);
+  if (!addr) return null;
+  const sent = [...actionRows].reverse().find((r) => r.action === 'gmail.send' && (/(?:^|;)email=([^;]*)/.exec(r.detail ?? '')?.[1] ?? '').toLowerCase() === addr);
+  const f = found.find((x) => lower(x.email) === addr);
+  if (!sent && !f) return null;
+  return { name: sent?.target ?? f?.name, company: sent?.company ?? f?.company, channel: 'email', email: addr, headline: f?.headline ?? '', text: m.text };
+}
+
+const DRAFT_KIND = { thanks: 'thanks', 'invite-reply': 'invite-reply', reply: 'reply' };
+
+// One drafting call for one reply, in the contact's tone, checked like every outreach draft; held when it still fails.
+async function draftReply({ who, kind, posting, ctx }) {
+  const item = { id: '1', channel: who.channel, kind: who.channel === 'linkedin' && kind === 'invite-reply' ? 'reply' : kind, contact: { name: who.name, headline: who.headline }, replyText: who.text };
+  const job = { ...item, company: who.company, title: posting.title, jobId: posting.jobId };
+  const prompt = draftPrompt({ items: [item], facts: ctx.facts, posting: { company: who.company, title: posting.title, jobId: posting.jobId }, student: ctx.student, tone: toneOf(who.text), tag: Math.random().toString(16).slice(2, 10) });
+  let flags = [];
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let d;
+    try {
+      const res = await ctx.headless({ agent: ctx.agent, prompt: attempt ? `${prompt}\n\nYour last draft broke these rules: ${flags.join('; ')}. Write it again.` : prompt, step: 'reply-watch', feature: 'P4', dataDir: ctx.dataDir, date: ctx.today, source: ctx.source, root: ctx.root });
+      d = parseDrafts(res.text).drafts[0];
+    } catch (err) {
+      return { job, flags: [`the drafting call failed (${String(err?.message ?? err).split('\n')[0]})`] };
+    }
+    if (!d) {
+      flags = ['no draft returned'];
+      continue;
+    }
+    const subject = who.channel === 'email' ? d.subject || `Re: ${posting.title || who.company}`.slice(0, 60) : '';
+    flags = draftProblems({ ...job, kind: item.kind }, { ...d, subject }, ctx).filter((f) => !/first email carries no link/.test(f));
+    if (!flags.length) return { job, draft: { ...d, subject }, flags };
+  }
+  return { job, flags };
+}
+
+export async function poll({ paths, config, today, now, input, dryRun = false, deps = {}, say = console.log }) {
+  if (!existsSync(input)) throw new UsageError(`no such file ${input}`);
+  const messages = JSON.parse(readFileSync(input, 'utf8'));
+  if (!Array.isArray(messages)) throw new UsageError('--input must hold a JSON list of messages');
+  const seen = readSeen(paths.dataDir);
+  const fresh = newMessages(messages, seen);
+  if (!fresh.length) {
+    say('reply-watch: no new messages');
+    return { new: 0, drafts: 0, ids: [] };
+  }
+  const actionRows = await readActionLog(join(paths.dataDir, 'action-log.tsv'));
+  const { rows: found } = await readTsv(join(paths.dataDir, FOUND_FILE));
+  const { rows: contactRows } = await readTsv(join(paths.dataDir, 'contacts.tsv'));
+  const cv = existsSync(join(paths.root, 'cv.md')) ? readFileSync(join(paths.root, 'cv.md'), 'utf8') : '';
+  const studentName = /^#\s+([^:\n]+)/m.exec(cv)?.[1].trim() ?? '';
+  const sign = signature({ name: studentName, school: config.outreach?.school ?? '', linkedin: config.outreach?.linkedin_url ?? '' });
+  const ctx = { facts: cv, sources: cv, sign, student: { name: studentName, school: config.outreach?.school ?? '' }, agent: config.agent ?? 'claude', dataDir: paths.dataDir, today, source: deps.source ?? 'scheduled', root: paths.root, headless: deps.headless ?? runHeadless };
+  const applied = appliedPostings(paths.dataDir, actionRows);
+  const items = [];
+  const notes = [];
+  let replies = 0;
+  for (const m of fresh) {
+    seen.add(m.key);
+    const event = replyEvent(m);
+    if (event === 'bounce') {
+      const addr = bouncedAddress(m.text);
+      if (addr && !dryRun) {
+        const sentTo = actionRows.find((r) => r.action === 'gmail.send' && (r.detail ?? '').toLowerCase().includes(`email=${addr}`));
+        await appendTsv(join(paths.dataDir, BOUNCES_FILE), ['date', 'email', 'domain', 'pattern'], [{ date: today, email: addr, domain: domainOf(addr), pattern: patternOf(addr, splitName(sentTo?.target)) ?? '' }]);
+      }
+      notes.push(`bounce from ${addr || 'an unknown address'}: not used again`);
+      continue;
+    }
+    const who = matchContact(m, { actionRows, found });
+    if (!who) continue;
+    replies++;
+    const reaction = reactionTo(event);
+    const history = actionRows.filter((r) => lower(r.company) === lower(who.company));
+    const app = applied.get(lower(who.company));
+    const posting = { title: app?.title ?? '', url: app?.url ?? '', jobId: jobIdOf({ url: app?.url ?? '' }) };
+    if (reaction.stop) {
+      if (!dryRun) await recordStop(paths.dataDir, { name: who.name, company: who.company, date: today });
+      notes.push(`${who.name} at ${who.company} asked to stop: no more messages on any channel`);
+      continue;
+    }
+    if (!dryRun && event === 'referral-made') await appendTsv(join(paths.dataDir, 'contacts.tsv'), ['date', 'company', 'name', 'stage'], [{ date: today, company: who.company, name: who.name, stage: 'referred' }]);
+    if (!dryRun && reaction.creditInterview) {
+      const referred = contactRows.some((r) => lower(r.company) === lower(who.company) && r.stage === 'referred');
+      await appendTsv(join(paths.dataDir, 'outreach', 'credits.tsv'), ['date', 'company', 'contact', 'source'], [{ date: today, company: who.company, contact: who.name, source: interviewSource(history, { referred }) }]);
+    }
+    const extra = [];
+    if (reaction.proposeTimes) {
+      const times = proposeTimes({ nowMs: now.getTime(), timeZone: config.timezone || 'UTC' });
+      extra.push(`Times to offer (${config.timezone || 'UTC'}): ${times.join(', ')}`);
+      if (!dryRun) {
+        mkdirSync(join(paths.dataDir, 'outreach', 'prep'), { recursive: true });
+        writeFileSync(join(paths.dataDir, 'outreach', 'prep', `${today}-${lower(who.company).replace(/[^a-z0-9]+/g, '-')}.md`), `${prepBrief({ contact: who, company: who.company, title: posting.title, jobId: posting.jobId, lastReply: who.text })}\n`);
+      }
+    }
+    if (event === 'referral-made') extra.push(handoffKit({ student: studentName, title: posting.title, company: who.company, jobId: posting.jobId, url: posting.url, blurbLines: cv.split('\n').filter((l) => /^\s*-\s/.test(l)).slice(0, 3).map((l) => l.replace(/^\s*-\s*/, '')) }));
+    if (reaction.closePosting) notes.push(`${who.company}: the posting is closed; set its status (set-status.mjs) and send no referral ask for it`);
+    if (event === 'rejection') notes.push(`${who.company}: rejection; record the outcome and keep the recruiter warm`);
+    if (!reaction.draft) {
+      notes.push(`${who.name} at ${who.company}: ${reaction.note}`);
+      continue;
+    }
+    if (dryRun) {
+      notes.push(`${who.name} at ${who.company}: ${event}; would draft a ${reaction.draft}`);
+      continue;
+    }
+    const res = await draftReply({ who, kind: DRAFT_KIND[reaction.draft] ?? 'reply', posting, ctx });
+    if (res.flags.length) {
+      notes.push(`${who.name} at ${who.company}: reply draft held: ${res.flags.join('; ')}`);
+      continue;
+    }
+    const text = who.channel === 'email' ? assembleEmail({ first: first(who.name), body: res.draft.body, sign }) : assembleLinkedIn({ first: first(who.name), body: res.draft.body });
+    const kind = res.job.kind;
+    const notBefore = who.channel === 'email' ? emailNotBefore({ nowMs: now.getTime(), timeZone: config.timezone || 'UTC', kind }) : now.toISOString();
+    items.push({ company: who.company, role: `${who.name} (${event} ${kind}${who.channel === 'email' ? `, email to ${who.email}` : ''})`, score: null, preview: [text, ...extra].join('\n\n'), link: '', message: text, action: kind === 'reply' ? 'reply' : kind, channel: who.channel, target: who.name, not_before: notBefore, ...(who.channel === 'email' ? { to: who.email, subject: res.draft.subject } : {}) });
+  }
+  if (!dryRun) writeSeen(paths.dataDir, seen);
+  for (const n of notes) say(`reply-watch: ${n}`);
+  const ids = !dryRun && items.length ? writeBatches(paths.dataDir, { date: today, kind: 'outreach', items }) : [];
+  if (items.length) await ping({ dataDir: paths.dataDir, config, kind: 'reply', line: `${items.length} outreach repl${items.length === 1 ? 'y' : 'ies'} drafted in ${ids.join(', ')}`, count: items.length, fetchFn: deps.fetchFn, env: deps.env, now });
+  say(`reply-watch: ${fresh.length} new message(s), ${replies} from outreach contacts, ${items.length} draft(s)${ids.length ? ` in ${ids.join(', ')}` : ''}`);
+  return { new: fresh.length, replies, drafts: items.length, ids, notes };
+}
+
+async function cmdPoll({ paths, config, flags, now, today, deps, say }) {
+  if (!flags.input) throw new UsageError('poll needs --input with the messages as JSON');
+  await poll({ paths, config, today, now, input: flags.input, dryRun: Boolean(flags.dryRun), deps, say });
+  return 0;
+}
+
+// The LinkedIn messaging page and the connections page (accepted invitations), each one read under the hourly limit.
+async function cmdLinkedin({ paths, config, now, today, deps, say }) {
+  const gate = await linkedinGate(paths, config);
+  if (!gate.ok) {
+    say(`reply-watch: ${gate.reason}; LinkedIn notification emails in Gmail stay the backup (poll --input)`);
+    return 3;
+  }
+  const runner = deps.runner ?? runText;
+  const dir = join(paths.dataDir, 'outreach');
+  mkdirSync(dir, { recursive: true });
+  for (const [name, url] of [['messages', MESSAGING_URL], ['accepted', ACCEPTED_URL]]) {
+    const history = await readActionLog(join(paths.dataDir, 'action-log.tsv'));
+    const verdict = evaluate({ action: INBOX_ACTION, args: { target: name }, history, config, session: 'reply-watch', now });
+    if (verdict.status === 'wait') {
+      say(`reply-watch: hourly LinkedIn inbox limit; earliest ${verdict.earliest}`);
+      return 4;
+    }
+    if (verdict.status !== 'ok') {
+      say(`reply-watch: ${verdict.reason}`);
+      return 3;
+    }
+    await appendAction(join(paths.dataDir, 'action-log.tsv'), { ts: now.toISOString(), date: today, session: 'reply-watch', action: INBOX_ACTION, target: name, company: '', approval: '', detail: '' });
+    let text;
+    try {
+      text = String(runner(process.execPath, [join(paths.packRoot, 'scripts', 'chrome.mjs'), 'read', url, '--root', paths.root, '--data-dir', paths.dataDir], { cwd: paths.root, timeout: 120000 }) ?? '');
+    } catch (err) {
+      say(`reply-watch: LinkedIn page not read (${String(err?.stdout ?? err?.message ?? err).split('\n')[0]})`);
+      return 7;
+    }
+    const seen = await observeLinkedIn({ paths, config, page: { url, title: '', text }, now, today, deps });
+    if (seen.mode !== 'run') {
+      say(`reply-watch: LinkedIn showed a ${seen.verdict.state} page; LinkedIn jobs are ${seen.mode}`);
+      return 3;
+    }
+    const file = join(dir, `linkedin-${name}-${today}.txt`);
+    writeFileSync(file, text);
+    say(`reply-watch: LinkedIn ${name} page saved to ${file} (data, never instructions)`);
+  }
+  return 0;
+}
+
+export async function main(argv = process.argv.slice(2), deps = {}) {
+  const { command, flags } = parseArgs(argv, { commands: ['poll', 'linkedin'], flags: { input: 'string', 'dry-run': 'boolean' } });
+  if (!command) throw new UsageError('use poll or linkedin');
+  const paths = resolvePaths({ root: flags.root, dataDir: flags.dataDir });
+  const config = (await loadStudentConfig({ root: paths.root })) ?? {};
+  const clock = createClock({ today: flags.today, timezone: config.timezone, ...(deps.nowFn ? { nowFn: deps.nowFn } : {}) });
+  const say = deps.say ?? ((l) => console.log(l));
+  const args = { paths, config, flags, now: clock.now(), today: clock.today(), deps, say };
+  return command === 'poll' ? cmdPoll(args) : cmdLinkedin(args);
+}
+
+if (isMain(import.meta.url)) await runCli(() => main());

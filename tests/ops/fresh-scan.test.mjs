@@ -478,3 +478,15 @@ test('fresh-scan linkedinJobs never takes the previous card\'s Remote location a
   assert.deepEqual(split.fresh.map((j) => j.url), [LI(4434210024), LI(4459777883), LI(4490435027)]);
   assert.deepEqual(split.repeats, []);
 });
+
+// Phase 4: the LinkedIn guard reads the fresh page. A checkpoint page adds no postings, logs a linkedin.guard row and
+// stops LinkedIn jobs; budget.mjs then refuses the next LinkedIn read until the student clears it.
+test('fresh-scan: a checkpoint page on the LinkedIn read stops LinkedIn jobs and adds no postings', async () => {
+  const page = 'Security Verification\nWe noticed some unusual activity on your account\n[1] Software Engineering Intern -> https://www.linkedin.com/jobs/view/4100000009/';
+  await withScan({}, async (r, scan) => {
+    await scan({ page, linkedinOnly: true });
+    assert.deepEqual(pendingUrls(r), []);
+    assert.match(r.read('data/action-log.tsv'), /linkedin\.guard\t.*state=checkpoint/);
+    assert.match(digestText(r), /checkpoint page; LinkedIn jobs are stopped/);
+  });
+});

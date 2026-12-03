@@ -44,6 +44,7 @@ import { append as appendLedger, zeroRow } from '../lib/usage-ledger.mjs';
 import { freshSearchUrl, readArchetypes } from './alert-plan.mjs';
 import { applyTriageFile, parseResults } from './apply-triage.mjs';
 import { CEILINGS, effectiveLimits } from './budget.mjs';
+import { observeLinkedIn } from './linkedin-guard.mjs';
 import { prefilter } from './prefilter.mjs';
 
 export const SEEN_FILE = 'fresh-seen.tsv';
@@ -289,6 +290,12 @@ async function linkedinFresh({ paths, config, runner, notes, nowFn, sleep, force
   if (!read.ok) {
     notes.push(`fresh scan: LinkedIn page not read (${firstLine(read)})`);
     return { pages: 0, jobs: [] };
+  }
+  // The LinkedIn guard reads every LinkedIn page: signed out pauses LinkedIn jobs, a checkpoint stops them.
+  const seen = await observeLinkedIn({ paths, config, page: { url, title: '', text: read.out }, now: nowFn() });
+  if (seen.mode !== 'run') {
+    notes.push(`fresh scan: LinkedIn showed a ${seen.verdict.state} page; LinkedIn jobs are ${seen.mode}`);
+    return { pages: 1, jobs: [] };
   }
   return { pages: 1, jobs: linkedinJobs(read.out) };
 }
