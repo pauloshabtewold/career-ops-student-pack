@@ -78,6 +78,19 @@ test('invite with a busy list drafts 3 slots signed with the first name; due clo
   assert.ok(due.lines.includes('notice: #2 marked Discarded (stale)'), due.lines.join('\n'));
 });
 
+// after_apply.stale_max_per_run (re-review NIT): the schema accepts it, a set value is honoured, a negative one is refused.
+test('after_apply.stale_max_per_run in student.yml loads and is honoured; a negative value is refused', async (t) => {
+  const s = setup(t);
+  writeFileSync(join(s.data, 'status-log.tsv'), '2\t2026-09-01\tEvaluated\tApplied\tmanual\t\n');
+  writeFileSync(join(s.root, 'config', 'student.yml'), 'timezone: America/Los_Angeles\npresets: []\nafter_apply:\n  stale_max_per_run: 0\n');
+  const { loadStudentConfig } = await import('../../lib/config.mjs');
+  assert.equal((await loadStudentConfig({ root: s.root })).after_apply.stale_max_per_run, 0);
+  const due = await run(s, ['due'], { runner: async () => assert.fail('over the per-run limit nothing is closed') });
+  assert.ok(due.lines.some((l) => /proposed Discarded, not changed: 1 rows look stale at once \(limit 0 a run\)/.test(l)), due.lines.join('\n'));
+  writeFileSync(join(s.root, 'config', 'student.yml'), 'timezone: America/Los_Angeles\npresets: []\nafter_apply:\n  stale_max_per_run: -1\n');
+  await assert.rejects(loadStudentConfig({ root: s.root }), /stale_max_per_run/);
+});
+
 test('interview builds the prep pack from the plan that was sent, the archived posting and the story bank', async (t) => {
   const s = setup(t);
   mkdirSync(join(s.data, 'fill-plans', 'b1'), { recursive: true });

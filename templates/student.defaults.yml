@@ -92,7 +92,8 @@ browser:
 # interview_hours: the slots offered for an interview (your best hours override the mid-morning default); buffer_minutes:
 # clear time kept around other events; follow-ups: the first follow-up_first_days after an interview, then at most
 # followup_max_extra more, followup_gap_days apart; stale_days: days a status may sit before the process is closed as
-# Discarded (0 never closes it); reapply_cooldown_days: wait after a rejection before applying there again.
+# Discarded (0 never closes it); stale_max_per_run: more stale rows than this in one run are all proposed and none
+# closed; reapply_cooldown_days: wait after a rejection before applying there again.
 after_apply:
   oa_hours: ["18:00-21:00"]
   oa_days: []
@@ -110,6 +111,7 @@ after_apply:
     Assessment: 21
     Interview: 30
     Offer: 30
+  stale_max_per_run: 3
   reapply_cooldown_days: 180
 # Anonymous daily counts (numbers only: no names, companies, text or ids) sent to the pack's metrics Worker so the pack can
 # improve. off, or the environment variable CAREER_OPS_METRICS=off, sends nothing. url stays empty until the maintainer
