@@ -28,6 +28,7 @@ import { runResult } from '../lib/run.mjs';
 import { loadMerged } from '../lib/presets.mjs';
 import { findAtEmployer } from '../plugins/github-lists/_resolve.mjs';
 import { effectiveLimits } from './budget.mjs';
+import { runAfterApply } from './after-apply.mjs';
 
 const BACKENDS = ['connector', 'paste', 'gmail-plugin'];
 const DAY_MS = 86400000;
@@ -150,6 +151,8 @@ async function applyStatus({ m, c }, env) {
   const entry = companies.find((x) => x.name === c.company);
   const row = entry?.rows[entry.rows.length - 1];
   const status = c.kind === 'assessment' ? 'Assessment' : 'Responded';
+  // An OA gets its deadline, reminders and calendar entry whether its status is set or only proposed.
+  if (c.kind === 'assessment' && c.company) out.followups.push({ command: 'oa', company: c.company, role: row?.role ?? '', text: `${m.subject} ${m.snippet}`, received: m.date, vendor: c.note });
   if (!row) out.proposed.push(`- ${m.id} ${PROPOSAL_TEXT.assessment}`);
   else if (!UPGRADABLE.test(row.status)) out.proposed.push(`- ${m.id} ${c.company}: ${PROPOSAL_TEXT.held}`);
   else if (flags.proposeOnly || flags.dryRun) out.proposed.push(`- ${m.id} ${c.company}: set ${status}`);
@@ -308,6 +311,9 @@ async function applyOutcome({ m, c }, company, env) {
   if (!decision.status || !row || flags.proposeOnly || flags.dryRun) {
     const kind = decision.kind ?? c.kind;
     const status = decision.status ?? decision.proposal;
+    // An unclear invite still gets its reply drafted (a draft only); the status waits for the student. Bulk mail (a
+    // newsletter or talent community) gets no draft: it is not an invite.
+    if (kind === 'interview' && decision.by !== 'bulk' && !flags.dryRun) out.followups.push({ command: 'invite', company, role: picked.row?.role ?? '', text: `${m.subject} ${m.snippet}`, received: m.date });
     return propose(m, company, PROPOSAL_TEXT[kind] ?? (status ? `looks like ${status}; consider ${status}` : 'check by hand'), out);
   }
   const prior = row.status || 'none';
@@ -317,6 +323,8 @@ async function applyOutcome({ m, c }, company, env) {
   if (res.code === 0) {
     row.status = decision.status;
     out.notices.push(`${company}: marked ${decision.status}`);
+    const command = { Interview: 'invite', Offer: 'offer', Rejected: 'rejected' }[decision.status];
+    if (command) out.followups.push({ command, company, role: row.role, text: `${m.subject} ${m.snippet}`, received: m.date });
   }
 }
 
@@ -339,8 +347,25 @@ async function handleResult(item, env) {
   } else if (c.kind === 'assessment' || c.kind === 'reply') {
     await applyStatus(item, env);
   } else if (PROPOSAL_TEXT[c.kind]) {
+    if (c.kind === 'scheduling') out.followups.push({ command: 'invite', company: c.company, role: '', text: `${m.subject} ${m.snippet}`, received: m.date });
     out.proposed.push(`- ${m.id} ${c.company}: ${PROPOSAL_TEXT[c.kind]}`);
     out.notices.push(`${c.company}: mail needs a look, see the digest`);
+  }
+}
+
+// OA deadlines and reminders, interview reply drafts, offer deadlines and rejection drafts (scripts/after-apply.mjs).
+// A hook that fails is one line; it never stops the inbox run or the status changes already made.
+async function afterApplyHooks(out, { paths, today, deps }) {
+  for (const f of out.followups) {
+    const { command, ...input } = f;
+    try {
+      const res = await runAfterApply(command, input, { root: paths.root, dataDir: paths.dataDir, today, nowMs: deps.now?.(), runner: deps.runner, say: () => {} });
+      out.afterLines.push(...res.lines.map((l) => `- ${l}`));
+      for (const l of res.lines) if (/^(oa|interview|offer): /.test(l)) out.notices.push(l.replace(/ No help is given.*$/, ''));
+      out.notices.push(...res.notices);
+    } catch (err) {
+      out.afterLines.push(`- after-apply ${command} for ${input.company} failed: ${String(err.message).split('\n')[0]}`);
+    }
   }
 }
 
@@ -397,15 +422,16 @@ export async function runInbox(argv, deps = {}) {
     const resolve = !flags.dryRun && (deps.now?.() ?? Date.now()) < trackDeadline;
     results.push({ m, c: classifyMail(resolve ? await resolveMessageLinks(m, { fetchFn: deps.trackFetch ?? globalThis.fetch, deadline: trackDeadline, now: () => deps.now?.() ?? Date.now() }) : m, ctx) });
   }
-  const out = { applied: [], proposed: [], suspicious: [], stagingRows: [], notices: [], failedIds: new Set(), counts: { alerts: 0, employer: 0, handshake: 0, needUrl: 0, checkUrl: 0 } };
+  const out = { applied: [], proposed: [], suspicious: [], stagingRows: [], notices: [], followups: [], afterLines: [], failedIds: new Set(), counts: { alerts: 0, employer: 0, handshake: 0, needUrl: 0, checkUrl: 0 } };
   const now = deps.now ?? Date.now;
   const classify = deps.classify ?? (flags.classifyOutcomes ? agentClassifier({ agent: config?.agent ?? 'claude', dataDir: paths.dataDir, today: clock.today(), deadline: now() + CLASSIFY_DEADLINE_MS, now }) : null);
   const t7On = deps.t7On ?? isOn('T7', { overrides: readOverrides(paths.root) });
   const env = { companies, flags, runner, paths, out, clock, classify, t7On, conflicted: conflictChecker(results), lookup: createLookup({ flags, deps, limits }) };
   env.outcomeConflicted = outcomeConflicts(results, env);
   for (const item of results) await handleResult(item, env);
+  if (!flags.dryRun && !flags.proposeOnly) await afterApplyHooks(out, { paths, today: clock.today(), deps });
 
-  for (const [heading, bullets] of [['Status updates applied', out.applied], ['Proposed status changes', out.proposed], ['Suspicious', out.suspicious]]) {
+  for (const [heading, bullets] of [['Status updates applied', out.applied], ['Proposed status changes', out.proposed], ['Suspicious', out.suspicious], ['After applying', out.afterLines]]) {
     if (!bullets.length) continue;
     for (const l of [`## ${heading}`, ...bullets, '']) print(l);
   }

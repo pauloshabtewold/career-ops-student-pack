@@ -88,3 +88,32 @@ browser:
   automation_profile: ""
   # Command run before every automation Chrome launch; any non-zero exit means wait. BROWSER_SLOT_CMD overrides it.
   slot_cmd: ""
+# After applying (scripts/after-apply.mjs). oa_hours: when OA work blocks go on the calendar; interview_days and
+# interview_hours: the slots offered for an interview (your best hours override the mid-morning default); buffer_minutes:
+# clear time kept around other events; follow-ups: the first follow-up_first_days after an interview, then at most
+# followup_max_extra more, followup_gap_days apart; stale_days: days a status may sit before the process is closed as
+# Discarded (0 never closes it); reapply_cooldown_days: wait after a rejection before applying there again.
+after_apply:
+  oa_hours: ["18:00-21:00"]
+  oa_days: []
+  oa_minutes: 90
+  interview_days: [Tue, Wed, Thu]
+  interview_hours: ["09:30-11:30"]
+  interview_minutes: 45
+  buffer_minutes: 45
+  followup_first_days: 10
+  followup_gap_days: 7
+  followup_max_extra: 2
+  stale_days:
+    Applied: 45
+    Responded: 21
+    Assessment: 21
+    Interview: 30
+    Offer: 30
+  reapply_cooldown_days: 180
+# Anonymous daily counts (numbers only: no names, companies, text or ids) sent to the pack's metrics Worker so the pack can
+# improve. off, or the environment variable CAREER_OPS_METRICS=off, sends nothing. url stays empty until the maintainer
+# deploys the Worker; with no url nothing is sent. See README.md (Privacy) and SECURITY.md.
+metrics:
+  send: "on"
+  url: ""
