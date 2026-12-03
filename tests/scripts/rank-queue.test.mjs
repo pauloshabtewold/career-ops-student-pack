@@ -55,19 +55,21 @@ test('M-004-S11 ties break by url and --n caps the list', () => {
 });
 
 // M-004-S12
-test('M-002-S10 M-004-S12 a connect under 5 days old holds the company unless the posting is over 14 days old', () => {
+// Phase 4 (owner decision in the plan, "Apply now or wait"): a connection request holds the company for at most three
+// days, and a posting a week old with no warm contact is applied to now. This used to be five days and 14 days.
+test('M-002-S10 M-004-S12 a connect under 3 days old holds the company unless the posting is a week old', () => {
   const r = setup(
     [
       row(1, 'Hold Co', '4.5', 'posted~3d'),
-      row(2, 'Late Co', '4.4', 'posted~20d'),
+      row(2, 'Late Co', '4.4', 'posted~7d'),
       row(3, 'Free Co', '4.0', 'posted~3d'),
       row(4, 'Aged Co', '4.2', 'posted~3d'),
       row(5, 'Ask Co', '4.6', 'posted~3d'),
     ],
     [
-      contact('2026-10-24', 'Hold Co', 'connect'),
-      contact('2026-10-24', 'Late Co', 'connect'),
-      contact('2026-10-20', 'Aged Co', 'connect'),
+      contact('2026-10-25', 'Hold Co', 'connect'),
+      contact('2026-10-26', 'Late Co', 'connect'),
+      contact('2026-10-24', 'Aged Co', 'connect'),
       contact('2026-10-26', 'Ask Co', 'referral-ask'),
     ],
   );

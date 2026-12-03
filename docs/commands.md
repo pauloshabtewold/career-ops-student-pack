@@ -20,6 +20,8 @@ Everything career-ops itself does works when asked in plain words. Say any phras
 ## Outreach
 
 - "outreach": drafts today's outreach batch for you to approve: connection requests, warm first messages, replies, follow-ups and the one email per application (`modes/outreach.md`).
+- "find contacts at <Company>": reads the LinkedIn people search for that company, or prints web-search queries when LinkedIn cannot be read (`modes/outreach.md`).
+- "linkedin notice" or "acknowledge the LinkedIn risk": shows the LinkedIn risk notice once and records your yes; "linkedin status" or "clear the LinkedIn stop": shows whether LinkedIn jobs run, are paused or are stopped, and clears a stop after you resolved it in Chrome (`modes/outreach.md`).
 - "follow up with <Company> at <email>": gives the address for an application follow-up that is waiting for one, and adds it to today's batch (`modes/outreach.md`).
 - "send all" or "send 1,4,7": sends only the numbered messages you name (`modes/outreach.md`).
 - "drafts only": switches outreach from `on` to drafts, so nothing is sent (`AGENTS.student.md`). It only lowers the switch: from `off`, edit `switches.outreach: drafts` in `config/student.yml` yourself.
@@ -27,8 +29,7 @@ Everything career-ops itself does works when asked in plain words. Say any phras
 
 ## Inbox
 
-- "check my inbox" or "check my mail": reads alert emails and company replies now (`modes/inbox.md`).
-- "turn off the inbox pass": stops the scheduled inbox pass (`modes/inbox.md`).
+- "check my inbox" or "check my mail": reads alert emails and company replies now; "turn off the inbox pass" stops the scheduled inbox pass (`modes/inbox.md`).
 - "my OA plan": lists open online assessments by deadline and rank in your OA hours, with reminders and any extension request drafted (`scripts/after-apply.mjs`).
 - "interview prep pack": builds the prep pack for a scheduled interview and puts the interview on your calendar with reminders 1 day and 1 hour before (`scripts/after-apply.mjs`).
 - "turn off metrics": stops the anonymous daily counts the pack sends (`scripts/metrics.mjs`).
@@ -39,8 +40,7 @@ Everything career-ops itself does works when asked in plain words. Say any phras
 - "find more job sources": researches job lists and boards for your field again (`AGENTS.student.md`).
 - "change my schedule" or "check my schedule": changes the time, or proves the schedule works (`AGENTS.student.md`).
 - "check my schedule's Chrome": runs the schedule probe again when the last one could not tell whether a scheduled run reaches the automation Chrome (`AGENTS.student.md`).
-- "pause my schedule" or "resume my schedule": stops scheduled runs and keeps the schedule, then turns them back on (`AGENTS.student.md`).
-- "remove my schedule": uninstalls the schedule (`AGENTS.student.md`).
+- "pause my schedule" or "resume my schedule": stops scheduled runs and keeps the schedule, then turns them back on; "remove my schedule" uninstalls it (`AGENTS.student.md`).
 - "change my triage budget": shows the cost estimate before changing the number of rows scored (`AGENTS.student.md`).
 - "update the pack": updates the pack and career-ops together (`AGENTS.student.md`).
 - "resume settings" or "change a setting": shows or changes a setting from your own words, for example "make my bullets more technical" or "10 applications a day is too many" (`modes/settings.md`). Safety limits only go down this way.

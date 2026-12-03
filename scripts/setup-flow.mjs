@@ -22,6 +22,7 @@ import { runResult } from '../lib/run.mjs';
 import { bankFromCv } from '../lib/shared/bullet-bank.mjs';
 import { fillCheck } from '../lib/shared/fill-check.mjs';
 import { append, zeroRow } from '../lib/usage-ledger.mjs';
+import { LINKEDIN_ACK_LINE, ackGiven } from '../lib/shared/linkedin-guard.mjs';
 
 export const STATE_FILE = 'setup-state.json';
 export const CACHE_FILE = '.profile-cache.json';
@@ -221,6 +222,7 @@ export async function setupFlow({ paths: given, flags = {}, today, deps = {} }) 
 
   const report = [['install', state.installed], ['interview', state.interview], ['resume', state.resume], ['automation Chrome', state.chrome], ...SIGN_IN_SITES.map((s) => [`sign-in ${s}`, Boolean(state.signins[s])]), ['schedule', state.schedule]];
   for (const [name, done] of report) say(`setup ${name}: ${done ? 'done' : 'not yet'}`);
+  if (!ackGiven(config?.outreach?.linkedin_risk_ack)) say(`setup linkedin risk notice: not acknowledged. ${LINKEDIN_ACK_LINE}`);
   let answers = {};
   try {
     answers = readProfileAnswers(paths.root) ?? {};

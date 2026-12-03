@@ -161,8 +161,13 @@ test('S2 outreach send checks without --company or --target exit 2', async () =>
       const bare = run(p, ['check', action, '--target', B, '--pending', '5', '--batch-id', OB, '--item', '1']);
       assert.equal(bare.code, 2, `${action} without --company: ${out(bare)}`);
     }
+    // Phase 4 (owner decision 2026-11-29): one active contact per company per channel, so an email next to an active
+    // LinkedIn contact passes the active-company rule; a second contact on the same channel is still refused.
     const withCompany = emailCheck(p, B, ACME, 1);
-    assert.equal(withCompany.code, 3, `with --company the active-company rule refuses: ${out(withCompany)}`);
+    assert.equal(withCompany.code, 0, `with --company an email beside an active LinkedIn contact passes: ${out(withCompany)}`);
+    const sameChannel = run(p, ['check', 'linkedin.message', '--target', B, '--company', ACME, '--length', '100', '--batch-id', OB, '--item', '1']);
+    assert.equal(sameChannel.code, 3, `with --company a second LinkedIn contact is refused: ${out(sameChannel)}`);
+    assert.match(out(sameChannel), /already has an active contact \(.*\) on linkedin/);
   });
 });
 
