@@ -10,7 +10,8 @@ import { join } from 'node:path';
 import { JD_DIR, jdFileName, load as loadJd, save as saveJd } from '../../lib/jd-store.mjs';
 import { MIN_PAGE_JOB_WORDS, pageJobText, readForm } from '../../scripts/chrome.mjs';
 import { dailyTriage } from '../../scripts/daily-triage.mjs';
-import { fillPlans, jobTextFor } from '../../scripts/fill-plan.mjs';
+import { defaultExpand, fillPlans, jobTextFor } from '../../scripts/fill-plan.mjs';
+import { expandShortLink, samePostingRedirect } from '../../lib/shared/short-links.mjs';
 import { PACK_ROOT } from '../helpers/script-harness.mjs';
 import { args as triageArgs, jobUrl, makeRunner, makeTriageRoot, untriaged } from '../helpers/triage-harness.mjs';
 import { echoReply } from '../helpers/tailor-stubs.mjs';
@@ -154,4 +155,87 @@ test('M-007-fix2-N2-1f with no saved text fill-plan fetches through fetch-jd whe
   } finally {
     r.cleanup();
   }
+});
+
+// 2026-12-04: the vanshb03 lists link every row through go.vansh.nyc, which redirects to the posting; fetch-jd drops a
+// page that lands on another address, so those rows got no job text. The short link is expanded first, then fetched.
+test('fill-plan fetches a go.vansh.nyc row at the posting it redirects to, and skips one that does not expand', async () => {
+  const r = scratch();
+  try {
+    writeFileSync(join(r.root, 'fetch-jd.mjs'), '');
+    const urls = [];
+    const fetch = async (url) => (urls.push(url), { text: POSTING });
+    const expand = async (u) => (u.endsWith('/FC?s=y') ? 'https://job-boards.greenhouse.io/examplerobotics/jobs/7203' : null);
+    assert.equal(await jobTextFor({ paths: r.paths, url: 'https://go.vansh.nyc/FC?s=y', fetch, expand }), POSTING);
+    assert.equal(await jobTextFor({ paths: r.paths, url: 'https://go.vansh.nyc/bad', fetch, expand }), '');
+    assert.equal(await jobTextFor({ paths: r.paths, url: URL, fetch, expand: () => assert.fail('a board link is not expanded') }), POSTING);
+    assert.deepEqual(urls, ['https://job-boards.greenhouse.io/examplerobotics/jobs/7203', URL]);
+  } finally {
+    r.cleanup();
+  }
+});
+
+test('expandShortLink reads one Location header and refuses anything but an https posting address', async () => {
+  const redirect = (status, location) => async (url, opts) => {
+    assert.equal(opts.redirect, 'manual', 'redirects are not followed');
+    return { status, headers: new Map(location ? [['location', location]] : []) };
+  };
+  assert.equal(await expandShortLink('https://go.vansh.nyc/FC?s=y', { fetchFn: redirect(302, 'https://job-boards.greenhouse.io/examplerobotics/jobs/7203') }), 'https://job-boards.greenhouse.io/examplerobotics/jobs/7203');
+  assert.equal(await expandShortLink('https://boards.greenhouse.io/x/jobs/1', { fetchFn: () => assert.fail('not a short link') }), null);
+  assert.equal(await expandShortLink('https://go.vansh.nyc/x', { fetchFn: redirect(200) }), null);
+  assert.equal(await expandShortLink('https://go.vansh.nyc/x', { fetchFn: redirect(302, 'http://example.com/job') }), null);
+  assert.equal(await expandShortLink('https://go.vansh.nyc/x', { fetchFn: redirect(302, 'https://go.vansh.nyc/y') }), null);
+  assert.equal(await expandShortLink('https://go.vansh.nyc/x', { fetchFn: redirect(302, 'https://www.linkedin.com/jobs/view/1') }), null, 'never a LinkedIn page');
+  assert.equal(await expandShortLink('https://go.vansh.nyc/x', { fetchFn: redirect(302, 'https://simplify.jobs/p/abc') }), null, 'not an aggregator');
+  assert.equal(await expandShortLink('https://go.vansh.nyc/x', { fetchFn: redirect(302, 'https://user:pw@example.com/job') }), null, 'no credentials');
+  assert.equal(await expandShortLink('https://go.vansh.nyc/x', { fetchFn: redirect(301, '/jobs/7') }), null, 'a relative target stays on the short-link host, which is refused');
+});
+
+// amazon.jobs moves a posting when its title slug changes (same job id, new path); fetch-jd drops the moved page.
+test('fill-plan fetches a posting its site moved to a new address with the same job id, once', async () => {
+  const r = scratch();
+  try {
+    writeFileSync(join(r.root, 'fetch-jd.mjs'), '');
+    const A = 'https://amazon.jobs/en/jobs/10552937/software-development-engineer-internship-summer-2027-usa';
+    const B = 'https://amazon.jobs/en/jobs/10552937/software-development-engineer-intern-summer-2027-usa';
+    const urls = [];
+    const fetch = async (url) => (urls.push(url), { text: url === B ? POSTING : '' });
+    assert.equal(await jobTextFor({ paths: r.paths, url: A, fetch, moved: async (u) => (u === A ? B : null) }), POSTING);
+    assert.deepEqual(urls, [A, B]);
+    assert.equal(await jobTextFor({ paths: r.paths, url: A, fetch: async () => ({ text: '' }), moved: async () => null }), '');
+    assert.equal(await jobTextFor({ paths: r.paths, url: A, fetch: async () => ({ text: '', closed: 'gone' }), moved: () => assert.fail('a closed posting is not retried') }), '');
+  } finally {
+    r.cleanup();
+  }
+});
+
+test('samePostingRedirect accepts only a move on the same host that keeps the job id', async () => {
+  const redirect = (status, location) => async (url, opts) => {
+    assert.equal(opts.redirect, 'manual');
+    return { status, headers: new Map(location ? [['location', location]] : []) };
+  };
+  const A = 'https://amazon.jobs/en/jobs/10552937/software-development-engineer-internship-summer-2027-usa';
+  assert.equal(await samePostingRedirect(A, { fetchFn: redirect(302, '/en/jobs/10552937/software-development-engineer-intern-summer-2027-usa') }), 'https://amazon.jobs/en/jobs/10552937/software-development-engineer-intern-summer-2027-usa');
+  assert.equal(await samePostingRedirect(A, { fetchFn: redirect(302, 'https://www.amazon.jobs/en/jobs/10552937/x') }), 'https://www.amazon.jobs/en/jobs/10552937/x', 'www. is the same host');
+  assert.equal(await samePostingRedirect(A, { fetchFn: redirect(302, '/en/jobs/99999999/other-role') }), null, 'another job id');
+  assert.equal(await samePostingRedirect(A, { fetchFn: redirect(302, 'https://evil.example/en/jobs/10552937/x') }), null, 'another host');
+  assert.equal(await samePostingRedirect(A, { fetchFn: redirect(302, '/en/search?error=not-found') }), null, 'no job id: a closed posting going to search');
+  assert.equal(await samePostingRedirect(A, { fetchFn: redirect(200) }), null);
+  assert.equal(await samePostingRedirect('https://acme.example/careers/intern', { fetchFn: () => assert.fail('no id in the asked-for path: no request') }), null);
+});
+
+test('samePostingRedirect makes no request to a local or private host, and matches the last id in the path', async () => {
+  for (const url of ['https://127.0.0.1/jobs/12345/x', 'https://localhost/jobs/12345/x', 'https://hr.internal/jobs/12345/x', 'https://[::1]/jobs/12345/x', 'https://box.local/jobs/12345/x']) {
+    assert.equal(await samePostingRedirect(url, { fetchFn: () => assert.fail(`no request to ${url}`) }), null, url);
+  }
+  const to = (location) => async () => ({ status: 302, headers: new Map([['location', location]]) });
+  assert.equal(await samePostingRedirect('https://acme.example/tenant/100234/job/555123', { fetchFn: to('/tenant/100234/jobs') }), null, 'the tenant number is not the job id');
+  assert.equal(await samePostingRedirect('https://acme.example/jobs/12345/a', { fetchFn: to('https://acme.example:8443/jobs/12345/b') }), null, 'another port');
+});
+
+test('the moved-posting lookup waits on the same per-host gate as fetch-jd', async () => {
+  const asked = [];
+  const { moved } = defaultExpand({}, async (url) => (asked.push(url), false));
+  assert.equal(await moved('https://amazon.jobs/en/jobs/10552937/old-slug'), null, 'a refused gate makes no request');
+  assert.deepEqual(asked, ['https://amazon.jobs/en/jobs/10552937/old-slug']);
 });
