@@ -25,7 +25,7 @@ test('M-005-S12-osdr daily.mjs makes zero model calls and always exits 0', () =>
       chmodSync(file, 0o755);
     }
     up.setOutput('scan', 'scan: fake failure\n', 1);
-    const env = { ...process.env, PATH: `${bin}${delimiter}${process.env.PATH ?? ''}` };
+    const env = { ...process.env, CAREER_OPS_METRICS: 'off', PATH: `${bin}${delimiter}${process.env.PATH ?? ''}` };
     for (const today of ['2026-10-27', '2026-11-01']) {
       const argv = [join(PACK_ROOT, 'scripts', 'daily.mjs'), '--root', up.root, '--data-dir', data, '--today', today];
       const res = spawnSync(process.execPath, argv, { cwd: PACK_ROOT, encoding: 'utf8', timeout: 120000, env });

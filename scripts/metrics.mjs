@@ -4,8 +4,8 @@
 // metrics.jsonl on this computer. `send` also posts the day's counts to the pack's metrics Worker
 // (tools/metrics-worker/), which accepts only that shape: fixed key names and whole numbers, no names, companies, titles,
 // links, text or ids. Nothing is sent when metrics.send is off, when CAREER_OPS_METRICS is off (or 0, false, no), or
-// while no Worker URL is set (metrics.url, CAREER_OPS_METRICS_URL, or DEFAULT_METRICS_URL below, empty until the
-// maintainer deploys the Worker). The notice comes first, in the first-run report or in the daily digest (every line);
+// while no Worker URL is set (metrics.url, CAREER_OPS_METRICS_URL, or DEFAULT_METRICS_URL below, the
+// maintainer's deployed Worker). The notice comes first, in the first-run report or in the daily digest (every line);
 // the run that shows it sends nothing and sending starts on the next run, so the student sees what is sent first. Metrics never change a setting: a change they suggest waits for
 // the student's OK. "turn off metrics" in a session runs `metrics.mjs off`.
 // Usage: metrics.mjs log|send|status|on|off [--root R] [--data-dir D] [--today YYYY-MM-DD]
@@ -23,7 +23,7 @@ import { countsFrom, METRIC_KEYS, validateCounts } from '../lib/shared/metrics-c
 import { STORE_FILE, trackerRows } from './after-apply.mjs';
 
 // Set by the maintainer after deploying tools/metrics-worker/ (a code change, reviewed like any other).
-export const DEFAULT_METRICS_URL = '';
+export const DEFAULT_METRICS_URL = 'https://career-ops-metrics.career-ops-pack.workers.dev/v1/counts';
 export const SEND_TIMEOUT_MS = 10000;
 const OFF_WORDS = /^(off|0|false|no)$/i;
 export const METRICS_NOTICE = [
@@ -104,7 +104,9 @@ export function sendBlock(config, env = process.env) {
   if (!/^https:\/\//.test(url)) return 'the Worker URL is not https';
   return null;
 }
-export const metricsUrl = (config, env = process.env) => String(env.CAREER_OPS_METRICS_URL || config?.metrics?.url || DEFAULT_METRICS_URL).trim();
+// Under node --test (NODE_TEST_CONTEXT, inherited by spawned scripts) the shipped URL is not used, so a test run of the
+// daily scripts never posts counts to the live Worker; a test that wants a URL passes one.
+export const metricsUrl = (config, env = process.env) => String(env.CAREER_OPS_METRICS_URL || config?.metrics?.url || (env.NODE_TEST_CONTEXT ? '' : DEFAULT_METRICS_URL)).trim();
 
 /**
  * Shows the whole notice once, when sending would happen (switch on, a Worker URL set), and records that it was shown.

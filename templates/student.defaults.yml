@@ -130,8 +130,8 @@ after_apply:
   stale_max_per_run: 3
   reapply_cooldown_days: 180
 # Anonymous daily counts (numbers only: no names, companies, text or ids) sent to the pack's metrics Worker so the pack can
-# improve. off, or the environment variable CAREER_OPS_METRICS=off, sends nothing. url stays empty until the maintainer
-# deploys the Worker; with no url nothing is sent. See README.md (Privacy) and SECURITY.md.
+# improve. off, or the environment variable CAREER_OPS_METRICS=off, sends nothing. An empty url uses the pack's own Worker
+# (DEFAULT_METRICS_URL in scripts/metrics.mjs). See README.md (Privacy) and SECURITY.md.
 metrics:
   send: "on"
   url: ""

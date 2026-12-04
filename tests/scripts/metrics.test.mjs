@@ -31,14 +31,16 @@ async function run(s, cmd, { env = {}, today = '2026-12-03' } = {}) {
   return { sent, lines };
 }
 
-test('the shipped Worker URL is empty, so a default install sends nothing', async (t) => {
-  assert.equal(DEFAULT_METRICS_URL, '');
+test('the shipped Worker URL is the maintainer\'s Worker; a default install shows the notice first and sends nothing on that run', async (t) => {
+  assert.equal(DEFAULT_METRICS_URL, 'https://career-ops-metrics.career-ops-pack.workers.dev/v1/counts');
   const s = setup(t);
   const r = await run(s, 'send');
   assert.deepEqual(r.sent, []);
-  assert.equal(r.lines.at(-1), 'metrics: off (no Worker URL is set)');
+  assert.match(r.lines.join('\n'), /Metrics notice: once a day the pack sends anonymous counts/);
+  assert.equal(r.lines.at(-1), 'metrics: notice');
   const log = readFileSync(join(s.data, 'metrics', 'metrics.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
   assert.deepEqual(log[0].counts, { drop_experience: 1, drop_location: 1, score_4: 1, applications_new: 1, status_applied: 1, status_interview: 1, interview_cold: 1 });
+  assert.equal((await run(setup(t), 'send', { env: { NODE_TEST_CONTEXT: 'child-v8' } })).lines.at(-1), 'metrics: off (no Worker URL is set)', 'a test run never uses the live Worker');
 });
 
 test('with a URL: the first run shows the notice and sends nothing; the next sends one valid payload once a day; drops count once', async (t) => {
@@ -75,7 +77,7 @@ test('the off switch: CAREER_OPS_METRICS=off or metrics.send off sends nothing; 
 
 // Phase 5 review 4: the setup notice. The first run (the interview's first-run.mjs) shows the whole notice when sending
 // would happen, so the student reads it before any send; with no Worker URL it shows nothing and marks nothing.
-test('review 4: first-run shows the whole metrics notice once when sending is possible, and nothing without a URL', async (t) => {
+test('review 4: first-run shows the whole metrics notice once with the shipped Worker URL, and nothing when metrics are off', async (t) => {
   const { firstRun } = await import('../../scripts/first-run.mjs');
   const { METRICS_NOTICE } = await import('../../scripts/metrics.mjs');
   const s = setup(t);
@@ -84,8 +86,8 @@ test('review 4: first-run shows the whole metrics notice once when sending is po
     await firstRun({ root: s.root, dataDir: s.data, packRoot: join(import.meta.dirname, '..', '..'), today: '2026-12-03', listOnly: true, runner: () => assert.fail('no step runs'), out: (l) => out.push(String(l)), env });
     return out.join('\n');
   };
-  assert.ok(!(await run({})).includes('Metrics notice'), 'no URL: no notice');
-  const first = await run({ CAREER_OPS_METRICS_URL: 'https://metrics.example.invalid/v1/counts' });
+  assert.ok(!(await run({ CAREER_OPS_METRICS: 'off' })).includes('Metrics notice'), 'metrics off: no notice');
+  const first = await run({});
   assert.ok(first.includes(METRICS_NOTICE), first);
-  assert.ok(!(await run({ CAREER_OPS_METRICS_URL: 'https://metrics.example.invalid/v1/counts' })).includes('Metrics notice'), 'shown once');
+  assert.ok(!(await run({})).includes('Metrics notice'), 'shown once');
 });
