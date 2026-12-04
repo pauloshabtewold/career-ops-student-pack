@@ -10,28 +10,36 @@
 // `linkedin` reads the LinkedIn messaging page and the accepted-invitations page in the automation Chrome, after the risk
 // acknowledgement, under the guard and its own hourly limit (linkedin.inbox_read); conversations where the contact wrote
 // last go through the same poll, and accepted invitations are recorded in data/contacts.tsv.
-// Usage: reply-watch.mjs poll --input FILE.json [--dry-run] | linkedin   [--root R] [--data-dir D] [--today YYYY-MM-DD]
+// `gmail` reads the newest message of each recent Gmail conversation with an address an outreach email went to in the
+// last 30 days (and delivery-failure mail) in the automation Chrome, then runs the same poll. The hourly scheduled job
+// (scripts/autopilot.mjs --hourly) runs `gmail`, then `linkedin`, so replies and bounces are seen within the hour.
+// Usage: reply-watch.mjs poll --input FILE.json [--dry-run] | linkedin | gmail   [--root R] [--data-dir D] [--today YYYY-MM-DD]
 //   FILE.json: [{ id?, ts, from, subject, text, channel? }]
-// Exit codes: 0 ok, 2 usage, 3 refused (linkedin: not acknowledged, guard, budget), 4 wait (hourly limit), 7 no Chrome.
+// Exit codes: 0 ok, 2 usage, 3 refused (linkedin: not acknowledged, guard, budget), 4 wait (hourly limit), 5 Gmail
+// asks for a sign-in, 7 no Chrome.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { appendAction, detailValue, readActionLog } from '../lib/action-log.mjs';
 import { UsageError, isMain, parseArgs, runCli } from '../lib/args.mjs';
 import { writeBatches } from '../lib/batch-file.mjs';
+import { withBrowser } from '../lib/cdp.mjs';
 import { createClock } from '../lib/clock.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
+import { SignInNeeded, listThreadIds, readThread, threadUrl } from '../lib/gmail-chrome.mjs';
 import { runHeadless } from '../lib/headless.mjs';
 import { ping } from '../lib/outreach-ping.mjs';
 import { lower } from '../lib/outreach-state.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { runText } from '../lib/run.mjs';
 import { appendTsv, readTsv } from '../lib/tsv.mjs';
+import { append as appendLedger, zeroRow } from '../lib/usage-ledger.mjs';
 import { domainOf, patternOf } from '../lib/shared/email-address.mjs';
 import { emailNotBefore, jobIdOf, proposeTimes } from '../lib/shared/outreach-plan.mjs';
 import { assembleEmail, assembleLinkedIn, contactNameProblem, draftPrompt, parseDrafts, signature, toneOf } from '../lib/shared/outreach-text.mjs';
 import { bouncedAddress, handoffKit, inboxMessages, interviewSource, linkedinNotification, newMessages, parseAcceptedConnections, parseLinkedInInbox, prepBrief, reactionTo, replyEvent } from '../lib/shared/reply-watch.mjs';
 import { evaluate } from './budget.mjs';
 import { BOUNCES_FILE, splitName } from './email-address.mjs';
+import { liveState } from './chrome.mjs';
 import { linkedinGate, observeLinkedIn } from './linkedin-guard.mjs';
 import { splitFrame } from '../lib/shared/linkedin-guard.mjs';
 import { FOUND_FILE, appliedPostings, draftProblems, notAfterOf, recordStop, studentFacts } from './outreach-day.mjs';
@@ -292,15 +300,72 @@ async function cmdLinkedin({ paths, config, now, today, deps, say }) {
   return 0;
 }
 
+// At most this many conversations are opened per run; the poll's seen keys make a conversation read again cost no call.
+export const REPLY_MAIL_CAP = 10;
+const SENT_WINDOW_DAYS = 30;
+
+// The Gmail search for outreach replies: conversations from an address an outreach email went to in the last 30 days,
+// and delivery-failure mail, from the last 3 days. '' when no outreach email went out, so nothing is read.
+export function replyQuery(actionRows, nowMs) {
+  const since = nowMs - SENT_WINDOW_DAYS * 86400000;
+  const addrs = [...new Set(actionRows.filter((r) => r.action === 'gmail.send' && detailValue(r.detail, 'followup') !== '1' && (r.ms ?? Date.parse(r.ts)) >= since).map((r) => String(detailValue(r.detail, 'email') ?? '').toLowerCase()).filter((a) => /^[^\s@()"]+@[^\s@()"]+\.[a-z]{2,}$/i.test(a)))];
+  return addrs.length ? `newer_than:3d from:(${[...addrs, 'mailer-daemon', 'postmaster'].join(' OR ')})` : '';
+}
+
+// The newest message of each conversation the search shows (at most cap), as poll messages. The id is Gmail's message
+// id, else the thread id and message count, so the same message has the same key on every run.
+export async function readReplyMail({ port, query, cap = REPLY_MAIL_CAP, now = new Date(), browser = withBrowser }) {
+  return browser(port, async (client) => {
+    const out = [];
+    for (const id of await listThreadIds(client, query, cap)) {
+      const msg = await readThread(client, threadUrl(id)).catch(() => null);
+      if (!msg?.text) continue;
+      const when = Date.parse(String(msg.date ?? ''));
+      out.push({ id: msg.id || `t-${id}-${msg.count ?? 0}`, ts: Number.isNaN(when) ? now.toISOString() : new Date(when).toISOString(), from: String(msg.from ?? ''), subject: '', text: String(msg.text), channel: 'email' });
+    }
+    return out;
+  });
+}
+
+// Replies and bounces by email, read in the automation Chrome with no model call, then the same poll (one drafting call
+// per new reply from an outreach contact; drafts go into a batch, nothing is sent here).
+async function cmdGmail({ paths, config, now, today, deps, say }) {
+  const actionRows = await readActionLog(join(paths.dataDir, 'action-log.tsv'));
+  const query = replyQuery(actionRows, now.getTime());
+  if (!query) {
+    say('reply-watch: no outreach email went out in the last 30 days; no Gmail read');
+    return 0;
+  }
+  const live = await (deps.chromeState ?? (() => liveState(paths.dataDir)))();
+  if (!live?.port) {
+    say('reply-watch: the automation Chrome is not running; Gmail replies are read on the next run');
+    return 7;
+  }
+  let messages;
+  try {
+    messages = await (deps.readReplyMail ?? readReplyMail)({ port: live.port, query, now, ...(deps.browser ? { browser: deps.browser } : {}) });
+  } catch (err) {
+    if (err instanceof SignInNeeded) {
+      say(`reply-watch: ${err.message}`);
+      return 5;
+    }
+    throw err;
+  }
+  await appendLedger(paths.dataDir, zeroRow({ date: today, step: 'gmail-read', feature: 'P4', rows: messages.length }));
+  say(`reply-watch: ${messages.length} Gmail conversation(s) read`);
+  await poll({ paths, config, today, now, messages, deps, say });
+  return 0;
+}
+
 export async function main(argv = process.argv.slice(2), deps = {}) {
-  const { command, flags } = parseArgs(argv, { commands: ['poll', 'linkedin'], flags: { input: 'string', 'dry-run': 'boolean' } });
-  if (!command) throw new UsageError('use poll or linkedin');
+  const { command, flags } = parseArgs(argv, { commands: ['poll', 'linkedin', 'gmail'], flags: { input: 'string', 'dry-run': 'boolean' } });
+  if (!command) throw new UsageError('use poll, linkedin or gmail');
   const paths = resolvePaths({ root: flags.root, dataDir: flags.dataDir });
   const config = (await loadStudentConfig({ root: paths.root })) ?? {};
   const clock = createClock({ today: flags.today, timezone: config.timezone, ...(deps.nowFn ? { nowFn: deps.nowFn } : {}) });
   const say = deps.say ?? ((l) => console.log(l));
   const args = { paths, config, flags, now: clock.now(), today: clock.today(), deps, say };
-  return command === 'poll' ? cmdPoll(args) : cmdLinkedin(args);
+  return { poll: cmdPoll, linkedin: cmdLinkedin, gmail: cmdGmail }[command](args);
 }
 
 if (isMain(import.meta.url)) await runCli(() => main());

@@ -10,7 +10,14 @@
 // waits for a fill in a session. It also reads outcome mail through the
 // Gmail path into inbox.mjs. Without Chrome those steps wait and the digest names them. On the weekly lessons day it runs the outreach lessons step (lib/outreach-lessons.mjs).
 // A failing step becomes one digest line; the section ends with the guided footer; the run always exits 0.
-// Usage: autopilot.mjs [--root R] [--data-dir D] [--today YYYY-MM-DD] [--log-file F]
+// When the schedule reaches Chrome and the LinkedIn risk notice is acknowledged, the daily run first searches LinkedIn
+// people at the queued companies with no contact yet (contact-search.mjs due), so outreach-day has contacts to draft for.
+// --hourly (started by scheduled.mjs --fresh every hour) reads outreach replies (reply-watch.mjs gmail, then linkedin),
+// which only drafts answers into batches, then sends the approved, unsent email items of outreach batches through
+// gmail-chrome, whose budget.mjs checks bind each send to its approved item and keep a morning email inside its window.
+// It does nothing unless chrome_in_schedule is yes and the automation Chrome is open, and sends nothing while the daily
+// scheduled run is in progress. Nothing outside an approved batch is ever sent.
+// Usage: autopilot.mjs [--hourly] [--root R] [--data-dir D] [--today YYYY-MM-DD] [--log-file F]
 import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -22,10 +29,11 @@ import { evaluate, openPage, withBrowser } from '../lib/cdp.mjs';
 import { createClock } from '../lib/clock.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { footerLines, waitingCounts } from '../lib/digest.mjs';
-import { replyKey, searchUrl } from '../lib/gmail-chrome.mjs';
+import { THREAD_SCRIPT, readThread, replyKey, searchUrl, sendEmail } from '../lib/gmail-chrome.mjs';
 import { weeklyLessons } from '../lib/outreach-lessons.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { RECHECK_OFFER, probeUnsure } from '../lib/probe-state.mjs';
+import { dailyRunActive } from '../lib/run-ledger.mjs';
 import { runText } from '../lib/run.mjs';
 import { stepErrorText } from '../lib/text.mjs';
 import { urlKey } from '../lib/url-key.mjs';
@@ -37,10 +45,13 @@ import { approvedItem } from './budget.mjs';
 import { dailyCap } from './rank-queue.mjs';
 import { liveState } from './chrome.mjs';
 import { fitScore } from './fill-plan.mjs';
+import { emailOf } from './gmail.mjs';
 import { LINKEDIN_ACK_LINE, ackGiven } from '../lib/shared/linkedin-guard.mjs';
 
 // Positive terms only: a negated phrase once hid real rejection mail. regret, candidates, selected, invitation, invited and
 // call reach outcome mails that name no application, interview or offer (tests/fixtures/quality/outcome-mails.json).
+export { THREAD_SCRIPT };
+
 export const OUTCOME_QUERY = 'newer_than:2d (application OR interview OR offer OR unfortunately OR "next steps" OR regret OR candidates OR selected OR invitation OR invited OR call)';
 const CHILD_TIMEOUT_MS = 60 * 60 * 1000;
 const FILL_REPORT = /^fill-plan: \d+ of \d+ ready/m;
@@ -327,26 +338,6 @@ const LIST_SCRIPT = `(() => Array.from(document.querySelectorAll('[role="row"]')
   return { id: (legacy && legacy.getAttribute('data-legacy-thread-id')) || ((thread && thread.getAttribute('data-thread-id')) || '').replace(/^#?thread-f:/, ''), text: String(r.innerText || r.textContent || '').replace(/\\s+/g, ' ').trim() };
 }).filter((r) => r.text))()`;
 
-// The newest message of an open conversation: the last message element's id, the last sender address, the last body
-// and the last date title, plus the message count. An earlier message (a receipt, the student's own mail) never lends
-// its id or sender to the new reply.
-export const THREAD_SCRIPT = `(() => {
-  const all = (sel) => Array.from(document.querySelectorAll(sel));
-  const last = (sel) => all(sel).pop() || null;
-  const attr = (n, name) => (n && typeof n.getAttribute === 'function' ? n.getAttribute(name) || '' : '');
-  const legacy = all('[data-legacy-message-id]');
-  const msgs = legacy.length ? legacy : all('[data-message-id]');
-  const lastMsg = msgs.length ? msgs[msgs.length - 1] : null;
-  const body = last('div.a3s');
-  return {
-    id: attr(lastMsg, 'data-legacy-message-id') || attr(lastMsg, 'data-message-id'),
-    from: attr(last('span.gD[email]'), 'email'),
-    text: body ? String(body.innerText || body.textContent || '') : '',
-    date: attr(last('span.g3[title]'), 'title'),
-    count: msgs.length,
-  };
-})()`;
-
 const hexId = (id) => (/^\d{15,}$/.test(id) ? BigInt(id).toString(16) : id);
 
 // List-row text without Gmail's relative time ("9:14 AM", "Nov 21", "11/21/26"), so the same row reads the same on
@@ -359,15 +350,6 @@ const readSeenThreads = (dataDir) => {
   const file = join(dataDir, THREADS_SEEN_FILE);
   return new Set(existsSync(file) ? readFileSync(file, 'utf8').split('\n').map((l) => l.trim()).filter(Boolean) : []);
 };
-
-async function readThread(client, url) {
-  const { sessionId, targetId } = await openPage(client, url);
-  try {
-    return (await evaluate(client, sessionId, THREAD_SCRIPT)) ?? {};
-  } finally {
-    await Promise.resolve(client.send('Target.closeTarget', { targetId })).catch(() => {});
-  }
-}
 
 const isoDate = (title) => {
   const t = Date.parse(String(title ?? ''));
@@ -435,6 +417,95 @@ async function lessonsStep({ paths, today, config, deps }) {
 
 const defaultChromeOpen = (dataDir) => async () => Boolean(await liveState(dataDir));
 
+// A child's output lines that start with the script name, without the name; a failing child's own last line names why.
+const reportLines = (text, name) => String(text).split('\n').filter((l) => l.startsWith(`${name}: `)).map((l) => l.slice(name.length + 2));
+const childLines = (child, script, args, name) => {
+  try {
+    const lines = reportLines(child(script, args), name);
+    return lines.length ? lines : ['done'];
+  } catch (err) {
+    const said = reportLines(err?.stdout ?? '', name);
+    return said.length ? said : [`failed (${stepErrorText(err)})`];
+  }
+};
+
+function contactSearchStep({ child }) {
+  return childLines(child, 'contact-search.mjs', ['due'], 'contact-search').slice(-1);
+}
+
+// Approved, unsent email items of outreach batches, in batch order: a logged batch.approve lists the item and no send or
+// pending row spent it yet (budget.mjs approvedItem). Nothing outside a logged approval is ever returned.
+export async function approvedEmails(dataDir) {
+  const rows = await readActionLog(join(dataDir, 'action-log.tsv'));
+  const out = [];
+  for (const id of listBatches(dataDir)) {
+    const b = readBatch(dataDir, id);
+    if (b?.kind !== 'outreach') continue;
+    (b.items ?? []).forEach((it, i) => {
+      if (it.channel === 'email' && approvedItem(rows, id, i + 1)) out.push({ batchId: id, item: i + 1, listed: it });
+    });
+  }
+  return out;
+}
+
+// Each approved email item through gmail-chrome sendEmail, whose budget.mjs checks (approval, daily limit, hygiene, the
+// item's send window) and item binding run before any click. Held back while the daily scheduled run is in progress.
+export async function sendApprovedEmails({ paths, today, port, deps = {} }) {
+  const queue = await approvedEmails(paths.dataDir);
+  if (!queue.length) return ['no approved email waiting'];
+  const busy = (deps.dailyRunActive ?? dailyRunActive)(paths.dataDir);
+  if (busy) return [`${queue.length} approved email(s) wait: the daily scheduled run (started ${busy.started}) is in progress; they go on the next hourly run`];
+  const notes = [];
+  let sent = 0;
+  for (const q of queue) {
+    const res = await (deps.sendEmail ?? sendEmail)({ paths, port, email: emailOf(q.batchId, q.item, q.listed), date: today, ...(deps.browser ? { browser: deps.browser } : {}) });
+    if (res.sent) sent++;
+    if (!res.sent || res.code) notes.push(`item ${q.item} of ${q.batchId} (${q.listed.company ?? '?'}): ${res.sent ? '' : 'not sent: '}${res.reason}`);
+  }
+  return [`${sent} of ${queue.length} approved email(s) sent`, ...notes];
+}
+
+/**
+ * The hourly job: the reply watch (Gmail, then LinkedIn) and the approved outreach emails. deps: runner for the children,
+ * chromeOpen, chromeState, sendEmail, dailyRunActive, out. Returns { lines } and never rejects.
+ */
+export async function hourly({ paths, today, deps = {} }) {
+  const out = deps.out ?? ((l) => console.log(l));
+  const child = childRunner({ paths, today, runner: deps.runner ?? runText });
+  const config = (await loadStudentConfig({ root: paths.root }).catch(() => null)) ?? {};
+  const lines = [];
+  const step = async (name, fn) => {
+    try {
+      for (const l of await fn()) lines.push(`${name}: ${l}`);
+    } catch (err) {
+      lines.push(`${name}: failed (${stepErrorText(err)})`);
+    }
+  };
+  let state = null;
+  if (config.chrome_in_schedule !== 'yes') lines.push('waiting: chrome_in_schedule is not yes, so replies are not read and approved emails wait for a session (gmail.mjs send)');
+  else {
+    try {
+      state = await (deps.chromeState ?? (() => liveState(paths.dataDir)))();
+    } catch {
+      state = null;
+    }
+    if (!state?.port) lines.push('waiting for Chrome: the automation Chrome was not open; replies and approved emails wait for the next hourly run');
+  }
+  if (state?.port) {
+    await step('reply watch', () => childLines(child, 'reply-watch.mjs', ['gmail'], 'reply-watch'));
+    if (ackGiven(config.outreach?.linkedin_risk_ack)) await step('reply watch', () => childLines(child, 'reply-watch.mjs', ['linkedin'], 'reply-watch'));
+    else lines.push(`reply watch: LinkedIn messages not read; ${LINKEDIN_ACK_LINE}`);
+    await step('send approved', () => sendApprovedEmails({ paths, today, port: state.port, deps }));
+  }
+  try {
+    appendDigestLines({ dataDir: paths.dataDir, today, heading: 'Hourly', lines });
+  } catch (err) {
+    out(`autopilot: digest not written (${stepErrorText(err)})`);
+  }
+  for (const l of lines) out(`autopilot: ${l}`);
+  return { lines };
+}
+
 /**
  * deps: runner(cmd, args, opts) for every pack-script child, chromeOpen() -> true when the automation Chrome is up,
  * out(line) for progress, and optional readOutcomeMail, chromeState and headless. Returns { lines, waiting, footer }
@@ -485,6 +556,9 @@ export async function autopilot({ paths, today, deps = {} }) {
     }
   }
   if (live && rows.length) await step('read forms', () => readForms({ paths, child, rows }));
+  // Contacts for today's companies before the outreach day drafts for them; the same Chrome gate plus the LinkedIn risk
+  // acknowledgement every automated LinkedIn read needs (contact-search.mjs also checks it, the guard and the limit).
+  if (live && ackGiven(config.outreach?.linkedin_risk_ack)) await step('contact search', () => contactSearchStep({ child }));
   await step('prepare applications', () => prepareApplications({ paths, today, child, rows, cap }));
   // Phase 4: new contacts, same-day messages, referral asks by job id and recruiter emails first; warm openers, replies
   // and follow-ups stay with outreach-drafts. Both write batches only; nothing is sent before the student approves.
@@ -531,10 +605,14 @@ async function sectionFooter({ paths, config, waiting, fillWaiting }) {
 }
 
 async function main() {
-  const { flags } = parseArgs(process.argv.slice(2), { flags: { 'log-file': 'string' } });
+  const { flags } = parseArgs(process.argv.slice(2), { flags: { 'log-file': 'string', hourly: 'boolean' } });
   const paths = resolvePaths({ root: flags.root, dataDir: flags.dataDir });
   const config = await loadStudentConfig({ root: paths.root }).catch(() => null);
   const today = createClock({ today: flags.today, timezone: config?.timezone }).today();
+  if (flags.hourly) {
+    await hourly({ paths, today }).catch((err) => console.log(`autopilot: hourly stopped (${stepErrorText(err)})`));
+    return 0;
+  }
   try {
     const res = await autopilot({ paths, today });
     console.log(`autopilot: ${res.lines.length} line(s) in the digest at data/digest/student-${today}.md`);

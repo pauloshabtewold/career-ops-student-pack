@@ -57,7 +57,7 @@ resume:
 limits:
   connect_per_day: 15
   connect_per_rolling_7d: 80
-# Model-usage triage budget, owned by the student: daily rows (default 20) and first-run rows (default 60), each a whole
+# Model-usage triage budget, owned by the student: daily rows (default 100) and first-run rows (default 60), each a whole
 # number or "all". Change it with node student/scripts/triage-budget.mjs set, which shows the cost first.
 triage_budget: {}
 # One of claude-pro, claude-max, claude-ultra, chatgpt-plus, chatgpt-pro, api, unknown. It only picks the estimate line shown.
