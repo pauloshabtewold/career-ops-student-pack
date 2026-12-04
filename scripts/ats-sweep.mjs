@@ -7,7 +7,9 @@
 // ats_sweep.auto_add (default true) the boards that pass the audit with 2 or more matches go into portals.yml on their
 // own, inside the marked sweep_companies block, at most 25 in any 7 days (AUTO_ADD_WEEKLY_CAP); data/sweep-added.tsv
 // remembers every board added, so one the student deletes is never added again. The student says which of the rest to
-// add. Companies in data/blacklist.md are never proposed or added. Zero model calls.
+// add. Companies in data/blacklist.md (company rows by name, domain rows by host) are never proposed or added, and a
+// board is added on its own only when its API host's robots.txt allows the read within the 5 s Crawl-delay cap, as
+// research-sources checks; a disallowed board gets one line in the digest. Zero model calls.
 // The hourly entry starts it as its own detached process once 7 days have passed since the last start
 // (startSweepIfDue), so the hourly scan never waits on it; a lock keeps two sweeps from running at once.
 // The dry run keeps no scan-ats-full checkpoint, so a sweep the time limit cuts short cannot resume: its partial result
@@ -25,9 +27,12 @@ import { loadStudentConfig } from '../lib/config.mjs';
 import { isPidAlive } from '../lib/dir-lock.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { runResult } from '../lib/run.mjs';
-import { addSweepBoards, auditFileText, blacklistNames, proposalsMarkdown, proposeBoards, withAudit } from '../lib/shared/board-proposals.mjs';
+import { portalsTextProblem } from '../lib/portals-check.mjs';
+import { createRobotsChecker } from '../lib/robots.mjs';
+import { addSweepBoards, auditFileText, blacklistDomains, blacklistNames, proposalsMarkdown, proposeBoards, withAudit } from '../lib/shared/board-proposals.mjs';
 import * as portalsBlock from '../lib/shared/portals-block.mjs';
 import { append as appendLedger, zeroRow } from '../lib/usage-ledger.mjs';
+import { boardFromUrl } from './research-sources.mjs';
 
 export const SWEEP_EVERY_MS = 7 * 86400000;
 export const SWEEP_TIMEOUT_MS = 8 * 3600000;
@@ -107,19 +112,47 @@ export const SWEEP_FAMILIES = Object.freeze(['greenhouse', 'lever', 'ashby', 'wo
 
 /**
  * Adds the eligible proposals to the student-pack sweep_companies block of portals.yml and data/sweep-added.tsv
- * (lib/shared/board-proposals.mjs addSweepBoards, the code the personal sweep runs). Returns { added, line }.
+ * (lib/shared/board-proposals.mjs addSweepBoards, the code the personal sweep runs). The new portals.yml text must parse
+ * and hold the old entries plus the added ones (lib/portals-check.mjs), or nothing is written. Returns { added, line }.
  */
-export function autoAddBoards({ paths, proposals, blocked, today }) {
-  return addSweepBoards({ ledgerFile: join(paths.dataDir, ADDED_LEDGER), portalsFile: paths.portalsFile, proposals, blocked, today, tag: 'student-pack', portalsBlock });
+export function autoAddBoards({ paths, proposals, blocked, blockedDomains = [], today }) {
+  return addSweepBoards({ ledgerFile: join(paths.dataDir, ADDED_LEDGER), portalsFile: paths.portalsFile, proposals, blocked, blockedDomains, today, tag: 'student-pack', portalsBlock, validate: portalsTextProblem });
+}
+
+// The URL whose robots.txt decides whether the scan may read a board: the board's API, as research-sources checks it,
+// or its careers page for a board family research-sources has no API for.
+const robotsUrl = (p) => boardFromUrl(p.careers_url)?.apiUrl ?? p.careers_url;
+const autoAddable = (p) => ['ok', 'small'].includes(p?.audit?.verdict) && p.matches >= 2;
+
+/**
+ * The robots.txt and Crawl-delay cap check research-sources applies before it adds a board (lib/robots.mjs), run on
+ * every proposal that could be added on its own. Returns { proposals, lines }: the disallowed ones are dropped from the
+ * proposals (so neither added nor offered for pasting) and each gets one line. checker is a lib/robots.mjs checker.
+ */
+export async function robotsVetted(proposals, checker) {
+  const kept = [];
+  const lines = [];
+  for (const p of proposals) {
+    if (!autoAddable(p)) {
+      kept.push(p);
+      continue;
+    }
+    const verdict = await checker.check(robotsUrl(p));
+    if (verdict.allowed) kept.push(p);
+    else lines.push(`ats-sweep: ${p.company} (${p.careers_url}) not added: ${verdict.reason}`);
+  }
+  return { proposals: kept, lines };
 }
 
 /**
  * One sweep. runner(cmd, args, opts) returns { code, stdout, stderr } (lib/run.mjs runResult); sources is the board
  * family list to rotate (default SWEEP_FAMILIES; an explicit ats is used as given). autoAdd is main's reading of config
- * ats_sweep.auto_add (true unless the student set it false); left out, the sweep only proposes. Writes the report and
- * the state file and returns { proposals, sweep, ok, partial, added }.
+ * ats_sweep.auto_add (true unless the student set it false); left out, the sweep only proposes. robots is the
+ * lib/robots.mjs checker for the auto-add robots.txt check; under node --test none is made unless a test passes one,
+ * so a test sweep reads no robots.txt. Writes the report and the state file and returns { proposals, sweep, ok, partial,
+ * added }.
  */
-export async function runSweep({ paths, today, runner = runResult, since = 7, ats = '', limit = 0, sources, autoAdd = false, say = (l) => console.log(l) }) {
+export async function runSweep({ paths, today, runner = runResult, since = 7, ats = '', limit = 0, sources, autoAdd = false, say = (l) => console.log(l), robots = process.env.NODE_TEST_CONTEXT ? null : createRobotsChecker() }) {
   if (!takeLock(paths.dataDir)) {
     say('ats-sweep: another sweep is running; this one stops');
     return { proposals: [], sweep: null, ok: false, locked: true };
@@ -133,8 +166,10 @@ export async function runSweep({ paths, today, runner = runResult, since = 7, at
     const sweep = sweepResult(res.stdout);
     const partial = Boolean(sweep && (sweep.stoppedEarly || sweep.stoppedByOutage));
     const portalsText = existsSync(paths.portalsFile) ? readFileSync(paths.portalsFile, 'utf8') : '';
-    const blocked = blacklistNames(readIf(join(paths.dataDir, 'blacklist.md')));
-    let proposals = sweep ? proposeBoards({ offers: sweep.offers ?? [], tracked: trackedCompanies(portalsText), blocked }) : [];
+    const blacklistText = readIf(join(paths.dataDir, 'blacklist.md'));
+    const blocked = blacklistNames(blacklistText);
+    const blockedDomains = blacklistDomains(blacklistText);
+    let proposals = sweep ? proposeBoards({ offers: sweep.offers ?? [], tracked: trackedCompanies(portalsText), blocked, blockedDomains }) : [];
     let auditNote = '';
     if (proposals.length) {
       const auditFile = join(paths.dataDir, AUDIT_FILE);
@@ -149,15 +184,23 @@ export async function runSweep({ paths, today, runner = runResult, since = 7, at
       proposals = withAudit(proposals, parsed);
     }
     let added = [];
+    let robotsLines = [];
+    if (autoAdd && proposals.length && robots) {
+      const vetted = await robotsVetted(proposals, robots);
+      proposals = vetted.proposals;
+      robotsLines = vetted.lines;
+      for (const l of robotsLines) say(l);
+    }
     if (autoAdd && proposals.length) {
-      const res = autoAddBoards({ paths, proposals, blocked, today });
+      const res = autoAddBoards({ paths, proposals, blocked, blockedDomains, today });
       added = res.added;
       say(res.line);
     }
     const head = sweep ? '' : `The sweep did not finish (exit ${res.code}${res.error?.killed ? ', stopped at the time limit' : ''}); no proposals this week.\n\n`;
     const report = proposalsMarkdown({ date: today, proposals, sweep: sweep ?? {}, autoAdd, added });
-    writeFileSync(join(paths.dataDir, REPORT_FILE), `${head}${report}${auditNote ? `\n${auditNote}\n` : ''}`);
-    writeFileSync(join(paths.dataDir, STATE_FILE), `${JSON.stringify({ ...(readJson(join(paths.dataDir, STATE_FILE)) ?? {}), lastEnd: new Date().toISOString(), lastDate: today, ok: Boolean(sweep), partial, companiesScanned: sweep?.companiesScanned ?? null, companiesAvailable: sweep?.companiesAvailable ?? null, ats: atsArg || null, proposals: proposals.length, ...(added.length ? { added: added.map((p) => p.company), addedCount: added.length, addedAt: today } : {}) })}\n`);
+    const robotsNote = robotsLines.length ? `\n${robotsLines.map((l) => `- ${l.replace(/^ats-sweep: /, '')}`).join('\n')}\n` : '';
+    writeFileSync(join(paths.dataDir, REPORT_FILE), `${head}${report}${auditNote ? `\n${auditNote}\n` : ''}${robotsNote}`);
+    writeFileSync(join(paths.dataDir, STATE_FILE), `${JSON.stringify({ ...(readJson(join(paths.dataDir, STATE_FILE)) ?? {}), lastEnd: new Date().toISOString(), lastDate: today, ok: Boolean(sweep), partial, companiesScanned: sweep?.companiesScanned ?? null, companiesAvailable: sweep?.companiesAvailable ?? null, ats: atsArg || null, proposals: proposals.length, ...(added.length ? { added: added.map((p) => p.company), addedCount: added.length, addedAt: today } : {}), ...(robotsLines.length ? { robotsSkipped: robotsLines.map((l) => l.replace(/^ats-sweep: /, '')), robotsSkippedAt: today } : {}) })}\n`);
     await appendLedger(paths.dataDir, zeroRow({ date: today, step: 'ats-sweep', feature: 'U1', rows: proposals.length }));
     say(sweep ? `ats-sweep: ${sweep.companiesScanned ?? '?'}${partial ? ` of ${sweep.companiesAvailable ?? '?'}` : ''} boards read${partial ? ' (partial: stopped early)' : ''}, ${sweep.postingsKept ?? 0} matching postings, ${proposals.length} board proposal(s) in data/${REPORT_FILE}` : `ats-sweep: scan-ats-full did not finish (exit ${res.code}); see data/${REPORT_FILE}`);
     return { proposals, sweep, ok: Boolean(sweep), partial, added };

@@ -16,6 +16,7 @@ import { companyKey } from '../lib/company-key.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { readCycle } from '../lib/cycle-file.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
+import { portalsTextProblem } from '../lib/portals-check.mjs';
 import { MAX_RESPONSE_MB_CEILING, loadMerged } from '../lib/presets.mjs';
 import { createRobotsChecker } from '../lib/robots.mjs';
 import { withTempDir } from '../lib/temp-dir.mjs';
@@ -382,17 +383,19 @@ async function vetLists({ queue, ctx, today, checker, counted, sleep, now, deadl
 }
 
 // Writes the research_companies block, the registry entries and the day's summary file. A flow-style tracked_companies
-// list cannot take a block, so its boards are reported as skipped instead.
+// list cannot take a block, and a new text that does not parse or does not hold the old entries plus the new boards
+// (lib/portals-check.mjs) is not written, so in both cases portals.yml stays as it was and its boards are reported as
+// skipped instead.
 function writeResults({ paths, ctx, today, added, skipped, fresh, cost }) {
   const boards = added.filter((a) => a.type === 'board');
   if (boards.length) {
     const merge = [...priorResearchEntries(ctx.portalsText), ...boards.map((b) => ({ name: b.name, careers_url: b.careers_url, ...(b.max_response_mb ? { max_response_mb: b.max_response_mb } : {}) }))];
     const res = upsertPortalsBlock(ctx.portalsText, 'research_companies', 'tracked_companies', merge.flatMap(entryLines));
-    if (res.kept) {
-      for (const b of boards) skipped.push({ name: b.name, reason: 'tracked_companies in portals.yml is a flow-style list; rewrite it in block form' });
+    const refused = res.kept ? 'tracked_companies in portals.yml is a flow-style list; rewrite it in block form' : portalsTextProblem(res.text, ctx.portalsText, boards.length);
+    if (refused) {
+      for (const b of boards) skipped.push({ name: b.name, reason: res.kept ? refused : `portals.yml not changed: ${refused}` });
       added.splice(0, added.length, ...added.filter((a) => a.type !== 'board'));
     } else {
-      yaml.load(res.text);
       writeAtomic(paths.portalsFile, res.text);
     }
   }

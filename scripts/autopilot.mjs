@@ -2,21 +2,23 @@
 // The daily autopilot, run by scheduled.mjs after the daily steps: ranks today's rows, prepares fill plans and cover
 // letters (fill-plan.mjs), the day's outreach (outreach-day.mjs), outreach drafts and due follow-ups (outreach-drafts.mjs) as one-page batches, and nothing goes
 // out until the student approves a batch. Rows and contacts already in a batch that waits for approval are not prepared
-// again. When the schedule reaches Chrome (chrome_in_schedule yes and the automation Chrome is up) it also fills and
-// submits approved, unsent items of apply batches through `chrome.mjs fill --plan` and `chrome.mjs submit`, whose
-// budget.mjs check (with the plan's score) refuses any item not approved or already used, and never submits a link that
-// was already submitted. Before the fill plans are built it reads each ranked posting's form with `chrome.mjs read-form`
-// into data/form-fields. Only a plan that carries the form's fields is filled and submitted; any other approved item
-// waits for a fill in a session. It also reads outcome mail through the
-// Gmail path into inbox.mjs. Without Chrome those steps wait and the digest names them. On the weekly lessons day it runs the outreach lessons step (lib/outreach-lessons.mjs).
+// again. When the schedule reaches Chrome (chrome_in_schedule yes and the automation Chrome is up) it reads each ranked
+// posting's form with `chrome.mjs read-form` into data/form-fields before the fill plans are built, and reads outcome
+// mail through the Gmail path into inbox.mjs. The daily run fills and submits nothing: approved items wait for the hourly
+// job. Without Chrome those steps wait and the digest names them. On the weekly lessons day it runs the outreach lessons
+// step (lib/outreach-lessons.mjs).
 // A failing step becomes one digest line; the section ends with the guided footer; the run always exits 0.
 // --hourly (started by scheduled.mjs --fresh every hour) reads outreach replies (reply-watch.mjs gmail, then linkedin),
 // which only drafts answers into batches; once per local day, inside the LinkedIn window and after the LinkedIn risk
 // acknowledgement, it searches LinkedIn people at the queued companies with no contact yet (contact-search.mjs due), so
-// the next outreach day has contacts to draft for; then it sends the approved, unsent email items of outreach batches through
-// gmail-chrome, whose budget.mjs checks bind each send to its approved item and keep a morning email inside its window.
-// It does nothing unless chrome_in_schedule is yes and the automation Chrome is open, and sends nothing while the daily
-// scheduled run is in progress. Nothing outside an approved batch is ever sent.
+// the next outreach day has contacts to draft for. Then it sends the approved, unsent email items of outreach batches
+// through gmail-chrome, whose budget.mjs checks bind each send to its approved item and keep a morning email inside its
+// window, and fills and submits the approved, unsent items of apply batches through `chrome.mjs fill --plan` and
+// `chrome.mjs submit`, whose budget.mjs check (with the plan's score) refuses any item not approved or already used and
+// never submits a link that was already submitted. Only a plan that carries the form's fields is filled and submitted;
+// any other approved item waits for a fill in a session. The hourly job does nothing unless chrome_in_schedule is yes
+// and the automation Chrome is open, and it sends and submits nothing while the daily scheduled run is in progress,
+// checked before every item. Nothing outside an approved batch is ever sent or submitted.
 // Usage: autopilot.mjs [--hourly] [--root R] [--data-dir D] [--today YYYY-MM-DD] [--log-file F]
 import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -261,7 +263,9 @@ function replanUnread({ paths, child, it }) {
 // only after a clean fill that typed a text field (fillHold); an item whose plan is not ready (planWait), whose fill
 // needs the student or failed, or whose fill is held waits with its reason and is counted in tally.fillWaiting. An item with no plan file still goes to chrome.mjs submit, which refuses it before any click. A link
 // already submitted, or submitted earlier in this run, is skipped, so a posting approved on two pages goes out once.
-async function submitApproved({ paths, today, child, tally }) {
+// shouldStop() is asked before every item; a truthy answer ({ started }) leaves that item and the rest for a later run,
+// so a daily run that starts mid-loop never shares the automation Chrome with this one.
+async function submitApproved({ paths, today, child, tally, shouldStop = () => null }) {
   const items = await approvedUnsent(paths.dataDir);
   const done = submittedLinks(paths.dataDir, await readActionLog(join(paths.dataDir, 'action-log.tsv')));
   let submitted = 0;
@@ -272,7 +276,12 @@ async function submitApproved({ paths, today, child, tally }) {
     tally.fillWaiting++;
     notes.push(line);
   };
-  for (const it of items) {
+  for (const [i, it] of items.entries()) {
+    const held = shouldStop();
+    if (held) {
+      notes.push(`${items.length - i} approved item(s) not started: the daily scheduled run (started ${held.started}) began; they go on the next hourly run`);
+      break;
+    }
     const name = `item ${it.item} of ${it.batchId}`;
     const key = linkKey(it.link);
     if (key && done.has(key)) {
@@ -504,12 +513,13 @@ const approvedWaitingCount = async (dataDir) => (await approvedUnsent(dataDir)).
 
 // Approved applications are submitted in the hourly job only, so they go out within the hour of approval rather than
 // at the next morning's run; while a daily run is in progress the hourly job leaves them to the next hour, so the two
-// never drive the automation Chrome at once. submitApproved itself is unchanged. Returns the count of items whose fill
-// was held, for the guided footer.
+// never drive the automation Chrome at once; the marker is read again before every item, as the email path does.
+// Returns the count of items whose fill was held, for the guided footer.
 async function submitHourly({ paths, today, child, deps, step, lines }) {
   const tally = { fillWaiting: 0 };
-  const busy = (deps.dailyRunActive ?? dailyRunActive)(paths.dataDir);
-  if (!busy) await step('submit approved', () => submitApproved({ paths, today, child, tally }));
+  const busyNow = () => (deps.dailyRunActive ?? dailyRunActive)(paths.dataDir);
+  let busy = busyNow();
+  if (!busy) await step('submit approved', () => submitApproved({ paths, today, child, tally, shouldStop: () => (busy = busyNow()) }));
   const n = await approvedWaitingCount(paths.dataDir);
   if (n) lines.push(busy ? `${n} approved item(s) wait: a daily run is in progress` : `${n} approved item(s) wait for the next hour`);
   return tally.fillWaiting;
@@ -558,10 +568,13 @@ export async function hourly({ paths, today, deps = {} }) {
   let footer = [];
   try {
     appendDigestLines({ dataDir: paths.dataDir, today, heading: 'Hourly', lines });
-    // The fills the submit step held need the student in a session; the guided footer says so where they look.
+    // The fills the submit step held need the student in a session; the guided footer says so where they look. Up to 24
+    // hourly runs a day can hold the same fill, so a digest that already carries the footer's first line is not given it again.
     if (fillWaiting) {
       footer = await sectionFooter({ paths, config, waiting: [], fillWaiting });
-      appendFileSync(join(paths.dataDir, 'digest', `student-${today}.md`), `\n${footer.join('\n')}\n`);
+      const digestFile = join(paths.dataDir, 'digest', `student-${today}.md`);
+      const has = existsSync(digestFile) && footer.length && readFileSync(digestFile, 'utf8').split('\n').includes(footer[0]);
+      if (!has) appendFileSync(digestFile, `\n${footer.join('\n')}\n`);
     }
   } catch (err) {
     out(`autopilot: digest not written (${stepErrorText(err)})`);

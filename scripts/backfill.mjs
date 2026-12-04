@@ -2,11 +2,14 @@
 // One-shot backfill with zero model calls: every finding source once, with the first-run caps raised so the student
 // starts from a large pool, and triage left to the daily run, which grades the backlog a day's budget at a time.
 // Order: the github-lists hook (up to INTERVIEW_MAX_LIST_PASSES passes, so every enabled list is read), fresh-scan once per
-// saved LinkedIn search (each read is one past-week page; boards new to the seen file add up to backfill.first_scan
-// postings; budget.mjs check and log come first, and the first refusal ends the LinkedIn reads), the full scan, the
+// saved LinkedIn search when chrome_in_schedule is yes (each read is one past-week page; boards new to the seen file add
+// up to backfill.first_scan postings; budget.mjs check and log come first, and the first refusal ends the LinkedIn
+// reads), otherwise fresh-scan once for the boards alone, the full scan, the
 // big-tech feed, the preset feed plugins, alert-mail over backfill.alert_days days when chrome_in_schedule is yes, the
 // merge into Pending, then the weekly ATS sweep started now as its own detached process (startSweep: the 7-day wait is
-// skipped, a live sweep lock still holds). No LinkedIn, triage or safety cap is raised.
+// skipped, a live sweep lock still holds). No LinkedIn, triage or safety cap is raised: it ends with the backlog against
+// the student's own daily triage budget and, when that backlog is more than a week of it, the commands that price and
+// raise the budget (lib/triage-budget.mjs backlogLines).
 // The pack's github-lists plugin reads every eligible row of a list and has no per-run row cap, so the pack has no
 // backfill.first_run key (the personal github-feed has one).
 // After each source it records the statuses so far in data/student-backfill.progress.json; a backfill cut short (the
@@ -31,7 +34,7 @@ import { INTERVIEW_MAX_LIST_PASSES, STEP_TIMEOUT_MS, ingestSteps, presetFeedPlug
 import { resolvePaths } from '../lib/paths.mjs';
 import { parsePipeline, sectionRows } from '../lib/pipeline-md.mjs';
 import { oneLine, stepErrorText } from '../lib/text.mjs';
-import { BACKLOG_CAP, resolveTriageBudget } from '../lib/triage-budget.mjs';
+import { backlogLines } from '../lib/triage-budget.mjs';
 import { writeAtomic } from '../lib/tsv.mjs';
 import { defaultRunner } from '../lib/upstream.mjs';
 import { readArchetypes, savedSearches } from './alert-plan.mjs';
@@ -40,7 +43,6 @@ import { startSweep } from './ats-sweep.mjs';
 export const BACKFILL_MARKER = 'student-backfill.json';
 export const BACKFILL_PROGRESS = 'student-backfill.progress.json';
 export const BACKFILL_DEFAULTS = Object.freeze({ first_scan: 200, alert_days: 30 });
-export { BACKLOG_CAP };
 const REFUSED = /LinkedIn read (not allowed|paused)/;
 const STOPPED = /^fresh-scan: stopped/;
 const SEARCH_READ = /LinkedIn search .* read \(/;
@@ -168,8 +170,21 @@ export async function backfill({ paths, today, only = null, dryRun = false, deps
     // skipped when there was no saved search or LinkedIn refused before any read.
     let read = false;
     let failed = false;
-    if (!searches.length) lines.push('no saved LinkedIn search');
-    for (const text of searches) {
+    // Like alert-mail, the LinkedIn searches need the automation Chrome the student said yes to; without it one run still
+    // reads the boards at the raised first-scan cap, and no LinkedIn page is opened.
+    const chrome = config.chrome_in_schedule === 'yes';
+    if (!chrome) {
+      lines.push('LinkedIn searches skipped: chrome_in_schedule is not yes');
+      try {
+        const got = freshScanOutcome(pack('fresh-scan.mjs', ['--today', today, '--first-scan', String(caps.first_scan)]));
+        if (got.read) read = true;
+        if (got.stopped) lines.push(got.stopped);
+      } catch (err) {
+        failed = true;
+        lines.push(stepErrorText(err));
+      }
+    } else if (!searches.length) lines.push('no saved LinkedIn search');
+    for (const text of chrome ? searches : []) {
       try {
         const got = freshScanOutcome(pack('fresh-scan.mjs', ['--today', today, '--first-scan', String(caps.first_scan), '--linkedin-window', 'week', '--search', text]));
         if (got.read) read = true;
@@ -222,7 +237,7 @@ export async function backfill({ paths, today, only = null, dryRun = false, deps
   const text = readPipeline();
   const backlog = backlogCount(text);
   const pendingAfter = pendingCount(text);
-  out(`backlog: ${backlog} rows wait for triage (daily cap ${resolveTriageBudget(config).daily}, backlog cap ${BACKLOG_CAP})`);
+  for (const l of backlogLines(backlog, config ?? {})) out(l);
   if (!only) {
     found ||= pendingAfter > pendingBefore;
     if (found) {

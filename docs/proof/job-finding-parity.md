@@ -17,7 +17,7 @@ node student/scripts/first-run.mjs --dry-run
 node student/scripts/first-run.mjs
 node student/scripts/daily.mjs
 node student/scripts/scheduled.mjs --fresh
-node --test tests/shared/schedule-parity.test.mjs tests/scripts/schedule-parity-pack.test.mjs
+node --test student/tests/shared/schedule-parity.test.mjs
 ```
 
 The first plain first run runs the backfill once; the backfill marker in the student data folder is written at its end only when Pending gained rows, otherwise the next plain run runs it again.

@@ -298,6 +298,12 @@ export function explicitSearch({ config, keywords, windowS }) {
 }
 
 async function linkedinFresh({ paths, config, runner, notes, nowFn, sleep, force = false, rng = Math.random, linkedinGuard = null, explicit = null }) {
+  // An explicit search (the backfill's) opens LinkedIn in the automation Chrome, which the student allowed only by
+  // answering yes to chrome_in_schedule, so it never forces a read past that answer.
+  if (explicit && config.chrome_in_schedule !== 'yes') {
+    notes.push(`fresh scan: LinkedIn search "${explicit.search.keywords}" not read: chrome_in_schedule is not yes`);
+    return { pages: 0, jobs: [] };
+  }
   if (explicit) force = true;
   if (!force && (config.chrome_in_schedule !== 'yes' || !inLinkedinWindow(config, nowFn()))) return { pages: 0, jobs: [] };
   if (!force) {

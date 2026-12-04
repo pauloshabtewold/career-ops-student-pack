@@ -13,7 +13,7 @@ const PIPELINE = join('data', 'pipeline.md');
 const OLD_ROW = line('https://boards.greenhouse.io/acme/jobs/1', 'Acme', 'Data Intern');
 
 test('all offline: fresh-scan reads no search, so it is failed and data/student-backfill.json is not written', async (t) => {
-  const r = makeRoot({ config: 'presets: []\nlinkedin_searches:\n  - data intern\n  - analyst intern\n' });
+  const r = makeRoot({ config: 'presets: []\nchrome_in_schedule: "yes"\nlinkedin_searches:\n  - data intern\n  - analyst intern\n' });
   t.after(r.cleanup);
   const calls = [];
   const runner = (cmd, args) => {

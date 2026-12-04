@@ -167,7 +167,10 @@ export async function freshRun({ root, packRoot, passThrough, dataDir = resolveP
   const config = await loadStudentConfig({ root }).catch(() => null);
   try {
     const pid = sweep({ root, packRoot, dataDir });
-    if (pid) out(config?.ats_sweep?.auto_add === false
+    // ats-sweep.mjs only proposes when the config cannot be read, so the line must not promise portals.yml changes then.
+    if (pid) out(!config
+      ? `scheduled: weekly ATS sweep started (pid ${pid}); config/student.yml was not read, so the sweep only proposes boards: proposals land in data/board-proposals.md`
+      : config.ats_sweep?.auto_add === false
       ? `scheduled: weekly ATS sweep started (pid ${pid}); proposals land in data/board-proposals.md`
       : `scheduled: weekly ATS sweep started (pid ${pid}); boards that pass the audit go into portals.yml (sweep_companies block), the rest land in data/board-proposals.md`);
   } catch (err) {

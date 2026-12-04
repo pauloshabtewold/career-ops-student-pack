@@ -4,9 +4,10 @@
 // runs; this host keeps the pack's own filters. The pack serves many fields, so a software-only filter would hide
 // Apple, TikTok and AMD intern roles in finance, marketing or supply chain: rows pass the merged preset title_rules
 // (include/exclude through effectiveTitleRules) and its early_career pattern instead.
-// Sources: apple and amd by default. TikTok runs only when config bigtech_feed.tiktok is true (or --sources names it),
-// and then the api.lifeattiktok.com robots.txt is checked through lib/robots.mjs before the first TikTok request,
-// because that host's robots.txt reading has not been recorded.
+// Sources: apple and amd by default. TikTok runs only when config bigtech_feed.tiktok is true (or --sources names it).
+// Before a source's first request its host's robots.txt is checked through lib/robots.mjs with the User-agent the
+// requests send (one robots.txt read per host per run): TikTok's API host has no recorded reading, and the recorded
+// Apple and AMD readings can go stale. A deny skips that source with one line.
 // Rows: `- [ ] {url} | {company} | {title} | {location} | note: src=bigtech; imported=YYYY-MM-DD`. A row whose URL or
 // company+title is already in the staging file, data/pipeline.md, data/applications.md or data/scan-history.tsv is
 // skipped, and so is a company data/blacklist.md names (merge-post's matcher). US locations only; a title naming only
@@ -25,11 +26,11 @@ import { resolvePaths } from '../lib/paths.mjs';
 import { effectiveTitleRules, loadMerged } from '../lib/presets.mjs';
 import { createRobotsChecker } from '../lib/robots.mjs';
 import { urlKey } from '../lib/url-key.mjs';
-import { EARLY_TITLE, FETCHERS, SOURCES, makeHttp, staleTitle } from '../lib/shared/bigtech-sources.mjs';
+import { EARLY_TITLE, FETCHERS, ROBOTS_PROBES, SOURCES, USER_AGENT, makeHttp, staleTitle } from '../lib/shared/bigtech-sources.mjs';
 import { blacklistMatcher } from './merge-post.mjs';
 
 export const DEFAULT_SOURCES = Object.freeze(['apple', 'amd']);
-export const TIKTOK_PROBE_URL = 'https://api.lifeattiktok.com/api/v1/public/supplier/search/job/posts';
+export const TIKTOK_PROBE_URL = ROBOTS_PROBES.tiktok;
 
 const readIf = (p) => (existsSync(p) ? readFileSync(p, 'utf8') : '');
 const compact = (s) => String(s ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '');
@@ -71,22 +72,22 @@ export function fieldFilter(merged, config) {
   };
 }
 
-// The sources this run reads, and the lines naming the ones it leaves out. TikTok asked for by config or --sources is
-// checked against the API host's robots.txt first; a deny sends nothing to that host.
-async function plannedSources({ requested, sourcesGiven, tiktokOn, checker, say }) {
+// The sources this run reads, and the lines naming the ones it leaves out. Every planned source is checked against its
+// host's robots.txt first; a deny sends nothing to that host.
+export async function plannedSources({ requested, sourcesGiven, tiktokOn, checker, say }) {
   const run = [...requested];
   if (!sourcesGiven && tiktokOn) run.push('tiktok');
-  if (!run.includes('tiktok')) {
-    if (!sourcesGiven) say('bigtech-feed: tiktok off (bigtech_feed.tiktok is false)');
-    return run;
+  if (!run.includes('tiktok') && !sourcesGiven) say('bigtech-feed: tiktok off (bigtech_feed.tiktok is false)');
+  const kept = [];
+  for (const src of run) {
+    const verdict = await checker.check(ROBOTS_PROBES[src]);
+    if (verdict.allowed) kept.push(src);
+    else say(`bigtech-feed: ${src} skipped (robots.txt: ${verdict.reason})`);
   }
-  const verdict = await checker.check(TIKTOK_PROBE_URL);
-  if (verdict.allowed) return run;
-  say(`bigtech-feed: tiktok skipped (robots.txt: ${verdict.reason})`);
-  return run.filter((s) => s !== 'tiktok');
+  return kept;
 }
 
-/** deps: fetchFn, sleep, config, preset, say. Returns { rows, stats, failures, attempted }. */
+/** deps: fetchFn, sleep, config, preset, say, robots (a lib/robots.mjs checker). Returns { rows, stats, failures, attempted }. */
 export async function bigtechFeed({ paths, today, sources = DEFAULT_SOURCES, sourcesGiven = false, limit = Infinity, dryRun = false, deps = {} }) {
   const say = deps.say ?? console.log;
   const sleep = deps.sleep ?? realSleep;
@@ -99,7 +100,7 @@ export async function bigtechFeed({ paths, today, sources = DEFAULT_SOURCES, sou
   const stagingText = readIf(stagingFile);
   const known = knownState(paths.dataDir, stagingText);
   const blacklisted = blacklistMatcher(readIf(join(paths.dataDir, 'blacklist.md')));
-  const run = await plannedSources({ requested: sources, sourcesGiven, tiktokOn: config.bigtech_feed?.tiktok === true, checker: createRobotsChecker({ fetch: fetchFn }), say });
+  const run = await plannedSources({ requested: sources, sourcesGiven, tiktokOn: config.bigtech_feed?.tiktok === true, checker: deps.robots ?? createRobotsChecker({ fetch: fetchFn, agent: USER_AGENT }), say });
   const http = makeHttp(fetchFn, sleep);
   const rows = [];
   const stats = {};

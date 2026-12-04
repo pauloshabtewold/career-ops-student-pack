@@ -27,7 +27,7 @@ import { readActionLog } from '../lib/action-log.mjs';
 import { readRuns } from '../lib/run-ledger.mjs';
 import { sweepAddedSince } from '../lib/shared/board-proposals.mjs';
 import { assessRuns } from '../lib/shared/run-health-core.mjs';
-import { BACKLOG_CAP, resolveTriageBudget } from '../lib/triage-budget.mjs';
+import { backlogLines } from '../lib/triage-budget.mjs';
 import { backlogCount } from './backfill.mjs';
 import { listBatches, readBatch } from '../lib/batch-file.mjs';
 import { summaryLines, waitingCounts } from '../lib/digest.mjs';
@@ -224,8 +224,15 @@ async function runHealthLines({ dataDir, config, nowMs }) {
 // The boards the weekly ATS sweep added to portals.yml after the last digest of an earlier day (data/ats-sweep.json).
 function sweepLines(dataDir, today) {
   try {
-    const added = sweepAddedSince(JSON.parse(readIf(join(dataDir, 'ats-sweep.json')) || '{}'), readMark(dataDir, today).since);
-    return added.length ? [`- Weekly ATS sweep added ${added.length} board(s) to portals.yml (sweep_companies block): ${added.join(', ')}`] : [];
+    const state = JSON.parse(readIf(join(dataDir, 'ats-sweep.json')) || '{}');
+    const since = readMark(dataDir, today).since;
+    const added = sweepAddedSince(state, since);
+    // The robots.txt skips follow the added list's rule: only the sweep that made them, reported once.
+    const skipped = sweepAddedSince({ ...state, added: state.robotsSkipped, addedAt: state.robotsSkippedAt }, since);
+    return [
+      ...(added.length ? [`- Weekly ATS sweep added ${added.length} board(s) to portals.yml (sweep_companies block): ${added.join(', ')}`] : []),
+      ...skipped.map((l) => `- Weekly ATS sweep: ${l}`),
+    ];
   } catch (err) {
     return [`- Weekly ATS sweep result not read (${oneLine(err.message)})`];
   }
@@ -250,7 +257,7 @@ function writeDigest({ dataDir, today, results, notes, flags = [], summary = [],
     '',
     '## Pipeline',
     `- Pending rows: ${pending}`,
-    `- backlog: ${backlogCount(readIf(join(dataDir, 'pipeline.md')))} rows wait for triage (daily cap ${resolveTriageBudget(config ?? {}).daily}, backlog cap ${BACKLOG_CAP})`,
+    ...backlogLines(backlogCount(readIf(join(dataDir, 'pipeline.md'))), config ?? {}).map((l) => `- ${l}`),
     ...sweepLines(dataDir, today),
     '',
     ...(health.length ? ['## Run health', ...health, ''] : []),
