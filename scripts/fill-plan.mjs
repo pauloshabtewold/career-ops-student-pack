@@ -300,17 +300,27 @@ const repairIds = (rewrites, bankById, problems) => {
   return suspects.length ? suspects : [...rewrites.keys()];
 };
 
-// A bullet's opening past-tense verb (Authored, Spearheaded). The fact gate reads a sentence's first word as a name
-// unless it is a common word; a bullet opens with a verb, so a capitalized -ed first word is not checked as a name.
-const VERB_LEAD = /^[A-Z][a-z]{2,}ed\b/;
+// A bullet's opening verb, so the fact gate neither reads it as a name nor glues it to the next capitalized word
+// ("Migrated Flask"): a regular past tense (-ed), an irregular one, or either behind a re-/co-/over-/under-/out-/up-
+// prefix (Rebuilt, Oversaw). Any other capitalized first word, an employer such as Globex, is still checked.
+const IRREGULAR_PAST = new Set(['began', 'bent', 'bought', 'brought', 'built', 'caught', 'chose', 'dealt', 'drew', 'drove', 'fed', 'fought', 'found', 'gave', 'got', 'grew', 'held', 'hung', 'kept', 'knew', 'laid', 'led', 'lent', 'lit', 'made', 'meant', 'met', 'paid', 'ran', 'read', 'rode', 'rose', 'sat', 'saw', 'sent', 'set', 'shot', 'shut', 'sold', 'sought', 'sped', 'spent', 'split', 'spoke', 'spun', 'stood', 'struck', 'stuck', 'swept', 'taught', 'thought', 'threw', 'told', 'took', 'tore', 'understood', 'upheld', 'withdrew', 'won', 'wound', 'wrote']);
+const VERB_PREFIX = /^(?:re|co|over|under|out|up)-?/;
+function leadVerb(text) {
+  const word = /^([A-Z][a-z]+)(?=\s)/.exec(text)?.[1];
+  if (!word) return null;
+  const lower = word.toLowerCase();
+  return /^[a-z]{2,}ed$/.test(lower) || [lower, lower.replace(VERB_PREFIX, '')].some((w) => IRREGULAR_PAST.has(w)) ? word : null;
+}
 
 // Rewrites with a word the cv (bank bullets included) does not back (lib/fact-gate.mjs) fail like a locked-fact bullet.
+// The opening verb is read lowercased, so the word after it is checked on its own, as anywhere else in the bullet.
 export function factGate(passed, bankById, cv) {
   const kept = new Map();
   const failed = [];
   for (const [id, text] of passed) {
-    const lead = VERB_LEAD.exec(text)?.[0];
-    const tokens = factCheck(text, { cv }).filter((t) => t !== lead);
+    const lead = leadVerb(text);
+    const read = lead ? `${lead.toLowerCase()}${text.slice(lead.length)}` : text;
+    const tokens = factCheck(read, { cv }).filter((t) => !lead || t.toLowerCase() !== lead.toLowerCase());
     if (!tokens.length) kept.set(id, text);
     else failed.push({ id, source: bankById.get(id).text, attempt: text, problems: tokens.map((t) => `fact-gate: "${t}" is not in cv.md`) });
   }
@@ -388,6 +398,8 @@ async function resumeFor({ row, cv, outDir, root, deps, date, dataDir, agent, se
     const back = suspectIds(passed, bankById, out.problems);
     passed = restoreBullets(passed, back);
     restored = [...new Set([...restored, ...back])];
+    // The restored source wording is shorter, so the fit starts over: a page that now fits keeps every bullet.
+    fit.drops = 0;
     out = await renderFitting(ctx, fit, passed);
     if (out.wait) return { wait: true, flags: [`resume not rendered: ${out.error}`] };
     if (out.problems.length) throw new HeldError(failReason(out, fit));

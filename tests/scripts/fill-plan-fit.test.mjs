@@ -47,21 +47,23 @@ function scratch(t) {
   return { root, dataDir };
 }
 
-// overflowFor(n) says whether build n (1-based) runs over one page; every build's cv text is recorded.
-function stubs(overflowFor) {
+// overflowFor(n, text) says whether build n (1-based) of that cv text runs over one page; every build's cv text is
+// recorded. rewrites maps a source bullet to the text every tailoring reply (writing and repair) gives it.
+function stubs(overflowFor, rewrites = {}) {
   const s = tailorStubs();
   const builds = [];
   const headless = async (opts) => {
     s.calls.push(opts);
     if (opts.step === 'review') return { text: 'VERDICT: CLEAN' };
     const lines = bulletLines(opts.prompt);
-    const ranked = [...lines].sort((x, y) => RANK.indexOf(x.text) - RANK.indexOf(y.text));
+    const ranked = [...lines].sort((x, y) => RANK.indexOf(x.text) - RANK.indexOf(y.text)).map((b) => ({ id: b.id, text: rewrites[b.text] ?? b.text }));
     return { text: JSON.stringify({ bullets: ranked }) };
   };
   const buildResume = async (opts) => {
-    builds.push(readFileSync(opts.cvFile, 'utf8'));
+    const text = readFileSync(opts.cvFile, 'utf8');
+    builds.push(text);
     const built = await s.buildResume(opts);
-    return overflowFor(builds.length) ? { ...built, code: 1, error: OVER } : built;
+    return overflowFor(builds.length, text) ? { ...built, code: 1, error: OVER } : built;
   };
   return { builds, calls: s.calls, deps: { fieldsFor: () => FIELDS, headless, buildResume, atsCheck: s.atsCheck } };
 }
@@ -138,4 +140,17 @@ test('a non-overflow render problem keeps the repair path and drops no bullet', 
   assert.match(String(plan.reason), /single-column/);
   assert.ok(s.builds.every((b) => bulletsIn(b).length === 7), 'no bullet dropped for a non-overflow problem');
   assert.equal(s.calls.filter((c) => c.step !== 'review').length, 2, 'the writing call plus one repair call');
+});
+
+test('a restore that shortens the text refits from zero drops, so a page that now fits keeps every bullet', async (t) => {
+  const r = scratch(t);
+  // A rewrite more than 10% longer than its source, with no new fact, that alone pushes the page over.
+  const LONG = `${A1} across the whole robot fleet floor every single week`;
+  const s = stubs((n, text) => bulletsIn(text).length + (text.includes(LONG) ? 3 : 0) > 7, { [A1]: LONG });
+  const plan = await planRow(row(1), ctxFor(r, s.deps, { max_drops: 1 }));
+  assert.equal(plan.inBatch, true, JSON.stringify(plan.flags ?? plan.reason));
+  assert.ok(s.builds.some((b) => b.includes(LONG) && bulletsIn(b).length === 6), 'the fit dropped a bullet while the long rewrite was in');
+  assert.ok(!plan.resumeText.includes(LONG), 'the long rewrite went back to its source wording');
+  assert.equal(bulletsIn(plan.resumeText).length, 7, 'every bullet is back once the page fits');
+  assert.deepEqual(plan.tailoring.dropped, []);
 });
