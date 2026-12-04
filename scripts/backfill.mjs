@@ -150,13 +150,19 @@ export async function backfill({ paths, today, only = null, dryRun = false, deps
     out(`backfill: ${name} ${status}${detail ? ` (${detail})` : ''}`);
     if (!only) writeAtomic(progressFile, `${JSON.stringify({ date: today, found, sources }, null, 2)}\n`);
   };
-  // ingestSteps calls step for each of its steps; only the ones this pass asks for run.
+  // ingestSteps calls step for each of its steps; only the ones this pass asks for run. A step's flag line (the scan's
+  // board errors, which its first output line does not show) is added to that step's detail.
+  const flagged = [];
+  const flag = (l) => flagged.push(oneLine(l));
+  const withFlags = (detail) => [detail, ...flagged.splice(0)].filter(Boolean).join('; ');
   const stepOnly = (set) => (name, fn) => {
     if (!set.has(name) || !wanted(name)) return;
     try {
-      report(name, 'staged', oneLine(fn()));
+      const detail = oneLine(fn());
+      report(name, 'staged', withFlags(detail));
     } catch (err) {
-      report(name, 'failed', stepErrorText(err));
+      const detail = stepErrorText(err);
+      report(name, 'failed', withFlags(detail));
     }
   };
   const { pack } = stepRunners({ root, dataDir, packRoot, runner });
@@ -200,7 +206,7 @@ export async function backfill({ paths, today, only = null, dryRun = false, deps
     report('fresh-scan', read ? 'staged' : failed ? 'failed' : 'skipped', lines.join('; '));
   }
 
-  ingestSteps({ ...base, step: stepOnly(new Set(['scan', 'bigtech-feed', ...feeds])) });
+  ingestSteps({ ...base, step: stepOnly(new Set(['scan', 'bigtech-feed', ...feeds])), flag });
 
   if (wanted('alert-mail')) {
     if (config.chrome_in_schedule !== 'yes') report('alert-mail', 'skipped', 'chrome_in_schedule is not yes');
