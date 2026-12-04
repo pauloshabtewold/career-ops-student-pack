@@ -38,6 +38,10 @@ test('P6 normal: the audit file lists the proposals and audit verdicts join back
   assert.equal(audited[0].audit.verdict, 'ok');
   const md = proposalsMarkdown({ date: '2026-12-05', proposals: audited, sweep: { companiesScanned: 40, postingsKept: 6 } });
   assert.match(md, /Nothing here is added on its own/);
+  const auto = proposalsMarkdown({ date: '2026-12-05', proposals: audited, sweep: { companiesScanned: 40, postingsKept: 6 }, autoAdd: true, added: [audited[0]] });
+  assert.ok(!auto.includes('Nothing here is added on its own'), auto);
+  assert.match(auto, /Boards that pass the audit with 2 or more matches are added to portals\.yml on their own \(sweep_companies block, at most 25 a week\); delete a line to remove a board and it is not added again\. Say which of the rest to add\./);
+  assert.match(auto, /## Added to portals\.yml\n\n- Kestrel Data: https:\/\/job-boards\.greenhouse\.io\/kestreldata\n/);
   assert.match(md, /\| 1 \| Kestrel Data \| greenhouse \| 2 \| ok \(14\) \|/);
   const paste = md.split('```yaml')[1];
   assert.ok(paste.includes('Kestrel Data') && !paste.includes('Lumen Freight'), paste);

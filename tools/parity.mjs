@@ -355,13 +355,24 @@ async function runFeedCompare(env) {
   return compareFeed(fetchA, fetchB, local);
 }
 
+// The hand-written feature table in the report file, from its heading line to the end; '' when the file has none.
+export const FEATURES_HEADING = '## Personal vs pack features';
+export function keptSection(previous) {
+  const m = new RegExp(`^${FEATURES_HEADING}$`, 'm').exec(String(previous ?? ''));
+  return m ? previous.slice(m.index) : '';
+}
+
 function reportAndExit({ interrupted, failure, text, results, report }) {
   if (interrupted !== null) return interrupted;
   if (failure) {
     console.error(`parity run failed (${failure.name}); scratch copy removed`);
     return 1;
   }
-  if (report) writeFileSync(resolve(report), text);
+  if (report) {
+    const file = resolve(report);
+    const kept = keptSection(existsSync(file) ? readFileSync(file, 'utf8') : '');
+    writeFileSync(file, kept ? `${text.replace(/\n*$/, '\n')}\n${kept}` : text);
+  }
   else console.log(text);
   return overallVerdict(results) === 'fail' ? 1 : 0;
 }

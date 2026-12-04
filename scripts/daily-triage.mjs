@@ -49,7 +49,7 @@ import { createRobotsChecker } from '../lib/robots.mjs';
 import { withTempDir } from '../lib/temp-dir.mjs';
 import { EMPTY_REMOVED, addRemoved, guardPosting, removedSummary, removedTotal } from '../lib/posting-guard.mjs';
 import { oneLine } from '../lib/text.mjs';
-import { CHUNK_ROWS, appendDigestLines, appendTriageUsage, readTriageUsage, resolveTriageBudget, rowsLeft } from '../lib/triage-budget.mjs';
+import { CHUNK_ROWS, appendDigestLines, appendTriageUsage, dailyBudget, readTriageUsage, resolveTriageBudget, rowsLeft } from '../lib/triage-budget.mjs';
 import { VERDICT_RE } from '../lib/triage-verdict.mjs';
 import { defaultRunner } from '../lib/upstream.mjs';
 import { formatCostLine } from '../lib/usage-cost.mjs';
@@ -399,7 +399,8 @@ function agentFailure(configured, err) {
 // Why today's run sends nothing, or null when it may send rows. A failed scheduled chunk ends the day's scheduled
 // triage so a sign-in or timeout failure is not repeated by every rerun; its rows go out again on a later day.
 function budgetGate({ config, dataDir, today }) {
-  const { daily, calibration } = resolveTriageBudget(config);
+  const { calibration } = resolveTriageBudget(config);
+  const daily = dailyBudget(config, selectUntriagedRows(dataDir, Infinity).length);
   const usage = readTriageUsage(dataDir, today);
   const left = rowsLeft(daily, usage.today);
   let stop = null;

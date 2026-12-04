@@ -18,6 +18,8 @@ function setup(pending) {
   writeFileSync(join(up.root, 'data', 'pipeline.md'), pipelineText({ pending }));
   writeFileSync(join(up.root, 'data', 'pipeline.staging.md'), '');
   writeFileSync(join(up.root, 'data', 'applications.md'), '# Applications\n');
+  // The one-time backfill already ran, so a plain run runs the ingest steps.
+  writeFileSync(join(up.root, 'data', 'student-backfill.json'), '{"date":"2026-10-26","sources":{}}\n');
   return { up, data: join(up.root, 'data'), cleanup: () => rmSync(up.root, { recursive: true, force: true }) };
 }
 
@@ -153,6 +155,7 @@ test('M-001-S15-cdel without --queue the report prints exactly the lines it prin
     assert.equal(code, 0);
     assert.deepEqual(out, [
       'first-run: github-lists ok ({})',
+      'first-run: bigtech-feed ok ({})',
       'first-run: scan ok ({})',
       'first-run: merge-post ok ({})',
       'first-run: prefilter+triage ok ({})',

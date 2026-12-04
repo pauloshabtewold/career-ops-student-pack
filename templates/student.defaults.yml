@@ -100,6 +100,16 @@ chrome_in_schedule: unset
 linkedin_searches: []
 # Open postings the first hourly fresh scan of a board adds to Pending, newest first; the rest are only marked seen.
 fresh_first_scan: 25
+# Weekly ATS sweep (scripts/ats-sweep.mjs): boards that pass the audit with 2 or more matches go into portals.yml on their own.
+ats_sweep:
+  auto_add: true
+# TikTok's API host robots.txt reading is not recorded yet; turn on only after it is.
+bigtech_feed:
+  tiktok: false
+# One-shot backfill (scripts/backfill.mjs): postings per new board and days of alert mail it reads.
+backfill:
+  first_scan: 200
+  alert_days: 30
 browser:
   # Empty means <data>/chrome-automation.
   automation_profile: ""

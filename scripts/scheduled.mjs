@@ -7,7 +7,8 @@
 // --deadline so it ends cleanly before the kill.
 // Usage: scheduled.mjs [--root R] [--data-dir D] [--today YYYY-MM-DD] [--log-file F] [--agent claude|codex] [--agent-path PATH] [--claude PATH] [--check] [--fresh]
 // --fresh is the hourly entry: the zero-token fresh-scan.mjs, then autopilot.mjs --hourly (reply watch and approved
-// emails, which waits on its own gates: chrome_in_schedule yes, the automation Chrome open, no daily run in progress).
+// emails and applications, which wait on their own gates: chrome_in_schedule yes, the automation Chrome open, no daily run
+// in progress).
 // A paused schedule (data/.schedule-paused, set by schedule.mjs pause) exits 0 and starts nothing. Each run is recorded in
 // data/student-runs.tsv; missed daily slots since the last success are written to data/.missed-runs.txt for the digest,
 // and the daily steps run once, followed by the autopilot (scripts/autopilot.mjs).
@@ -129,26 +130,46 @@ async function dailySteps({ root, packRoot, passThrough, agent, agentPath, claud
 }
 
 // The hourly entry: the fresh-jobs scan, which makes no model call, then autopilot.mjs --hourly (the reply watch, which
-// drafts only, and the approved outreach emails). It exits 0 without work while paused.
+// drafts only, the approved outreach emails and the approved applications). It exits 0 without work while paused.
+// Each run is recorded in data/student-runs.tsv with kind fresh, which the daily missed-slot check never counts; a
+// failed record is reported and never fails the run.
 // Once a week it also starts the full ATS sweep (scripts/ats-sweep.mjs) as its own detached process, which runs for
 // hours without holding this hourly run; sweep replaces startSweepIfDue in tests.
-export function freshRun({ root, packRoot, passThrough, dataDir = resolvePaths({ root }).dataDir, runner = defaultRunner, out = (s) => console.log(s), sweep = startSweepIfDue }) {
-  if (existsSync(join(dataDir, PAUSE_FILE))) return 0;
+export async function freshRun({ root, packRoot, passThrough, dataDir = resolvePaths({ root }).dataDir, runner = defaultRunner, out = (s) => console.log(s), sweep = startSweepIfDue }) {
+  if (existsSync(join(dataDir, PAUSE_FILE))) {
+    // A paused row for the hourly kind too, as the personal scheduled.mjs writes, so run health reads a paused stretch as
+    // paused and not as a stopped schedule once the student resumes.
+    const now = new Date().toISOString();
+    await recordRun(dataDir, { start: now, end: now, kind: 'fresh', status: 'paused' }).catch((err) => out(`scheduled: paused hourly run not recorded (${stepErrorText(err)})`));
+    return 0;
+  }
+  const start = new Date().toISOString();
+  let failed = 0;
   try {
     const text = runner(process.execPath, [join(packRoot, 'scripts', 'fresh-scan.mjs'), ...passThrough], { cwd: root, timeout: CHILD_TIMEOUT_MS });
     if (String(text).trim()) out(String(text).trimEnd());
   } catch (err) {
+    failed++;
     out(`scheduled: fresh-scan.mjs stopped (${stepErrorText(err)})`);
   }
   try {
     const text = runner(process.execPath, [join(packRoot, 'scripts', 'autopilot.mjs'), '--hourly', ...passThrough], { cwd: root, timeout: CHILD_TIMEOUT_MS });
     if (String(text).trim()) out(String(text).trimEnd());
   } catch (err) {
+    failed++;
     out(`scheduled: autopilot.mjs --hourly stopped (${stepErrorText(err)})`);
   }
   try {
+    await recordRun(dataDir, { start, end: new Date().toISOString(), kind: 'fresh', status: failed === 2 ? 'failed' : 'ok' });
+  } catch (err) {
+    out(`scheduled: hourly run not recorded (${stepErrorText(err)})`);
+  }
+  const config = await loadStudentConfig({ root }).catch(() => null);
+  try {
     const pid = sweep({ root, packRoot, dataDir });
-    if (pid) out(`scheduled: weekly ATS sweep started (pid ${pid}); proposals land in data/board-proposals.md`);
+    if (pid) out(config?.ats_sweep?.auto_add === false
+      ? `scheduled: weekly ATS sweep started (pid ${pid}); proposals land in data/board-proposals.md`
+      : `scheduled: weekly ATS sweep started (pid ${pid}); boards that pass the audit go into portals.yml (sweep_companies block), the rest land in data/board-proposals.md`);
   } catch (err) {
     out(`scheduled: weekly ATS sweep not started (${stepErrorText(err)})`);
   }

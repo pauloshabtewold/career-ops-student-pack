@@ -499,9 +499,26 @@ export async function sendApprovedEmails({ paths, today, port, deps = {} }) {
   return [`${sent} of ${queue.length} approved email(s) sent`, ...notes];
 }
 
+// Approved applications that still wait to be submitted (finish-yourself items are the student's own).
+const approvedWaitingCount = async (dataDir) => (await approvedUnsent(dataDir)).filter((it) => !it.finish).length;
+
+// Approved applications are submitted in the hourly job only, so they go out within the hour of approval rather than
+// at the next morning's run; while a daily run is in progress the hourly job leaves them to the next hour, so the two
+// never drive the automation Chrome at once. submitApproved itself is unchanged. Returns the count of items whose fill
+// was held, for the guided footer.
+async function submitHourly({ paths, today, child, deps, step, lines }) {
+  const tally = { fillWaiting: 0 };
+  const busy = (deps.dailyRunActive ?? dailyRunActive)(paths.dataDir);
+  if (!busy) await step('submit approved', () => submitApproved({ paths, today, child, tally }));
+  const n = await approvedWaitingCount(paths.dataDir);
+  if (n) lines.push(busy ? `${n} approved item(s) wait: a daily run is in progress` : `${n} approved item(s) wait for the next hour`);
+  return tally.fillWaiting;
+}
+
 /**
- * The hourly job: the reply watch (Gmail, then LinkedIn) and the approved outreach emails. deps: runner for the children,
- * chromeOpen, chromeState, sendEmail, dailyRunActive, out. Returns { lines } and never rejects.
+ * The hourly job: the reply watch (Gmail, then LinkedIn), the approved outreach emails and the approved applications.
+ * deps: runner for the children, chromeOpen, chromeState, sendEmail, dailyRunActive, out. Returns { lines, footer } and
+ * never rejects; footer is the guided footer, written only when an approved application's fill was held.
  */
 export async function hourly({ paths, today, deps = {} }) {
   const out = deps.out ?? ((l) => console.log(l));
@@ -516,14 +533,15 @@ export async function hourly({ paths, today, deps = {} }) {
     }
   };
   let state = null;
-  if (config.chrome_in_schedule !== 'yes') lines.push('waiting: chrome_in_schedule is not yes, so replies are not read and approved emails wait for a session (gmail.mjs send)');
+  let fillWaiting = 0;
+  if (config.chrome_in_schedule !== 'yes') lines.push('waiting: chrome_in_schedule is not yes, so replies are not read, and approved emails and approved applications wait for a session (gmail.mjs send for the emails)');
   else {
     try {
       state = await (deps.chromeState ?? (() => liveState(paths.dataDir)))();
     } catch {
       state = null;
     }
-    if (!state?.port) lines.push('waiting for Chrome: the automation Chrome was not open; replies and approved emails wait for the next hourly run');
+    if (!state?.port) lines.push('waiting for Chrome: the automation Chrome was not open; replies, approved emails and approved applications wait for the next hourly run');
   }
   if (state?.port) {
     await step('reply watch', () => childLines(child, 'reply-watch.mjs', ['gmail'], 'reply-watch'));
@@ -535,14 +553,21 @@ export async function hourly({ paths, today, deps = {} }) {
       if (contactSearchDue({ dataDir: paths.dataDir, local }).due) await step('contact search', () => contactSearchStep({ child, dataDir: paths.dataDir, local }));
     }
     await step('send approved', () => sendApprovedEmails({ paths, today, port: state.port, deps }));
+    fillWaiting = await submitHourly({ paths, today, child, deps, step, lines });
   }
+  let footer = [];
   try {
     appendDigestLines({ dataDir: paths.dataDir, today, heading: 'Hourly', lines });
+    // The fills the submit step held need the student in a session; the guided footer says so where they look.
+    if (fillWaiting) {
+      footer = await sectionFooter({ paths, config, waiting: [], fillWaiting });
+      appendFileSync(join(paths.dataDir, 'digest', `student-${today}.md`), `\n${footer.join('\n')}\n`);
+    }
   } catch (err) {
     out(`autopilot: digest not written (${stepErrorText(err)})`);
   }
   for (const l of lines) out(`autopilot: ${l}`);
-  return { lines };
+  return { lines, footer };
 }
 
 /**
@@ -610,9 +635,9 @@ export async function autopilot({ paths, today, deps = {} }) {
   });
   await step('outreach lessons', () => lessonsStep({ paths, today, config, deps }));
   const waiting = [];
-  const tally = { fillWaiting: 0 };
   if (live) {
-    await step('submit approved', () => submitApproved({ paths, today, child, tally }));
+    const approved = await approvedWaitingCount(paths.dataDir);
+    if (approved) lines.push(`${approved} approved item(s) wait for the hourly job`);
     await step('outcome mail', () => readOutcomes({ paths, today, child, deps }));
   } else {
     waiting.push('submitting approved applications', 'reading outcome mail');
@@ -622,7 +647,7 @@ export async function autopilot({ paths, today, deps = {} }) {
   if (!ackGiven(config.outreach?.linkedin_risk_ack)) lines.push(LINKEDIN_ACK_LINE);
   let footer = [];
   try {
-    footer = await sectionFooter({ paths, config, waiting, fillWaiting: tally.fillWaiting });
+    footer = await sectionFooter({ paths, config, waiting, fillWaiting: 0 });
     appendDigestLines({ dataDir: paths.dataDir, today, heading: 'Autopilot', lines });
     appendFileSync(join(paths.dataDir, 'digest', `student-${today}.md`), `\n${footer.join('\n')}\n`);
     await appendLedger(paths.dataDir, [zeroRow({ date: today, step: 'autopilot', feature: 'M3', rows: 1 }), zeroRow({ date: today, step: 'outcome-mail', feature: 'G3', rows: live ? 1 : 0 })]);

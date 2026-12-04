@@ -15,7 +15,11 @@
 // passes the count and the title's age to the ghost rule. A repost dropped by the company-plus-title dedupe is still
 // recorded in the seen file and refreshes those notes on its title's Pending row. The first scan of a board adds only
 // the newest fresh_first_scan (default 25) open postings and marks the rest seen.
-// Usage: fresh-scan.mjs [--linkedin] [--root R] [--data-dir D] [--today YYYY-MM-DD] [--log-file F]
+// Usage: fresh-scan.mjs [--linkedin] [--first-scan N] [--linkedin-window hour|week --search TEXT] [--root R] [--data-dir D] [--today YYYY-MM-DD] [--log-file F]
+// --first-scan N replaces fresh_first_scan for this run (scripts/backfill.mjs passes backfill.first_scan).
+// --linkedin-window with --search reads one LinkedIn page for that search text, looking back an hour or a week, in place
+// of the hourly rotation's read, at any hour: the same LinkedIn guard, acknowledgement and budget.mjs check and log, and
+// the rotation is left as it was. scripts/backfill.mjs passes week once per saved search.
 // --linkedin reads only the LinkedIn page, whatever chrome_in_schedule says: a session in which the student asked for
 // fresh LinkedIn jobs reaches the automation Chrome even when the schedule does not.
 // The hourly run asks budget.mjs only inside the LinkedIn window (08:00 to 22:00 local): a window refusal is logged and
@@ -26,7 +30,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as yaml from 'js-yaml';
-import { isMain, parseArgs, runCli } from '../lib/args.mjs';
+import { UsageError, isMain, parseArgs, runCli } from '../lib/args.mjs';
 import { boardOf, readBoard } from '../lib/ats-boards.mjs';
 import { createClock } from '../lib/clock.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
@@ -41,7 +45,7 @@ import { runText } from '../lib/run.mjs';
 import { appendTsv, readTsv, writeAtomic } from '../lib/tsv.mjs';
 import { urlKey } from '../lib/url-key.mjs';
 import { append as appendLedger, zeroRow } from '../lib/usage-ledger.mjs';
-import { markOk, markRead, pickSearch } from '../lib/shared/search-rotation.mjs';
+import { HOUR_S, linkedinSearchUrl, markOk, markRead, normalizeSearches, pickSearch } from '../lib/shared/search-rotation.mjs';
 import { readArchetypes, savedSearches } from './alert-plan.mjs';
 import { applyTriageFile, parseResults } from './apply-triage.mjs';
 import { CEILINGS, effectiveLimits } from './budget.mjs';
@@ -55,6 +59,8 @@ export const ROTATION_FILE = 'linkedin-rotation.json';
 const SEEN_HEADER = ['url_key', 'first_seen', 'title_key', 'board'];
 const LINKEDIN_BOARD = 'linkedin';
 const JITTER_MS = 10 * 60 * 1000;
+// Look-back of --linkedin-window; linkedinSearchUrl caps its window at a day, so a week is written into f_TPR here.
+export const LINKEDIN_WINDOWS = Object.freeze({ hour: HOUR_S, week: 7 * 24 * HOUR_S });
 const SKELETON = '# Pipeline\n\n## Pending\n\n## Flagged\n\n## Skipped\n\n## Processed\n';
 const SECTIONS = ['Pending', 'Flagged', 'Skipped', 'Processed'];
 
@@ -283,7 +289,16 @@ function readRotation(dataDir) {
   }
 }
 
-async function linkedinFresh({ paths, config, runner, notes, nowFn, sleep, force = false, rng = Math.random, linkedinGuard = null }) {
+// One search text at a fixed look-back, shaped like a pickSearch result: the saved searches' location and level, the
+// window written into the URL's f_TPR.
+export function explicitSearch({ config, keywords, windowS }) {
+  const { location, level } = savedSearches({ config, archetypes: [] })[0];
+  const [search] = normalizeSearches([keywords], { location, level });
+  return { index: 0, search, windowS, url: linkedinSearchUrl({ ...search, windowS: HOUR_S }).replace(/f_TPR=r\d+/, `f_TPR=r${windowS}`) };
+}
+
+async function linkedinFresh({ paths, config, runner, notes, nowFn, sleep, force = false, rng = Math.random, linkedinGuard = null, explicit = null }) {
+  if (explicit) force = true;
   if (!force && (config.chrome_in_schedule !== 'yes' || !inLinkedinWindow(config, nowFn()))) return { pages: 0, jobs: [] };
   if (!force) {
     await sleep(Math.floor(rng() * jitterRoom(config, nowFn())));
@@ -303,9 +318,9 @@ async function linkedinFresh({ paths, config, runner, notes, nowFn, sleep, force
     const probe = packScript(paths, runner, 'linkedin-guard.mjs', ['probe'], 120 * 1000);
     notes.push(`fresh scan: LinkedIn jobs were paused (signed out); sign-in probe: ${firstLine(probe)}`);
   }
-  const searches = savedSearches({ config, archetypes: readArchetypes(paths.dataDir) });
+  const searches = explicit ? [explicit.search] : savedSearches({ config, archetypes: readArchetypes(paths.dataDir) });
   const rotation = readRotation(paths.dataDir);
-  const pick = pickSearch(searches, rotation, nowFn());
+  const pick = explicit ?? pickSearch(searches, rotation, nowFn());
   for (const command of ['check', 'log']) {
     const res = packScript(paths, runner, 'budget.mjs', [command, 'linkedin.fresh_search', '--target', 'fresh-search']);
     if (!res.ok) {
@@ -317,7 +332,7 @@ async function linkedinFresh({ paths, config, runner, notes, nowFn, sleep, force
   // loads moves the start of that search's next window (lastOk).
   const at = nowFn();
   const marked = markRead(rotation, pick.search, at, searches);
-  writeAtomic(join(paths.dataDir, ROTATION_FILE), `${JSON.stringify(marked)}\n`);
+  if (!explicit) writeAtomic(join(paths.dataDir, ROTATION_FILE), `${JSON.stringify(marked)}\n`);
   const read = packScript(paths, runner, 'chrome.mjs', ['read', pick.url, '--links', '--frame'], 120 * 1000);
   if (!read.ok) {
     notes.push(`fresh scan: LinkedIn page not read (${firstLine(read)})`);
@@ -329,6 +344,10 @@ async function linkedinFresh({ paths, config, runner, notes, nowFn, sleep, force
   if (seen.mode !== 'run') {
     notes.push(`fresh scan: LinkedIn showed a ${seen.verdict.state} page; LinkedIn jobs are ${seen.mode}`);
     return { pages: 1, jobs: [] };
+  }
+  if (explicit) {
+    notes.push(`fresh scan: LinkedIn search "${pick.search.keywords}" read (past ${explicit.windowS >= LINKEDIN_WINDOWS.week ? 'week' : 'hour'})`);
+    return { pages: 1, jobs: linkedinJobs(page.text) };
   }
   writeAtomic(join(paths.dataDir, ROTATION_FILE), `${JSON.stringify(markOk(marked, pick.search, at, searches))}\n`);
   notes.push(`fresh scan: LinkedIn search ${pick.index + 1} of ${searches.length} read ("${pick.search.keywords}", past ${Math.round(pick.windowS / 60)} min)`);
@@ -398,8 +417,12 @@ async function runPrefilter(paths, config) {
   return lines.length;
 }
 
-/** deps: fetchFn (fetch-shaped), robots ({ check }), sleep, runner (child processes), now, rng, linkedinGuard (async () => { ok, reason }). Returns { added, failed (rows that failed the free rules), boardFailures, linkedinPages, linkedinNew, notes }. */
-export async function freshScan({ paths, today, deps = {}, linkedinOnly = false }) {
+/**
+ * deps: fetchFn (fetch-shaped), robots ({ check }), sleep, runner (child processes), now, rng, linkedinGuard (async () => { ok, reason }).
+ * firstScan replaces fresh_first_scan; linkedinSearch { keywords, windowS } reads that search in place of the rotation's.
+ * Returns { added, failed (rows that failed the free rules), boardFailures, linkedinPages, linkedinNew, notes }.
+ */
+export async function freshScan({ paths, today, deps = {}, linkedinOnly = false, firstScan = null, linkedinSearch = null }) {
   const config = (await loadStudentConfig({ root: paths.root })) ?? {};
   const runner = deps.runner ?? runText;
   const fetchFn = politeFetch({
@@ -415,8 +438,8 @@ export async function freshScan({ paths, today, deps = {}, linkedinOnly = false 
   const seenRows = (await readTsv(seenFile)).rows;
   const seen = new Set(seenRows.map((r) => r.url_key));
   const seenBoards = new Set(seenRows.map((r) => r.board).filter(Boolean));
-  const { jobs, seedOnly, boardFailures } = await readBoards(boards, fetchFn, notes, { seenBoards, firstMax: config.fresh_first_scan ?? 25 });
-  const linkedin = await linkedinFresh({ paths, config, runner, notes, sleep, rng: deps.rng, nowFn: deps.now ?? (() => new Date()), force: linkedinOnly, linkedinGuard: deps.linkedinGuard ?? null });
+  const { jobs, seedOnly, boardFailures } = await readBoards(boards, fetchFn, notes, { seenBoards, firstMax: firstScan ?? config.fresh_first_scan ?? 25 });
+  const linkedin = await linkedinFresh({ paths, config, runner, notes, sleep, rng: deps.rng, nowFn: deps.now ?? (() => new Date()), force: linkedinOnly, linkedinGuard: deps.linkedinGuard ?? null, explicit: linkedinSearch ? explicitSearch({ config, ...linkedinSearch }) : null });
   const split = freshOf([...jobs, ...linkedin.jobs], { seen, pipelineRows: readPipelineRows(paths.dataDir) });
   const fresh = withHistory(split.fresh, seenRows, today);
   const seed = seedOnly.filter((j) => !seen.has(urlKey(j.url)));
@@ -434,12 +457,17 @@ export async function freshScan({ paths, today, deps = {}, linkedinOnly = false 
 }
 
 async function main() {
-  const { flags } = parseArgs(process.argv.slice(2), { flags: { 'log-file': 'string', linkedin: 'boolean' } });
+  const { flags } = parseArgs(process.argv.slice(2), { flags: { 'log-file': 'string', linkedin: 'boolean', 'first-scan': 'int', 'linkedin-window': 'string', search: 'string' } });
+  if (flags.firstScan !== undefined && !(Number.isInteger(flags.firstScan) && flags.firstScan > 0)) throw new UsageError('--first-scan expects a positive whole number');
+  if ((flags.linkedinWindow === undefined) !== (flags.search === undefined)) throw new UsageError('--linkedin-window and --search go together');
+  if (flags.linkedinWindow !== undefined && !LINKEDIN_WINDOWS[flags.linkedinWindow]) throw new UsageError('--linkedin-window expects hour or week');
+  if (flags.search !== undefined && !String(flags.search).trim()) throw new UsageError('--search expects the search words');
+  const linkedinSearch = flags.search === undefined ? null : { keywords: String(flags.search).trim(), windowS: LINKEDIN_WINDOWS[flags.linkedinWindow] };
   const paths = resolvePaths({ root: flags.root, dataDir: flags.dataDir });
   const config = await loadStudentConfig({ root: paths.root }).catch(() => null);
   const today = createClock({ today: flags.today, timezone: config?.timezone }).today();
   try {
-    const res = await freshScan({ paths, today, linkedinOnly: Boolean(flags.linkedin) });
+    const res = await freshScan({ paths, today, linkedinOnly: Boolean(flags.linkedin), firstScan: flags.firstScan ?? null, linkedinSearch });
     console.log(`fresh-scan: ${res.added} new row(s)`);
     for (const note of res.notes) console.log(note);
   } catch (err) {

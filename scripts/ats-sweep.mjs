@@ -3,8 +3,11 @@
 // Workday and the rest) for fresh postings that match the portals.yml title and location filters, which takes hours.
 // It runs as a dry run with --json, so it writes nothing to the pipeline; this script turns its matches into board
 // proposals (lib/shared/board-proposals.mjs: boards not in portals.yml, most matches first), audits them with upstream
-// audit-portals.mjs --file on a proposals-only portals file, and writes data/board-proposals.md. Nothing is added to
-// portals.yml: the student says which boards to add. Zero model calls.
+// audit-portals.mjs --file on a proposals-only portals file, and writes data/board-proposals.md. With config
+// ats_sweep.auto_add (default true) the boards that pass the audit with 2 or more matches go into portals.yml on their
+// own, inside the marked sweep_companies block, at most 25 in any 7 days (AUTO_ADD_WEEKLY_CAP); data/sweep-added.tsv
+// remembers every board added, so one the student deletes is never added again. The student says which of the rest to
+// add. Companies in data/blacklist.md are never proposed or added. Zero model calls.
 // The hourly entry starts it as its own detached process once 7 days have passed since the last start
 // (startSweepIfDue), so the hourly scan never waits on it; a lock keeps two sweeps from running at once.
 // The dry run keeps no scan-ats-full checkpoint, so a sweep the time limit cuts short cannot resume: its partial result
@@ -22,7 +25,8 @@ import { loadStudentConfig } from '../lib/config.mjs';
 import { isPidAlive } from '../lib/dir-lock.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { runResult } from '../lib/run.mjs';
-import { auditFileText, proposalsMarkdown, proposeBoards, withAudit } from '../lib/shared/board-proposals.mjs';
+import { addSweepBoards, auditFileText, blacklistNames, proposalsMarkdown, proposeBoards, withAudit } from '../lib/shared/board-proposals.mjs';
+import * as portalsBlock from '../lib/shared/portals-block.mjs';
 import { append as appendLedger, zeroRow } from '../lib/usage-ledger.mjs';
 
 export const SWEEP_EVERY_MS = 7 * 86400000;
@@ -32,6 +36,8 @@ export const STATE_FILE = 'ats-sweep.json';
 const LOCK_FILE = '.ats-sweep.lock';
 export const REPORT_FILE = 'board-proposals.md';
 const AUDIT_FILE = 'board-proposals.portals.yml';
+export const ADDED_LEDGER = 'sweep-added.tsv';
+const readIf = (file) => (existsSync(file) ? readFileSync(file, 'utf8') : '');
 
 const readJson = (file) => {
   try {
@@ -100,11 +106,20 @@ export function rotatedAts(sources, today) {
 export const SWEEP_FAMILIES = Object.freeze(['greenhouse', 'lever', 'ashby', 'workday', 'icims', 'bamboohr', 'paylocity', 'join', 'workable']);
 
 /**
- * One sweep. runner(cmd, args, opts) returns { code, stdout, stderr } (lib/run.mjs runResult); sources is the board
- * family list to rotate (default SWEEP_FAMILIES; an explicit ats is used as given). Writes the report and the
- * state file and returns { proposals, sweep, ok, partial }.
+ * Adds the eligible proposals to the student-pack sweep_companies block of portals.yml and data/sweep-added.tsv
+ * (lib/shared/board-proposals.mjs addSweepBoards, the code the personal sweep runs). Returns { added, line }.
  */
-export async function runSweep({ paths, today, runner = runResult, since = 7, ats = '', limit = 0, sources, say = (l) => console.log(l) }) {
+export function autoAddBoards({ paths, proposals, blocked, today }) {
+  return addSweepBoards({ ledgerFile: join(paths.dataDir, ADDED_LEDGER), portalsFile: paths.portalsFile, proposals, blocked, today, tag: 'student-pack', portalsBlock });
+}
+
+/**
+ * One sweep. runner(cmd, args, opts) returns { code, stdout, stderr } (lib/run.mjs runResult); sources is the board
+ * family list to rotate (default SWEEP_FAMILIES; an explicit ats is used as given). autoAdd is main's reading of config
+ * ats_sweep.auto_add (true unless the student set it false); left out, the sweep only proposes. Writes the report and
+ * the state file and returns { proposals, sweep, ok, partial, added }.
+ */
+export async function runSweep({ paths, today, runner = runResult, since = 7, ats = '', limit = 0, sources, autoAdd = false, say = (l) => console.log(l) }) {
   if (!takeLock(paths.dataDir)) {
     say('ats-sweep: another sweep is running; this one stops');
     return { proposals: [], sweep: null, ok: false, locked: true };
@@ -118,7 +133,8 @@ export async function runSweep({ paths, today, runner = runResult, since = 7, at
     const sweep = sweepResult(res.stdout);
     const partial = Boolean(sweep && (sweep.stoppedEarly || sweep.stoppedByOutage));
     const portalsText = existsSync(paths.portalsFile) ? readFileSync(paths.portalsFile, 'utf8') : '';
-    let proposals = sweep ? proposeBoards({ offers: sweep.offers ?? [], tracked: trackedCompanies(portalsText) }) : [];
+    const blocked = blacklistNames(readIf(join(paths.dataDir, 'blacklist.md')));
+    let proposals = sweep ? proposeBoards({ offers: sweep.offers ?? [], tracked: trackedCompanies(portalsText), blocked }) : [];
     let auditNote = '';
     if (proposals.length) {
       const auditFile = join(paths.dataDir, AUDIT_FILE);
@@ -132,13 +148,19 @@ export async function runSweep({ paths, today, runner = runResult, since = 7, at
       }
       proposals = withAudit(proposals, parsed);
     }
+    let added = [];
+    if (autoAdd && proposals.length) {
+      const res = autoAddBoards({ paths, proposals, blocked, today });
+      added = res.added;
+      say(res.line);
+    }
     const head = sweep ? '' : `The sweep did not finish (exit ${res.code}${res.error?.killed ? ', stopped at the time limit' : ''}); no proposals this week.\n\n`;
-    const report = proposalsMarkdown({ date: today, proposals, sweep: sweep ?? {} });
+    const report = proposalsMarkdown({ date: today, proposals, sweep: sweep ?? {}, autoAdd, added });
     writeFileSync(join(paths.dataDir, REPORT_FILE), `${head}${report}${auditNote ? `\n${auditNote}\n` : ''}`);
-    writeFileSync(join(paths.dataDir, STATE_FILE), `${JSON.stringify({ ...(readJson(join(paths.dataDir, STATE_FILE)) ?? {}), lastEnd: new Date().toISOString(), lastDate: today, ok: Boolean(sweep), partial, companiesScanned: sweep?.companiesScanned ?? null, companiesAvailable: sweep?.companiesAvailable ?? null, ats: atsArg || null, proposals: proposals.length })}\n`);
+    writeFileSync(join(paths.dataDir, STATE_FILE), `${JSON.stringify({ ...(readJson(join(paths.dataDir, STATE_FILE)) ?? {}), lastEnd: new Date().toISOString(), lastDate: today, ok: Boolean(sweep), partial, companiesScanned: sweep?.companiesScanned ?? null, companiesAvailable: sweep?.companiesAvailable ?? null, ats: atsArg || null, proposals: proposals.length, ...(added.length ? { added: added.map((p) => p.company), addedCount: added.length, addedAt: today } : {}) })}\n`);
     await appendLedger(paths.dataDir, zeroRow({ date: today, step: 'ats-sweep', feature: 'U1', rows: proposals.length }));
     say(sweep ? `ats-sweep: ${sweep.companiesScanned ?? '?'}${partial ? ` of ${sweep.companiesAvailable ?? '?'}` : ''} boards read${partial ? ' (partial: stopped early)' : ''}, ${sweep.postingsKept ?? 0} matching postings, ${proposals.length} board proposal(s) in data/${REPORT_FILE}` : `ats-sweep: scan-ats-full did not finish (exit ${res.code}); see data/${REPORT_FILE}`);
-    return { proposals, sweep, ok: Boolean(sweep), partial };
+    return { proposals, sweep, ok: Boolean(sweep), partial, added };
   } finally {
     rmSync(join(paths.dataDir, LOCK_FILE), { force: true });
   }
@@ -156,8 +178,14 @@ export function sweepDue(dataDir, nowMs = Date.now()) {
  * data/logs/ats-sweep.log and returns its pid; otherwise null. spawnFn replaces child_process.spawn in tests.
  */
 export function startSweepIfDue({ root, packRoot, dataDir, nowMs = Date.now(), spawnFn = spawn }) {
+  if (!sweepDue(dataDir, nowMs)) return null;
+  return startSweep({ root, packRoot, dataDir, nowMs, spawnFn });
+}
+
+// Starts a sweep now without the 7-day wait (scripts/backfill.mjs); a live sweep's lock still stops it.
+export function startSweep({ root, packRoot, dataDir, nowMs = Date.now(), spawnFn = spawn }) {
   // A root without the upstream sweep (a test root) has nothing to start.
-  if (!existsSync(join(root, 'scan-ats-full.mjs')) || !sweepDue(dataDir, nowMs)) return null;
+  if (!existsSync(join(root, 'scan-ats-full.mjs')) || lockLive(readJson(join(dataDir, LOCK_FILE)), nowMs)) return null;
   mkdirSync(join(dataDir, 'logs'), { recursive: true });
   const fd = openSync(join(dataDir, 'logs', 'ats-sweep.log'), 'a');
   try {
@@ -176,7 +204,11 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
   const paths = resolvePaths({ root: flags.root, dataDir: flags.dataDir });
   const config = await loadStudentConfig({ root: paths.root }).catch(() => null);
   const today = createClock({ today: flags.today, timezone: config?.timezone }).today();
-  const res = await runSweep({ paths, today, runner: deps.runner ?? runResult, since: flags.since ?? 7, ats: flags.ats ?? '', limit: flags.limit ?? 0, say: deps.say ?? ((l) => console.log(l)) });
+  const say = deps.say ?? ((l) => console.log(l));
+  // A config.yml that fails to load cannot say whether the student turned auto_add off, so the sweep only proposes.
+  const autoAdd = config ? config.ats_sweep?.auto_add !== false : false;
+  if (!config) say('ats-sweep: config/student.yml not read; boards are only proposed this week');
+  const res = await runSweep({ paths, today, runner: deps.runner ?? runResult, since: flags.since ?? 7, ats: flags.ats ?? '', limit: flags.limit ?? 0, autoAdd, say });
   return res.locked ? 3 : 0;
 }
 

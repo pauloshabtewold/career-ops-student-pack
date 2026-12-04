@@ -25,6 +25,8 @@ Part B of the interview builds your queue one step per command (`node student/sc
 node student/scripts/first-run.mjs
 ```
 
+The first plain run (no `--queue`, `--step` or `--list-only`) runs the backfill once in place of the finding steps (see Sources below), prints its lines as `first-run: backfill ...` and then runs only prefilter+triage; every later run takes the steps below.
+
 It makes no model call. It prints one line per step (`first-run: github-lists ok`, then `nyc-jobs` and `usajobs` when you enabled those feeds, `first-run: scan FAILED (reason)`, and so on (a scan that stops early is tried a second time before it is reported as failed) for merge-post and prefilter+triage), then these counts:
 
 - `Pending rows: N`, followed by one `src=<source>: N` line for each source tag found on a row.
@@ -66,11 +68,18 @@ In order, it:
 
 1. Copies `applications.md` and `pipeline.md` into `data/.snapshots/<date>/` and keeps the newest 7 folders.
 2. On the first run of a month (days 1 to 7), refreshes the graduation cycle, looks for new job lists and runs the portal audit summary.
-3. Runs the GitHub job-list plugin, the NYC Jobs and USAJOBS feeds if you enabled them, and the scan. To turn a feed on later, run `node plugins.mjs enable nyc-jobs` (or `usajobs`, after putting your own `USAJOBS_API_KEY` and `USAJOBS_EMAIL` in `.env`) from the career-ops folder, read the card it shows, then run the same command with `--confirm`.
+3. Runs the GitHub job-list plugin, the NYC Jobs and USAJOBS feeds if you enabled them, the big-tech feed and the scan. To turn a feed on later, run `node plugins.mjs enable nyc-jobs` (or `usajobs`, after putting your own `USAJOBS_API_KEY` and `USAJOBS_EMAIL` in `.env`) from the career-ops folder, read the card it shows, then run the same command with `--confirm`.
 4. On Sundays, checks whether Pending postings are still open, without a browser.
 5. Merges new rows into the pipeline and applies the free title filter.
 
 The result is `data/digest/student-<date>.md`, with one line per step, a list of failures, any notes the count of Pending rows and a `## Feed health` section. Feed health is computed from files, with no network call and no tokens: it flags a feed that added no rows today after most of its recent runs added some (history in `data/feed-health.tsv`, the last 7 runs; the first run flags nothing), new rows with an empty or `null` company, and new rows whose title carries HTML entities or tags. A zero-yield line names the command to run by hand in the career-ops folder (for example `node plugins.mjs run nyc-jobs`); the digest does not probe the feed itself. A failed step never stops the run and the exit code is always 0, so look at the digest. `node student/scripts/daily.mjs --dry-run` prints the steps it would run, with the monthly and Sunday steps only on the days they apply, and writes nothing.
+
+## Sources
+
+- Big-tech feed: `scripts/bigtech-feed.mjs` reads the Apple and AMD careers sites, which no upstream scanner reads, keeps early-career US postings that match your fields and stages them for Pending, with no model call. It runs in the daily and first runs after the feeds and before the scan. TikTok stays off until `bigtech_feed.tiktok: true` in `config/student.yml`, because the robots.txt of TikTok's job API host has not been read and recorded yet; once on, that robots.txt is checked before the first TikTok request and a refusal skips TikTok.
+- Weekly ATS sweep: boards that pass the audit with 2 or more matching postings are added to `portals.yml` on their own, inside the `sweep_companies` block, at most 25 a week (counted in `data/sweep-added.tsv`); the rest still land in `data/board-proposals.md`, and companies in `data/blacklist.md` are never added. `ats_sweep.auto_add: false` turns the adding off. To remove a board, delete its entry from the `sweep_companies` block; it stays in `data/sweep-added.tsv`, so the sweep does not add it again.
+- Backfill: `node student/scripts/backfill.mjs` runs every finding source once with raised first-run caps (`backfill.first_scan` postings for each new board, `backfill.alert_days` days of alert mail when `chrome_in_schedule` is yes, one past-week LinkedIn page for each saved search until the budget refuses one) and starts the weekly sweep now; no LinkedIn, triage or safety limit is raised. It ends with `backlog: N rows wait for triage`, which the daily triage then works through a day at a time, and, only when Pending gained rows, writes the backfill marker in the student data folder (offline, or with every source failed, it writes nothing and the next plain first run runs the backfill again). The first plain first run runs it once; `--only <source>` reruns one source and `--dry-run` lists them.
+- Approved applications: the hourly run fills and submits the items of approved batches (with the automation Chrome open and no daily run in progress); the daily run only prepares batches and says how many approved items wait for the hourly job.
 
 ## Daily triage (optional)
 

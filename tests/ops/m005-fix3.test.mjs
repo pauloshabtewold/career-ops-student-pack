@@ -12,7 +12,7 @@ import { basename, join } from 'node:path';
 import { readBatch, updateBatch, writeBatches } from '../../lib/batch-file.mjs';
 import { resolvePaths } from '../../lib/paths.mjs';
 import { appendTsv, readTsv } from '../../lib/tsv.mjs';
-import { OUTCOME_QUERY, autopilot, readOutcomeMail } from '../../scripts/autopilot.mjs';
+import { OUTCOME_QUERY, autopilot, hourly, readOutcomeMail } from '../../scripts/autopilot.mjs';
 import { STATE_FILE } from '../../scripts/chrome.mjs';
 import { main as inboxMain } from '../../scripts/inbox.mjs';
 import { LOG_HEADER, row } from '../helpers/budget-harness.mjs';
@@ -27,7 +27,8 @@ const addr = (local, host) => [local, host].join('@');
 const F = (selector, label, value) => ({ selector, key: selector.slice(1), label, type: 'text', value });
 
 // One approved apply item whose plan is plan(resumePath), a fake page for it, and the autopilot run with the real
-// chrome.mjs children against that page and the real budget.mjs.
+// chrome.mjs children against that page and the real budget.mjs: the daily run, which neither fills nor submits and says
+// the item waits for the hourly job, then the hourly job, which submits approved items; res is the hourly result.
 async function realChildrenRun(plan, present) {
   const r = makeRoot({ config: BASE });
   try {
@@ -52,7 +53,12 @@ async function realChildrenRun(plan, present) {
       if (s === 'budget.mjs') return execFileSync(cmd, args, { ...opts, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
       return s === 'rank-queue.mjs' ? '[]' : '';
     };
-    const res = await autopilot({ paths: resolvePaths({ root: r.root, dataDir: r.data }), today: TODAY, deps: { runner, chromeOpen: () => true, chromeState: async () => null, out: () => {} } });
+    const paths = resolvePaths({ root: r.root, dataDir: r.data });
+    const daily = await autopilot({ paths, today: TODAY, deps: { runner, chromeOpen: () => true, chromeState: async () => null, out: () => {} } });
+    assert.deepEqual(calls.filter((c) => c === 'fill' || c === 'submit'), [], 'the daily run neither fills nor submits');
+    assert.ok(daily.lines.includes('1 approved item(s) wait for the hourly job'), daily.lines.join('\n'));
+    calls.length = 0;
+    const res = await hourly({ paths, today: TODAY, deps: { runner, chromeState: async () => ({ port: 9 }), dailyRunActive: () => false, out: () => {} } });
     const log = existsSync(join(r.data, 'action-log.tsv')) ? (await readTsv(join(r.data, 'action-log.tsv'))).rows.map((x) => x.action) : [];
     const page = JSON.parse(readFileSync(pageFile, 'utf8'));
     return { id, calls, res, log, clicks: page.clicked ?? 0, batch: readBatch(r.data, id) };

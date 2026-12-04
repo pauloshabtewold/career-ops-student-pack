@@ -141,11 +141,11 @@ test('parity: the hourly reply watch reads Gmail, and LinkedIn only after the ri
   }
 });
 
-test('parity: scheduled.mjs --fresh runs the hourly job after the fresh scan', () => {
+test('parity: scheduled.mjs --fresh runs the hourly job after the fresh scan', async () => {
   const calls = [];
   const r = makeRoot();
   try {
-    freshRun({ root: r.root, packRoot: PACK_ROOT, passThrough: [], dataDir: r.data, runner: (cmd, args) => (calls.push(args[0]), ''), out: () => {}, sweep: () => null });
+    await freshRun({ root: r.root, packRoot: PACK_ROOT, passThrough: [], dataDir: r.data, runner: (cmd, args) => (calls.push(args[0]), ''), out: () => {}, sweep: () => null });
     assert.deepEqual(calls.map((c) => c.split(/[\\/]/).pop()), ['fresh-scan.mjs', 'autopilot.mjs']);
   } finally {
     r.cleanup();

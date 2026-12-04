@@ -85,9 +85,13 @@ test('M-004-S4 no upstream file holds an issue URL, a foreign github.com URL or 
   assert.deepEqual(bad, [], `offending files: ${bad.join('; ')}`);
 });
 
-test('M-004-S5 bigtech-providers.md has a Pack decision section stating no big-tech feed ships', () => {
+test('M-004-S5 bigtech-providers.md has a Pack decision section stating the pack reads Apple and AMD directly with TikTok off by default', () => {
   assert.ok(existsSync(join(UPSTREAM, 'bigtech-providers.md')), 'missing path: docs/upstream/bigtech-providers.md');
-  assert.ok(packDecisionSection().trim().startsWith('No big-tech feed ships in the pack.'), 'Pack decision section does not open with the sentence');
+  const section = packDecisionSection();
+  assert.ok(section.trim().startsWith('The pack reads the Apple and AMD careers sites directly.'), 'Pack decision section does not open with the sentence');
+  assert.ok(section.includes('`scripts/bigtech-feed.mjs`'), 'Pack decision section does not name scripts/bigtech-feed.mjs');
+  assert.ok(section.includes('TikTok is off by default'), 'Pack decision section does not say TikTok is off by default');
+  assert.ok(!section.includes('No big-tech feed ships'), 'Pack decision section still says no big-tech feed ships');
 });
 
 test('M-004-S6 the Pack decision section lists the vetting criteria and the revisit trigger', () => {

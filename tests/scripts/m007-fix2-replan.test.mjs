@@ -11,7 +11,7 @@ import { basename, join } from 'node:path';
 import { FIELDS_DIR, readFields } from '../../lib/ats-fields.mjs';
 import { readBatch } from '../../lib/batch-file.mjs';
 import { appendTsv } from '../../lib/tsv.mjs';
-import { autopilot } from '../../scripts/autopilot.mjs';
+import { autopilot, hourly } from '../../scripts/autopilot.mjs';
 import { EXIT, main as chromeMain, saveFormFields } from '../../scripts/chrome.mjs';
 import { UNREAD_PREVIEW, fillPlans, replanItem } from '../../scripts/fill-plan.mjs';
 import { LOG_HEADER, row as logRow } from '../helpers/budget-harness.mjs';
@@ -166,6 +166,9 @@ test('M-007-fix2-N2-2e the autopilot reads the form and replans an approved unre
       return '';
     };
     await autopilot({ paths: r.paths, today: TODAY, deps: { runner, chromeOpen: () => true, out: () => {} } });
+    assert.ok(!order.some((o) => /^chrome\.mjs (fill|submit)$/.test(o)), `the daily run neither fills nor submits: ${order.join('\n')}`);
+    order.length = 0;
+    await hourly({ paths: r.paths, today: TODAY, deps: { runner, chromeState: async () => ({ port: 9 }), dailyRunActive: () => false, out: () => {} } });
     const seq = order.filter((o) => /^(chrome|fill-plan)\.mjs (read-form|--replan|fill|submit)$/.test(o));
     assert.deepEqual(seq, ['chrome.mjs read-form', 'fill-plan.mjs --replan', 'chrome.mjs fill', 'chrome.mjs submit'], order.join('\n'));
     assert.ok(id);

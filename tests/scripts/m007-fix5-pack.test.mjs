@@ -31,7 +31,7 @@ const words = (n, w = 'robotics') => Array.from({ length: n }, (_, i) => `${w}${
 const POSTING = `Example Robotics hires a Software Engineering Intern. Requirements: Python, SQL, testing. ${words(90)}`;
 const FIELDS = [{ selector: '#email', id: 'email', name: 'email', type: 'email', label: 'Email' }];
 const noWait = async () => {};
-const { autopilot } = ap;
+const { autopilot, hourly } = ap;
 const FINISH_REPLY = 'read my finish-yourself list';
 
 function scratch(config = '') {
@@ -298,7 +298,8 @@ test('M-007-fix5-N5-4a the digest lists finish-yourself items added in the last 
     addFinishYourself(r.dataDir, id, { company: 'Example Robotics', role: 'Software Engineering Intern', link: GH2, reason: 'CAPTCHA on submit', added: '2026-11-05' });
     assert.equal(readBatch(r.dataDir, id).finishYourself.find((f) => f.link === GH).added, '2026-11-18', 'the date added is saved');
     const runner = (cmd, args) => (basename(String(args[0])) === 'rank-queue.mjs' ? '[]' : '');
-    const res = await autopilot({ paths: r.paths, today: TODAY, deps: { runner, chromeOpen: () => true, out: () => {} } });
+    await autopilot({ paths: r.paths, today: TODAY, deps: { runner, chromeOpen: () => true, out: () => {} } });
+    const res = await hourly({ paths: r.paths, today: TODAY, deps: { runner, chromeState: async () => ({ port: 9 }), dailyRunActive: () => false, out: () => {} } });
     const text = res.lines.join('\n');
     assert.ok(res.lines.some((l) => l.includes('finish these yourself') && l.includes(GH) && l.includes('no safe submit button')), text);
     assert.ok(!text.includes(GH2), `the older item is folded: ${text}`);
