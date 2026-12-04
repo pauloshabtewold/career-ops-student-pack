@@ -1,0 +1,3 @@
+Sample Freight Labs is hiring a Software Engineering Intern (QA and automation). You will write automated tests in
+pytest, keep CI pipelines in Jenkins green, build small Python and SQL tools for the operations team, and run services
+in Docker. We value clear documentation and careful data checks.

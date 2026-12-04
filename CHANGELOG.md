@@ -4,6 +4,7 @@ One section per pack release, newest first. The release workflow writes each sec
 
 ## Unreleased
 
+- Page fit: the tailoring call ranks every bullet for the posting and leaves none out; a resume that renders over one page drops its lowest-ranked bullet and renders again, up to `resume.max_drops` (now 6, the cap on these drops), never emptying an entry, and a resume still over at the cap is held. The dropped bullets are listed on the plan. build-resume reports generate-pdf's failure line instead of a warning printed before it.
 - Shared modules: `lib/shared/` holds pure modules (usage cap, bullet bank, locked facts, resume tailoring, resume checks) with a `SHA256SUMS` manifest; `tests/shared/manifest.test.mjs` fails on drift, and career-ops-personal carries byte-identical copies.
 - Usage cap: every model call checks a daily net of 180 calls and 2,400,000 tokens (`usage_cap`), with one `data/run-log.md` line at 80% and no call past the net; config can lower it, never raise it.
 - Greenhouse boards take a posting's date from `first_published`, so an edited old posting no longer looks new.

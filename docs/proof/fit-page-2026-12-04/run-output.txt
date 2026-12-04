@@ -1,0 +1,18 @@
+render 1: 38 bullets -> ❌ PDF generation failed: CV is 2 pages; the allowed maximum is 1 page
+render 2: 37 bullets -> ❌ PDF generation failed: CV is 2 pages; the allowed maximum is 1 page
+render 3: 36 bullets -> ❌ PDF generation failed: CV is 2 pages; the allowed maximum is 1 page
+render 4: 35 bullets -> fits one page
+{
+ "inBatch": true,
+ "held": false,
+ "reason": null,
+ "resume": "<upstream checkout>/output/fit-proof-pack/data/packages/2026-12-04-3a073c91c66c4ebc/Casey-Placeholder-Resume.pdf",
+ "dropped": [
+  "Helped move the course quizzes from paper to the online learning system.",
+  "Kept a change log of every catalog fix so the head librarian could review the work each Friday.",
+  "Collected student feedback each month and summed it up for the instructor."
+ ],
+ "notes": [
+  "page fit: left out 3 lowest-ranked bullet(s) to fit one page: \"Helped move the course quizzes from paper to the online learning system.\", \"Kept a change log of every catalog fix so the head librarian could review the work each Friday.\", \"Collected student feedback each month and summed it up for the instructor.\""
+ ]
+}

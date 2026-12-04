@@ -34,3 +34,21 @@ test('a rewrite that only swaps the opening verb passes the fact gate', () => {
   assert.deepEqual(failed, []);
   assert.equal(passed.get('b1'), rewrite);
 });
+
+// The opening verb is read lowercased, so it is neither a name nor glued to the next capitalized word: a tool the cv
+// names after any past-tense verb passes, and one it does not name still fails on its own.
+const TOOL_CV = `# Sam Example\n\n## Experience\n\n### Example Robotics\n\n- Built a Flask service for the robot fleet\n\n## Skills\n\nPython, Flask, Redis\n`;
+const TOOL_BANK = new Map([['b2', { id: 'b2', text: 'Built a Flask service for the robot fleet' }]]);
+const toolGate = (rewrite) => factGate(new Map([['b2', rewrite]]), TOOL_BANK, TOOL_CV);
+for (const rewrite of ['Migrated Flask service for the robot fleet', 'Rebuilt Redis caching for the robot fleet', 'Spun up a Flask service for the robot fleet']) {
+  test(`the fact gate keeps "${rewrite}": the verb is not glued to a tool the cv names`, () => {
+    const { passed, failed } = toolGate(rewrite);
+    assert.deepEqual(failed, []);
+    assert.equal(passed.get('b2'), rewrite);
+  });
+}
+
+test('an unbacked tool right after the opening verb still fails, named on its own', () => {
+  assert.deepEqual(toolGate('Rebuilt Kubernetes deployments for the robot fleet').failed[0].problems, ['fact-gate: "Kubernetes" is not in cv.md']);
+  assert.deepEqual(toolGate('Migrated Kubernetes deployments for the robot fleet').failed[0].problems, ['fact-gate: "Kubernetes" is not in cv.md']);
+});
