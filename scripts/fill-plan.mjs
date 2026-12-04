@@ -49,7 +49,8 @@ import { fillCheck } from '../lib/shared/fill-check.mjs';
 import { SHOW_FULL_FIRST, savePackage } from '../lib/shared/app-package.mjs';
 import { answerShape, checkAnswer, checkLetter, commonPhrases, factProblems, letterShape, packageRecord, parseWritingReply, repeatedPhrases, writingPrompt, writingRepairPrompt, writingSection } from '../lib/shared/application-writing.mjs';
 import { addMatches, consistencyProblems, isProtectedQuestion, needsAccount, pickOption, questionKind, readLimit, resumeFileName, salaryAnswer, sizeLimitBytes } from '../lib/shared/form-answers.mjs';
-import { applyRewrites, checkRewrites, lengthenedIds, mergeRepair, namedIds, orderAndDrop, orderSkills, parseTailorReply, repairPrompt, restoreBullets, tailorPrompt } from '../lib/shared/resume-tailor.mjs';
+import { applyRewrites, checkRewrites, dropIds, lengthenedIds, mergeRepair, namedIds, orderAndDrop, orderSkills, parseTailorReply, repairPrompt, restoreBullets, tailorPrompt } from '../lib/shared/resume-tailor.mjs';
+import { pageOverflow } from '../lib/page-overflow.mjs';
 import { JOB_RESERVE_CALLS, UsageCapError, remainingCalls } from '../lib/shared/usage-cap.mjs';
 import { writeAtomic } from '../lib/tsv.mjs';
 import { urlKey } from '../lib/url-key.mjs';
@@ -208,7 +209,8 @@ export async function atsCheck({ pdf, html }) {
 }
 
 // The resume settings (config resume.*) with the shipped defaults for a config that predates them.
-const RESUME_DEFAULTS = Object.freeze({ wording: 'technical', verb_repeat_max: 2, gpa_min: 3.0, max_drops: 2, links: ['linkedin'] });
+// max_drops caps the page fit: the most lowest-ranked bullets it may leave out when the resume overflows one page.
+const RESUME_DEFAULTS = Object.freeze({ wording: 'technical', verb_repeat_max: 2, gpa_min: 3.0, max_drops: 6, links: ['linkedin'] });
 const resumeSettings = (config) => ({ ...RESUME_DEFAULTS, ...(config?.resume ?? {}) });
 
 // A job that cannot finish is held, never sent with the untailored cv: it keeps its Pending row for the next run.
@@ -232,7 +234,8 @@ async function tailorCall(ctx, prompt, step, feature = 'G7') {
   }
 }
 
-// Renders one resume text and checks it. { wait } when the browser slot refused; else { built, problems, res }.
+// Renders one resume text and checks it. { wait } when the browser slot refused; else { built, problems, res, overflow },
+// overflow being pageOverflow's { pages, max } when the render failed only for running past one page.
 async function renderAndCheck(ctx, text) {
   mkdirSync(ctx.outDir, { recursive: true });
   const cvFile = join(ctx.outDir, 'cv.md');
@@ -240,10 +243,31 @@ async function renderAndCheck(ctx, text) {
   const built = await ctx.build({ root: ctx.root, cvFile, outDir: ctx.outDir, order: DEFAULT_ORDER, runner: ctx.deps.runner, config: ctx.deps.config ?? null });
   // A refused browser slot is not a resume fault: nothing was rendered, so there is nothing to repair.
   if (built?.code === EXIT_WAIT) return { wait: true, error: built.error };
-  if (!built?.pdf || (built.code ?? 0) !== 0) return { built, problems: [`render: ${built?.error ?? 'PDF render failed'}`], res: {} };
+  if (!built?.pdf || (built.code ?? 0) !== 0) return { built, problems: [`render: ${built?.error ?? 'PDF render failed'}`], res: {}, overflow: pageOverflow(built?.error) };
   const res = await ctx.checker(built);
   return { built, problems: Array.isArray(res) ? res : res?.problems ?? [], res: Array.isArray(res) ? {} : res ?? {} };
 }
+
+// The page fit of one job: base is the cv with bank bullets, ranked the writing call's order, drops how many
+// lowest-ranked bullets are left out (0 until a render overflows) and cap resume.max_drops. Every render of the job,
+// first, repair and restore, builds its text here, so the rewrites always land on the same fitted bullets. Skill items
+// the posting names lead their line (reordered only), so an ATS and a recruiter see them first.
+const fitText = (fit, passed) => applyRewrites(orderSkills(orderAndDrop(fit.base, fit.ranked, { drops: fit.drops }), fit.jobText), passed);
+
+// Renders with the fit's drop count; while the render fails only on page overflow, one more lowest-ranked bullet drops
+// and it renders again, until it fits, the cap is reached or every entry is down to its last bullet. A resume that
+// already fits keeps every bullet.
+async function renderFitting(ctx, fit, passed) {
+  let out = await renderAndCheck(ctx, fitText(fit, passed));
+  while (!out.wait && out.overflow && fit.drops < fit.cap && dropIds(fit.base, fit.ranked, fit.drops + 1).length > fit.drops) {
+    fit.drops += 1;
+    out = await renderAndCheck(ctx, fitText(fit, passed));
+  }
+  return out;
+}
+
+// The hold reason for a render that still fails: an overflow names the page fit's drops and cap.
+const failReason = (out, fit) => (out.overflow ? `resume still ${out.overflow.pages} pages after the page fit left out ${fit.drops} bullet(s) (resume.max_drops ${fit.cap})` : `resume failed ATS check ${out.problems[0]}`);
 
 // Runs one step of a job's plan: a HeldError or a reached usage cap ends the job held ({ held: reason }), not the run.
 async function heldOn(fn) {
@@ -305,7 +329,7 @@ function logRepairError(dataDir, row, error) {
  * about together; a repaired bullet still failing goes back to its source wording, and the resume renders once more. Returns { passed, restored, repaired, repairError, out },
  * out being { wait } when the browser slot refused that render.
  */
-async function repairOnce(ctx, { row, settings, vocabulary, bankById, base, ordered }, { passed, failed, out, slotUsed }) {
+async function repairOnce(ctx, { row, settings, vocabulary, bankById, base, fit }, { passed, failed, out, slotUsed }) {
   const none = { passed, restored: failed.map((f) => f.id), repaired: false, repairError: null, out };
   if (slotUsed || (!failed.length && !out.problems.length)) return none;
   const suspects = out.problems.length ? repairIds(passed, bankById, out.problems).filter((id) => !failed.some((f) => f.id === id)) : [];
@@ -322,12 +346,13 @@ async function repairOnce(ctx, { row, settings, vocabulary, bankById, base, orde
   const regated = factGate(merged.passed, bankById, base);
   const unbacked = ids.filter((id) => merged.passed.has(id) && !regated.passed.has(id));
   const next = restoreBullets(merged.passed, unbacked);
-  return { passed: next, restored: [...new Set([...merged.restored, ...unbacked])], repaired: !repairError, repairError, out: await renderAndCheck(ctx, applyRewrites(ordered, next)) };
+  return { passed: next, restored: [...new Set([...merged.restored, ...unbacked])], repaired: !repairError, repairError, out: await renderFitting(ctx, fit, next) };
 }
 
 /**
  * The per-job reworded resume: bank bullets reworded in one writing call, each checked against its locked facts, then
- * and with lib/fact-gate.mjs against the cv, then ordered with at most resume.max_drops left out, rendered and checked. Any hard failure (a locked-fact bullet, a render
+ * and with lib/fact-gate.mjs against the cv, then ordered by the call's rank and rendered and checked. A render that overflows one page drops the
+ * lowest-ranked bullet and renders again, up to resume.max_drops bullets, never emptying an entry. Any other hard failure (a locked-fact bullet, a render
  * or ATS read-back problem) shares one repair call; after it a still-failing bullet goes back to its source wording, and
  * a render or ATS failure restores the lengthened and quoted rewrites and renders once more with no call. Still failing,
  * the job is held: it is never rebuilt from the untailored cv. Returns { ok, path, text, tailoring, checks } | { wait,
@@ -351,11 +376,10 @@ async function resumeFor({ row, cv, outDir, root, deps, date, dataDir, agent, se
   let passed = gated.passed;
   const failed = [...locked.failed, ...gated.failed];
   const ranked = parsed.picks.map((p) => p.id);
-  // Skill items the posting names lead their line (reordered only), so an ATS and a recruiter see them first.
-  const ordered = orderSkills(orderAndDrop(base, ranked, { maxDrops: settings.max_drops }), row.jobText);
-  const first = await renderAndCheck(ctx, applyRewrites(ordered, passed));
+  const fit = { base, ranked, jobText: row.jobText, drops: 0, cap: settings.max_drops };
+  const first = await renderFitting(ctx, fit, passed);
   if (first.wait) return { wait: true, flags: [`resume not rendered: ${first.error}`] };
-  const state = await repairOnce(ctx, { row, settings, vocabulary, bankById, base, ordered }, { passed, failed, out: first, slotUsed });
+  const state = await repairOnce(ctx, { row, settings, vocabulary, bankById, base, fit }, { passed, failed, out: first, slotUsed });
   let { restored, out } = state;
   const { repaired, repairError } = state;
   passed = state.passed;
@@ -364,11 +388,14 @@ async function resumeFor({ row, cv, outDir, root, deps, date, dataDir, agent, se
     const back = suspectIds(passed, bankById, out.problems);
     passed = restoreBullets(passed, back);
     restored = [...new Set([...restored, ...back])];
-    out = await renderAndCheck(ctx, applyRewrites(ordered, passed));
+    out = await renderFitting(ctx, fit, passed);
     if (out.wait) return { wait: true, flags: [`resume not rendered: ${out.error}`] };
-    if (out.problems.length) throw new HeldError(`resume failed ATS check ${out.problems[0]}`);
+    if (out.problems.length) throw new HeldError(failReason(out, fit));
   }
-  return { ...(await resumeResult(ctx, row, applyRewrites(ordered, passed), out, settings, vocabulary, { status: 'tailored', repaired, restored, ...(repairError ? { repairError } : {}) })), ...written, bulletIds: ranked };
+  // The bullets the page fit left out go on the plan (tailoring.dropped and a note), so the batch page shows them.
+  const goneIds = dropIds(base, ranked, fit.drops);
+  const dropped = goneIds.map((id) => bankById.get(id)?.text ?? id);
+  return { ...(await resumeResult(ctx, row, fitText(fit, passed), out, settings, vocabulary, { status: 'tailored', repaired, restored, dropped, ...(repairError ? { repairError } : {}) })), ...written, bulletIds: ranked.filter((id) => !goneIds.includes(id)) };
 }
 
 // A CV with no bank bullets has nothing to reword: it is rendered and checked as-is, with no model call.
@@ -420,6 +447,7 @@ async function resumeResult(ctx, row, rendered, first, settings, vocabulary, tai
   if (coursework) notes.push(`page fill: added Relevant Coursework from your own courses (${coursework.join(', ')})`);
   if (questions.length) notes.push(`page fill: ${questions.length} question(s) for you in resumeChecks.fillQuestions; answers become bullets with node student/scripts/bank.mjs add`);
   for (const w of out.res.wraps ?? []) notes.push(`short wrap line: "${w}"`);
+  if (tailoring.dropped?.length) notes.push(`page fit: left out ${tailoring.dropped.length} lowest-ranked bullet(s) to fit one page: ${tailoring.dropped.map((t) => `"${t}"`).join(', ')}`);
   return { ok: true, path: out.built.pdf, text, tailoring, checks: { notes, fill: fill?.fill ?? null, wraps: out.res.wraps ?? [], ...(questions.length ? { fillQuestions: questions } : {}) } };
 }
 

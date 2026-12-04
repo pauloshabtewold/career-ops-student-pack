@@ -29,7 +29,7 @@ export const CATALOG = Object.freeze([
   { name: 'resume_wording', keys: ['resume.wording'], type: 'enum', values: ['balanced', 'technical'], aliases: ['technical', 'wording', 'jargon'], what: 'how technical the tailored bullets read' },
   { name: 'verb_repeat_max', keys: ['resume.verb_repeat_max'], type: 'int', min: 1, max: 5, aliases: ['same verb', 'verb repeat', 'verbs'], what: 'times one opening verb may repeat' },
   { name: 'gpa_min', keys: ['resume.gpa_min'], type: 'number', min: 0, max: 4, aliases: ['gpa'], what: 'a GPA below this is noted as worth leaving off' },
-  { name: 'max_drops', keys: ['resume.max_drops'], type: 'int', min: 0, max: 6, aliases: ['bullets left out', 'drop bullets', 'leave out'], what: 'bullets the tailoring may leave out' },
+  { name: 'max_drops', keys: ['resume.max_drops'], type: 'int', min: 0, max: 6, aliases: ['bullets left out', 'drop bullets', 'leave out'], what: 'most bullets the page fit may leave out' },
   { name: 'resume_links', keys: ['resume.links'], type: 'list', aliases: ['links', 'contact line'], what: 'hosts the contact line should show' },
   { name: 'reviewer', keys: ['reviewer'], type: 'enum', values: ['off', 'on'], aliases: ['reviewer', 'review step'], what: 'the fresh-context review of each application' },
 ]);

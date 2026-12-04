@@ -21,19 +21,21 @@ const CV = [
 const skillLines = (cv) => cv.split('\n').slice(5, 8);
 
 test('tailorPrompt asks for X-Y-Z bullets with only the bullet\'s own numbers and the posting\'s words for shown skills', () => {
-  const p = tailorPrompt({ bullets: BULLETS, posting: 'We want automated testing.', settings: { max_drops: 2 } });
+  const p = tailorPrompt({ bullets: BULLETS, posting: 'We want automated testing.', settings: {} });
   assert.match(p, /X-Y-Z/);
   assert.match(p, /number already in that bullet/);
   assert.match(p, /never with an invented or estimated number/);
   assert.match(p, /posting's own words/);
   assert.match(p, /Never add a skill, tool or practice the bullet does not show/);
-  assert.match(p, /Leave out at most 2 bullets/);
+  assert.match(p, /Rank every bullet by how much it helps for this posting, most important first, and return every id/);
 });
 
-test('tailorPrompt with max_drops 0 asks to keep every bullet', () => {
-  const p = tailorPrompt({ bullets: BULLETS, posting: 'x', settings: { max_drops: 0 } });
-  assert.match(p, /Keep every bullet: return every id\./);
-  assert.doesNotMatch(p, /Leave out at most/);
+test('tailorPrompt never asks the model to leave bullets out, whatever max_drops says', () => {
+  for (const max_drops of [0, 2, 6]) {
+    const p = tailorPrompt({ bullets: BULLETS, posting: 'x', settings: { max_drops } });
+    assert.match(p, /return every id/);
+    assert.doesNotMatch(p, /Leave out|leave out|Keep every bullet/);
+  }
 });
 
 test('orderSkills moves the items each posting names to the front, so two postings give two orders (ties keep cv order)', () => {
