@@ -227,7 +227,10 @@ test('M-007-fix9-N8-4 an approved unread item whose read saves no submit moves t
       if (script === 'chrome.mjs' && args[1] === 'read-form') chrome.saveFormFields(r.dataDir, GH, FIELDS, { form: '#application_form', submit: null, uploadOutside: true });
       return '';
     };
-    const res = await ap.autopilot({ paths: r.paths, today: TODAY, deps: { runner, chromeOpen: () => true, out: () => {} } });
+    await ap.autopilot({ paths: r.paths, today: TODAY, deps: { runner, chromeOpen: () => true, out: () => {} } });
+    assert.ok(!calls.some((c) => c[0] === 'chrome.mjs' && ['fill', 'submit'].includes(c[1])), `the daily run neither fills nor submits: ${JSON.stringify(calls)}`);
+    calls.length = 0;
+    const res = await ap.hourly({ paths: r.paths, today: TODAY, deps: { runner, chromeState: async () => ({ port: 9 }), dailyRunActive: () => false, out: () => {} } });
     const text = res.lines.join('\n');
     const finish = readBatch(r.dataDir, id).finishYourself ?? [];
     assert.ok(finish.some((f) => f.link === GH && f.reason === UPLOAD_REASON), `finish these yourself: ${JSON.stringify(finish)}`);
@@ -348,7 +351,10 @@ test('M-007-fix9-N8-7 a plan with fields and no formSelector key is a stale read
       calls.push([basename(String(args[0])), args[1]]);
       return basename(String(args[0])) === 'rank-queue.mjs' ? '[]' : '';
     };
-    const res = await ap.autopilot({ paths: r.paths, today: TODAY, deps: { runner, chromeOpen: () => true, out: () => {} } });
+    await ap.autopilot({ paths: r.paths, today: TODAY, deps: { runner, chromeOpen: () => true, out: () => {} } });
+    assert.ok(!calls.some((c) => c[0] === 'chrome.mjs' && ['fill', 'submit'].includes(c[1])), `the daily run neither fills nor submits: ${JSON.stringify(calls)}`);
+    calls.length = 0;
+    const res = await ap.hourly({ paths: r.paths, today: TODAY, deps: { runner, chromeState: async () => ({ port: 9 }), dailyRunActive: () => false, out: () => {} } });
     assert.ok(!calls.some((c) => c[0] === 'chrome.mjs' && ['fill', 'submit'].includes(c[1])), JSON.stringify(calls));
     const finish = readBatch(r.dataDir, id).finishYourself ?? [];
     assert.ok(finish.some((f) => f.link === GH && f.reason === STALE_REASON), JSON.stringify(finish));

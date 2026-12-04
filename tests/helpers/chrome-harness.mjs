@@ -2,6 +2,7 @@
 // hook that answers non-zero, or no Chrome binary each mean skip with the reason. openChrome() goes through chrome.mjs
 // open, which runs the slot hook again before its launch; stopAll() stops only PIDs this harness recorded.
 import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadStudentConfig } from '../../lib/config.mjs';
 import { findChrome, readState, resolveSlotCommand } from '../../scripts/chrome.mjs';
@@ -59,9 +60,39 @@ const alive = (pid) => {
   }
 };
 
-// Teardown: chrome.mjs close first; any PID this harness recorded that is still alive is stopped directly.
+// Teardown: chrome.mjs close first; any PID this harness recorded that is still alive is stopped directly. On Windows it
+// also runs with nothing recorded, because a step after the recorded Chrome closed (a scheduled run) can start another.
 export async function stopAll({ root, dataDir, env = process.env }) {
-  if (recorded.size === 0) return;
+  try {
+    if (recorded.size > 0) await stopAllRecorded({ root, dataDir, env });
+  } finally {
+    if (process.platform === 'win32') await stopProfileChildren(join(dataDir, 'chrome-automation'));
+  }
+}
+
+// Windows: a Chrome helper whose browser PID already exited is no longer in that PID's tree, so taskkill /T misses it and
+// it keeps files such as "Affiliation Database" open, failing the test's temp-dir removal with EBUSY (seen on main CI
+// runs ab2490b and 1fcbe82). Stop every chrome.exe whose command line names this test's own temp profile, which only
+// this harness's Chrome uses, then wait (bounded) until a rename of the profile succeeds, the sign that no file in it is
+// still open.
+async function stopProfileChildren(profile) {
+  const literal = profile.replace(/'/g, "''");
+  const script = `Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.Contains('${literal}') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`;
+  spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', script], { stdio: 'ignore', windowsHide: true, timeout: 30000 });
+  if (!existsSync(profile)) return;
+  const probe = `${profile}.closing`;
+  for (let i = 0; i < 50; i++) {
+    try {
+      renameSync(profile, probe);
+      renameSync(probe, profile);
+      return;
+    } catch {
+      await new Promise((res) => setTimeout(res, 200));
+    }
+  }
+}
+
+async function stopAllRecorded({ root, dataDir, env }) {
   // On Windows a closed Chrome's helper processes can outlive the browser PID and keep its profile files locked, so the
   // test's temp-dir removal fails with EBUSY. Stop the recorded browser with its whole process tree there, and wait
   // until it is gone before the caller removes the profile.

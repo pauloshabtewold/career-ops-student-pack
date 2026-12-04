@@ -19,7 +19,7 @@ import { resolvePaths } from '../../lib/paths.mjs';
 import { lastSuccess, missedSlots, readRuns, recordRun } from '../../lib/run-ledger.mjs';
 import { requirementPhrases } from '../../lib/skill-gap.mjs';
 import { appendTsv, readTsv } from '../../lib/tsv.mjs';
-import { autopilot } from '../../scripts/autopilot.mjs';
+import { autopilot, hourly } from '../../scripts/autopilot.mjs';
 import { agentClassifier, main as inboxMain } from '../../scripts/inbox.mjs';
 import { pauseCommand } from '../../scripts/schedule.mjs';
 import { MISSED_FILE, scheduledRun } from '../../scripts/scheduled.mjs';
@@ -65,6 +65,13 @@ async function runPilot(r, runner, deps = {}) {
   return { res, out, digest: digestOf(r) };
 }
 
+// The hourly job on the same fixture: approved applications are submitted there, with the automation Chrome open and
+// no daily run in progress.
+async function runHourly(r, runner, deps = {}) {
+  const res = await hourly({ paths: resolvePaths({ root: r.root, dataDir: r.data }), today: TODAY, deps: { runner, chromeState: async () => ({ port: 9 }), dailyRunActive: () => false, out: () => {}, ...deps } });
+  return { res, digest: digestOf(r) };
+}
+
 test('M-1 approved items are filled, then submitted through chrome.mjs, whose real budget.mjs check passes the plan score', async () => {
   const r = makeRoot({ config: `${BASE}chrome_in_schedule: yes\n` });
   try {
@@ -79,7 +86,11 @@ test('M-1 approved items are filled, then submitted through chrome.mjs, whose re
       if (s === 'rank-queue.mjs') return '[]';
       return '';
     };
-    const { res } = await runPilot(r, runner);
+    const daily = await runPilot(r, runner);
+    assert.deepEqual(calls.filter((c) => /^chrome\.mjs (fill|submit)$/.test(c)), [], 'the daily run neither fills nor submits');
+    assert.ok(daily.res.lines.includes('2 approved item(s) wait for the hourly job'), daily.res.lines.join('\n'));
+    calls.length = 0;
+    const { res } = await runHourly(r, runner);
     assert.deepEqual(calls.filter((c) => c.startsWith('chrome.mjs')), ['chrome.mjs fill', 'chrome.mjs submit', 'chrome.mjs fill', 'chrome.mjs submit'], 'fill then submit for each approved item');
     assert.ok(!calls.some((c) => c.startsWith('budget.mjs')), 'no budget pre-check of its own: chrome.mjs submit runs the scored check');
     const notes = res.lines.filter((l) => /^submit approved: item/.test(l));
@@ -105,7 +116,11 @@ test('M-1 a link already submitted from another approved page is not submitted a
       if (scriptOf(args) === 'chrome.mjs' && args[1] === 'fill') return fakeFill(args);
       return scriptOf(args) === 'rank-queue.mjs' ? '[]' : '';
     };
-    const { res } = await runPilot(r, runner);
+    const daily = await runPilot(r, runner);
+    assert.deepEqual(calls.filter((a) => scriptOf(a) === 'chrome.mjs' && a[1] === 'submit'), [], 'the daily run submits nothing');
+    assert.ok(daily.res.lines.includes('3 approved item(s) wait for the hourly job'), daily.res.lines.join('\n'));
+    calls.length = 0;
+    const { res } = await runHourly(r, runner);
     const submits = calls.filter((a) => scriptOf(a) === 'chrome.mjs' && a[1] === 'submit').map((a) => `${a[a.indexOf('--batch-id') + 1]}#${a[a.indexOf('--item') + 1]}`);
     assert.deepEqual(submits, [`${second}#2`], 'the same posting goes out once');
     assert.equal(res.lines.filter((l) => /was already submitted/.test(l)).length, 2, res.lines.join('\n'));

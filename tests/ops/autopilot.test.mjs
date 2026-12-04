@@ -17,7 +17,7 @@ import { existsSync } from 'node:fs';
 import { PAGE_MAX, listBatches, readBatch, writeBatches } from '../../lib/batch-file.mjs';
 import { resolvePaths } from '../../lib/paths.mjs';
 import { appendTsv, readTsv } from '../../lib/tsv.mjs';
-import { approvedUnsent, autopilot } from '../../scripts/autopilot.mjs';
+import { approvedUnsent, autopilot, hourly } from '../../scripts/autopilot.mjs';
 import { scheduledRun } from '../../scripts/scheduled.mjs';
 import { LOG_HEADER, row } from '../helpers/budget-harness.mjs';
 import { makeRoot, PACK_ROOT, TODAY, jobUrl, line, pipelineText } from '../helpers/script-harness.mjs';
@@ -69,6 +69,14 @@ async function runPilot(r, runnerOpts = {}, { chromeOpen = true } = {}) {
   await autopilot({ paths: resolvePaths({ root: r.root, dataDir: r.data }), today: TODAY, deps: { runner, chromeOpen: () => chromeOpen, out: (l) => lines.push(String(l)) } });
   const digest = r.exists(digestFile) ? r.read(digestFile) : '';
   return { calls, lines, digest };
+}
+
+// The hourly job on the same fixture: approved applications are submitted there, with the automation Chrome open and
+// no daily run in progress.
+async function runHourly(r, runnerOpts = {}) {
+  const { runner, calls } = fakeRunner(runnerOpts);
+  const res = await hourly({ paths: resolvePaths({ root: r.root, dataDir: r.data }), today: TODAY, deps: { runner, chromeState: async () => ({ port: 9 }), dailyRunActive: () => false, out: () => {} } });
+  return { calls, lines: res.lines };
 }
 
 const submits = (calls) => calls.filter((c) => c.args.some((a) => /chrome\.mjs$/.test(String(a))) && c.args.includes('submit'));
@@ -137,7 +145,10 @@ test('M-005-S15-osdr autopilot submits only items whose budget check apply.submi
     const batch = await approvedBatch(r, { spent: [1] });
     const unsent = await approvedUnsent(r.data);
     assert.equal(unsent.length, 1, `only item 2 is approved and unsent: ${JSON.stringify(unsent)}`);
-    const { calls } = await runPilot(r, batch);
+    const daily = await runPilot(r, batch);
+    assert.deepEqual(submits(daily.calls), [], 'the daily run submits nothing');
+    assert.ok(daily.digest.includes('1 approved item(s) wait for the hourly job'), daily.digest);
+    const { calls } = await runHourly(r, batch);
     const sent = submits(calls).map((c) => [flag(c.args, '--batch-id'), flag(c.args, '--item')]);
     assert.deepEqual(sent, [[batch.id, '2']], 'item 2 is submitted once and the spent item 1 is not submitted again');
   } finally {

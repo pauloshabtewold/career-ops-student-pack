@@ -12,6 +12,11 @@
 // prints the queue. The interview runs the steps one command each so none nears a 10-minute command limit; the scan
 // step works through the companies in at most 2 slices of about 5 minutes, the boards research added and the student's target
 // employers first, and says "scan partial" after the first and "scan stopped" after the second; the daily run scans the rest.
+// A plain run (no --list-only, --queue or --step) while data/student-backfill.json is absent runs scripts/backfill.mjs once
+// as a child in place of the finding and merge steps, prints its lines prefixed 'first-run: backfill', then runs only the
+// prefilter+triage step; once that file exists a plain run runs the ingest steps as before. The backfill child gets the
+// sum of its children's time limits (backfill.mjs backfillTimeoutMs); a backfill cut short anyway resumes on the next
+// plain run from data/student-backfill.progress.json.
 // Usage: first-run.mjs [--root R] [--data-dir D] [--today YYYY-MM-DD] [--n 20] [--dry-run] [--list-only] [--queue [--step S]]
 // Exit 0 after the report (a failed step is a line in it), 1 when the interview has not written config/student.yml.
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
@@ -27,6 +32,7 @@ import { resolvePaths } from '../lib/paths.mjs';
 import { PresetError, loadMerged } from '../lib/presets.mjs';
 import { ALL, CHUNK_ROWS, DEFAULT_FIRST_RUN, readTriageUsage, resolveTriageBudget, rowsLeft } from '../lib/triage-budget.mjs';
 import { oneLine, stepErrorText } from '../lib/text.mjs';
+import { BACKFILL_MARKER, backfillTimeoutMs, backfillWork } from './backfill.mjs';
 import { showNotice } from './metrics.mjs';
 import { defaultRunner } from '../lib/upstream.mjs';
 
@@ -95,7 +101,10 @@ export async function firstRun({ root, dataDir, packRoot, today, shown = DEFAULT
     return 1;
   }
   mkdirSync(dataDir, { recursive: true });
-  if (!listOnly && step !== 'view') runIngest({ root, dataDir, packRoot, today, runner, out, config, only: step });
+  if (!listOnly && !queue && !step && !existsSync(join(dataDir, BACKFILL_MARKER))) {
+    runBackfill({ root, dataDir, packRoot, today, runner, out, config });
+    runIngest({ root, dataDir, packRoot, today, runner, out, config, only: 'prefilter+triage' });
+  } else if (!listOnly && step !== 'view') runIngest({ root, dataDir, packRoot, today, runner, out, config, only: step });
   const file = join(dataDir, 'pipeline.md');
   if (queue) {
     let merged = null;
@@ -133,6 +142,17 @@ function targetEmployers(dataDir) {
   }
 }
 
+// The one-time backfill as a child process; its lines, or the reason it stopped, are report lines.
+function runBackfill({ root, dataDir, packRoot, today, runner, out, config }) {
+  try {
+    const timeout = backfillTimeoutMs({ ...backfillWork({ root, dataDir, config }), alerts: config.chrome_in_schedule === 'yes' });
+    const text = String(runner(process.execPath, [join(packRoot, 'scripts', 'backfill.mjs'), '--root', root, '--data-dir', dataDir, '--today', today], { cwd: root, timeout }) ?? '');
+    for (const line of text.split('\n').filter((l) => l.trim())) out(`first-run: backfill ${line}`);
+  } catch (err) {
+    out(`first-run: backfill FAILED (${stepErrorText(err)})`);
+  }
+}
+
 function runIngest({ root, dataDir, packRoot, today, runner, out, config, only = null }) {
   // One line per step; a failed step is reported and the rest still run, as in the daily run.
   const step = (name, fn) => {
@@ -165,7 +185,8 @@ async function main() {
   if (flags.n !== undefined && flags.n < 1) throw new UsageError('--n expects a whole number of 1 or more');
   const paths = resolvePaths({ root: flags.root, dataDir: flags.dataDir });
   if (flags.dryRun) {
-    const names = ingestStepNames();
+    const plain = !flags.listOnly && !flags.queue && !existsSync(join(paths.dataDir, BACKFILL_MARKER));
+    const names = plain ? ['backfill (first time)', 'prefilter+triage'] : ingestStepNames();
     console.log(`first-run dry run: ${names.length} step(s) would run: ${names.join(', ')}`);
     return 0;
   }

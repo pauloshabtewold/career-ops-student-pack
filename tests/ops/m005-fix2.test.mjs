@@ -13,7 +13,7 @@ import { basename, join } from 'node:path';
 import { updateBatch, writeBatches } from '../../lib/batch-file.mjs';
 import { resolvePaths } from '../../lib/paths.mjs';
 import { appendTsv, readTsv } from '../../lib/tsv.mjs';
-import { THREADS_SEEN_FILE, autopilot, linkKey, readOutcomeMail, stableRowText } from '../../scripts/autopilot.mjs';
+import { THREADS_SEEN_FILE, autopilot, hourly, linkKey, readOutcomeMail, stableRowText } from '../../scripts/autopilot.mjs';
 import { main as inboxMain } from '../../scripts/inbox.mjs';
 import { pauseCommand } from '../../scripts/schedule.mjs';
 import { LOG_HEADER, row } from '../helpers/budget-harness.mjs';
@@ -48,6 +48,20 @@ async function runPilot(r, runner, deps = {}) {
   return autopilot({ paths: resolvePaths({ root: r.root, dataDir: r.data }), today: TODAY, deps: { runner, chromeOpen: () => true, chromeState: async () => null, out: () => {}, ...deps } });
 }
 
+// The hourly job on the same fixture: approved applications are submitted there, with the automation Chrome open and
+// no daily run in progress.
+async function runHourly(r, runner, deps = {}) {
+  return hourly({ paths: resolvePaths({ root: r.root, dataDir: r.data }), today: TODAY, deps: { runner, chromeState: async () => ({ port: 9 }), dailyRunActive: () => false, out: () => {}, ...deps } });
+}
+
+// The daily run on the same fixture: no chrome.mjs fill or submit, and the line saying n items wait for the hourly job.
+async function dailyWaits(r, c, n) {
+  const res = await runPilot(r, c.runner);
+  assert.deepEqual(c.verbs().filter((v) => /fill|submit/.test(v)), [], 'the daily run neither fills nor submits');
+  assert.ok(res.lines.includes(`${n} approved item(s) wait for the hourly job`), res.lines.join('\n'));
+  c.calls.length = 0;
+}
+
 // A fake chrome.mjs fill: records a filled text field in the plan's tab and a clean read-back like the real fill, and
 // prints its count.
 function fakeFill(args, n = 1) {
@@ -76,7 +90,8 @@ test('R2-M1 an approved plan with no read fields gets no fill and no submit, a w
   try {
     const id = await approvedBatch(r, [{ fields: [] }]);
     const c = chromeRunner();
-    const res = await runPilot(r, c.runner);
+    await dailyWaits(r, c, 1);
+    const res = await runHourly(r, c.runner);
     // M-007 fix2 N2-2: the form is read and the plan rebuilt first; this runner's read gives no fields, so it still waits.
     assert.deepEqual(c.verbs(), ['chrome.mjs read-form'], 'no chrome.mjs fill or submit');
     assert.ok(res.lines.includes(`submit approved: item 1 of ${id} not submitted: the rebuilt plan still has no form fields; it waits for a session`), res.lines.join('\n'));
@@ -93,7 +108,8 @@ test('R2-M1 a plan with an unknown question or a missing upload waits; a fill th
   try {
     const id = await approvedBatch(r, [{ fields: [FIELD], unknown: ['Why this team?'] }, { fields: [FIELD], uploads: [{ selector: '#resume', path: join(r.data, 'missing.pdf') }] }, { fields: [FIELD] }]);
     const c = chromeRunner({ fillText: 'chrome: filled 0 field(s) on example.com' });
-    const res = await runPilot(r, c.runner);
+    await dailyWaits(r, c, 3);
+    const res = await runHourly(r, c.runner);
     assert.deepEqual(c.verbs(), ['chrome.mjs fill'], 'only item 3 is filled, and nothing is submitted');
     const waits = res.lines.filter((l) => /waits for a fill in a session/.test(l));
     assert.equal(waits.length, 3, res.lines.join('\n'));
@@ -111,7 +127,8 @@ test('R2-M1 a plan with read fields and its upload on disk is filled, then submi
     writeFileSync(resume, 'fake pdf');
     const id = await approvedBatch(r, [{ fields: [FIELD], uploads: [{ selector: '#resume', path: resume }] }]);
     const c = chromeRunner({ realSubmit: true });
-    const res = await runPilot(r, c.runner);
+    await dailyWaits(r, c, 1);
+    const res = await runHourly(r, c.runner);
     assert.deepEqual(c.verbs(), ['chrome.mjs fill', 'chrome.mjs submit']);
     const note = res.lines.find((l) => l.startsWith(`submit approved: item 1 of ${id}`));
     assert.match(note ?? '', /automation Chrome is not running/, 'the budget check passed and only the missing Chrome stopped the click');
@@ -130,7 +147,8 @@ test('R2-S3 query ids keep postings apart; a tracking parameter does not', async
   try {
     const id = await approvedBatch(r, [{ link: `${base}?gh_jid=4001`, fields: [FIELD] }, { link: `${base}?gh_jid=4002`, fields: [FIELD] }, { link: `${base}?gh_jid=4001&utm_source=feed`, fields: [FIELD] }]);
     const c = chromeRunner();
-    const res = await runPilot(r, c.runner);
+    await dailyWaits(r, c, 3);
+    const res = await runHourly(r, c.runner);
     const submits = c.calls.filter((a) => a[1] === 'submit').map((a) => a[a.indexOf('--item') + 1]);
     assert.deepEqual(submits, ['1', '2'], 'both gh_jid postings go out; the utm copy does not');
     assert.ok(res.lines.some((l) => l.startsWith(`submit approved: item 3 of ${id} not submitted`) && /was already submitted/.test(l)), res.lines.join('\n'));

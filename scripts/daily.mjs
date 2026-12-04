@@ -7,6 +7,9 @@
 // Files: data/.student-daily.lock (run lock), data/.snapshots/<date>/, data/digest/student-<date>.md, data/run-log.md
 // The digest's Today section comes from lib/digest.mjs: applied, outreach this week, replies waiting, missed runs
 // (data/.missed-runs.txt from scheduled.mjs), the day's token estimate and, every 50 submitted applications, the skill list.
+// The Pipeline section also counts the rows waiting for triage and names the boards the weekly ATS sweep added to
+// portals.yml since the last digest; the Run health section judges data/student-runs.tsv with the shared
+// run-health-core.mjs (the hourly checks once the ledger holds an hourly row).
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { UsageError, parseArgs, runCli, isMain } from '../lib/args.mjs';
@@ -21,6 +24,11 @@ import { oneLine, stepErrorText } from '../lib/text.mjs';
 import { defaultRunner } from '../lib/upstream.mjs';
 import { effectiveLimits } from './budget.mjs';
 import { readActionLog } from '../lib/action-log.mjs';
+import { readRuns } from '../lib/run-ledger.mjs';
+import { sweepAddedSince } from '../lib/shared/board-proposals.mjs';
+import { assessRuns } from '../lib/shared/run-health-core.mjs';
+import { backlogLines } from '../lib/triage-budget.mjs';
+import { backlogCount } from './backfill.mjs';
 import { listBatches, readBatch } from '../lib/batch-file.mjs';
 import { summaryLines, waitingCounts } from '../lib/digest.mjs';
 import { weeklySentBy } from '../lib/outreach-state.mjs';
@@ -200,8 +208,38 @@ async function digestSummary({ root, dataDir, today, nowMs, config, limits }) {
   }
 }
 
+// The run ledger judged at nowMs, one line per problem. An empty ledger (a manual run, a new install) has nothing to judge.
+async function runHealthLines({ dataDir, config, nowMs }) {
+  try {
+    const rows = await readRuns(dataDir);
+    if (!rows.length) return ['- no scheduled run recorded yet'];
+    const labels = { runsFile: 'data/student-runs.tsv', freshJob: 'the hourly schedule entry, scheduled.mjs --fresh', dailyStart: 'at its scheduled time', timeZone: config?.timezone || 'UTC', machine: 'this computer' };
+    const problems = assessRuns(rows, nowMs, labels, { fresh: rows.some((r) => r.kind === 'fresh') });
+    return problems.length ? problems.map((p) => `- ${p.text}`) : ['- no problem found'];
+  } catch (err) {
+    return [`- not checked (${oneLine(err.message)})`];
+  }
+}
+
+// The boards the weekly ATS sweep added to portals.yml after the last digest of an earlier day (data/ats-sweep.json).
+function sweepLines(dataDir, today) {
+  try {
+    const state = JSON.parse(readIf(join(dataDir, 'ats-sweep.json')) || '{}');
+    const since = readMark(dataDir, today).since;
+    const added = sweepAddedSince(state, since);
+    // The robots.txt skips follow the added list's rule: only the sweep that made them, reported once.
+    const skipped = sweepAddedSince({ ...state, added: state.robotsSkipped, addedAt: state.robotsSkippedAt }, since);
+    return [
+      ...(added.length ? [`- Weekly ATS sweep added ${added.length} board(s) to portals.yml (sweep_companies block): ${added.join(', ')}`] : []),
+      ...skipped.map((l) => `- Weekly ATS sweep: ${l}`),
+    ];
+  } catch (err) {
+    return [`- Weekly ATS sweep result not read (${oneLine(err.message)})`];
+  }
+}
+
 // Writes the digest and returns the number of failed steps.
-function writeDigest({ dataDir, today, results, notes, flags = [], summary = [] }) {
+function writeDigest({ dataDir, today, results, notes, flags = [], summary = [], health = [], config = null }) {
   const pending = sectionRows(parsePipeline(readIf(join(dataDir, 'pipeline.md')) || '# Pipeline\n'), 'Pending').length;
   const failed = results.filter((r) => !r.ok);
   const digest = [
@@ -219,7 +257,10 @@ function writeDigest({ dataDir, today, results, notes, flags = [], summary = [] 
     '',
     '## Pipeline',
     `- Pending rows: ${pending}`,
+    ...backlogLines(backlogCount(readIf(join(dataDir, 'pipeline.md'))), config ?? {}).map((l) => `- ${l}`),
+    ...sweepLines(dataDir, today),
     '',
+    ...(health.length ? ['## Run health', ...health, ''] : []),
     ...summary,
   ].join('\n');
   mkdirSync(join(dataDir, 'digest'), { recursive: true });
@@ -254,7 +295,8 @@ async function lockedRun({ root, dataDir, packRoot, today, now, config, limits, 
   const flags = [];
   runSteps({ root, dataDir, packRoot, today, config, limits, runner, results, flags });
   const { lines: summary, skillMade } = config ? await digestSummary({ root, dataDir, today, nowMs: now().getTime(), config, limits }) : { lines: [], skillMade: false };
-  const failedCount = writeDigest({ dataDir, today, results, notes, flags, summary });
+  const health = config ? await runHealthLines({ dataDir, config, nowMs: now().getTime() }) : [];
+  const failedCount = writeDigest({ dataDir, today, results, notes, flags, summary, health, config });
   if (config) {
     const zero = (step, feature) => zeroRow({ date: today, step, feature, rows: 1 });
     await appendLedger(dataDir, [zero('digest', 'U5'), zero('catch-up', 'G5'), zero('reply-rates', 'G4'), ...(skillMade ? [zero('skill-gap', 'H5')] : [])]);

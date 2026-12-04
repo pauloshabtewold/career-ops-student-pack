@@ -17,7 +17,7 @@ import * as cdp from '../../lib/cdp.mjs';
 import * as jd from '../../lib/jd-store.mjs';
 import * as chrome from '../../scripts/chrome.mjs';
 import * as fillPlan from '../../scripts/fill-plan.mjs';
-import { autopilot } from '../../scripts/autopilot.mjs';
+import { autopilot, hourly } from '../../scripts/autopilot.mjs';
 import { readBatch } from '../../lib/batch-file.mjs';
 import { appendTsv } from '../../lib/tsv.mjs';
 import { LOG_HEADER, row as logRow } from '../helpers/budget-harness.mjs';
@@ -442,7 +442,9 @@ test('M-007-fix3-N3-4c the autopilot does not re-read a given-up posting for an 
     await appendTsv(join(r.dataDir, 'action-log.tsv'), LOG_HEADER, [logRow({ ts: '2026-11-03T18:00:00.000Z', action: 'batch.approve', approval: 'approve all', detail: `batch=${id};items=1` })]);
     for (let k = 0; k < 3; k++) atsFields.recordEmptyRead(join(r.dataDir, atsFields.FIELDS_DIR), GH);
     const seen = { chrome: [] };
-    const res = await autopilot({ paths: r.paths, today: TODAY, deps: { runner: rankRunner([], seen), chromeOpen: () => true, out: () => {} } });
+    await autopilot({ paths: r.paths, today: TODAY, deps: { runner: rankRunner([], seen), chromeOpen: () => true, out: () => {} } });
+    assert.ok(!seen.chrome.some((c) => /^(read-form|fill|submit)/.test(c)), `the daily run neither reads nor fills nor submits: ${seen.chrome.join('\n')}`);
+    const res = await hourly({ paths: r.paths, today: TODAY, deps: { runner: rankRunner([], seen), chromeState: async () => ({ port: 9 }), dailyRunActive: () => false, out: () => {} } });
     assert.ok(!seen.chrome.some((c) => c.startsWith('read-form')), seen.chrome.join('\n'));
     assert.ok(res.lines.some((l) => l.includes(`item 1 of ${id}`) && l.includes('finish these yourself')), res.lines.join('\n'));
   } finally {

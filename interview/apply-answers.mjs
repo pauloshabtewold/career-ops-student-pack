@@ -17,6 +17,7 @@ import { ConfigError, deepMerge, validateConfig } from '../lib/config.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { ProfileParseError, mergeProfileAnswers } from '../lib/profile-answers.mjs';
 import { effectiveTitleRules, loadMerged, toUpstreamTerms } from '../lib/presets.mjs';
+import { upsertPortalsBlock, yamlBlockRe } from '../lib/shared/portals-block.mjs';
 import { writeAtomic } from '../lib/tsv.mjs';
 import { runCycle } from '../scripts/cycle.mjs';
 import { CEILINGS, effectiveLimits } from '../scripts/budget.mjs';
@@ -83,51 +84,21 @@ function renderCustom(template, values) {
   return fill(template, values);
 }
 
-function yamlBlockRe(name) {
-  return new RegExp(`^([ \\t]*)# student-pack:start ${name}\\r?\\n[\\s\\S]*?^[ \\t]*# student-pack:end ${name}[ \\t]*(?=\\r?$)`, 'm');
-}
-
-// Inserts or replaces a marked block in portals.yml without touching anything else. A top-level key the user
-// already owns (no markers) is left alone and reported, because a second copy of the key is invalid YAML.
-export function upsertPortalsBlock(text, name, key, lines) {
-  const wrap = (ind, body) => `${ind}# student-pack:start ${name}\n${body}\n${ind}# student-pack:end ${name}`;
-  const re = yamlBlockRe(name);
-  const hit = re.exec(text);
-  if (hit) {
-    const ownsKey = new RegExp(`^${key}:`, 'm').test(hit[0]);
-    const body = key === 'tracked_companies' && !ownsKey ? lines : [`${key}:`, ...lines];
-    return { text: text.replace(re, (m, ind) => wrap(ind, body.join('\n'))), kept: false };
-  }
-  const keyRe = new RegExp(`^${key}:[ \\t]*(#[^\\n]*)?$`, 'm');
-  if (key === 'tracked_companies') {
-    const m = keyRe.exec(text);
-    if (m) {
-      const at = m.index + m[0].length;
-      return { text: `${text.slice(0, at)}\n${wrap('  ', lines.join('\n'))}${text.slice(at)}`, kept: false };
-    }
-    // A second tracked_companies key is invalid YAML. upstream's example file and the first-run copy can carry the
-    // empty flow form, which holds nothing to lose; any other flow-style value holds the student's entries.
-    const empty = /^tracked_companies:[ \t]*\[[ \t]*\](?:[ \t]*(#[^\n]*))?$/m.exec(text);
-    if (empty) {
-      const head = `${text.slice(0, empty.index)}tracked_companies:${empty[1] ? ` ${empty[1]}` : ''}`;
-      return { text: `${head}\n${wrap('  ', lines.join('\n'))}${text.slice(empty.index + empty[0].length)}`, kept: false };
-    }
-    if (/^tracked_companies:/m.test(text)) return { text, kept: true };
-    return { text: `${text}${text && !text.endsWith('\n') ? '\n' : ''}${key}:\n${wrap('  ', lines.join('\n'))}\n`, kept: false };
-  }
-  if (new RegExp(`^${key}:`, 'm').test(text)) return { text, kept: true };
-  return { text: `${text}${text && !text.endsWith('\n') ? '\n' : ''}${wrap('', `${key}:\n${lines.join('\n')}`)}\n`, kept: false };
-}
+// Re-exported so research-sources.mjs and the tests keep importing the writer from here.
+export { upsertPortalsBlock };
 
 const q = (s) => JSON.stringify(s);
 const isMap = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const urlKey = (u) => String(u ?? '').trim().replace(/\/+$/, '').toLowerCase();
 
-// Careers URLs of the research_companies block research-sources.mjs wrote; the tracked_companies block leaves those out so
-// an employer is never listed twice.
+// Careers URLs of the research_companies block research-sources.mjs wrote and the sweep_companies block the weekly ATS
+// sweep wrote; the tracked_companies block leaves those out so an employer is never listed twice.
 function researchedUrls(portalsText) {
-  const hit = yamlBlockRe('research_companies').exec(portalsText);
-  return new Set(hit ? [...hit[0].matchAll(/careers_url:\s*(\S+)/g)].map((m) => urlKey(m[1])) : []);
+  const urls = ['research_companies', 'sweep_companies'].flatMap((name) => {
+    const hit = yamlBlockRe(name).exec(portalsText);
+    return hit ? [...hit[0].matchAll(/careers_url:\s*(\S+)/g)].map((m) => urlKey(m[1])) : [];
+  });
+  return new Set(urls);
 }
 const STOP_WORDS = new Set(['a', 'an', 'and', 'or', 'of', 'the', 'for', 'in', 'to', 'at']);
 const NOTE_LIST_MAX = 10;

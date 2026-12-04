@@ -299,7 +299,8 @@ test('M-007-fix7-N5-4 "submitted X of N" leaves finish-yourself items out of N',
     addFinishYourself(r.dataDir, id, { company: 'Example Robotics', role: 'Software Engineering Intern', link: GH, reason: 'no safe submit button in the form read', added: '2026-11-18' });
     addFinishYourself(r.dataDir, id, { company: 'Example Robotics', role: 'Software Engineering Intern', link: GH2, reason: 'CAPTCHA on submit', added: '2026-11-19' });
     const runner = (cmd, args) => (basename(String(args[0])) === 'rank-queue.mjs' ? '[]' : '');
-    const res = await ap.autopilot({ paths: r.paths, today: TODAY, deps: { runner, chromeOpen: () => true, out: () => {} } });
+    await ap.autopilot({ paths: r.paths, today: TODAY, deps: { runner, chromeOpen: () => true, out: () => {} } });
+    const res = await ap.hourly({ paths: r.paths, today: TODAY, deps: { runner, chromeState: async () => ({ port: 9 }), dailyRunActive: () => false, out: () => {} } });
     const text = res.lines.join('\n');
     assert.ok(res.lines.some((l) => l.includes('submitted 0 of 0 approved item(s)')), text);
   } finally {

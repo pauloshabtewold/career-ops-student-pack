@@ -235,7 +235,7 @@ async function waitProfileReleased(profile, { platform = process.platform, now =
 // check read, fill, submit and status make (liveState: the PID alive and the port answering), so a "ready" open is never
 // followed by "not running". Returns { port, ready, exited }; port is the last one seen, null when none was written.
 // portWaitMs overrides PORT_WAIT_MS (tests).
-async function waitForDevtools(profile, pid, deps = {}) {
+export async function waitForDevtools(profile, pid, deps = {}) {
   const { now = Date.now, wait = sleep, portWaitMs = PORT_WAIT_MS } = deps;
   const isAlive = deps.isAlive ?? isPidAlive;
   const file = join(profile, 'DevToolsActivePort');
@@ -244,7 +244,15 @@ async function waitForDevtools(profile, pid, deps = {}) {
   while (now() < until) {
     if (!isAlive(pid)) return { port, ready: false, exited: true };
     if (existsSync(file)) {
-      const seen = Number(readFileSync(file, 'utf8').split('\n')[0]);
+      // Windows: Chrome holds DevToolsActivePort open while it writes it, and a read then fails with EBUSY (seen on the
+      // windows chrome-e2e job); that is "not written yet", so poll again instead of failing the open.
+      let text = '';
+      try {
+        text = (deps.readFile ?? readFileSync)(file, 'utf8');
+      } catch (err) {
+        if (err?.code !== 'EBUSY' && err?.code !== 'EPERM') throw err;
+      }
+      const seen = Number(text.split('\n')[0]);
       if (Number.isInteger(seen) && seen > 0) {
         port = seen;
         if ((await reachable(port, deps)) && isAlive(pid)) return { port, ready: true, exited: false };

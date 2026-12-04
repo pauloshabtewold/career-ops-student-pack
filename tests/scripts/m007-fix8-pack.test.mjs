@@ -255,9 +255,12 @@ test('M-007-fix8-N7-2-autopilot a saved null-submit read takes no rank slot and 
     assert.ok(guided(named), named);
     assert.ok(!calls.some((c) => c[0] === 'fill-plan.mjs'), `the row is not planned again: ${JSON.stringify(calls)}`);
     assert.ok(!calls.some((c) => c[0] === 'chrome.mjs' && ['fill', 'submit'].includes(c[1])), `nothing is filled or submitted: ${JSON.stringify(calls)}`);
+    calls.length = 0;
+    const hour = await ap.hourly({ paths: r.paths, today: TODAY, deps: { runner, chromeState: async () => ({ port: 9 }), dailyRunActive: () => false, out: () => {} } });
+    assert.ok(!calls.some((c) => c[0] === 'chrome.mjs' && ['fill', 'submit'].includes(c[1])), `the hourly job neither fills nor submits it: ${JSON.stringify(calls)}`);
     const finish = readBatch(r.dataDir, id).finishYourself ?? [];
     assert.ok(finish.some((f) => f.link === GH2 && f.reason === NO_SUBMIT_REASON), `the approved null-submit item is on finish these yourself: ${JSON.stringify(finish)}`);
-    assert.ok(res.lines.some((l) => l.includes('submitted 0 of 0 approved item(s)')), text);
+    assert.ok(hour.lines.some((l) => l.includes('submitted 0 of 0 approved item(s)')), hour.lines.join('\n'));
   } finally {
     r.cleanup();
   }

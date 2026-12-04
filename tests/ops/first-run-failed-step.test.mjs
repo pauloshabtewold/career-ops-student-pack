@@ -15,6 +15,8 @@ test('M-002-S8 a step whose runner throws prints one FAILED line with the first 
     writeFileSync(join(up.root, 'data', 'pipeline.md'), pipelineText({}));
     writeFileSync(join(up.root, 'data', 'pipeline.staging.md'), '');
     writeFileSync(join(up.root, 'data', 'applications.md'), '# Applications\n');
+    // The one-time backfill already ran, so a plain run runs the ingest steps.
+    writeFileSync(join(up.root, 'data', 'student-backfill.json'), '{"date":"2026-10-26","sources":{}}\n');
     const runner = (cmd, args, opts) => {
       if (basename(args[0]) === 'plugins.mjs') throw Object.assign(new Error('Command failed'), { stderr: 'plugin host refused\nsecond line' });
       return defaultRunner(cmd, args, opts);
