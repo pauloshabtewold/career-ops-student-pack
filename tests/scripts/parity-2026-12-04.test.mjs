@@ -1,7 +1,7 @@
 // SYNTHETIC FIXTURE: placeholder people and employers only.
 // Parity with the personal repo (2026-12-04): the LinkedIn people-page parser reads a profile link with or without "->",
 // the defaults file states the triage daily default the code uses, the hourly job sends approved outreach emails and
-// reads replies, and the daily run searches contacts. Chrome, Gmail and LinkedIn are fakes: nothing is sent or read.
+// reads replies and, once a day inside the LinkedIn window, searches contacts. Chrome, Gmail and LinkedIn are fakes: nothing is sent or read.
 //
 // Run:  node --test tests/scripts/parity-2026-12-04.test.mjs
 import { test } from 'node:test';
@@ -12,6 +12,7 @@ import { DEFAULT_DAILY } from '../../lib/triage-budget.mjs';
 import { PACK_ROOT, makeRoot } from '../helpers/script-harness.mjs';
 import { writeBatches } from '../../lib/batch-file.mjs';
 import { resolvePaths } from '../../lib/paths.mjs';
+import { zonedInstant } from '../../lib/clock.mjs';
 import { DAILY_MARKER, clearDailyRun, markDailyRun } from '../../lib/run-ledger.mjs';
 import { hourly, autopilot } from '../../scripts/autopilot.mjs';
 import { dueCompanies, main as contactMain, parsePeople } from '../../scripts/contact-search.mjs';
@@ -35,7 +36,7 @@ test('parity: the defaults file states the triage daily default the code uses', 
   assert.equal(Number(/daily rows \(default (\d+)\)/.exec(text)?.[1]), DEFAULT_DAILY);
 });
 
-// ---- Approved outreach emails go out from the hourly job; replies are read hourly; contacts are searched daily.
+// ---- Approved outreach emails go out from the hourly job; replies are read hourly; contacts once a day, hourly job.
 
 
 const ACK_LINE = 'outreach:\n  linkedin_risk_ack: "2026-12-01"\n';
@@ -207,20 +208,60 @@ test('parity: contact-search due searches queued companies with no contact, skip
   }
 });
 
-test('parity: the daily autopilot runs the contact search only with Chrome in the schedule and the LinkedIn acknowledgement', async () => {
-  for (const [config, open, want] of [[`chrome_in_schedule: "yes"\n${ACK_LINE}`, true, true], ['chrome_in_schedule: "yes"\n', true, false], [`chrome_in_schedule: "no"\n${ACK_LINE}`, true, false], [`chrome_in_schedule: "yes"\n${ACK_LINE}`, false, false]]) {
-    const r = makeRoot({ config });
+test('parity: a 05:00 daily run does not search contacts; the first hourly run inside the LinkedIn window does, once a day', async () => {
+  const config = `chrome_in_schedule: "yes"\n${ACK_LINE}`;
+  const at = (hhmm, day = '2026-12-03') => () => zonedInstant(day, 'America/Chicago', ...hhmm.split(':').map(Number));
+  const r = makeRoot({ config });
+  try {
+    const paths = resolvePaths({ root: r.root, dataDir: r.data });
+    const calls = [];
+    const runner = (cmd, args) => {
+      calls.push(args.map(String));
+      return String(args[0]).endsWith('rank-queue.mjs') ? '[]' : 'contact-search: 3 of 4 due companies searched\n';
+    };
+    const searches = () => calls.filter((a) => a[0].endsWith('contact-search.mjs') && a[1] === 'due').length;
+    await autopilot({ paths, today: '2026-12-03', deps: { runner, nowFn: at('05:00'), chromeOpen: async () => true, readOutcomeMail: async () => ({ mails: [] }), chromeState: async () => ({ port: 9 }), out: () => {} } });
+    assert.equal(searches(), 0, 'the daily run never searches contacts');
+    const hour = (hhmm, day) => hourly({ paths, today: day ?? '2026-12-03', deps: { runner, nowFn: at(hhmm, day), chromeState: async () => ({ port: 9 }), browser: async () => 'sent', out: () => {} } });
+    await hour('05:00');
+    await hour('07:59');
+    assert.equal(searches(), 0, 'outside the LinkedIn window');
+    const first = await hour('08:00');
+    assert.equal(searches(), 1, `the first hourly run inside the window: ${first.lines.join(' / ')}`);
+    assert.ok(first.lines.includes('contact search: 3 of 4 due companies searched'), first.lines.join('\n'));
+    const ix = (script, cmd) => calls.findIndex((a) => a[0].endsWith(script) && a[1] === cmd);
+    assert.ok(ix('reply-watch.mjs', 'linkedin') < ix('contact-search.mjs', 'due'), 'after the reply watch');
+    await hour('09:00');
+    await hour('21:59');
+    assert.equal(searches(), 1, 'once a day');
+    await hour('08:30', '2026-12-04');
+    assert.equal(searches(), 2, 'again the next day');
+  } finally {
+    r.cleanup();
+  }
+  for (const cfg of ['chrome_in_schedule: "yes"\n', `chrome_in_schedule: "no"\n${ACK_LINE}`]) {
+    const g = makeRoot({ config: cfg });
     try {
       const calls = [];
-      const runner = (cmd, args) => {
-        calls.push(args.map(String));
-        return String(args[0]).endsWith('rank-queue.mjs') ? '[]' : '';
-      };
-      await autopilot({ paths: resolvePaths({ root: r.root, dataDir: r.data }), today: '2026-12-03', deps: { runner, chromeOpen: async () => open, readOutcomeMail: async () => ({ mails: [] }), chromeState: async () => ({ port: 9 }), out: () => {} } });
-      assert.equal(ran(calls, 'contact-search.mjs', 'due'), want, `${config} open=${open}`);
-      if (want) assert.ok(calls.findIndex((a) => a[0].endsWith('contact-search.mjs')) < calls.findIndex((a) => a[0].endsWith('outreach-day.mjs')), 'contacts before the outreach day');
+      await hourly({ paths: resolvePaths({ root: g.root, dataDir: g.data }), today: '2026-12-03', deps: { runner: (cmd, args) => (calls.push(args.map(String)), ''), nowFn: at('12:00'), chromeState: async () => ({ port: 9 }), out: () => {} } });
+      assert.ok(!calls.some((a) => a[0].endsWith('contact-search.mjs')), cfg);
     } finally {
-      r.cleanup();
+      g.cleanup();
     }
   }
+  const closed = makeRoot({ config });
+  try {
+    const calls = [];
+    await hourly({ paths: resolvePaths({ root: closed.root, dataDir: closed.data }), today: '2026-12-03', deps: { runner: (cmd, args) => (calls.push(args.map(String)), ''), nowFn: at('12:00'), chromeState: async () => null, out: () => {} } });
+    assert.ok(!calls.some((a) => a[0].endsWith('contact-search.mjs')), 'Chrome closed');
+  } finally {
+    closed.cleanup();
+  }
+});
+
+test('parity: the shared reply-watch header says the hourly job reads replies and only drafts', () => {
+  const head = readFileSync(join(PACK_ROOT, 'lib', 'shared', 'reply-watch.mjs'), 'utf8').split('\n').filter((l) => l.startsWith('//')).join(' ');
+  assert.doesNotMatch(head, /15 minutes/);
+  assert.match(head, /hourly scheduled job/);
+  assert.match(head, /only drafts/);
 });

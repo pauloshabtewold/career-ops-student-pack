@@ -127,3 +127,22 @@ say('\n## 6. contact-search due with a fake people page at noon local time: queu
   plain.cleanup();
   f.cleanup();
 }
+
+say('\n## 7. Hourly job with a fake Chrome and the LinkedIn acknowledgement: contact search once a day, inside the LinkedIn window');
+{
+  const f = fixture('chrome_in_schedule: "yes"\noutreach:\n  linkedin_risk_ack: "2026-12-01"\n');
+  const children = [];
+  const runner = (cmd, args) => {
+    const script = String(args[0]).split(/[\\/]/).pop();
+    children.push(`${script} ${args[1]}`);
+    return script === 'contact-search.mjs' ? 'contact-search: (fake child) 3 of 4 due companies searched\n' : 'reply-watch: (fake child)\n';
+  };
+  for (const hhmm of ['05:00', '08:00', '09:00', '21:00']) {
+    const [h, m] = hhmm.split(':').map(Number);
+    children.length = 0;
+    const res = await hourly({ paths: f.paths, today, deps: { ...fakeChrome, runner, nowFn: () => zonedInstant(today, TZ, h, m) } });
+    say(`hourly run at ${hhmm}: children ${children.join(', ')}`);
+    for (const l of res.lines.filter((x) => x.startsWith('contact search'))) say(`  ${l}`);
+  }
+  f.cleanup();
+}

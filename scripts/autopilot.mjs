@@ -10,16 +10,16 @@
 // waits for a fill in a session. It also reads outcome mail through the
 // Gmail path into inbox.mjs. Without Chrome those steps wait and the digest names them. On the weekly lessons day it runs the outreach lessons step (lib/outreach-lessons.mjs).
 // A failing step becomes one digest line; the section ends with the guided footer; the run always exits 0.
-// When the schedule reaches Chrome and the LinkedIn risk notice is acknowledged, the daily run first searches LinkedIn
-// people at the queued companies with no contact yet (contact-search.mjs due), so outreach-day has contacts to draft for.
 // --hourly (started by scheduled.mjs --fresh every hour) reads outreach replies (reply-watch.mjs gmail, then linkedin),
-// which only drafts answers into batches, then sends the approved, unsent email items of outreach batches through
+// which only drafts answers into batches; once per local day, inside the LinkedIn window and after the LinkedIn risk
+// acknowledgement, it searches LinkedIn people at the queued companies with no contact yet (contact-search.mjs due), so
+// the next outreach day has contacts to draft for; then it sends the approved, unsent email items of outreach batches through
 // gmail-chrome, whose budget.mjs checks bind each send to its approved item and keep a morning email inside its window.
 // It does nothing unless chrome_in_schedule is yes and the automation Chrome is open, and sends nothing while the daily
 // scheduled run is in progress. Nothing outside an approved batch is ever sent.
 // Usage: autopilot.mjs [--hourly] [--root R] [--data-dir D] [--today YYYY-MM-DD] [--log-file F]
 import { createHash } from 'node:crypto';
-import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isMain, parseArgs, runCli } from '../lib/args.mjs';
 import { detailValue, readActionLog } from '../lib/action-log.mjs';
@@ -41,7 +41,7 @@ import { appendDigestLines } from '../lib/triage-budget.mjs';
 import { readTsv, writeAtomic } from '../lib/tsv.mjs';
 import { FINISH_REPLY, KEPT_OUT_OFFER, NO_JOB_TEXT, NO_SUBMIT_REASONS, daysBetween, finishGuide, keptOutCount, keptOutReason, noSubmitReason, planFinishReason } from '../lib/kept-out.mjs';
 import { append as appendLedger, zeroRow } from '../lib/usage-ledger.mjs';
-import { approvedItem } from './budget.mjs';
+import { CEILINGS, approvedItem } from './budget.mjs';
 import { dailyCap } from './rank-queue.mjs';
 import { liveState } from './chrome.mjs';
 import { fitScore } from './fill-plan.mjs';
@@ -429,7 +429,26 @@ const childLines = (child, script, args, name) => {
   }
 };
 
-function contactSearchStep({ child }) {
+// The day the hourly job last ran the contact search (YYYY-MM-DD, local). The daily run starts before the LinkedIn window
+// opens, so the search runs from the hourly job instead, on its first run inside the window each day.
+export const CONTACT_SEARCH_DAY_FILE = '.contact-search-day';
+const minutesOf = (hhmm) => {
+  const [h, m] = String(hhmm).split(':').map(Number);
+  return h * 60 + m;
+};
+
+// Whether this hourly run searches contacts: not yet today and inside budget.mjs's LinkedIn window (local time).
+export function contactSearchDue({ dataDir, local }) {
+  const file = join(dataDir, CONTACT_SEARCH_DAY_FILE);
+  if (existsSync(file) && readFileSync(file, 'utf8').trim() === local.date) return { due: false, reason: 'already ran today' };
+  const mins = local.hour * 60 + local.minute;
+  if (mins < minutesOf(CEILINGS.window_start.value) || mins >= minutesOf(CEILINGS.window_end.value)) return { due: false, reason: `outside the LinkedIn window of ${CEILINGS.window_start.value} to ${CEILINGS.window_end.value}` };
+  return { due: true };
+}
+
+// The day is recorded before the child runs, so a search that fails or waits at the hourly limit is not retried every hour.
+function contactSearchStep({ child, dataDir, local }) {
+  writeFileSync(join(dataDir, CONTACT_SEARCH_DAY_FILE), `${local.date}\n`);
   return childLines(child, 'contact-search.mjs', ['due'], 'contact-search').slice(-1);
 }
 
@@ -495,6 +514,11 @@ export async function hourly({ paths, today, deps = {} }) {
     await step('reply watch', () => childLines(child, 'reply-watch.mjs', ['gmail'], 'reply-watch'));
     if (ackGiven(config.outreach?.linkedin_risk_ack)) await step('reply watch', () => childLines(child, 'reply-watch.mjs', ['linkedin'], 'reply-watch'));
     else lines.push(`reply watch: LinkedIn messages not read; ${LINKEDIN_ACK_LINE}`);
+    if (ackGiven(config.outreach?.linkedin_risk_ack)) {
+      const clock = createClock({ timezone: config.timezone, ...(deps.nowFn ? { nowFn: deps.nowFn } : {}) });
+      const local = clock.localTime(clock.now());
+      if (contactSearchDue({ dataDir: paths.dataDir, local }).due) await step('contact search', () => contactSearchStep({ child, dataDir: paths.dataDir, local }));
+    }
     await step('send approved', () => sendApprovedEmails({ paths, today, port: state.port, deps }));
   }
   try {
@@ -556,9 +580,6 @@ export async function autopilot({ paths, today, deps = {} }) {
     }
   }
   if (live && rows.length) await step('read forms', () => readForms({ paths, child, rows }));
-  // Contacts for today's companies before the outreach day drafts for them; the same Chrome gate plus the LinkedIn risk
-  // acknowledgement every automated LinkedIn read needs (contact-search.mjs also checks it, the guard and the limit).
-  if (live && ackGiven(config.outreach?.linkedin_risk_ack)) await step('contact search', () => contactSearchStep({ child }));
   await step('prepare applications', () => prepareApplications({ paths, today, child, rows, cap }));
   // Phase 4: new contacts, same-day messages, referral asks by job id and recruiter emails first; warm openers, replies
   // and follow-ups stay with outreach-drafts. Both write batches only; nothing is sent before the student approves.

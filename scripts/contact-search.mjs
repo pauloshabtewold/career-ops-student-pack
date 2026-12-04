@@ -6,7 +6,7 @@
 // `add` keeps a contact the student or the agent found that way. Contacts are ranked by lane (lib/shared/outreach-plan.mjs).
 // Reading only: nothing here connects, follows or messages anyone.
 // Usage: contact-search.mjs search --company "Name" [--file PAGE.html] [--json]
-//        contact-search.mjs due   (the daily run: searches the queued companies with no contact yet, in queue order)
+//        contact-search.mjs due   (the hourly job, once a day: searches the queued companies with no contact yet, in queue order)
 //        contact-search.mjs web --company "Name" [--school S]
 //        contact-search.mjs add --company "Name" --name "First Last" --headline "Title" [--email A --email-source S]
 //                               [--profile-url U] [--degree 2] [--mutual 3] [--timezone Area/City] [--source web|known]
@@ -199,7 +199,7 @@ export function dueCompanies({ queue = [], found = [], contactRows = [], actionR
   return out;
 }
 
-// The daily run's contact search: the LinkedIn people search for each due company in turn, under the same gate as a
+// The scheduled contact search (autopilot.mjs --hourly, once a day inside the LinkedIn window): the LinkedIn people search for each due company in turn, under the same gate as a
 // single search (the risk acknowledgement, the guard and the hourly limit). The first wait or refusal stops the run; the
 // remaining companies wait for the next run.
 async function cmdDue({ paths, config, flags, now, today, deps, say }) {
