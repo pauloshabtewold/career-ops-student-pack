@@ -175,7 +175,14 @@ export function buildResume({ root, cvFile, outDir, order = DEFAULT_ORDER, htmlO
   const refused = slotRefusal({ env, config, runSlot });
   if (refused !== null) return { code: EXIT_WAIT, html, pdf: null, error: `waiting for a browser slot (hook exit ${refused}); run this again in a few minutes` };
   const res = renderPdf({ root, html, pdf, runner });
-  return { code: res.code === 0 ? 0 : 1, html, pdf, tagged: Boolean(res.tagged), taggedError: res.taggedError ?? null, error: res.code === 0 ? null : (res.stderr || res.stdout).trim().split('\n')[0] };
+  return { code: res.code === 0 ? 0 : 1, html, pdf, tagged: Boolean(res.tagged), taggedError: res.taggedError ?? null, error: res.code === 0 ? null : failureLine(res.stderr || res.stdout) };
+}
+
+// The line naming why a render failed: generate-pdf marks it with a cross, and warnings it printed first (an unchecked
+// fact gate) would otherwise hide a page overflow from the page fit.
+export function failureLine(text) {
+  const lines = String(text ?? '').trim().split('\n');
+  return lines.find((l) => l.startsWith('\u274C')) ?? lines[0];
 }
 
 async function main() {

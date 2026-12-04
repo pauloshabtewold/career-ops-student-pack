@@ -1,0 +1,39 @@
+// Live proof of the page fit: the pack's real per-job path (scripts/fill-plan.mjs planRow: tailorPrompt, checkRewrites,
+// the fact gate, orderAndDrop with the fit's drop count, orderSkills, applyRewrites, scripts/build-resume.mjs through
+// upstream generate-pdf.mjs --strict-pages, and the default ATS check) on a synthetic cv long enough to overflow one
+// page. The model reply is a fixture: ranking.json, every bullet id in that order with its source wording.
+// Usage: PROOF_DIR=<this folder> PACK_DIR=<pack checkout> UPSTREAM_ROOT=<career-ops checkout> OUT=<dir inside UPSTREAM_ROOT> node run.mjs
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+const P = process.env.PACK_DIR;
+const { planRow } = await import(`${P}/scripts/fill-plan.mjs`);
+const here = process.env.PROOF_DIR; // this folder: fixture-cv.md, ranking.json, posting.txt
+const cv = readFileSync(join(here, 'fixture-cv.md'), 'utf8');
+const ranking = JSON.parse(readFileSync(join(here, 'ranking.json'), 'utf8'));
+const posting = readFileSync(join(here, 'posting.txt'), 'utf8');
+const dataDir = join(process.env.OUT, 'data');
+mkdirSync(dataDir, { recursive: true });
+const bulletLines = (prompt) => [...String(prompt).matchAll(/^\[([A-Za-z0-9_-]+)\] (.+)$/gm)].map((m) => ({ id: m[1], text: m[2].trim() }));
+let builds = 0;
+const { buildResume } = await import(`${P}/scripts/build-resume.mjs`);
+const deps = {
+  fieldsFor: () => [],
+  headless: async ({ prompt, step }) => {
+    if (step === 'review') return { text: 'VERDICT: CLEAN' };
+    const reply = { bullets: bulletLines(prompt).sort((a, b) => ranking.indexOf(a.text) - ranking.indexOf(b.text)) };
+    writeFileSync(join(here, 'fixture-reply.json'), `${JSON.stringify(reply, null, 1)}\n`);
+    return { text: JSON.stringify(reply) };
+  },
+  buildResume: (opts) => {
+    builds += 1;
+    const res = buildResume({ ...opts, env: {} });
+    const kept = readFileSync(opts.cvFile, 'utf8').split('\n').filter((l) => /^- /.test(l) && !/^- (\*\*|B\.S\.|Coursework)/.test(l)).length;
+    console.log(`render ${builds}: ${kept} bullets -> ${res.code === 0 ? 'fits one page' : res.error.split('. ')[0]}`);
+    return res;
+  },
+};
+const today = '2026-12-04';
+const plan = await planRow({ url: 'https://boards.greenhouse.io/samplefreight/jobs/1', company: 'Sample Freight Labs', role: 'Software Engineering Intern', score: 4, track: 'swe-intern', jobText: posting }, {
+  ...deps, root: process.env.UPSTREAM_ROOT, dataDir, today, batchId: `${today}-proof`, item: 1, answers: {}, candidate: { full_name: 'Casey Placeholder', email: 'casey.placeholder@example.edu' }, cv, presets: [], config: { reviewer: 'off' }, outDir: join(process.env.OUT, 'work'),
+});
+console.log(JSON.stringify({ inBatch: plan.inBatch, held: plan.held ?? false, reason: plan.reason ?? null, resume: plan.resume, dropped: plan.tailoring?.dropped, notes: (plan.resumeChecks?.notes ?? []).filter((n) => n.startsWith('page fit')) }, null, 1));

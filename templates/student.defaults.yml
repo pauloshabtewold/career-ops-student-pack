@@ -45,12 +45,13 @@ usage_cap:
   calls_per_day: 180
   tokens_per_day: 2400000
 # Per-job resume tailoring. wording: technical or balanced; verb_repeat_max: times one opening verb may repeat;
-# gpa_min: a GPA below it is noted; max_drops: bullets the tailoring may leave out; links: hosts the contact line shows.
+# gpa_min: a GPA below it is noted; max_drops: most bullets the page fit may leave out (lowest-ranked first, only when the
+# resume overflows one page); links: hosts the contact line shows.
 resume:
   wording: technical
   verb_repeat_max: 2
   gpa_min: 3.0
-  max_drops: 2
+  max_drops: 6
   links: [linkedin]
 # Starting LinkedIn connect pace, below the hard ceilings of 20 a day and 100 a rolling week in scripts/budget.mjs. A
 # student may raise either up to its ceiling; anything above is clamped and the clamp is logged.

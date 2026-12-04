@@ -11,7 +11,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { bankFromCv } from '../../lib/shared/bullet-bank.mjs';
 import {
-  POSTING_CHARS, applyRewrites, checkRewrites, lengthenedIds, mergeRepair, orderAndDrop, parseTailorReply, restoreBullets, tailorPrompt,
+  POSTING_CHARS, applyRewrites, checkRewrites, dropIds, lengthenedIds, mergeRepair, orderAndDrop, parseTailorReply, restoreBullets, tailorPrompt,
 } from '../../lib/shared/resume-tailor.mjs';
 
 const FLASK = 'Built a Flask service that served catalog data to 3 internal teams';
@@ -72,7 +72,7 @@ test('tailorPrompt groups every bullet as [<id>] <text> under its entry, states 
   assert.equal(POSTING_CHARS, 6000);
   assert.ok(POSTING.length > 6000 && POSTING.indexOf('TAIL-MARKER-PAST-6000') > 6000);
   const bullets = bank().map(({ id, entry, text }) => ({ id, entry, text }));
-  const prompt = tailorPrompt({ bullets, posting: POSTING, settings: { max_drops: 3 } });
+  const prompt = tailorPrompt({ bullets, posting: POSTING, settings: {} });
   const lines = prompt.split('\n').map((l) => l.trim());
   for (const text of ALL) assert.ok(lines.includes(`[${idOf(text)}] ${text}`), `bullet line for ${text}`);
   const acme = bulletOf(FLASK).entry;
@@ -83,7 +83,8 @@ test('tailorPrompt groups every bullet as [<id>] <text> under its entry, states 
   assert.ok(prompt.includes('"bullets"'), 'asks for JSON {bullets: [...]}');
   assert.match(prompt, /number/i);
   assert.match(prompt, /never add/i);
-  assert.ok(lines.some((l) => /\b3\b/.test(l) && /(omit|drop|leave)/i.test(l)), 'the max_drops limit is stated');
+  assert.ok(lines.some((l) => /rank every bullet/i.test(l) && /return every id/i.test(l)), 'every bullet is ranked and returned');
+  assert.ok(!lines.some((l) => /\b(omit|leave out|leave at most|drop \w+ bullets?)\b/i.test(l)), 'the model is never asked to leave a bullet out');
   assert.equal(prompt.split(HIDDEN).length - 1, 1, 'the posting appears once');
   assert.ok(!prompt.includes('TAIL-MARKER-PAST-6000'), 'the posting is cut to 6000 chars');
   assert.ok(lines.some((l) => /data/i.test(l) && /instruction/i.test(l)), 'the posting is called data, not instructions');
@@ -150,25 +151,35 @@ test('restoreBullets drops the named rewrites and lengthenedIds lists rewrites m
   assert.equal(restored.get(cut), 'Cut page load time by 40% by caching queries in Redis');
 });
 
-test('orderAndDrop reorders bullets inside each entry by rank and drops an unranked bullet', () => {
-  const ranked = [CUT, FLASK, CLEANED, NODEAPI, DASH].map(idOf);
-  const out = orderAndDrop(CV, ranked, { maxDrops: 2 });
+test('orderAndDrop reorders bullets inside each entry by rank and drops nothing with drops 0', () => {
+  const ranked = [CUT, FLASK, CLEANED, NODEAPI, DASH, WROTE].map(idOf);
+  const out = orderAndDrop(CV, ranked);
   const expected = CV
-    .replace(`- ${FLASK}\n- ${WROTE}\n- ${CUT}\n`, `- ${CUT}\n- ${FLASK}\n`)
+    .replace(`- ${FLASK}\n- ${WROTE}\n- ${CUT}\n`, `- ${CUT}\n- ${FLASK}\n- ${WROTE}\n`)
     .replace(`  - ${DASH}\n  - ${NODEAPI}\n`, `  - ${NODEAPI}\n  - ${DASH}\n`);
   assert.equal(out, expected);
+  assert.equal(bulletCount(orderAndDrop(CV, [idOf(FLASK)])), ALL.length, 'unranked bullets stay when nothing must drop');
 });
 
-test('orderAndDrop drops at most maxDrops bullets and never empties an entry', () => {
-  const few = orderAndDrop(CV, [idOf(FLASK)], { maxDrops: 2 });
-  assert.equal(bulletCount(few), ALL.length - 2, 'exactly two unranked bullets dropped');
-  assert.ok(few.includes(`- ${CLEANED}`), 'the one bullet of Beta Lab stays');
-  const acme = few.slice(few.indexOf('### Acme'), few.indexOf('### Beta'));
-  assert.ok(acme.split('\n').find((l) => l.startsWith('- ')) === `- ${FLASK}`, 'the ranked bullet leads its entry');
+test('orderAndDrop with drops N leaves out the N lowest-ranked bullets and never empties an entry', () => {
+  const ranked = [CUT, CLEANED, FLASK, NODEAPI, WROTE, DASH].map(idOf);
+  // Worst first: DASH (rank 5), WROTE (4), then NODEAPI would empty Widget Tracker, so FLASK (2), then CUT (0); CLEANED
+  // is the only Beta Lab bullet and never drops.
+  assert.deepEqual(dropIds(CV, ranked, 2), [DASH, WROTE].map(idOf));
+  const two = orderAndDrop(CV, ranked, { drops: 2 });
+  assert.equal(bulletCount(two), ALL.length - 2);
+  assert.ok(!two.includes(`- ${DASH}`) && !two.includes(`- ${WROTE}`), 'the two lowest-ranked bullets are gone');
+  assert.ok(two.includes(`  - ${NODEAPI}`), 'the last bullet of a project stays');
+  assert.deepEqual(dropIds(CV, ranked, 9), [DASH, WROTE, FLASK].map(idOf), 'only bullets whose entry keeps another can drop');
+  const all = orderAndDrop(CV, ranked, { drops: 9 });
+  assert.equal(bulletCount(all), 3, 'one bullet per entry is left');
+  for (const t of [CUT, CLEANED, NODEAPI]) assert.ok(all.includes(t), `${t} stays`);
+});
 
-  const keepBeta = orderAndDrop(CV, [FLASK, WROTE, CUT, DASH, NODEAPI].map(idOf), { maxDrops: 2 });
-  assert.ok(keepBeta.includes(`- ${CLEANED}`), 'an unranked only bullet is never dropped');
-  assert.equal(bulletCount(keepBeta), ALL.length);
+test('dropIds drops unranked bullets first, the later cv position first on a tie', () => {
+  const ranked = [CUT, CLEANED, NODEAPI].map(idOf);
+  assert.deepEqual(dropIds(CV, ranked, 2), [DASH, WROTE].map(idOf), 'unranked count as lowest, later in the cv first');
+  assert.deepEqual(dropIds(CV, ranked, 0), []);
 });
 
 test('applyRewrites replaces only the targeted bullet lines and keeps each prefix and indentation', () => {
