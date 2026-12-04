@@ -185,4 +185,8 @@ test('expandShortLink reads one Location header and refuses anything but an http
   assert.equal(await expandShortLink('https://go.vansh.nyc/x', { fetchFn: redirect(200) }), null);
   assert.equal(await expandShortLink('https://go.vansh.nyc/x', { fetchFn: redirect(302, 'http://example.com/job') }), null);
   assert.equal(await expandShortLink('https://go.vansh.nyc/x', { fetchFn: redirect(302, 'https://go.vansh.nyc/y') }), null);
+  assert.equal(await expandShortLink('https://go.vansh.nyc/x', { fetchFn: redirect(302, 'https://www.linkedin.com/jobs/view/1') }), null, 'never a LinkedIn page');
+  assert.equal(await expandShortLink('https://go.vansh.nyc/x', { fetchFn: redirect(302, 'https://simplify.jobs/p/abc') }), null, 'not an aggregator');
+  assert.equal(await expandShortLink('https://go.vansh.nyc/x', { fetchFn: redirect(302, 'https://user:pw@example.com/job') }), null, 'no credentials');
+  assert.equal(await expandShortLink('https://go.vansh.nyc/x', { fetchFn: redirect(301, '/jobs/7') }), null, 'a relative target stays on the short-link host, which is refused');
 });

@@ -30,7 +30,7 @@ import { withLock } from '../lib/dir-lock.mjs';
 import { HeadlessError, runHeadless, usageCapStatus } from '../lib/headless.mjs';
 import { jdFileName, load as loadJd, save as saveJd } from '../lib/jd-store.mjs';
 import { NO_JOB_TEXT, finishGuide, planFinishReason, recordKeptOut } from '../lib/kept-out.mjs';
-import { createRobotsChecker } from '../lib/robots.mjs';
+import { createRobotsChecker, politeFetch } from '../lib/robots.mjs';
 import { defaultRunner } from '../lib/upstream.mjs';
 import { isOn, readOverrides } from '../lib/levers.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
@@ -780,6 +780,12 @@ export function defaultFetch(paths, config) {
   return (url) => fetchPosting({ root: paths.root, row: { url }, runner: defaultRunner, mayFetch });
 }
 
+// The short-link lookup for jobTextFor: robots.txt and the per-host gap hold for the short-link host too.
+export function defaultExpand(config) {
+  const fetchFn = politeFetch({ gapMs: effectiveLimits(config).values.request_gap_ms });
+  return (url) => expandShortLink(url, { fetchFn });
+}
+
 // The ranked picks at the daily count, then as many spares, so a held or closed job's slot goes to the next row.
 function defaultRows(paths, n) {
   const res = runResult(process.execPath, [join(paths.packRoot, 'scripts', 'rank-queue.mjs'), '--json', '--n', String(n), '--spares', String(n), '--root', paths.root, '--data-dir', paths.dataDir], { cwd: paths.root });
@@ -981,7 +987,8 @@ export async function runMain(argv, deps = {}) {
   const fieldsDir = flags.fieldsDir ?? join(paths.dataDir, FIELDS_DIR);
   const fieldsFor = (row) => readFormDoc(fieldsDir, row.url);
   const fetch = defaultFetch(paths, config);
-  const fetchJob = (row) => jobTextFor({ paths, url: row.url, fetch });
+  const expand = defaultExpand(config);
+  const fetchJob = (row) => jobTextFor({ paths, url: row.url, fetch, expand });
   if (flags.replan) {
     if (!flags.batchId || !Number.isInteger(flags.item)) throw new UsageError('--replan needs --batch-id ID --item N');
     const res = await replanItem({ paths, batchId: flags.batchId, item: flags.item, today, deps: { fieldsFor, fetchJob } });
