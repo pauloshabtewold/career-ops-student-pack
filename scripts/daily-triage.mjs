@@ -59,6 +59,7 @@ import { appendDrops, keyOfFromConfig, prefsFromConfig } from '../lib/job-prefs.
 import { activeBullets, bankFromCv, cvEducation } from '../lib/shared/bullet-bank.mjs';
 import { filterRows, parsePay, parseTracker, ruleHit, trackerIndex } from '../lib/shared/job-filters.mjs';
 import { bankFingerprint, buildScorePrompt, readAnswer, scorePosting } from '../lib/shared/job-score.mjs';
+import { amazonJobId, amazonJobText, amazonSearchUrl } from '../lib/shared/amazon-jobs.mjs';
 
 const FETCH_TIMEOUT_MS = 30 * 1000;
 const JD_CHARS = 6000;
@@ -185,9 +186,17 @@ const CLOSED_RE = /^CLOSED_POSTING\b\s*([\s\S]*)$/;
 // A refused or failed fetch gives empty text and the posting is judged on title and company alone; a closed posting
 // carries `closed` (its evidence) instead. The text goes through the posting guard (lib/posting-guard.mjs) first and is
 // then cut to JD_CHARS to bound the prompt, so a hidden or disguised line past the cut still counts as a flag.
-export async function fetchPosting({ root, row, runner, mayFetch }) {
+// amazon.jobs has no reader in fetch-jd and no JSON-LD, so its posting text comes from the site's search.json instead.
+export async function fetchPosting({ root, row, runner, mayFetch, amazon = amazonJobText }) {
   const none = { text: '', removed: { ...EMPTY_REMOVED }, flagged: [] };
-  if (!(await mayFetch(row.url))) return none;
+  const amazonId = amazonJobId(row.url);
+  if (!(await mayFetch(amazonId ? amazonSearchUrl(amazonId) : row.url))) return none;
+  if (amazonId) {
+    const raw = await amazon(row.url);
+    if (!raw) return none;
+    const { text, removed, flagged } = guardPosting(raw);
+    return { text: text.slice(0, JD_CHARS), removed, flagged };
+  }
   try {
     const raw = runner(process.execPath, [join(root, 'fetch-jd.mjs'), row.url], { cwd: root, timeout: FETCH_TIMEOUT_MS });
     const { text, removed, flagged } = guardPosting(String(raw));
