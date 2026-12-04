@@ -209,3 +209,19 @@ test('M-002-S45-osdr a tailored resume rendered from the template for a fixture 
     assert.equal(plan.inBatch, true);
     assert.ok(plan.resume, 'the per-job resume path is on the plan');
   }));
+
+test('a salary question takes the comp part for the row track: hourly for an intern row, base for a full-time row', () =>
+  withRoot(async ({ root, dataDir }) => {
+    const { planRow } = await import('../../scripts/fill-plan.mjs');
+    const { ctx } = fakes({ root, dataDir });
+    const comp = { target_range: '$30/hr (internship); $90K base (new grad)' };
+    const fields = [...GH_FIELDS, { label: 'What is your expected compensation?', name: 'comp_expect', type: 'text' }];
+    const salary = (plan) => plan.fields.find((f) => f.name === 'comp_expect')?.value;
+    const intern = { ...row(3.6, 1020), track: 'intern' };
+    assert.equal(salary(await planRow(intern, { ...ctx, comp, form: { url: intern.url, fields } })), '$30/hr (internship)');
+    const full = { ...row(3.6, 1021), role: 'Software Engineer, New Grad', track: 'fulltime' };
+    assert.equal(salary(await planRow(full, { ...ctx, comp, form: { url: full.url, fields } })), '$90K base (new grad)');
+    const unknown = { ...row(3.6, 1022), track: undefined };
+    const plan = await planRow(unknown, { ...ctx, comp, form: { url: unknown.url, fields } });
+    assert.equal(salary(plan), undefined, 'no track: asked, not filled');
+  }));
