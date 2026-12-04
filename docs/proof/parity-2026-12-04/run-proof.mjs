@@ -35,7 +35,7 @@ function emailBatch(f) {
 }
 const approve = (f, id, words) => node([join(PACK, 'scripts', 'batch.mjs'), 'approve', id, words, '--root', f.root, '--data-dir', f.data], f.root);
 const gmailRows = (f) => readFileSync(join(f.data, 'action-log.tsv'), 'utf8').split('\n').filter((l) => /\tgmail\.(pending|send)\t/.test(l)).map((l) => l.split('\t').slice(3, 5).concat(/item=\d+/.exec(l)?.[0] ?? '').join(' '));
-const fakeChrome = { chromeState: async () => ({ port: 9222 }), runner: (cmd, args) => `reply-watch: (fake child) ${args[1]}\n`, out: () => {} };
+const fakeChrome = { chromeState: async () => ({ port: 9222 }), gmailSignedIn: async () => true, runner: (cmd, args) => `reply-watch: (fake child) ${args[1]}\n`, out: () => {} };
 
 say(`# Parity proof run (${today}, ${TZ})`);
 
@@ -144,5 +144,22 @@ say('\n## 7. Hourly job with a fake Chrome and the LinkedIn acknowledgement: con
     say(`hourly run at ${hhmm}: children ${children.join(', ')}`);
     for (const l of res.lines.filter((x) => x.startsWith('contact search'))) say(`  ${l}`);
   }
+  f.cleanup();
+}
+
+say('\n## 8. A send that fails in Chrome stops the hourly run; a signed-out Gmail spends nothing');
+{
+  const f = fixture('chrome_in_schedule: "yes"\n');
+  const id = emailBatch(f);
+  approve(f, id, 'send all');
+  const out = await hourly({ paths: f.paths, today, deps: { ...fakeChrome, gmailSignedIn: async () => false, browser: async () => 'sent' } });
+  say('signed out:');
+  say(out.lines.filter((l) => l.startsWith('send approved')).map((l) => `  ${l}`).join('\n'));
+  say(`  gmail rows in the action log: ${gmailRows(f).length}`);
+  const tries = [];
+  const res = await hourly({ paths: f.paths, today, deps: { ...fakeChrome, browser: async (p) => (tries.push(p), 'no-button') } });
+  say('Send button missing:');
+  say(res.lines.filter((l) => l.startsWith('send approved')).map((l) => `  ${l}`).join('\n'));
+  say(`  compose attempts: ${tries.length}; gmail rows (action, target, item): ${gmailRows(f).join('; ')}`);
   f.cleanup();
 }

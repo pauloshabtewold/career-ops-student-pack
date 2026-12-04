@@ -29,7 +29,7 @@ import { evaluate, openPage, withBrowser } from '../lib/cdp.mjs';
 import { createClock } from '../lib/clock.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { footerLines, waitingCounts } from '../lib/digest.mjs';
-import { THREAD_SCRIPT, readThread, replyKey, searchUrl, sendEmail } from '../lib/gmail-chrome.mjs';
+import { SIGN_IN_LINE, THREAD_SCRIPT, gmailSignedIn, readThread, replyKey, searchUrl, sendEmail } from '../lib/gmail-chrome.mjs';
 import { weeklyLessons } from '../lib/outreach-lessons.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { RECHECK_OFFER, probeUnsure } from '../lib/probe-state.mjs';
@@ -468,18 +468,33 @@ export async function approvedEmails(dataDir) {
 }
 
 // Each approved email item through gmail-chrome sendEmail, whose budget.mjs checks (approval, daily limit, hygiene, the
-// item's send window) and item binding run before any click. Held back while the daily scheduled run is in progress.
+// item's send window) and item binding run before any click. Held back while the daily scheduled run is in progress,
+// checked before every item. Each send spends its item and a place in the day's email limit (gmail.pending) before the
+// click, so a signed-out Gmail is checked once first, and the first failure in Chrome (code 5: sign-in page, no Send
+// button, no confirmation) stops the run: the rest stay unspent for the next run instead of all failing unattended.
 export async function sendApprovedEmails({ paths, today, port, deps = {} }) {
   const queue = await approvedEmails(paths.dataDir);
   if (!queue.length) return ['no approved email waiting'];
-  const busy = (deps.dailyRunActive ?? dailyRunActive)(paths.dataDir);
+  const busyNow = () => (deps.dailyRunActive ?? dailyRunActive)(paths.dataDir);
+  const busy = busyNow();
   if (busy) return [`${queue.length} approved email(s) wait: the daily scheduled run (started ${busy.started}) is in progress; they go on the next hourly run`];
+  const browserDep = deps.browser ? { browser: deps.browser } : {};
+  if (!(await (deps.gmailSignedIn ?? gmailSignedIn)({ port, ...browserDep }))) return [`${queue.length} approved email(s) wait: ${SIGN_IN_LINE}`];
   const notes = [];
   let sent = 0;
-  for (const q of queue) {
-    const res = await (deps.sendEmail ?? sendEmail)({ paths, port, email: emailOf(q.batchId, q.item, q.listed), date: today, ...(deps.browser ? { browser: deps.browser } : {}) });
+  for (const [i, q] of queue.entries()) {
+    const held = busyNow();
+    if (held) {
+      notes.push(`${queue.length - i} approved email(s) wait: the daily scheduled run (started ${held.started}) began; they go on the next hourly run`);
+      break;
+    }
+    const res = await (deps.sendEmail ?? sendEmail)({ paths, port, email: emailOf(q.batchId, q.item, q.listed), date: today, ...browserDep });
     if (res.sent) sent++;
     if (!res.sent || res.code) notes.push(`item ${q.item} of ${q.batchId} (${q.listed.company ?? '?'}): ${res.sent ? '' : 'not sent: '}${res.reason}`);
+    if (!res.sent && res.code === 5) {
+      if (i + 1 < queue.length) notes.push(`stopped: ${queue.length - i - 1} approved email(s) left unspent for the next run`);
+      break;
+    }
   }
   return [`${sent} of ${queue.length} approved email(s) sent`, ...notes];
 }

@@ -14,7 +14,7 @@ import { writeBatches } from '../../lib/batch-file.mjs';
 import { resolvePaths } from '../../lib/paths.mjs';
 import { zonedInstant } from '../../lib/clock.mjs';
 import { DAILY_MARKER, clearDailyRun, markDailyRun } from '../../lib/run-ledger.mjs';
-import { hourly, autopilot } from '../../scripts/autopilot.mjs';
+import { approvedEmails, hourly, autopilot } from '../../scripts/autopilot.mjs';
 import { dueCompanies, main as contactMain, parsePeople } from '../../scripts/contact-search.mjs';
 import { main as replyMain, replyQuery } from '../../scripts/reply-watch.mjs';
 import { freshRun } from '../../scripts/scheduled.mjs';
@@ -60,6 +60,7 @@ function fakes() {
       runner: (cmd, args) => (children.push(args.map(String)), `reply-watch: 0 new message(s)\n`),
       chromeState: async () => ({ port: 9 }),
       browser: async (port) => (sends.push(port), 'sent'),
+      gmailSignedIn: async () => true,
       out: () => {},
     },
   };
@@ -264,4 +265,91 @@ test('parity: the shared reply-watch header says the hourly job reads replies an
   assert.doesNotMatch(head, /15 minutes/);
   assert.match(head, /hourly scheduled job/);
   assert.match(head, /only drafts/);
+});
+
+// ---- Hourly sends stop at the first failure in Chrome, so an unattended run never burns the approved items or the cap.
+
+async function emailsPack({ n = 3, rows = [], item = () => ({}) } = {}) {
+  const p = await makePack({ config: 'chrome_in_schedule: "yes"\n', rows });
+  const people = [A, 'Contact Beta', 'Contact Gamma'];
+  writeBatches(p.dataDir, { date: OB.slice(0, 10), kind: 'outreach', items: Array.from({ length: n }, (_, i) => ({ company: `Company ${i + 1} Example`, role: `${people[i]} (warm-opener)`, score: null, preview: TEXT, link: '', message: TEXT, action: 'warm-opener', channel: 'email', target: people[i], to: `contact${i + 1}@example.com`, subject: 'Hello', ...item(i) })) });
+  approve(p, Array.from({ length: n }, (_, i) => i + 1).join(','), { today: realToday() });
+  return { ...p, paths: resolvePaths({ root: p.root, dataDir: p.dataDir }) };
+}
+const unspent = async (p) => (await approvedEmails(p.dataDir)).map((q) => q.item);
+
+test('parity: a failed send in Chrome (no Send button) stops the hourly run; items 2..n stay unspent', async () => {
+  const p = await emailsPack();
+  try {
+    const opened = [];
+    const res = await hourly({ paths: p.paths, today: realToday(), deps: { ...fakes().deps, browser: async (port) => (opened.push(port), 'no-button') } });
+    assert.equal(opened.length, 1, 'one compose attempt, then stop');
+    assert.deepEqual(await unspent(p), [2, 3], res.lines.join('\n'));
+    assert.match(res.lines.join('\n'), /stopped: 2 approved email\(s\) left unspent for the next run/);
+    assert.deepEqual((await readLog(p)).filter((r) => r.action.startsWith('gmail.')).map((r) => r.action), ['gmail.pending']);
+  } finally {
+    p.cleanup();
+  }
+});
+
+test('parity: a signed-out Gmail is found before the loop and spends nothing; a sign-in page at compose stops the run', async () => {
+  const p = await emailsPack();
+  try {
+    const res = await hourly({ paths: p.paths, today: realToday(), deps: { ...fakes().deps, gmailSignedIn: async () => false, browser: async () => assert.fail('no compose while signed out') } });
+    assert.match(res.lines.join('\n'), /3 approved email\(s\) wait: blocked-on-user: Gmail shows a sign-in page/);
+    assert.deepEqual(await unspent(p), [1, 2, 3]);
+    assert.ok(!(await readLog(p)).some((r) => r.action.startsWith('gmail.')));
+    // The page check inside the compose step: a real composeAndSend over a fake page that shows the sign-in screen.
+    const page = { waitFor: () => Object.assign(Promise.resolve({}), { cancel() {} }), async send(method, params = {}) {
+      if (method === 'Target.createTarget') return { targetId: 'T' };
+      if (method === 'Target.attachToTarget') return { sessionId: 'S' };
+      if (method === 'Page.navigate') return { loaderId: 'L' };
+      if (method === 'Runtime.evaluate') return { result: { value: params.expression.includes('el.click()') ? assert.fail('no click on a sign-in page') : 'Sign in to continue to Gmail' } };
+      return {};
+    } };
+    const again = await hourly({ paths: p.paths, today: realToday(), deps: { ...fakes().deps, browser: async (port, fn) => fn(page) } });
+    assert.match(again.lines.join('\n'), /not sent: blocked-on-user: Gmail shows a sign-in page/);
+    assert.deepEqual(await unspent(p), [2, 3]);
+  } finally {
+    p.cleanup();
+  }
+});
+
+test('parity: the daily-run marker is checked before each item, so a daily run that starts mid-loop holds the rest', async () => {
+  const p = await emailsPack({ n: 2 });
+  try {
+    const f = fakes();
+    let calls = 0;
+    const res = await hourly({ paths: p.paths, today: realToday(), deps: { ...f.deps, dailyRunActive: () => (calls++ < 2 ? null : { started: 'now' }) } });
+    assert.equal(f.sends.length, 1, res.lines.join('\n'));
+    assert.match(res.lines.join('\n'), /1 approved email\(s\) wait: the daily scheduled run \(started now\) began/);
+    assert.deepEqual(await unspent(p), [2]);
+  } finally {
+    p.cleanup();
+  }
+});
+
+test('parity: through the hourly job an item whose not_before is later waits, and the 11th email of the day is refused', async () => {
+  const later = new Date(Date.now() + 3 * 3600000).toISOString();
+  const p = await emailsPack({ n: 1, item: () => ({ not_before: later }) });
+  try {
+    const f = fakes();
+    const res = await hourly({ paths: p.paths, today: realToday(), deps: f.deps });
+    assert.equal(f.sends.length, 0, res.lines.join('\n'));
+    assert.deepEqual(await unspent(p), [1], 'the item waits for its window, unspent');
+  } finally {
+    p.cleanup();
+  }
+  const ts = new Date().toISOString();
+  const rows = Array.from({ length: 10 }, (_, i) => ({ ts, date: realToday(), session: 's0', action: 'gmail.send', target: `Earlier Person ${i}`, company: `Earlier ${i} Example`, approval: 'send all', detail: `batch=b0;item=${i + 1};email=earlier${i}@example.com` }));
+  const q = await emailsPack({ n: 1, rows });
+  try {
+    const f = fakes();
+    const res = await hourly({ paths: q.paths, today: realToday(), deps: f.deps });
+    assert.equal(f.sends.length, 0, res.lines.join('\n'));
+    assert.match(res.lines.join('\n'), /not sent: gmail\.send refused: .*email/i);
+    assert.equal((await readLog(q)).filter((r) => r.action === 'gmail.send').length, 10, 'no 11th send');
+  } finally {
+    q.cleanup();
+  }
 });

@@ -16,7 +16,7 @@ $ node scripts/batch.mjs approve 2026-12-03-outreach-1 "send 1"  -> exit 0
 while the daily run is in progress:
   reply watch: (fake child) gmail
   reply watch: LinkedIn messages not read; LinkedIn reads (the hourly fresh search, contact search, inbox reading) are off until you acknowledge the LinkedIn risk notice: read it with linkedin-guard.mjs notice, then run linkedin-guard.mjs ack --yes
-  send approved: 1 approved email(s) wait: the daily scheduled run (started 2026-12-04T05:37:08.431Z) is in progress; they go on the next hourly run
+  send approved: 1 approved email(s) wait: the daily scheduled run (started 2026-12-04T05:42:07.448Z) is in progress; they go on the next hourly run
   compose-and-send calls: 0
 hourly run 1:
   reply watch: (fake child) gmail
@@ -64,3 +64,13 @@ hourly run at 08:00: children reply-watch.mjs gmail, reply-watch.mjs linkedin, c
   contact search: (fake child) 3 of 4 due companies searched
 hourly run at 09:00: children reply-watch.mjs gmail, reply-watch.mjs linkedin
 hourly run at 21:00: children reply-watch.mjs gmail, reply-watch.mjs linkedin
+
+## 8. A send that fails in Chrome stops the hourly run; a signed-out Gmail spends nothing
+signed out:
+  send approved: 2 approved email(s) wait: blocked-on-user: Gmail shows a sign-in page in the automation Chrome; sign in there once
+  gmail rows in the action log: 0
+Send button missing:
+  send approved: 0 of 2 approved email(s) sent
+  send approved: item 1 of 2026-12-03-outreach-1 (Acme Example): not sent: the Send button was not found; nothing was sent
+  send approved: stopped: 1 approved email(s) left unspent for the next run
+  compose attempts: 1; gmail rows (action, target, item): gmail.pending Riley Sample 1 item=1
