@@ -38,8 +38,8 @@ status_applied	4	2
 ```
 
 The table holds one row per day and count name (`total`, `reports`); no address, header or text is stored.
-`DEFAULT_METRICS_URL` in `scripts/metrics.mjs` is empty, so until the maintainer deploys the Worker
-(`tools/metrics-worker/README.md`) the pack sends nothing. The first `send` only shows the whole notice, writes
+When this proof ran, `DEFAULT_METRICS_URL` in `scripts/metrics.mjs` was empty, so the pack sent nothing (the
+"no URL set" line above). Since 2026-12-04 it points at the deployed Worker (`tools/metrics-worker/README.md`). The first `send` only shows the whole notice, writes
 the marker and sends nothing (the first run of this proof wrote the marker by hand; the rerun after the review shows the notice path).
 
 ## 2. OA reminders, deadlines and the workload plan
