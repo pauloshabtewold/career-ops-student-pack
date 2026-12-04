@@ -231,3 +231,18 @@ test('readMatches, addMatches and resolveMatch keep one store file in the given 
   assert.deepEqual(Object.keys(readMatches(dir).pending), []);
   assert.equal(resolveMatch(dir, added[0]), null);
 });
+
+test('salaryAnswer picks the part of a per-track target for the job track, and asks when the track is unknown', () => {
+  const comp = { target_range: '$30/hr (internship); $90K base (new grad)', currency: 'USD' };
+  assert.equal(salaryAnswer(comp, { type: 'text', label: 'Desired hourly rate' }, { intern: true }), '$30/hr (internship)');
+  assert.equal(salaryAnswer(comp, { type: 'text', label: 'Expected compensation' }, { intern: true }), '$30/hr (internship)');
+  assert.equal(salaryAnswer(comp, { type: 'text', label: 'Salary expectations' }, { intern: false }), '$90K base (new grad)');
+  assert.equal(salaryAnswer(comp, { type: 'number', label: 'Salary' }, { intern: false }), '90000');
+  assert.equal(salaryAnswer(comp, { type: 'text', label: 'Salary expectations' }), null, 'unknown track: both figures are never sent');
+  assert.equal(salaryAnswer(comp, { type: 'text', label: 'Desired annual salary' }, { intern: true }), null, 'the hourly part never answers an annual question');
+  assert.equal(salaryAnswer({ target_range: '$30/hr; $35/hr' }, { type: 'text', label: 'Pay' }, { intern: true }), null, 'no single part names the track');
+  assert.equal(salaryAnswer({ target_range: '$31 / hour; $95,000 / year' }, { type: 'text', label: 'Pay' }, { intern: false }), '$95,000 / year');
+  assert.equal(salaryAnswer({ target_range: '$30/hr internship | $90K new grad' }, { type: 'text', label: 'Pay' }, { intern: false }), '$90K new grad', 'a | separator splits too');
+  assert.equal(salaryAnswer({ target_range: '$30/hr internship\n$90K new grad' }, { type: 'text', label: 'Pay' }, { intern: true }), '$30/hr internship', 'so does a newline');
+  assert.equal(salaryAnswer({ target_range: '$85K-100K' }, { type: 'text' }, { intern: true }), '$85K-100K', 'a one-part target is unchanged');
+});

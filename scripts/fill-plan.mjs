@@ -81,8 +81,8 @@ function readProfileDoc(root) {
 // The value for one canonical key, or undefined. Sponsorship is stored as a boolean and answered Yes or No. The salary
 // expectation comes from the comp settings (config/profile.yml compensation), fitted to the field; a learned question
 // key (questions.<saved question>) reads that saved answer.
-export function answerFor(key, { answers, candidate, comp }, field = {}) {
-  if (key === SALARY_KEY) return salaryAnswer(comp ?? {}, field) ?? undefined;
+export function answerFor(key, { answers, candidate, comp, intern }, field = {}) {
+  if (key === SALARY_KEY) return salaryAnswer(comp ?? {}, field, { intern }) ?? undefined;
   if (key.startsWith('questions.')) return matchQuestion(answers, key.slice(10));
   if (key.startsWith('candidate.')) {
     const name = String(candidate.full_name ?? '').trim().split(/\s+/);
@@ -565,7 +565,7 @@ export async function planRow(row, ctx) {
   const jobText = guarded.text.slice(0, JD_CHARS);
   const overrides = readOverrides(root);
   const form = mapForm(ctx.form?.fields ?? [], { url: row.url, dataDir, learnedOn: isOn('T3', { overrides }) });
-  const resolved = resolveFields({ url: row.url, fields: form.fields }, { answers, candidate, comp: ctx.comp ?? {} });
+  const resolved = resolveFields({ url: row.url, fields: form.fields }, { answers, candidate, comp: ctx.comp ?? {}, intern: row.track ? /intern/i.test(row.track) : undefined });
   const { blocked } = resolved;
   let { fields, unknown } = resolved;
   const outDir = ctx.outDir ?? join(dataDir, 'fill-plans', ctx.batchId ? `${ctx.batchId}-work` : `${today}-work`, String(ctx.item ?? 1));
