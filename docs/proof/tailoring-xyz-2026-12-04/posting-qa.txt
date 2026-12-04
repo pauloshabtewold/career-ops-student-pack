@@ -1,0 +1,1 @@
+Example Robotics hires a Software Engineer in Test intern. You will build automated testing for our backend services in Python with pytest, keep CI/CD pipelines in Jenkins green, write test plans, and work with Docker containers. Bonus: SQL and data validation experience.

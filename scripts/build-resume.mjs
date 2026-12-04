@@ -91,9 +91,48 @@ export function renderHtml(cv, order = DEFAULT_ORDER, template = readFileSync(TE
   return template.replace(/\{\{name\}\}/g, esc(cv.name)).replace('{{contact}}', contact).replace('{{sections}}', sections.map(renderSection).join('\n'));
 }
 
-// Renders html to a one-page letter PDF through generate-pdf.mjs with strict page checking.
+// The tagged pass, run as a child in the upstream root so `playwright` resolves from upstream's install (the pack
+// never imports it). A tagged PDF carries reading order, so readers such as macOS PDFKit keep a right-aligned date on
+// its school or role line instead of collecting every date at the end of the page. It renders the same HTML with the
+// same @page rule generate-pdf injects, then keeps the tagged file only when it is one page and its words equal the
+// generate-pdf file's words. It applies generate-pdf's common ATS character rewrites (dashes, smart quotes) first;
+// any other difference keeps the generate-pdf file.
+// argv: html, pdf, unpdf module URL. Exit 0 replaced, 3 kept (pages or words differ), anything else a render error.
+// One string per line, so lint-imports reads the child source as data, which it is: it runs only through child_process.
+export const TAGGED_SCRIPT = [
+  `import { readFileSync, renameSync, rmSync } from 'node:fs';`,
+  `import { chromium } from 'playwright';`,
+  `const [html, pdf, unpdfUrl] = process.argv.slice(1);`,
+  `const { getDocumentProxy, extractText } = await import(unpdfUrl);`,
+  `const tmp = pdf + '.tagged.pdf';`,
+  `const page = '<style>@page { size: letter; margin: var(--page-margin, 0.6in); }</style>';`,
+  `// generate-pdf's ATS character rewrites that a cv commonly has; any it does beyond these fails the word check below.`,
+  `const ats = (t) => t.replace(/[\u2013\u2014]/g, '-').replace(/[\u201C-\u201F]/g, '"').replace(/[\u2018-\u201B]/g, "'")`,
+  `  .replace(/\u2026/g, '...').replace(/[\u200B-\u200D\u2060\uFEFF]/g, '').replace(/\u00A0/g, ' ');`,
+  `const src = readFileSync(html, 'utf8').replace(/>([^<]*)</g, (m, t) => '>' + ats(t) + '<');`,
+  `const browser = await chromium.launch();`,
+  `try {`,
+  `  const p = await browser.newPage();`,
+  `  await p.setContent(src.includes('</head>') ? src.replace('</head>', page + '</head>') : page + src, { waitUntil: 'load' });`,
+  `  await p.evaluate(() => document.fonts.ready);`,
+  `  await p.pdf({ path: tmp, printBackground: true, margin: { top: '0', right: '0', bottom: '0', left: '0' }, preferCSSPageSize: true, tagged: true });`,
+  `} finally {`,
+  `  await browser.close();`,
+  `}`,
+  `const read = async (f) => extractText(await getDocumentProxy(new Uint8Array(readFileSync(f))), { mergePages: true });`,
+  `const words = (t) => t.split(/\\s+/).filter(Boolean).sort().join(' ');`,
+  `const [a, b] = [await read(pdf), await read(tmp)];`,
+  `if (b.totalPages !== 1 || words(a.text) !== words(b.text)) { rmSync(tmp, { force: true }); process.exit(3); }`,
+  `renameSync(tmp, pdf);`,
+].join('\n');
+
+// Renders html to a one-page letter PDF through generate-pdf.mjs with strict page checking, then swaps in the tagged
+// copy when it matches (TAGGED_SCRIPT). A failed tagged pass never fails the render: the generate-pdf file stays.
 export function renderPdf({ root, html, pdf, runner = runResult }) {
-  return runner(process.execPath, [join(root, 'generate-pdf.mjs'), html, pdf, '--format=letter', '--max-pages=1', '--strict-pages'], { cwd: root, timeout: 120 * 1000 });
+  const res = runner(process.execPath, [join(root, 'generate-pdf.mjs'), html, pdf, '--format=letter', '--max-pages=1', '--strict-pages'], { cwd: root, timeout: 120 * 1000 });
+  if (res.code !== 0) return res;
+  const tag = runner(process.execPath, ['--input-type=module', '-e', TAGGED_SCRIPT, html, pdf, import.meta.resolve('unpdf')], { cwd: root, timeout: 120 * 1000 });
+  return { ...res, tagged: tag.code === 0 };
 }
 
 export const EXIT_WAIT = 4;
@@ -119,7 +158,7 @@ export function buildResume({ root, cvFile, outDir, order = DEFAULT_ORDER, htmlO
   const refused = slotRefusal({ env, config, runSlot });
   if (refused !== null) return { code: EXIT_WAIT, html, pdf: null, error: `waiting for a browser slot (hook exit ${refused}); run this again in a few minutes` };
   const res = renderPdf({ root, html, pdf, runner });
-  return { code: res.code === 0 ? 0 : 1, html, pdf, error: res.code === 0 ? null : (res.stderr || res.stdout).trim().split('\n')[0] };
+  return { code: res.code === 0 ? 0 : 1, html, pdf, tagged: Boolean(res.tagged), error: res.code === 0 ? null : (res.stderr || res.stdout).trim().split('\n')[0] };
 }
 
 async function main() {

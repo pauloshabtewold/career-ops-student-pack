@@ -49,7 +49,7 @@ import { fillCheck } from '../lib/shared/fill-check.mjs';
 import { SHOW_FULL_FIRST, savePackage } from '../lib/shared/app-package.mjs';
 import { answerShape, checkAnswer, checkLetter, commonPhrases, factProblems, letterShape, packageRecord, parseWritingReply, repeatedPhrases, writingPrompt, writingRepairPrompt, writingSection } from '../lib/shared/application-writing.mjs';
 import { addMatches, consistencyProblems, isProtectedQuestion, needsAccount, pickOption, questionKind, readLimit, resumeFileName, salaryAnswer, sizeLimitBytes } from '../lib/shared/form-answers.mjs';
-import { applyRewrites, checkRewrites, lengthenedIds, mergeRepair, namedIds, orderAndDrop, parseTailorReply, repairPrompt, restoreBullets, tailorPrompt } from '../lib/shared/resume-tailor.mjs';
+import { applyRewrites, checkRewrites, lengthenedIds, mergeRepair, namedIds, orderAndDrop, orderSkills, parseTailorReply, repairPrompt, restoreBullets, tailorPrompt } from '../lib/shared/resume-tailor.mjs';
 import { JOB_RESERVE_CALLS, UsageCapError, remainingCalls } from '../lib/shared/usage-cap.mjs';
 import { writeAtomic } from '../lib/tsv.mjs';
 import { urlKey } from '../lib/url-key.mjs';
@@ -351,7 +351,8 @@ async function resumeFor({ row, cv, outDir, root, deps, date, dataDir, agent, se
   let passed = gated.passed;
   const failed = [...locked.failed, ...gated.failed];
   const ranked = parsed.picks.map((p) => p.id);
-  const ordered = orderAndDrop(base, ranked, { maxDrops: settings.max_drops });
+  // Skill items the posting names lead their line (reordered only), so an ATS and a recruiter see them first.
+  const ordered = orderSkills(orderAndDrop(base, ranked, { maxDrops: settings.max_drops }), row.jobText);
   const first = await renderAndCheck(ctx, applyRewrites(ordered, passed));
   if (first.wait) return { wait: true, flags: [`resume not rendered: ${first.error}`] };
   const state = await repairOnce(ctx, { row, settings, vocabulary, bankById, base, ordered }, { passed, failed, out: first, slotUsed });

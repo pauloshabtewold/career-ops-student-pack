@@ -12,7 +12,7 @@ test('M-002 build-resume spawns generate-pdf only after the slot command exits 0
   const dir = mkdtempSync(join(tmpdir(), 'pack-pdf-slot-'));
   try {
     writeFileSync(join(dir, 'cv.md'), '# Casey Sample\n\n## Education\nB.S. Fake Studies, Example State University, May 2027\n');
-    for (const [slotExit, want, spawns] of [[0, 0, 1], [1, 4, 0], [2, 4, 0]]) {
+    for (const [slotExit, want, spawns] of [[0, 0, 2], [1, 4, 0], [2, 4, 0]]) {
       const calls = [];
       const runner = (...a) => (calls.push(a), { code: 0, stdout: '', stderr: '' });
       const seen = [];
@@ -20,7 +20,7 @@ test('M-002 build-resume spawns generate-pdf only after the slot command exits 0
       const res = buildResume({ root: dir, cvFile: join(dir, 'cv.md'), outDir: join(dir, 'out'), env: { BROWSER_SLOT_CMD: 'fake-slot' }, runner, runSlot });
       assert.deepEqual(seen, ['fake-slot']);
       assert.equal(res.code, want, `slot exit ${slotExit}`);
-      assert.equal(calls.length, spawns, `slot exit ${slotExit}: generate-pdf spawns`);
+      assert.equal(calls.length, spawns, `slot exit ${slotExit}: generate-pdf and tagged-pass spawns`);
       if (want === 4) assert.match(res.error, /waiting for a browser slot/);
     }
     const fromConfig = [];

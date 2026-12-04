@@ -44,9 +44,14 @@ test('M-002-S7-osdr build-resume renders sample-cv.md and check-resume passes re
       return { code: 0, stdout: '', stderr: '', error: null };
     };
     await renderPdf({ root: dir, html: htmlFile, pdf: pdfFile, runner });
-    assert.equal(calls.length, 1, 'one PDF render');
+    assert.equal(calls.length, 2, 'one PDF render, then the tagged pass');
     assert.equal(calls[0].cmd, process.execPath, 'generate-pdf runs as a node child process');
     assert.ok(calls[0].args.some((a) => /generate-pdf\.mjs$/.test(String(a))), calls[0].args.join(' '));
+    assert.equal(calls[1].cmd, process.execPath, 'the tagged pass is a node child process too');
+    assert.deepEqual(calls[1].args.slice(0, 2), ['--input-type=module', '-e']);
+    assert.match(calls[1].args[2], /tagged: true/);
+    assert.deepEqual(calls[1].args.slice(3, 5), [htmlFile, pdfFile]);
+    assert.equal(calls[1].opts.cwd, dir, 'it runs in the upstream root, where playwright resolves');
 
     const text = await extractPdfText(readFileSync(pdfFile));
     const words = htmlLines(html).join(' ').split(/\s+/).filter((w) => /^[A-Za-z]{4,}$/.test(w));
@@ -82,4 +87,16 @@ test('build-resume adds no punctuation: a bold lead without a colon stays plain,
   assert.ok(html.includes('<li>&bull; <b>Tools:</b> Git</li>'), 'no stray asterisks');
   assert.ok(html.includes('<a href="https://jordan.dev">jordan.dev</a>'), 'bare domain links');
   assert.ok(html.includes(' | B.S. | San Jose, CA</p>'), 'plain items stay text');
+});
+
+test('renderPdf skips the tagged pass when generate-pdf fails, and a failed tagged pass keeps the render ok', async () => {
+  const { renderPdf } = await import('../../scripts/build-resume.mjs');
+  const calls = [];
+  const failed = renderPdf({ root: '/r', html: 'a.html', pdf: 'a.pdf', runner: (...a) => (calls.push(a), { code: 1, stdout: '', stderr: 'too long' }) });
+  assert.equal(calls.length, 1, 'no tagged pass after a failed render');
+  assert.equal(failed.code, 1);
+  let n = 0;
+  const kept = renderPdf({ root: '/r', html: 'a.html', pdf: 'a.pdf', runner: () => (n++ === 0 ? { code: 0, stdout: '', stderr: '' } : { code: 3, stdout: '', stderr: '' }) });
+  assert.equal(kept.code, 0, 'the generate-pdf result stands');
+  assert.equal(kept.tagged, false);
 });

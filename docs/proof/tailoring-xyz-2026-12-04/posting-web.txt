@@ -1,0 +1,1 @@
+Example Media hires a Frontend Engineering intern. You will build user interfaces in JavaScript and React, ship features to a Node.js backend, improve web performance and page load speed, and use Git for version control in a fast-moving product team.
