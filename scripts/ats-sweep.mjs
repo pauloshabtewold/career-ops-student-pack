@@ -24,12 +24,13 @@ import * as yaml from 'js-yaml';
 import { UsageError, isMain, parseArgs, runCli } from '../lib/args.mjs';
 import { createClock } from '../lib/clock.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
+import { effectiveTitleRules, loadMerged } from '../lib/presets.mjs';
 import { isPidAlive } from '../lib/dir-lock.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { runResult } from '../lib/run.mjs';
 import { portalsTextProblem } from '../lib/portals-check.mjs';
 import { createRobotsChecker } from '../lib/robots.mjs';
-import { addSweepBoards, auditFileText, blacklistDomains, blacklistNames, proposalsMarkdown, proposeBoards, withAudit } from '../lib/shared/board-proposals.mjs';
+import { SENIOR_TITLE, addSweepBoards, auditFileText, blacklistDomains, blacklistNames, proposalsMarkdown, proposeBoards, withAudit } from '../lib/shared/board-proposals.mjs';
 import * as portalsBlock from '../lib/shared/portals-block.mjs';
 import { append as appendLedger, zeroRow } from '../lib/usage-ledger.mjs';
 import { boardFromUrl } from './research-sources.mjs';
@@ -152,7 +153,7 @@ export async function robotsVetted(proposals, checker) {
  * so a test sweep reads no robots.txt. Writes the report and the state file and returns { proposals, sweep, ok, partial,
  * added }.
  */
-export async function runSweep({ paths, today, runner = runResult, since = 7, ats = '', limit = 0, sources, autoAdd = false, say = (l) => console.log(l), robots = process.env.NODE_TEST_CONTEXT ? null : createRobotsChecker() }) {
+export async function runSweep({ paths, today, runner = runResult, since = 7, ats = '', limit = 0, sources, autoAdd = false, titleOk = null, say = (l) => console.log(l), robots = process.env.NODE_TEST_CONTEXT ? null : createRobotsChecker() }) {
   if (!takeLock(paths.dataDir)) {
     say('ats-sweep: another sweep is running; this one stops');
     return { proposals: [], sweep: null, ok: false, locked: true };
@@ -169,7 +170,7 @@ export async function runSweep({ paths, today, runner = runResult, since = 7, at
     const blacklistText = readIf(join(paths.dataDir, 'blacklist.md'));
     const blocked = blacklistNames(blacklistText);
     const blockedDomains = blacklistDomains(blacklistText);
-    let proposals = sweep ? proposeBoards({ offers: sweep.offers ?? [], tracked: trackedCompanies(portalsText), blocked, blockedDomains }) : [];
+    let proposals = sweep ? proposeBoards({ offers: sweep.offers ?? [], tracked: trackedCompanies(portalsText), blocked, blockedDomains, titleOk }) : [];
     let auditNote = '';
     if (proposals.length) {
       const auditFile = join(paths.dataDir, AUDIT_FILE);
@@ -241,6 +242,15 @@ export function startSweep({ root, packRoot, dataDir, nowMs = Date.now(), spawnF
   }
 }
 
+// Postings above entry level do not count toward a board, nor postings the student's preset title rules leave out
+// (include/exclude, as the bigtech feed reads them), so a board full of senior roles that only matched portals.yml
+// title_filter's field words is never added. Unlevelled entry titles ("Associate Analyst") still count.
+export function sweepTitleOk(config, merged = loadMerged(config?.presets ?? []) ?? {}) {
+  const rules = effectiveTitleRules(merged, config ?? {});
+  const any = (patterns, title) => patterns.some((p) => new RegExp(p, 'i').test(title));
+  return (title) => !SENIOR_TITLE.test(title) && (!rules.include.length || any(rules.include, title)) && !any(rules.exclude, title);
+}
+
 export async function main(argv = process.argv.slice(2), deps = {}) {
   const { flags } = parseArgs(argv, { flags: { since: 'int', ats: 'string', limit: 'int' } });
   for (const [name, v] of [['--since', flags.since], ['--limit', flags.limit]]) if (v !== undefined && !(Number.isInteger(v) && v > 0)) throw new UsageError(`${name} expects a positive whole number`);
@@ -251,7 +261,7 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
   // A config.yml that fails to load cannot say whether the student turned auto_add off, so the sweep only proposes.
   const autoAdd = config ? config.ats_sweep?.auto_add !== false : false;
   if (!config) say('ats-sweep: config/student.yml not read; boards are only proposed this week');
-  const res = await runSweep({ paths, today, runner: deps.runner ?? runResult, since: flags.since ?? 7, ats: flags.ats ?? '', limit: flags.limit ?? 0, autoAdd, say });
+  const res = await runSweep({ paths, today, runner: deps.runner ?? runResult, since: flags.since ?? 7, ats: flags.ats ?? '', limit: flags.limit ?? 0, autoAdd, titleOk: sweepTitleOk(config), say });
   return res.locked ? 3 : 0;
 }
 
