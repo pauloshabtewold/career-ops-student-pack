@@ -30,7 +30,7 @@ import { withLock } from '../lib/dir-lock.mjs';
 import { HeadlessError, runHeadless, usageCapStatus } from '../lib/headless.mjs';
 import { jdFileName, load as loadJd, save as saveJd } from '../lib/jd-store.mjs';
 import { NO_JOB_TEXT, finishGuide, planFinishReason, recordKeptOut } from '../lib/kept-out.mjs';
-import { createRobotsChecker } from '../lib/robots.mjs';
+import { createRobotsChecker, politeFetch } from '../lib/robots.mjs';
 import { defaultRunner } from '../lib/upstream.mjs';
 import { isOn, readOverrides } from '../lib/levers.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
@@ -63,6 +63,7 @@ import { sourceContacts, sourceWords, textLayerProblems } from './check-resume.m
 import { ensureBaseLetter, markBaseShown, personalTies, writeCover } from './cover.mjs';
 import { createFetchGate, fetchPosting } from './daily-triage.mjs';
 import { buildReviewPrompt, flaggedAnswers, reviewFindings } from './review-app.mjs';
+import { expandShortLink, isShortLink, samePostingRedirect } from '../lib/shared/short-links.mjs';
 
 export { NO_JOB_TEXT };
 const JD_CHARS = 6000;
@@ -761,18 +762,37 @@ export async function planRow(row, ctx) {
 // upstream fetch-jd.mjs through daily triage's own fetch gate (public ATS hosts, else robots.txt and the request gap) when
 // the career-ops folder has it; '' when neither finds any. A closed posting gives ''.
 // fetch(url) is daily-triage's fetchPosting bound to one fetch gate for the whole run.
-export async function jobTextFor({ paths, url, fetch }) {
+// A list's tracking short link (lib/shared/short-links.mjs) is fetched at the posting it redirects to: fetch-jd drops a
+// page whose final address differs from the one asked for.
+// A posting its own site moved to a new address with the same job id (samePostingRedirect) is fetched once more there.
+export async function jobTextFor({ paths, url, fetch, expand = expandShortLink, moved = samePostingRedirect }) {
   const saved = loadJd(paths.dataDir, url);
   if (saved.trim()) return saved;
   if (!existsSync(join(paths.root, 'fetch-jd.mjs'))) return '';
-  const res = await fetch(url);
-  return res.closed === undefined ? res.text : '';
+  const target = isShortLink(url) ? await expand(url) : url;
+  if (!target) return '';
+  const res = await fetch(target);
+  if (res.closed !== undefined) return '';
+  if (String(res.text ?? '').trim()) return res.text;
+  const next = await moved(target);
+  if (!next) return '';
+  const again = await fetch(next);
+  return again.closed === undefined ? again.text ?? '' : '';
 }
 
 // The fetch for jobTextFor: upstream fetch-jd.mjs under one gate, so the same-host gap holds across the run's rows.
-export function defaultFetch(paths, config) {
-  const mayFetch = createFetchGate({ robots: createRobotsChecker(), sleep: (ms) => new Promise((r) => setTimeout(r, ms)), now: Date.now, gapMs: effectiveLimits(config).values.request_gap_ms });
+export const fetchGate = (config) => createFetchGate({ robots: createRobotsChecker(), sleep: (ms) => new Promise((r) => setTimeout(r, ms)), now: Date.now, gapMs: effectiveLimits(config).values.request_gap_ms });
+
+export function defaultFetch(paths, config, mayFetch = fetchGate(config)) {
   return (url) => fetchPosting({ root: paths.root, row: { url }, runner: defaultRunner, mayFetch });
+}
+
+// The short-link and moved-posting lookups for jobTextFor, under robots.txt and the per-host gap. A moved posting is
+// looked up on the host fetch-jd just read, so that lookup shares fetch-jd's gate (mayFetch) and waits out its gap.
+export function defaultExpand(config, mayFetch = fetchGate(config)) {
+  const fetchFn = politeFetch({ gapMs: effectiveLimits(config).values.request_gap_ms });
+  const gated = async (url, init) => ((await mayFetch(url)) ? fetch(url, init) : new Response('', { status: 403 }));
+  return { expand: (url) => expandShortLink(url, { fetchFn }), moved: (url) => samePostingRedirect(url, { fetchFn: gated }) };
 }
 
 // The ranked picks at the daily count, then as many spares, so a held or closed job's slot goes to the next row.
@@ -975,8 +995,10 @@ export async function runMain(argv, deps = {}) {
   const today = createClock({ today: flags.today, timezone: config.timezone }).today();
   const fieldsDir = flags.fieldsDir ?? join(paths.dataDir, FIELDS_DIR);
   const fieldsFor = (row) => readFormDoc(fieldsDir, row.url);
-  const fetch = defaultFetch(paths, config);
-  const fetchJob = (row) => jobTextFor({ paths, url: row.url, fetch });
+  const mayFetch = fetchGate(config);
+  const fetch = defaultFetch(paths, config, mayFetch);
+  const { expand, moved } = defaultExpand(config, mayFetch);
+  const fetchJob = (row) => jobTextFor({ paths, url: row.url, fetch, expand, moved });
   if (flags.replan) {
     if (!flags.batchId || !Number.isInteger(flags.item)) throw new UsageError('--replan needs --batch-id ID --item N');
     const res = await replanItem({ paths, batchId: flags.batchId, item: flags.item, today, deps: { fieldsFor, fetchJob } });
