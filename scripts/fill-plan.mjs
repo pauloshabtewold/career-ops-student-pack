@@ -63,6 +63,7 @@ import { sourceContacts, sourceWords, textLayerProblems } from './check-resume.m
 import { ensureBaseLetter, markBaseShown, personalTies, writeCover } from './cover.mjs';
 import { createFetchGate, fetchPosting } from './daily-triage.mjs';
 import { buildReviewPrompt, flaggedAnswers, reviewFindings } from './review-app.mjs';
+import { expandShortLink, isShortLink } from '../lib/shared/short-links.mjs';
 
 export { NO_JOB_TEXT };
 const JD_CHARS = 6000;
@@ -761,11 +762,15 @@ export async function planRow(row, ctx) {
 // upstream fetch-jd.mjs through daily triage's own fetch gate (public ATS hosts, else robots.txt and the request gap) when
 // the career-ops folder has it; '' when neither finds any. A closed posting gives ''.
 // fetch(url) is daily-triage's fetchPosting bound to one fetch gate for the whole run.
-export async function jobTextFor({ paths, url, fetch }) {
+// A list's tracking short link (lib/shared/short-links.mjs) is fetched at the posting it redirects to: fetch-jd drops a
+// page whose final address differs from the one asked for.
+export async function jobTextFor({ paths, url, fetch, expand = expandShortLink }) {
   const saved = loadJd(paths.dataDir, url);
   if (saved.trim()) return saved;
   if (!existsSync(join(paths.root, 'fetch-jd.mjs'))) return '';
-  const res = await fetch(url);
+  const target = isShortLink(url) ? await expand(url) : url;
+  if (!target) return '';
+  const res = await fetch(target);
   return res.closed === undefined ? res.text : '';
 }
 

@@ -11,6 +11,7 @@ import { JD_DIR, jdFileName, load as loadJd, save as saveJd } from '../../lib/jd
 import { MIN_PAGE_JOB_WORDS, pageJobText, readForm } from '../../scripts/chrome.mjs';
 import { dailyTriage } from '../../scripts/daily-triage.mjs';
 import { fillPlans, jobTextFor } from '../../scripts/fill-plan.mjs';
+import { expandShortLink } from '../../lib/shared/short-links.mjs';
 import { PACK_ROOT } from '../helpers/script-harness.mjs';
 import { args as triageArgs, jobUrl, makeRunner, makeTriageRoot, untriaged } from '../helpers/triage-harness.mjs';
 import { echoReply } from '../helpers/tailor-stubs.mjs';
@@ -154,4 +155,34 @@ test('M-007-fix2-N2-1f with no saved text fill-plan fetches through fetch-jd whe
   } finally {
     r.cleanup();
   }
+});
+
+// 2026-12-04: the vanshb03 lists link every row through go.vansh.nyc, which redirects to the posting; fetch-jd drops a
+// page that lands on another address, so those rows got no job text. The short link is expanded first, then fetched.
+test('fill-plan fetches a go.vansh.nyc row at the posting it redirects to, and skips one that does not expand', async () => {
+  const r = scratch();
+  try {
+    writeFileSync(join(r.root, 'fetch-jd.mjs'), '');
+    const urls = [];
+    const fetch = async (url) => (urls.push(url), { text: POSTING });
+    const expand = async (u) => (u.endsWith('/FC?s=y') ? 'https://job-boards.greenhouse.io/examplerobotics/jobs/7203' : null);
+    assert.equal(await jobTextFor({ paths: r.paths, url: 'https://go.vansh.nyc/FC?s=y', fetch, expand }), POSTING);
+    assert.equal(await jobTextFor({ paths: r.paths, url: 'https://go.vansh.nyc/bad', fetch, expand }), '');
+    assert.equal(await jobTextFor({ paths: r.paths, url: URL, fetch, expand: () => assert.fail('a board link is not expanded') }), POSTING);
+    assert.deepEqual(urls, ['https://job-boards.greenhouse.io/examplerobotics/jobs/7203', URL]);
+  } finally {
+    r.cleanup();
+  }
+});
+
+test('expandShortLink reads one Location header and refuses anything but an https posting address', async () => {
+  const redirect = (status, location) => async (url, opts) => {
+    assert.equal(opts.redirect, 'manual', 'redirects are not followed');
+    return { status, headers: new Map(location ? [['location', location]] : []) };
+  };
+  assert.equal(await expandShortLink('https://go.vansh.nyc/FC?s=y', { fetchFn: redirect(302, 'https://job-boards.greenhouse.io/examplerobotics/jobs/7203') }), 'https://job-boards.greenhouse.io/examplerobotics/jobs/7203');
+  assert.equal(await expandShortLink('https://boards.greenhouse.io/x/jobs/1', { fetchFn: () => assert.fail('not a short link') }), null);
+  assert.equal(await expandShortLink('https://go.vansh.nyc/x', { fetchFn: redirect(200) }), null);
+  assert.equal(await expandShortLink('https://go.vansh.nyc/x', { fetchFn: redirect(302, 'http://example.com/job') }), null);
+  assert.equal(await expandShortLink('https://go.vansh.nyc/x', { fetchFn: redirect(302, 'https://go.vansh.nyc/y') }), null);
 });
