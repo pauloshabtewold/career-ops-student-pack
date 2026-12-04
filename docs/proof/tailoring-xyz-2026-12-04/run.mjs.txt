@@ -1,0 +1,27 @@
+// Live proof: the pack's per-listing tailoring path (tailorPrompt -> model -> checkRewrites -> orderAndDrop -> orderSkills
+// -> applyRewrites -> buildResume) for two postings, from a synthetic cv. Model: sonnet via claude -p.
+import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+const P = process.env.PACK_DIR; // the student pack checkout
+const rt = await import(`${P}/lib/shared/resume-tailor.mjs`);
+const bb = await import(`${P}/lib/shared/bullet-bank.mjs`);
+const br = await import(`${P}/scripts/build-resume.mjs`);
+const cv = readFileSync('cv.md', 'utf8');
+const bank = bb.bankFromCv(cv);
+const byId = new Map(bank.bullets.map((b) => [b.id, b]));
+const bullets = bb.cvBullets(cv).filter((b) => byId.has(b.id));
+for (const name of ['qa', 'web']) {
+  const posting = readFileSync(`posting-${name}.txt`, 'utf8');
+  const prompt = rt.tailorPrompt({ bullets, posting, settings: { max_drops: 0 } });
+  writeFileSync(`prompt-${name}.txt`, prompt);
+  let reply;
+  try { reply = readFileSync(`reply-${name}.txt`, 'utf8'); } catch { reply = execFileSync('claude', ['-p', '--model', 'sonnet', prompt], { encoding: 'utf8', maxBuffer: 1e7 }); writeFileSync(`reply-${name}.txt`, reply); }
+  const parsed = rt.parseTailorReply(reply, bullets.map((b) => b.id));
+  const locked = rt.checkRewrites(parsed.picks, byId, { vocabulary: [] });
+  const ordered = rt.orderSkills(rt.orderAndDrop(cv, parsed.picks.map((p) => p.id), { maxDrops: 0 }), posting);
+  const out = rt.applyRewrites(ordered, locked.passed);
+  mkdirSync(name, { recursive: true });
+  writeFileSync(`${name}/cv.md`, out);
+  const r = br.buildResume({ root: process.env.UPSTREAM_ROOT /* a stock career-ops install */, cvFile: `${process.cwd()}/${name}/cv.md`, outDir: `${process.cwd()}/${name}`, env: {} });
+  console.log(name, JSON.stringify({ picks: parsed.picks.length, passed: locked.passed.size, failed: locked.failed.map((f) => f.problems), build: r }));
+}
