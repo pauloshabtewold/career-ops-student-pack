@@ -135,7 +135,6 @@ async function runCycle(t, { env = process.env, onSetup = () => {} } = {}) {
   const r = fixture(ats);
   const home = mkdtempSync(join(tmpdir(), 'pack-live-mock-home-'));
   const childEnv = { ...env, PATH: agentPath(fakeAgentBin(home), env), HOME: home, USERPROFILE: home, [ROOT_ENV]: r.root };
-  let opened = false;
   try {
     const today = localToday();
     const messages = await setupMessages(r, today);
@@ -160,7 +159,6 @@ async function runCycle(t, { env = process.env, onSetup = () => {} } = {}) {
     const approvedItems = batch.items.map((_, i) => i + 1).filter((n) => n !== EXCLUDED);
 
     const open = await openChrome({ root: r.root, dataDir: r.data, env });
-    opened = true;
     if (open.skip) {
       t.skip(open.skip);
       return null;
@@ -181,13 +179,13 @@ async function runCycle(t, { env = process.env, onSetup = () => {} } = {}) {
     const received = ats.submissions().map((s) => s.job);
 
     await stopAll({ root: r.root, dataDir: r.data, env });
-    opened = false;
     const next = await scheduled(r, childEnv);
     const digestFile = join(r.data, 'digest', `student-${batch.date}.md`);
     const digest = existsSync(digestFile) ? readFileSync(digestFile, 'utf8') : '';
     return { r, batch, approvedItems, messages, submits, excludedSubmit, received, digest, next, log: await logRows(r) };
   } finally {
-    if (opened) await stopAll({ root: r.root, dataDir: r.data, env });
+    // Always: on Windows it also stops a Chrome the scheduled run started on this profile (chrome-harness stopAll).
+    await stopAll({ root: r.root, dataDir: r.data, env });
     await ats.close();
     r.cleanup();
     rmSync(home, { recursive: true, force: true });
