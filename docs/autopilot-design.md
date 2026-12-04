@@ -4,7 +4,9 @@ Why the daily pipeline is built the way it is. The code shows what each step doe
 
 ## Flow
 
-scheduled.mjs (daily) -> daily.mjs (zero-token ingest: feeds, scan, merge, prefilter, jd-rules, posting-risk, triage-cache, digest) -> inbox-pass.mjs when `mailbox.schedule` is on -> daily-triage.mjs (model only for survivors) when `automation` is `scheduled-discovery-plus-triage` -> autopilot.mjs once setup has recorded `chrome_in_schedule` (rank, fill plans, cover letters, tailored resumes, outreach drafts, follow-ups, weekly outreach lessons) -> one-page batches -> student reply -> batch.mjs approve -> chrome.mjs fill and submit, or gmail.mjs send (lib/gmail-chrome.mjs), for approved items only -> digest.
+scheduled.mjs (daily) -> daily.mjs (zero-token ingest: feeds, scan, merge, prefilter, jd-rules, posting-risk, triage-cache, digest) -> inbox-pass.mjs when `mailbox.schedule` is on -> daily-triage.mjs (model only for survivors) when `automation` is `scheduled-discovery-plus-triage` -> autopilot.mjs once setup has recorded `chrome_in_schedule` (rank, fill plans, cover letters, tailored resumes, outreach drafts, follow-ups, weekly outreach lessons) -> one-page batches -> student reply -> batch.mjs approve -> chrome.mjs fill and submit for approved items only -> digest.
+
+scheduled.mjs --fresh (hourly) -> fresh-scan.mjs -> autopilot.mjs --hourly when `chrome_in_schedule` is yes and the automation Chrome is open: reply-watch.mjs gmail and linkedin (drafts into batches only), once a day inside the LinkedIn window and after the LinkedIn notice the contact search for queued companies with no contact (contact-search.mjs due), then each approved, unsent outreach email item through lib/gmail-chrome.mjs (the same budget checks, item binding and send window as `gmail.mjs send` in a session; nothing while the daily run is in progress).
 
 The hourly entry (`scheduled.mjs --fresh`) runs only fresh-scan.mjs, which makes no model call.
 
@@ -48,6 +50,6 @@ This replaces the earlier rejection of scripted LinkedIn reads. The owner accept
 - With `outreach.ping: email-self` the ping stays in `pings.md` and the digest; career-ops has no sender for it and never sends it by code.
 - Each read type has its own hourly limit (3 people searches, 2 inbox reads an hour); a full hour is a wait, not a refusal.
 - The LinkedIn guard reads every LinkedIn page first. Signed out pauses every LinkedIn job, pings the student, and resumes after a later signed-in read: while paused, the hourly fresh-jobs run starts the guard's probe, which reads the feed at most every 30 minutes and only after the risk notice is acknowledged. The agent records a stop page it sees itself while driving LinkedIn in Chrome with `linkedin-guard.mjs stop --state captcha|checkpoint|restricted`. A checkpoint, captcha or restricted page stops every LinkedIn job with no retries, pings the student, and stays stopped until the student resolves it in Chrome and runs `linkedin-guard.mjs clear --yes`.
-- Sending stays behind the batch approval: connection requests (no note by default), messages and emails go out only as approved batch items, at or after each item's `not_before` time.
+- Sending stays behind the batch approval: connection requests (no note by default), messages and emails go out only as approved batch items, at or after each item's `not_before` time. Approved emails go out from the hourly job (`autopilot.mjs --hourly`) when the schedule reaches Chrome, or by `gmail.mjs send` in a session; LinkedIn items are sent in a session.
 - When LinkedIn cannot be read, contact search falls back to web-search queries and LinkedIn notification emails in Gmail are the backup for replies.
 

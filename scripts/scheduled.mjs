@@ -6,7 +6,8 @@
 // allows today and stays under run_lock_hours (triageChildTimeoutMs in daily-triage.mjs); it also gets that timeout as
 // --deadline so it ends cleanly before the kill.
 // Usage: scheduled.mjs [--root R] [--data-dir D] [--today YYYY-MM-DD] [--log-file F] [--agent claude|codex] [--agent-path PATH] [--claude PATH] [--check] [--fresh]
-// --fresh is the hourly entry: it runs only the zero-token fresh-scan.mjs and nothing else.
+// --fresh is the hourly entry: the zero-token fresh-scan.mjs, then autopilot.mjs --hourly (reply watch and approved
+// emails, which waits on its own gates: chrome_in_schedule yes, the automation Chrome open, no daily run in progress).
 // A paused schedule (data/.schedule-paused, set by schedule.mjs pause) exits 0 and starts nothing. Each run is recorded in
 // data/student-runs.tsv; missed daily slots since the last success are written to data/.missed-runs.txt for the digest,
 // and the daily steps run once, followed by the autopilot (scripts/autopilot.mjs).
@@ -20,7 +21,7 @@ import { createClock } from '../lib/clock.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { resolveAgentPath, AGENT_TIMEOUT_MS } from '../lib/agent.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
-import { lastSuccess, missedLine, missedSlots, pausedDates, readRuns, recordRun } from '../lib/run-ledger.mjs';
+import { clearDailyRun, lastSuccess, markDailyRun, missedLine, missedSlots, pausedDates, readRuns, recordRun } from '../lib/run-ledger.mjs';
 import { oneLine, stepErrorText } from '../lib/text.mjs';
 import { defaultRunner } from '../lib/upstream.mjs';
 import { startSweepIfDue } from './ats-sweep.mjs';
@@ -75,6 +76,16 @@ export async function scheduledRun({ root, packRoot, passThrough, agent, agentPa
   }
   const start = new Date().toISOString();
   mkdirSync(dataDir, { recursive: true });
+  // While this run is in progress the hourly job sends nothing (autopilot.mjs --hourly reads the marker).
+  markDailyRun(dataDir);
+  try {
+    return await dailySteps({ root, packRoot, passThrough, agent, agentPath, claude, dataDir, today, runner, out, start });
+  } finally {
+    clearDailyRun(dataDir);
+  }
+}
+
+async function dailySteps({ root, packRoot, passThrough, agent, agentPath, claude, dataDir, today, runner, out, start }) {
   const early = await loadStudentConfig({ root }).catch(() => null);
   await catchUp({ dataDir, config: early, kind: 'daily', start, out });
   let ran = 0;
@@ -117,7 +128,8 @@ export async function scheduledRun({ root, packRoot, passThrough, agent, agentPa
   return 0;
 }
 
-// The hourly entry: one child, the fresh-jobs scan, which makes no model call. It exits 0 without work while paused.
+// The hourly entry: the fresh-jobs scan, which makes no model call, then autopilot.mjs --hourly (the reply watch, which
+// drafts only, and the approved outreach emails). It exits 0 without work while paused.
 // Once a week it also starts the full ATS sweep (scripts/ats-sweep.mjs) as its own detached process, which runs for
 // hours without holding this hourly run; sweep replaces startSweepIfDue in tests.
 export function freshRun({ root, packRoot, passThrough, dataDir = resolvePaths({ root }).dataDir, runner = defaultRunner, out = (s) => console.log(s), sweep = startSweepIfDue }) {
@@ -127,6 +139,12 @@ export function freshRun({ root, packRoot, passThrough, dataDir = resolvePaths({
     if (String(text).trim()) out(String(text).trimEnd());
   } catch (err) {
     out(`scheduled: fresh-scan.mjs stopped (${stepErrorText(err)})`);
+  }
+  try {
+    const text = runner(process.execPath, [join(packRoot, 'scripts', 'autopilot.mjs'), '--hourly', ...passThrough], { cwd: root, timeout: CHILD_TIMEOUT_MS });
+    if (String(text).trim()) out(String(text).trimEnd());
+  } catch (err) {
+    out(`scheduled: autopilot.mjs --hourly stopped (${stepErrorText(err)})`);
   }
   try {
     const pid = sweep({ root, packRoot, dataDir });

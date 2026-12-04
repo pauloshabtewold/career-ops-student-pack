@@ -6,6 +6,7 @@
 // `add` keeps a contact the student or the agent found that way. Contacts are ranked by lane (lib/shared/outreach-plan.mjs).
 // Reading only: nothing here connects, follows or messages anyone.
 // Usage: contact-search.mjs search --company "Name" [--file PAGE.html] [--json]
+//        contact-search.mjs due   (the hourly job, once a day: searches the queued companies with no contact yet, in queue order)
 //        contact-search.mjs web --company "Name" [--school S]
 //        contact-search.mjs add --company "Name" --name "First Last" --headline "Title" [--email A --email-source S]
 //                               [--profile-url U] [--degree 2] [--mutual 3] [--timezone Area/City] [--source web|known]
@@ -28,7 +29,7 @@ import { rankContacts } from '../lib/shared/outreach-plan.mjs';
 import { evaluate } from './budget.mjs';
 import { linkedinGate, observeLinkedIn } from './linkedin-guard.mjs';
 import { splitFrame } from '../lib/shared/linkedin-guard.mjs';
-import { FOUND_FILE, FOUND_HEADER } from './outreach-day.mjs';
+import { FOUND_FILE, FOUND_HEADER, loadQueue } from './outreach-day.mjs';
 
 export const SEARCH_ACTION = 'linkedin.contact_search';
 
@@ -60,8 +61,9 @@ export function parsePeople(text, company) {
     }
     out.push({ company, name, headline, degree: m[2].startsWith('1') ? 1 : m[2].startsWith('2') ? 2 : 3, mutual, profile_url: profile });
   }
-  // chrome.mjs read --people lists profile links after the text ("[n] Name ... -> https://www.linkedin.com/in/x").
-  const refs = [...String(text ?? '').matchAll(/^\[\d+\]\s+(.*?)\s+->\s+(https:\/\/www\.linkedin\.com\/in\/[A-Za-z0-9_-]+\/?)/gm)];
+  // chrome.mjs read --people lists profile links after the text ("[n] Name ... -> https://www.linkedin.com/in/x"); a
+  // link list without the arrow ("[n] Name ... https://...") is read too, as the personal port reads its --links output.
+  const refs = [...String(text ?? '').matchAll(/^\[\d+\]\s+(.*?)\s+(?:->\s+)?(https:\/\/www\.linkedin\.com\/in\/[A-Za-z0-9_-]+\/?)/gm)];
   for (const p of out) if (!p.profile_url) p.profile_url = refs.find((r) => r[1].toLowerCase().startsWith(p.name.toLowerCase()))?.[2] ?? '';
   return out;
 }
@@ -180,7 +182,51 @@ async function cmdAdd({ paths, flags, today, say }) {
   return 0;
 }
 
-const COMMANDS = { search: cmdSearch, web: cmdWeb, add: cmdAdd };
+// A company searched this recently (a logged linkedin.contact_search) is not searched again by `due`, so a company whose
+// search found nobody does not take the hourly LinkedIn reads every day.
+export const RESEARCH_DAYS = 7;
+
+// Companies of the outreach queue, in queue order (today's applications first, then the warm-up ranks), with no contact
+// found yet, no contacts.tsv row and no search in the last RESEARCH_DAYS.
+export function dueCompanies({ queue = [], found = [], contactRows = [], actionRows = [], nowMs }) {
+  const known = new Set([...found, ...contactRows].map((r) => lower(r.company)));
+  const recent = new Set(actionRows.filter((r) => r.action === SEARCH_ACTION && nowMs - (r.ms ?? Date.parse(r.ts)) < RESEARCH_DAYS * 86400000).map((r) => lower(r.company)));
+  const out = [];
+  for (const q of queue) {
+    const k = lower(q.company);
+    if (k && !known.has(k) && !recent.has(k) && !out.some((c) => lower(c) === k)) out.push(q.company);
+  }
+  return out;
+}
+
+// The scheduled contact search (autopilot.mjs --hourly, once a day inside the LinkedIn window): the LinkedIn people search for each due company in turn, under the same gate as a
+// single search (the risk acknowledgement, the guard and the hourly limit). The first wait or refusal stops the run; the
+// remaining companies wait for the next run.
+async function cmdDue({ paths, config, flags, now, today, deps, say }) {
+  const actionRows = await readActionLog(join(paths.dataDir, 'action-log.tsv'));
+  const { rows: found } = await readTsv(join(paths.dataDir, FOUND_FILE));
+  const { rows: contactRows } = await readTsv(join(paths.dataDir, 'contacts.tsv'));
+  const queue = deps.queue ?? (await loadQueue({ paths, config, today, actionRows, n: config.outreach?.warm_to ?? 50 }));
+  const due = dueCompanies({ queue, found, contactRows, actionRows, nowMs: now.getTime() });
+  if (!due.length) {
+    say(`contact-search: no company to search (every queued company has contacts or was searched in the last ${RESEARCH_DAYS} days)`);
+    return 0;
+  }
+  let searched = 0;
+  for (const company of due) {
+    const code = await cmdSearch({ paths, config, flags: { ...flags, company, file: undefined }, now, today, deps, say });
+    if (code === 0) {
+      searched++;
+      continue;
+    }
+    say(`contact-search: ${searched} of ${due.length} due companies searched; stopped at ${company} (exit ${code}), the rest wait for the next run`);
+    return code === 4 ? 0 : code;
+  }
+  say(`contact-search: ${searched} of ${due.length} due companies searched`);
+  return 0;
+}
+
+const COMMANDS = { search: cmdSearch, web: cmdWeb, add: cmdAdd, due: cmdDue };
 
 export async function main(argv = process.argv.slice(2), deps = {}) {
   const { command, flags } = parseArgs(argv, {

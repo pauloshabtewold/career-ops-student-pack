@@ -72,7 +72,7 @@ const readIf = (file) => (existsSync(file) ? readFileSync(file, 'utf8') : '');
 const keyOf = (name, company) => `${lower(name)}|${lower(company)}`;
 
 // The queue in rank order: --queue, else rank-queue.mjs over data/pipeline.md (n = warm_to).
-async function loadQueue({ paths, config, today, actionRows, queueFile, n }) {
+export async function loadQueue({ paths, config, today, actionRows, queueFile, n }) {
   if (queueFile) {
     const list = JSON.parse(readFileSync(queueFile, 'utf8'));
     if (!Array.isArray(list)) throw new UsageError('--queue must hold a JSON list');

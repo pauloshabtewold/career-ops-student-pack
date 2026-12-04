@@ -1,0 +1,76 @@
+# Parity proof run (2026-12-03, America/Chicago)
+
+## 1. Real hourly entry, chrome_in_schedule no: no read, no send
+$ node scripts/batch.mjs approve 2026-12-03-outreach-1 "send 1"  -> exit 0
+$ node scripts/scheduled.mjs --fresh  -> exit 0
+autopilot: waiting: chrome_in_schedule is not yes, so replies are not read and approved emails wait for a session (gmail.mjs send)
+gmail rows in the action log: 0
+
+## 2. Real hourly entry, chrome_in_schedule yes, automation Chrome not running: waits
+$ node scripts/scheduled.mjs --fresh  -> exit 0
+autopilot: waiting for Chrome: the automation Chrome was not open; replies and approved emails wait for the next hourly run
+gmail rows in the action log: 0
+
+## 3. Hourly job with a fake Chrome: only the approved item goes, once; the unapproved one never
+$ node scripts/batch.mjs approve 2026-12-03-outreach-1 "send 1"  -> exit 0
+while the daily run is in progress:
+  reply watch: (fake child) gmail
+  reply watch: LinkedIn messages not read; LinkedIn reads (the hourly fresh search, contact search, inbox reading) are off until you acknowledge the LinkedIn risk notice: read it with linkedin-guard.mjs notice, then run linkedin-guard.mjs ack --yes
+  send approved: 1 approved email(s) wait: the daily scheduled run (started 2026-12-04T05:42:07.448Z) is in progress; they go on the next hourly run
+  compose-and-send calls: 0
+hourly run 1:
+  reply watch: (fake child) gmail
+  reply watch: LinkedIn messages not read; LinkedIn reads (the hourly fresh search, contact search, inbox reading) are off until you acknowledge the LinkedIn risk notice: read it with linkedin-guard.mjs notice, then run linkedin-guard.mjs ack --yes
+  send approved: 1 of 1 approved email(s) sent
+  compose-and-send calls so far: 1
+hourly run 2:
+  reply watch: (fake child) gmail
+  reply watch: LinkedIn messages not read; LinkedIn reads (the hourly fresh search, contact search, inbox reading) are off until you acknowledge the LinkedIn risk notice: read it with linkedin-guard.mjs notice, then run linkedin-guard.mjs ack --yes
+  send approved: no approved email waiting
+  compose-and-send calls so far: 1
+gmail rows in the action log (action, target, item):
+  gmail.pending Riley Sample 1 item=1
+  gmail.send Riley Sample 1 item=1
+
+## 4. No approval at all: nothing is sent
+  reply watch: (fake child) gmail
+  reply watch: LinkedIn messages not read; LinkedIn reads (the hourly fresh search, contact search, inbox reading) are off until you acknowledge the LinkedIn risk notice: read it with linkedin-guard.mjs notice, then run linkedin-guard.mjs ack --yes
+  send approved: no approved email waiting
+  compose-and-send calls: 0
+
+## 5. reply-watch gmail on a fake Gmail read: a stop request from an outreach contact ends outreach, drafts only
+exit 0
+  (fake Gmail search: newer_than:3d from:(riley@example.com OR mailer-daemon OR postmaster))
+  reply-watch: 1 Gmail conversation(s) read
+  reply-watch: Riley Sample at Acme Example asked to stop: no more messages on any channel
+  reply-watch: 1 new message(s), 1 from outreach contacts, 0 draft(s)
+  action log now has: gmail.send, linkedin.reply, linkedin.declined
+
+## 6. contact-search due with a fake people page at noon local time: queued companies in order, stops at the hourly limit
+exit 0; people searches read: Alpha Co | Beta Co | Gamma Co
+  contact-search: 1 people read at Alpha Co, 1 in the outreach lanes
+  1. Riley Sample | university-recruiter | University Recruiter
+  contact-search: 1 people read at Beta Co, 1 in the outreach lanes
+  1. Riley Sample | university-recruiter | University Recruiter
+  contact-search: 1 people read at Gamma Co, 1 in the outreach lanes
+  1. Riley Sample | university-recruiter | University Recruiter
+  contact-search: hourly LinkedIn search limit; earliest 2026-12-03T19:00:00.000Z
+  contact-search: 3 of 4 due companies searched; stopped at Delta Co (exit 4), the rest wait for the next run
+without the LinkedIn acknowledgement: exit 3; contact-search: 0 of 1 due companies searched; stopped at Alpha Co (exit 3), the rest wait for the next run
+
+## 7. Hourly job with a fake Chrome and the LinkedIn acknowledgement: contact search once a day, inside the LinkedIn window
+hourly run at 05:00: children reply-watch.mjs gmail, reply-watch.mjs linkedin
+hourly run at 08:00: children reply-watch.mjs gmail, reply-watch.mjs linkedin, contact-search.mjs due
+  contact search: (fake child) 3 of 4 due companies searched
+hourly run at 09:00: children reply-watch.mjs gmail, reply-watch.mjs linkedin
+hourly run at 21:00: children reply-watch.mjs gmail, reply-watch.mjs linkedin
+
+## 8. A send that fails in Chrome stops the hourly run; a signed-out Gmail spends nothing
+signed out:
+  send approved: 2 approved email(s) wait: blocked-on-user: Gmail shows a sign-in page in the automation Chrome; sign in there once
+  gmail rows in the action log: 0
+Send button missing:
+  send approved: 0 of 2 approved email(s) sent
+  send approved: item 1 of 2026-12-03-outreach-1 (Acme Example): not sent: the Send button was not found; nothing was sent
+  send approved: stopped: 1 approved email(s) left unspent for the next run
+  compose attempts: 1; gmail rows (action, target, item): gmail.pending Riley Sample 1 item=1
