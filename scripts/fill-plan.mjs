@@ -64,6 +64,7 @@ import { ensureBaseLetter, markBaseShown, personalTies, writeCover } from './cov
 import { createFetchGate, fetchPosting } from './daily-triage.mjs';
 import { buildReviewPrompt, flaggedAnswers, reviewFindings } from './review-app.mjs';
 import { expandShortLink, isShortLink, samePostingRedirect } from '../lib/shared/short-links.mjs';
+import { amazonJobId } from '../lib/shared/amazon-jobs.mjs';
 
 export { NO_JOB_TEXT };
 const JD_CHARS = 6000;
@@ -774,6 +775,8 @@ export async function jobTextFor({ paths, url, fetch, expand = expandShortLink, 
   const res = await fetch(target);
   if (res.closed !== undefined) return '';
   if (String(res.text ?? '').trim()) return res.text;
+  // An amazon.jobs posting is read by its id (fetchPosting), so a moved address would find the same nothing.
+  if (amazonJobId(target)) return '';
   const next = await moved(target);
   if (!next) return '';
   const again = await fetch(next);

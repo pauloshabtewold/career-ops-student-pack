@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { JD_DIR, jdFileName, load as loadJd, save as saveJd } from '../../lib/jd-store.mjs';
 import { MIN_PAGE_JOB_WORDS, pageJobText, readForm } from '../../scripts/chrome.mjs';
-import { dailyTriage } from '../../scripts/daily-triage.mjs';
+import { dailyTriage, fetchPosting } from '../../scripts/daily-triage.mjs';
 import { defaultExpand, fillPlans, jobTextFor } from '../../scripts/fill-plan.mjs';
 import { expandShortLink, samePostingRedirect } from '../../lib/shared/short-links.mjs';
 import { PACK_ROOT } from '../helpers/script-harness.mjs';
@@ -196,8 +196,9 @@ test('fill-plan fetches a posting its site moved to a new address with the same 
   const r = scratch();
   try {
     writeFileSync(join(r.root, 'fetch-jd.mjs'), '');
-    const A = 'https://amazon.jobs/en/jobs/10552937/software-development-engineer-internship-summer-2027-usa';
-    const B = 'https://amazon.jobs/en/jobs/10552937/software-development-engineer-intern-summer-2027-usa';
+    // amazon.jobs is read by its id (fetchPosting), so the moved lookup is shown on another site that moves postings.
+    const A = 'https://careers.example.com/en/jobs/10552937/software-development-engineer-internship-summer-2027-usa';
+    const B = 'https://careers.example.com/en/jobs/10552937/software-development-engineer-intern-summer-2027-usa';
     const urls = [];
     const fetch = async (url) => (urls.push(url), { text: url === B ? POSTING : '' });
     assert.equal(await jobTextFor({ paths: r.paths, url: A, fetch, moved: async (u) => (u === A ? B : null) }), POSTING);
@@ -238,4 +239,30 @@ test('the moved-posting lookup waits on the same per-host gate as fetch-jd', asy
   const { moved } = defaultExpand({}, async (url) => (asked.push(url), false));
   assert.equal(await moved('https://amazon.jobs/en/jobs/10552937/old-slug'), null, 'a refused gate makes no request');
   assert.deepEqual(asked, ['https://amazon.jobs/en/jobs/10552937/old-slug']);
+});
+
+test('daily-triage fetchPosting reads an amazon.jobs posting through search.json, not fetch-jd, behind the same gate', async () => {
+  const url = 'https://amazon.jobs/en/jobs/10552937/software-development-engineer-intern';
+  const runner = () => assert.fail('fetch-jd is not run for amazon.jobs');
+  const got = await fetchPosting({ root: '/tmp/none', row: { url }, runner, mayFetch: async () => true, amazon: async (u) => (assert.equal(u, url), 'Description\nBuild things.') });
+  assert.equal(got.text, 'Description\nBuild things.');
+  assert.equal(got.closed, undefined);
+  const empty = await fetchPosting({ root: '/tmp/none', row: { url }, runner, mayFetch: async () => true, amazon: async () => '' });
+  assert.equal(empty.text, '');
+  assert.equal(empty.closed, undefined, 'no hit is unknown text, never a closed posting');
+  const gated = [];
+  const refused = await fetchPosting({ root: '/tmp/none', row: { url }, runner, mayFetch: async (u) => (gated.push(u), false), amazon: () => assert.fail('a refused gate makes no request') });
+  assert.equal(refused.text, '');
+  assert.deepEqual(gated, ['https://www.amazon.jobs/en/search.json?base_query=10552937&result_limit=10'], 'the gate is asked about the host actually requested');
+});
+
+test('fill-plan does not run the moved-posting lookup for an amazon.jobs posting with no text', async () => {
+  const r = scratch();
+  try {
+    writeFileSync(join(r.root, 'fetch-jd.mjs'), '');
+    const url = 'https://amazon.jobs/en/jobs/10552937/x';
+    assert.equal(await jobTextFor({ paths: r.paths, url, fetch: async () => ({ text: '' }), moved: () => assert.fail('no moved lookup for amazon.jobs') }), '');
+  } finally {
+    r.cleanup();
+  }
 });
