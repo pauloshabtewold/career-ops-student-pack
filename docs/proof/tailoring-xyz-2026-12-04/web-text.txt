@@ -6,14 +6,14 @@ B.S. Computer Science, GPA 3.6
 Coursework: databases, data structures, operating systems
 EXPERIENCE
 Software Intern, Sample Logistics Co Jun 2025 - Aug 2025
-• Wrote automated testing with pytest for the shipment API, running on every pull request in Jenkins.
-• Containerized the report service in Docker so it starts the same way on every machine.
+• Wrote automated pytest tests for the shipment API, run on every pull request in Jenkins.
 • Built a weekly shipment report in SQL and Python that the operations team reads every Monday.
+• Moved the report service into Docker so it starts the same way on every machine.
 • Cleaned 2,000 supplier records and wrote the checks that keep new records consistent.
 PROJECTS
 Course Planner | React, Node.js
 • Built a full-stack web app in React and Node.js that suggests a four-year course plan from a degree audit.
-• Cut page load time from 3 seconds to under 1 second by caching course data.
+• Cut plan page load time from 3 seconds to under 1 second by caching course data.
 SKILLS
 • Frameworks: React, Node.js, pytest
 • Languages: JavaScript, Java, Python, SQL

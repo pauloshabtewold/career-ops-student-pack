@@ -2,7 +2,7 @@
 // -> applyRewrites -> buildResume) for two postings, from a synthetic cv. Model: sonnet via claude -p.
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-const P = '/home/user/wt/left-pack';
+const P = process.env.PACK_DIR; // the student pack checkout
 const rt = await import(`${P}/lib/shared/resume-tailor.mjs`);
 const bb = await import(`${P}/lib/shared/bullet-bank.mjs`);
 const br = await import(`${P}/scripts/build-resume.mjs`);
@@ -22,6 +22,6 @@ for (const name of ['qa', 'web']) {
   const out = rt.applyRewrites(ordered, locked.passed);
   mkdirSync(name, { recursive: true });
   writeFileSync(`${name}/cv.md`, out);
-  const r = br.buildResume({ root: '/home/user/wt/left-personal', cvFile: `${process.cwd()}/${name}/cv.md`, outDir: `${process.cwd()}/${name}`, env: {} });
+  const r = br.buildResume({ root: process.env.UPSTREAM_ROOT /* a stock career-ops install */, cvFile: `${process.cwd()}/${name}/cv.md`, outDir: `${process.cwd()}/${name}`, env: {} });
   console.log(name, JSON.stringify({ picks: parsed.picks.length, passed: locked.passed.size, failed: locked.failed.map((f) => f.problems), build: r }));
 }

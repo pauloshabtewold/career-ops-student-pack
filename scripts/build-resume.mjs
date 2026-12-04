@@ -106,33 +106,50 @@ export const TAGGED_SCRIPT = [
   `const { getDocumentProxy, extractText } = await import(unpdfUrl);`,
   `const tmp = pdf + '.tagged.pdf';`,
   `const page = '<style>@page { size: letter; margin: var(--page-margin, 0.6in); }</style>';`,
-  `// generate-pdf's ATS character rewrites that a cv commonly has; any it does beyond these fails the word check below.`,
-  `const ats = (t) => t.replace(/[\u2013\u2014]/g, '-').replace(/[\u201C-\u201F]/g, '"').replace(/[\u2018-\u201B]/g, "'")`,
-  `  .replace(/\u2026/g, '...').replace(/[\u200B-\u200D\u2060\uFEFF]/g, '').replace(/\u00A0/g, ' ');`,
-  `const src = readFileSync(html, 'utf8').replace(/>([^<]*)</g, (m, t) => '>' + ats(t) + '<');`,
-  `const browser = await chromium.launch();`,
-  `try {`,
-  `  const p = await browser.newPage();`,
-  `  await p.setContent(src.includes('</head>') ? src.replace('</head>', page + '</head>') : page + src, { waitUntil: 'load' });`,
-  `  await p.evaluate(() => document.fonts.ready);`,
-  `  await p.pdf({ path: tmp, printBackground: true, margin: { top: '0', right: '0', bottom: '0', left: '0' }, preferCSSPageSize: true, tagged: true });`,
-  `} finally {`,
-  `  await browser.close();`,
-  `}`,
+  `// generate-pdf's ATS character rewrites that a cv commonly has, on text only (style and script blocks are skipped, as`,
+  `// generate-pdf masks them); any rewrite it does beyond these fails the word check below.`,
+  `const ats = (t) => t.replace(/[\\u2013\\u2014]/g, '-').replace(/[\\u201C-\\u201F]/g, '"').replace(/[\\u2018-\\u201B]/g, "'")`,
+  `  .replace(/\\u2026/g, '...').replace(/[\\u200B-\\u200D\\u2060\\uFEFF]/g, '').replace(/\\u00A0/g, ' ');`,
+  `const src = readFileSync(html, 'utf8').split(/(<(?:style|script)\\b[\\s\\S]*?<\\/(?:style|script)>)/i)`,
+  `  .map((part, i) => (i % 2 ? part : part.replace(/>([^<]*)</g, (m, t) => '>' + ats(t) + '<'))).join('');`,
   `const read = async (f) => extractText(await getDocumentProxy(new Uint8Array(readFileSync(f))), { mergePages: true });`,
   `const words = (t) => t.split(/\\s+/).filter(Boolean).sort().join(' ');`,
-  `const [a, b] = [await read(pdf), await read(tmp)];`,
-  `if (b.totalPages !== 1 || words(a.text) !== words(b.text)) { rmSync(tmp, { force: true }); process.exit(3); }`,
-  `renameSync(tmp, pdf);`,
+  `let kept = false;`,
+  `try {`,
+  `  const browser = await chromium.launch();`,
+  `  try {`,
+  `    // JavaScript off and no network, as generate-pdf renders: the page is static text and system fonts.`,
+  `    const ctx = await browser.newContext({ javaScriptEnabled: false });`,
+  `    await ctx.route('**/*', (r) => r.abort());`,
+  `    const p = await ctx.newPage();`,
+  `    await p.setContent(src.includes('</head>') ? src.replace('</head>', page + '</head>') : page + src, { waitUntil: 'load' });`,
+  `    await p.pdf({ path: tmp, printBackground: true, margin: { top: '0', right: '0', bottom: '0', left: '0' }, preferCSSPageSize: true, tagged: true });`,
+  `  } finally {`,
+  `    await browser.close();`,
+  `  }`,
+  `  const [a, b] = [await read(pdf), await read(tmp)];`,
+  `  kept = b.totalPages !== 1 || words(a.text) !== words(b.text);`,
+  `  if (!kept) renameSync(tmp, pdf);`,
+  `} finally {`,
+  `  rmSync(tmp, { force: true });`,
+  `}`,
+  `if (kept) process.exit(3);`,
 ].join('\n');
 
 // Renders html to a one-page letter PDF through generate-pdf.mjs with strict page checking, then swaps in the tagged
-// copy when it matches (TAGGED_SCRIPT). A failed tagged pass never fails the render: the generate-pdf file stays.
+// copy when it matches (TAGGED_SCRIPT). A failed tagged pass never fails the render: the generate-pdf file stays, and
+// taggedError carries the reason when the pass broke (exit 3, a mismatch, is a normal keep and carries none).
 export function renderPdf({ root, html, pdf, runner = runResult }) {
   const res = runner(process.execPath, [join(root, 'generate-pdf.mjs'), html, pdf, '--format=letter', '--max-pages=1', '--strict-pages'], { cwd: root, timeout: 120 * 1000 });
   if (res.code !== 0) return res;
-  const tag = runner(process.execPath, ['--input-type=module', '-e', TAGGED_SCRIPT, html, pdf, import.meta.resolve('unpdf')], { cwd: root, timeout: 120 * 1000 });
-  return { ...res, tagged: tag.code === 0 };
+  let tag;
+  try {
+    tag = runner(process.execPath, ['--input-type=module', '-e', TAGGED_SCRIPT, html, pdf, import.meta.resolve('unpdf')], { cwd: root, timeout: 120 * 1000 });
+  } catch (err) {
+    tag = { code: 1, stderr: String(err?.message ?? err) };
+  }
+  const broke = tag.code !== 0 && tag.code !== 3;
+  return { ...res, tagged: tag.code === 0, taggedError: broke ? (String(tag.stderr || tag.stdout || '').trim().split('\n')[0] || `exit ${tag.code}`) : null };
 }
 
 export const EXIT_WAIT = 4;
@@ -158,7 +175,7 @@ export function buildResume({ root, cvFile, outDir, order = DEFAULT_ORDER, htmlO
   const refused = slotRefusal({ env, config, runSlot });
   if (refused !== null) return { code: EXIT_WAIT, html, pdf: null, error: `waiting for a browser slot (hook exit ${refused}); run this again in a few minutes` };
   const res = renderPdf({ root, html, pdf, runner });
-  return { code: res.code === 0 ? 0 : 1, html, pdf, tagged: Boolean(res.tagged), error: res.code === 0 ? null : (res.stderr || res.stdout).trim().split('\n')[0] };
+  return { code: res.code === 0 ? 0 : 1, html, pdf, tagged: Boolean(res.tagged), taggedError: res.taggedError ?? null, error: res.code === 0 ? null : (res.stderr || res.stdout).trim().split('\n')[0] };
 }
 
 async function main() {
@@ -171,6 +188,7 @@ async function main() {
   const res = buildResume({ root: paths.root, cvFile, outDir: flags.out ?? join(paths.dataDir, 'resume'), order, htmlOnly: Boolean(flags.htmlOnly), config });
   if (res.code === EXIT_WAIT) console.log(`build-resume: ${res.error}`);
   else console.log(res.code === 0 ? `build-resume: wrote ${res.pdf ?? res.html}` : `build-resume: PDF render failed: ${res.error}`);
+  if (res.taggedError) console.log(`build-resume: kept the untagged PDF; the tagged pass failed: ${res.taggedError}`);
   return res.code;
 }
 

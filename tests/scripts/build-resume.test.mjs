@@ -99,4 +99,25 @@ test('renderPdf skips the tagged pass when generate-pdf fails, and a failed tagg
   const kept = renderPdf({ root: '/r', html: 'a.html', pdf: 'a.pdf', runner: () => (n++ === 0 ? { code: 0, stdout: '', stderr: '' } : { code: 3, stdout: '', stderr: '' }) });
   assert.equal(kept.code, 0, 'the generate-pdf result stands');
   assert.equal(kept.tagged, false);
+  assert.equal(kept.taggedError, null, 'exit 3 is a normal keep');
+  n = 0;
+  const broke = renderPdf({ root: '/r', html: 'a.html', pdf: 'a.pdf', runner: () => (n++ === 0 ? { code: 0, stdout: '', stderr: '' } : { code: 1, stdout: '', stderr: "Cannot find package 'playwright'\nmore" }) });
+  assert.equal(broke.code, 0);
+  assert.equal(broke.taggedError, "Cannot find package 'playwright'");
+});
+
+test('the tagged-pass child script parses as an ES module', async () => {
+  const { TAGGED_SCRIPT } = await import('../../scripts/build-resume.mjs');
+  const { spawnSync } = await import('node:child_process');
+  const dir = mkdtempSync(join(tmpdir(), 'pack-tagged-'));
+  try {
+    const file = join(dir, 'tagged.mjs');
+    writeFileSync(file, TAGGED_SCRIPT);
+    const r = spawnSync(process.execPath, ['--check', file], { encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(TAGGED_SCRIPT, /tagged: true/);
+    assert.match(TAGGED_SCRIPT, /javaScriptEnabled: false/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

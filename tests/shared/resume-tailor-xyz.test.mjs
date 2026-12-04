@@ -62,3 +62,27 @@ test('orderSkills only reorders: same items, other sections untouched, no postin
   assert.equal(orderSkills(CV, ''), CV);
   assert.equal(orderSkills(CV, undefined), CV);
 });
+
+test('orderSkills keeps CRLF line endings and any label before the first colon in place', () => {
+  const crlf = CV.replace(/\n/g, '\r\n');
+  const out = orderSkills(crlf, 'Docker and Python.');
+  assert.ok(out.split('\n').slice(0, -1).every((l) => l.endsWith('\r')), 'every line keeps its CR');
+  assert.ok(out.includes('- **Languages:** Python, JavaScript, C++, Java\r'));
+  const odd = ['## Skills', 'Front-end: React, Vue', 'Cloud (AWS): S3, EC2', 'languages: Ruby, Go', '**Web3 Tools**: Hardhat, Foundry'].join('\n');
+  assert.equal(orderSkills(odd, 'Vue, EC2, Go and Foundry.'), ['## Skills', 'Front-end: Vue, React', 'Cloud (AWS): EC2, S3', 'languages: Go, Ruby', '**Web3 Tools**: Foundry, Hardhat'].join('\n'));
+});
+
+test('orderSkills keeps a bracketed list as one item, leaves a non-list line alone and matches short terms by case', () => {
+  const cv = ['## Skills', 'Cloud (AWS, GCP, Azure), Python', 'Notes (draft, Linux', 'Go, Rust, C, Java'].join('\n');
+  const out = orderSkills(cv, 'Python on GCP; Linux; let us go to the C-suite with Java.').split('\n');
+  assert.ok(out.includes('Java, Go, Rust, C'), 'lowercase "go" and "C-suite" do not name Go or C');
+  assert.ok(out.includes('Python, Cloud (AWS, GCP, Azure)'), 'the bracketed item moves whole, never split at its commas');
+  assert.ok(out.includes('Notes (draft, Linux'), 'unbalanced brackets: left as written');
+});
+
+test('orderSkills does not move an indented sub-line above its parent', () => {
+  const cv = ['## Skills', '- Languages: Java, Python', '  - Testing: pytest, Jenkins, Docker'].join('\n');
+  const out = orderSkills(cv, 'pytest, Jenkins and Docker.').split('\n');
+  assert.equal(out[1], '- Languages: Java, Python');
+  assert.equal(out[2], '  - Testing: pytest, Jenkins, Docker');
+});
