@@ -84,3 +84,28 @@ test('freshScanOutcome: a read search or added rows is a read; a stop or a refus
   const refused = freshScanOutcome('fresh-scan: 0 new row(s)\nfresh scan: LinkedIn read paused (budget)\n');
   assert.deepEqual([refused.read, refused.refused], [false, 'fresh scan: LinkedIn read paused (budget)']);
 });
+
+test('a scan whose boards all fail: the scan line names the failed boards, not only the first progress line', async (t) => {
+  const r = makeRoot({ config: 'presets: []\n' });
+  t.after(r.cleanup);
+  const RUNS_HEAD = 'timestamp\tstatus\tcompanies\tboards\tfound\terrors\n';
+  const runner = (cmd, args) => {
+    const name = basename(args[0]);
+    if (name === 'plugins.mjs') return LISTS_ALL_FAILED;
+    if (name === 'scan.mjs') {
+      // What upstream scan.mjs leaves when every board fetch fails: the counts and the per-board reasons, then a
+      // non-zero exit whose stderr starts with a progress line.
+      r.write(join('data', 'scan-runs.tsv'), `${RUNS_HEAD}2026-12-04T19:01:13Z\tcompleted\t2\t0\t0\t2\n`);
+      r.write(join('data', 'portal-health.tsv'), 'timestamp\tcompany\tstatus\n2026-12-04T19:01:13Z\tStripe\tnetwork\n2026-12-04T19:01:13Z\tAirbnb\tnetwork\n');
+      throw Object.assign(new Error('Command failed: scan.mjs'), { status: 1, stderr: '[19:01:13] scan: 1/2 sources done\n[19:01:13] scan: 2/2 sources done\n' });
+    }
+    return '';
+  };
+  const out = [];
+  const res = await backfill({ paths: { root: r.root, dataDir: r.data, packRoot: PACK_ROOT }, today: TODAY, deps: { runner, sweep: () => null, out: (l) => out.push(l) } });
+  assert.equal(res.sources.scan, 'failed');
+  const scanLine = out.find((l) => l.startsWith('backfill: scan failed'));
+  assert.match(scanLine, /scan: 2 boards failed: Stripe \(network\), Airbnb \(network\)/);
+  // The flag belongs to the scan only: the big-tech line carries none of it.
+  assert.doesNotMatch(out.find((l) => l.startsWith('backfill: bigtech-feed')) ?? '', /boards failed/);
+});
