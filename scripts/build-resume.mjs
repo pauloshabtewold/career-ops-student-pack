@@ -19,9 +19,21 @@ const PACK_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 export const DEFAULT_ORDER = Object.freeze(['Education', 'Experience', 'Projects', 'Skills']);
 const TEMPLATE = join(PACK_ROOT, 'templates', 'resume', 'resume.template.html');
 
-const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 // Hyphenated tokens and date ranges stay on one line, so a parser never reads "2023-" and "2027" as two tokens.
 const keepWhole = (s) => esc(s).replace(/\b[A-Za-z0-9]+(?:-[A-Za-z0-9]+)+\b/g, (t) => `<span class="nowrap">${t}</span>`);
+// "**Languages:** Python" -> bold label, as in the reference layout. A plain "Coursework: databases" label counts only
+// in Education (plain), where detail lines are label lines; elsewhere "Did X: then Y" is a sentence.
+const labeled = (s, plain = false) => {
+  const m = /^\*\*([^*]{1,40}?)(?::\*\*|\*\*:)\s*(.*)$/.exec(s) ?? (plain ? /^([A-Z][A-Za-z &/]{0,30}):\s+(.*)$/.exec(s) : null);
+  return m ? `<b>${esc(m[1])}:</b> ${keepWhole(m[2].replace(/\*\*/g, ''))}` : keepWhole(s.replace(/\*\*/g, ''));
+};
+const DATES = /\b(19|20)\d{2}\b|\bPresent\b/i;
+// An email or a web address in the contact line becomes a link; anything else stays text.
+const contactItem = (v) => {
+  const href = /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v) ? `mailto:${v}` : /^(https?:\/\/)?([\w-]+\.)+[a-z]{2,}(\/\S*)?$/i.test(v) ? (/^https?:/i.test(v) ? v : `https://${v}`) : '';
+  return href ? `<a href="${esc(href)}">${esc(v)}</a>` : keepWhole(v);
+};
 
 // Parses cv.md into name, contact line and sections; HTML comments are dropped.
 export function parseCv(text) {
@@ -42,6 +54,7 @@ export function parseCv(text) {
 }
 
 function renderSection(section) {
+  const education = /education/i.test(section.title);
   const out = [`<h2>${esc(section.title)}</h2>`];
   let list = [];
   const flush = () => {
@@ -49,15 +62,19 @@ function renderSection(section) {
     list = [];
   };
   for (const item of section.items) {
-    if (item.kind === 'bullet') {
-      list.push(`<li>&bull; ${keepWhole(item.text)}</li>`);
+    // Education detail lines (degree, coursework) read as plain lines under the school, as in the reference layout.
+    if (item.kind === 'bullet' && !education) {
+      list.push(`<li>&bull; ${labeled(item.text)}</li>`);
       continue;
     }
     flush();
     if (item.kind === 'entry') {
-      const [title, dates] = item.text.split(/\s+\|\s+/);
-      out.push(`<h3>${keepWhole(title)}${dates ? ` | <span class="nowrap">${esc(dates)}</span>` : ''}</h3>`);
-    } else out.push(`<p>${keepWhole(item.text)}</p>`);
+      // "Title | Dates": a last part that reads as dates goes to the right; the other parts stay on the left.
+      const parts = item.text.split(/\s+\|\s+/);
+      const dates = parts.length > 1 && DATES.test(parts.at(-1)) ? parts.pop() : '';
+      const left = parts.map((p, i) => (i === 0 ? `<b>${keepWhole(p)}</b>` : keepWhole(p))).join(' | ');
+      out.push(`<div class="row"><span>${left}</span>${dates ? `<span class="r">${esc(dates)}</span>` : ''}</div>`);
+    } else out.push(`<p>${labeled(item.text, education)}</p>`);
   }
   flush();
   return out.join('\n');
@@ -70,7 +87,7 @@ export function renderHtml(cv, order = DEFAULT_ORDER, template = readFileSync(TE
     return i === -1 ? order.length : i;
   };
   const sections = [...cv.sections].sort((a, b) => rank(a.title) - rank(b.title));
-  const contact = cv.contact.split(/\s*\|\s*/).map(esc).join(' | ');
+  const contact = cv.contact.split(/\s*\|\s*/).map(contactItem).join(' | ');
   return template.replace(/\{\{name\}\}/g, esc(cv.name)).replace('{{contact}}', contact).replace('{{sections}}', sections.map(renderSection).join('\n'));
 }
 

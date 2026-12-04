@@ -57,3 +57,29 @@ test('M-002-S7-osdr build-resume renders sample-cv.md and check-resume passes re
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('build-resume renders the reference layout: linked contact items, dates on the right, bold labels, no table or float', async () => {
+  const { parseCv, renderHtml } = await import('../../scripts/build-resume.mjs');
+  const cv = parseCv('# A Person\n\nme@example.edu | 555-0100 | linkedin.com/in/a-person\n\n## Education\n\n### Example U | Aug 2023-May 2027\n- Coursework: databases\n\n## Experience\n\n### Intern, Acme | Remote | Jun 2025-Aug 2025\n- Did a thing: carefully\n\n## Projects\n\n### Planner\n- Built it\n\n## Skills\n\n- **Languages:** Python, SQL\n');
+  const html = renderHtml(cv);
+  const body = html.slice(html.indexOf('<body>'));
+  assert.ok(body.includes('<a href="mailto:me@example.edu">me@example.edu</a> | <span class="nowrap">555-0100</span> | <a href="https://linkedin.com/in/a-person">'), 'contact links');
+  assert.ok(body.includes('<div class="row"><span><b>Example U</b></span><span class="r">Aug 2023-May 2027</span></div>'), 'dates on the right');
+  assert.ok(body.includes('<p><b>Coursework:</b> databases</p>'), 'education detail is a plain line with a bold label');
+  assert.ok(body.includes('<span><b>Intern, Acme</b> | Remote</span><span class="r">Jun 2025-Aug 2025</span>'), 'middle parts stay left');
+  assert.ok(body.includes('<li>&bull; Did a thing: carefully</li>'), 'a later colon is not a label');
+  assert.ok(body.includes('<div class="row"><span><b>Planner</b></span></div>'), 'no dates, no right cell');
+  assert.ok(body.includes('<li>&bull; <b>Languages:</b> Python, SQL</li>'), 'markdown bold label');
+  assert.ok(!/<table|float\s*:|column-count|columns\s*:/i.test(html), 'single column, no table or float');
+  assert.match(html, /font-size: 10pt/);
+  assert.match(html, /border-bottom: 0\.75pt solid #000/);
+});
+
+test('build-resume adds no punctuation: a bold lead without a colon stays plain, bare domains link, plain dotted text does not', async () => {
+  const { parseCv, renderHtml } = await import('../../scripts/build-resume.mjs');
+  const html = renderHtml(parseCv("# A\n\nme@example.edu | jordan.dev | B.S. | San Jose, CA\n\n## Experience\n\n### Intern | 2025\n- **Dean's List** every semester\n- **Tools:** **Git**\n"));
+  assert.ok(html.includes("<li>&bull; Dean's List every semester</li>"), 'no colon invented');
+  assert.ok(html.includes('<li>&bull; <b>Tools:</b> Git</li>'), 'no stray asterisks');
+  assert.ok(html.includes('<a href="https://jordan.dev">jordan.dev</a>'), 'bare domain links');
+  assert.ok(html.includes(' | B.S. | San Jose, CA</p>'), 'plain items stay text');
+});
