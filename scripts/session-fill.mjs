@@ -369,7 +369,7 @@ function listRules({ paths, say }) {
   const handling = readHandling(answers);
   for (const category of Object.keys(HANDLING_CATEGORIES)) {
     const entry = handling[category];
-    say(`handling ${category}: ${entry ? (entry.how ? `how: ${entry.how}` : entry.value) : '(not set)'}`);
+    say(`handling ${category}: ${entry ? (entry.ask ? 'ask (ask me each time)' : entry.how ? `how: ${entry.how}` : entry.value) : '(not set)'}`);
   }
   return EXIT.ok;
 }

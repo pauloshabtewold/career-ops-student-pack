@@ -54,6 +54,7 @@ test('handle saves a fixed answer or an instruction after the yes, refuses a yes
     assert.equal(await r.run(['rules']), 0);
     assert.ok(r.lines.includes('handling start_date: May 2027'), r.lines.join('\n'));
     assert.ok(r.lines.includes('handling why_us: how: draft from the posting, 100-150 words'), r.lines.join('\n'));
+    assert.ok(r.lines.includes('handling relatives: ask (ask me each time)'), r.lines.join('\n'));
   } finally {
     r.cleanup();
   }
