@@ -2,7 +2,8 @@
 // One-command setup for a fresh student: run as `node student/setup.mjs` from the career-ops folder.
 // Steps, in order: refuse a cloud-synced folder, check Node/git/checkout, pin career-ops to the newest tested release,
 // run install.mjs, copy the suggested Codex and Claude Code project configs when missing (never overwriting a
-// student's changed copy), install the Playwright browser, and verify the generated files exist.
+// student's changed copy), install the Playwright browser, verify the generated files exist, and name the browser
+// extension step (everyday Chrome with Claude in Chrome or Codex's extension).
 // Usage: setup.mjs [--root R] [--dry-run] [--skip-playwright]
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -17,6 +18,11 @@ const NPM_TIMEOUT_MS = 10 * 60 * 1000;
 const PLAYWRIGHT_TIMEOUT_MS = 15 * 60 * 1000;
 const CODEX_TEMPLATE = 'templates/codex-config.suggested.toml';
 const CLAUDE_TEMPLATE = 'templates/claude-settings.suggested.json';
+
+// Browser work runs in the student's everyday Chrome, driven by the Claude in Chrome extension (Claude Code) or Codex's
+// Chrome extension, not by a separate automation profile. A script cannot see which extensions Chrome has, so setup
+// names the step instead of checking it.
+export const BROWSER_STEP = 'next step: browser work runs in your everyday Chrome: install the Claude in Chrome extension from the Chrome Web Store (or Codex\'s Chrome extension if you use Codex), sign in to it, and keep Chrome open during sessions; setup never signs in for you';
 
 const slashed = (p) => String(p).replace(/\\/g, '/').replace(/\/+$/, '');
 
@@ -242,10 +248,12 @@ export function setup({
   codexConfig({ root: real, packRoot, dryRun, lines });
   claudeSettings({ root: real, packRoot, dryRun, lines });
   playwright({ root: real, dryRun, skip: skipPlaywright, runner, platform, lines });
+  if (dryRun) lines.push(BROWSER_STEP);
   if (!dryRun) {
     const missing = ['AGENTS.override.md', 'CLAUDE.local.md', join('config', 'local-paths.txt')].filter((f) => !existsSync(join(real, f)));
     if (missing.length) throw new InstallError(`setup did not produce ${missing.join(', ')} in ${real}: run "node student/install.mjs" there and read its message`);
     lines.push('done: setup files verified');
+    lines.push(BROWSER_STEP);
     lines.push(`SETUP OK: ${real}`);
     lines.push(`NEXT: start the interview now. Work from ${real}, run "node student/scripts/session-start.mjs" there, and follow student/AGENTS.student.md.`);
   }
