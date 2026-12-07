@@ -5,10 +5,11 @@
 // goes through a fake runner; no real agent is reached.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { runHeadless } from '../../lib/headless.mjs';
-import { LESSONS_FILE, MAX_THREADS, lessonsDue, outreachStats, readLessons, statsLines, weeklyLessons } from '../../lib/outreach-lessons.mjs';
+import { LESSONS_FILE, MAX_THREADS, STATE_FILE, STYLES_FILE, lessonsDue, outreachStats, readActiveStyles, readLessons, readStyles, recordStyles, statsLines, styleStats, weeklyLessons } from '../../lib/outreach-lessons.mjs';
+import { STYLE_IDS } from '../../lib/shared/outreach-text.mjs';
 import { archiveMessage } from '../../lib/thread-archive.mjs';
 import { read as readLedger } from '../../lib/usage-ledger.mjs';
 import { makeRoot } from '../helpers/script-harness.mjs';
@@ -147,5 +148,124 @@ test('the lessons reach the drafting prompt prefix only, never the verifier prom
       assert.ok(!/Keep openers under three sentences|STYLE LESSONS/.test(v.prompt), `${job.action}: the verifier never sees the lessons`);
       assert.ok(!/Keep openers/.test(knownIn(v.prompt) ?? ''), 'the known-true block never holds a lesson');
     }
+  }
+});
+
+// Conversation styles: 15 contacts per style first messaged 30 days before SUNDAY; replied is how many of them answered.
+const STYLE_START = '2026-10-23';
+function styledFixture(r, replied = { 'warm-direct': 8, 'short-call': 1, 'long-rapport': 7, 'common-ground': 6 }) {
+  mkdirSync(join(r.data, 'outreach'), { recursive: true });
+  const ledger = ['date\tname\tcompany\tstyle'];
+  const actionRows = [];
+  for (const style of STYLE_IDS) {
+    for (let i = 1; i <= 15; i++) {
+      const name = `Contact ${style} ${i}`;
+      const company = `Co ${style} ${i} Example`;
+      ledger.push(`${STYLE_START}\t${name}\t${company}\t${style}`);
+      actionRows.push(act('linkedin.message', name, company, STYLE_START));
+      if (i <= replied[style]) actionRows.push(act('linkedin.reply', name, company, '2026-10-25'));
+    }
+  }
+  r.write(`data/${STYLES_FILE}`, `${ledger.join('\n')}\n`);
+  return { actionRows, contactRows: [] };
+}
+const stateOf = (r) => JSON.parse(r.read(`data/${STATE_FILE}`));
+
+// M-002-S3
+test('M-002-S3-gprg a styles ledger adds a Styles section before Lessons, saves the active set and adds a styles summary; readLessons stays lessons only', async () => {
+  const r = makeRoot();
+  try {
+    const { actionRows, contactRows } = styledFixture(r);
+    r.write(`data/${LESSONS_FILE}`, '# Outreach lessons (2026-11-15)\n\n## Lessons\n- Keep openers short.\n');
+    const { headless, calls } = fakeHeadless();
+    const res = await run(r, { headless, actionRows, contactRows });
+    assert.equal(calls.length, 0, 'no thread: no model call');
+    const text = r.read(`data/${LESSONS_FILE}`);
+    assert.ok(text.indexOf('## Styles') >= 0 && text.indexOf('## Styles') < text.indexOf('## Lessons'), text);
+    assert.match(text, /^- short-call: 15 reached, 1 replied \(7%\), 0 asked, 0 referred \(0%\); dropped$/m);
+    assert.match(text, /^- warm-direct: 15 reached, 8 replied \(53%\), 0 asked, 0 referred \(0%\); active$/m);
+    assert.equal(readLessons(r.data), '- Keep openers short.', 'no style line reaches the drafting prompt');
+    assert.deepEqual(stateOf(r).styles, { active: ['warm-direct', 'long-rapport', 'common-ground'], decided: SUNDAY, metric: 'reply' });
+    assert.deepEqual(readActiveStyles(r.data), ['warm-direct', 'long-rapport', 'common-ground']);
+    assert.match(res.line, /; styles: active warm-direct, long-rapport, common-ground; dropped short-call by reply rate; 1 in 5 new contacts still try any style$/);
+  } finally {
+    r.cleanup();
+  }
+});
+
+// M-002-S3: before 21 days the summary says narrowing waits and every style stays in rotation.
+test('M-002-S3-gprg before three weeks the styles summary waits and keeps all four styles', async () => {
+  const r = makeRoot();
+  try {
+    mkdirSync(join(r.data, 'outreach'), { recursive: true });
+    r.write(`data/${STYLES_FILE}`, 'date\tname\tcompany\tstyle\n2026-11-15\tAvery Example\tCo1 Example\tcommon-ground\n');
+    const res = await run(r, { headless: fakeHeadless().headless, actionRows: [act('linkedin.message', 'Avery Example', 'Co1 Example', '2026-11-16')] });
+    assert.match(res.line, /; styles: all 4 in rotation; narrowing waits for 15 contacts per style and 21 days \(warm-direct 0\/15, short-call 0\/15, long-rapport 0\/15, common-ground 1\/15; 14 day\(s\) left\)$/);
+    assert.deepEqual(stateOf(r).styles.active, [...STYLE_IDS]);
+    assert.equal(stateOf(r).styles.metric, null);
+  } finally {
+    r.cleanup();
+  }
+});
+
+// M-002-S7
+test('M-002-S7-gprg a missing or unparsable state keeps all styles; the lever off scores nothing; no ledger writes no styles; unknown styles are skipped', async () => {
+  const r = makeRoot();
+  try {
+    assert.deepEqual(readActiveStyles(r.data), [...STYLE_IDS], 'no state file');
+    r.write(`data/${STATE_FILE}`, '{not json');
+    assert.deepEqual(readActiveStyles(r.data), [...STYLE_IDS], 'unparsable state file');
+    r.write(`data/${STATE_FILE}`, JSON.stringify({ styles: { active: ['retired-style'] } }));
+    assert.deepEqual(readActiveStyles(r.data), [...STYLE_IDS], 'no known id saved');
+
+    const noLedger = await run(r, { headless: fakeHeadless().headless });
+    assert.doesNotMatch(noLedger.line, /styles:/);
+    assert.doesNotMatch(r.read(`data/${LESSONS_FILE}`), /## Styles/);
+    assert.equal('styles' in stateOf(r), false, 'no styles key without a ledger');
+
+    mkdirSync(join(r.data, 'outreach'), { recursive: true });
+    r.write(`data/${STYLES_FILE}`, 'date\tname\tcompany\tstyle\n');
+    const empty = await weeklyLessons({ dataDir: r.data, root: r.root, today: '2026-11-29', headless: fakeHeadless().headless });
+    assert.doesNotMatch(empty.line, /styles:/, 'a header-only ledger is empty');
+    assert.equal('styles' in stateOf(r), false);
+
+    r.write(`data/${STYLES_FILE}`, 'date\tname\tcompany\tstyle\n2026-11-01\tAvery Example\tCo1 Example\tretired-style\n2026-11-01\tBlake Example\tCo2 Example\tshort-call\n2026-11-02\tblake example\tco2 example\tlong-rapport\n');
+    const ledger = readStyles(r.data);
+    assert.deepEqual([...ledger.keys()], ['blake example|co2 example'], 'unknown style skipped; first row per contact wins');
+    assert.equal(ledger.get('blake example|co2 example').style, 'short-call');
+    const stats = styleStats({ assignments: ledger, actionRows: [act('linkedin.message', 'Avery Example', 'Co1 Example', '2026-11-02')], today: SUNDAY });
+    assert.equal(Object.values(stats).reduce((n, o) => n + o.exposed, 0), 0, 'the retired-style contact is not counted');
+    assert.equal(stats['short-call'].assigned, 1);
+
+    const off = makeRoot();
+    try {
+      styledFixture(off);
+      off.write('config/levers.yml', 'outreach_lessons: off\n');
+      const saved = JSON.stringify({ lastRun: '2026-11-01', styles: { active: ['warm-direct'], decided: '2026-11-01', metric: 'reply' } });
+      off.write(`data/${STATE_FILE}`, saved);
+      const res = await run(off, { headless: fakeHeadless().headless });
+      assert.equal(res.ran, false);
+      assert.equal(off.read(`data/${STATE_FILE}`), saved, 'the saved active set is untouched');
+      assert.deepEqual(readActiveStyles(off.data), ['warm-direct']);
+    } finally {
+      off.cleanup();
+    }
+  } finally {
+    r.cleanup();
+  }
+});
+
+// M-002-S6: appendTsv writes a cell starting with = + - or @ with a leading quote; readStyles reads it back as written.
+test('M-002-S6-gprg a name or company starting with - or @ reads back under its own key and gets no second ledger row', async () => {
+  const r = makeRoot();
+  try {
+    const row = { date: SUNDAY, name: '-Ann Example', company: '@Co Example', style: 'short-call' };
+    assert.equal(await recordStyles(r.data, [row]), 1);
+    assert.match(r.read(`data/${STYLES_FILE}`), /\t'-Ann Example\t'@Co Example\t/, 'the ledger cells are quoted against spreadsheet formulas');
+    assert.equal(readStyles(r.data).get('-ann example|@co example')?.style, 'short-call');
+    assert.equal(await recordStyles(r.data, [{ ...row, style: 'long-rapport' }]), 0, 'a second run adds no row');
+    assert.equal(r.read(`data/${STYLES_FILE}`).trim().split('\n').length, 2);
+  } finally {
+    r.cleanup();
   }
 });
