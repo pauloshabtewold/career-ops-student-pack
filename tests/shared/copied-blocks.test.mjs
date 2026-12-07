@@ -59,8 +59,8 @@ for (const file of ['resume-checks.mjs', 'resume-tailor.mjs', 'fill-check.mjs', 
   });
 }
 
-// The form-answers.mjs copies: a module with no copied region (combobox.mjs) has nothing to drift and passes.
-for (const file of ['combobox.mjs', 'answer-rules.mjs', 'session-answer.mjs', 'protected-answer.mjs']) {
+// The form-answers.mjs copies.
+for (const file of ['answer-rules.mjs', 'session-answer.mjs', 'protected-answer.mjs']) {
   test(`${file}: every copied form-answers.mjs declaration matches its source module text`, () => {
     for (const { source, text } of copiedRegions(read(file))) {
       const copied = declarations(text);
