@@ -2,7 +2,8 @@
 // One-command setup for a fresh student: run as `node student/setup.mjs` from the career-ops folder.
 // Steps, in order: refuse a cloud-synced folder, check Node/git/checkout, pin career-ops to the newest tested release,
 // run install.mjs, copy the suggested Codex and Claude Code project configs when missing (never overwriting a
-// student's changed copy), install the Playwright browser, and verify the generated files exist.
+// student's changed copy), install the Playwright browser, verify the generated files exist, and name the browser
+// extension step (everyday Chrome with Claude in Chrome or Codex's extension).
 // Usage: setup.mjs [--root R] [--dry-run] [--skip-playwright]
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -17,6 +18,11 @@ const NPM_TIMEOUT_MS = 10 * 60 * 1000;
 const PLAYWRIGHT_TIMEOUT_MS = 15 * 60 * 1000;
 const CODEX_TEMPLATE = 'templates/codex-config.suggested.toml';
 const CLAUDE_TEMPLATE = 'templates/claude-settings.suggested.json';
+
+// Browser work in sessions moves to the student's everyday Chrome, driven by the Claude in Chrome extension (Claude Code)
+// or Codex's Chrome extension. Until the setup interview moves too, it still opens the automation Chrome for scheduled
+// steps, so the line names both. A script cannot see which extensions Chrome has, so setup names the step.
+export const BROWSER_STEP = 'next step: install the Claude in Chrome extension in your everyday Chrome from the Chrome Web Store (or Codex\'s Chrome extension if you use Codex) and sign in to it; sessions use it for browser work. The setup interview may still open a separate automation Chrome for the scheduled steps. Setup never signs in for you';
 
 const slashed = (p) => String(p).replace(/\\/g, '/').replace(/\/+$/, '');
 
@@ -199,6 +205,8 @@ function claudeSettings({ root, packRoot, dryRun, lines }) {
   lines.push(`${verb}: .claude/settings.local.json: added ${missing.length} missing permission entries, kept everything else`);
 }
 
+// Still needed with browser work in the everyday Chrome: build-resume.mjs renders resume PDFs in Playwright's Chromium
+// and upstream check-liveness.mjs falls back to it when an ATS API cannot answer.
 function playwright({ root, dryRun, skip, runner, platform, lines }) {
   if (skip) {
     lines.push('skipped: playwright chromium install (--skip-playwright)');
@@ -242,10 +250,12 @@ export function setup({
   codexConfig({ root: real, packRoot, dryRun, lines });
   claudeSettings({ root: real, packRoot, dryRun, lines });
   playwright({ root: real, dryRun, skip: skipPlaywright, runner, platform, lines });
+  if (dryRun) lines.push(BROWSER_STEP);
   if (!dryRun) {
     const missing = ['AGENTS.override.md', 'CLAUDE.local.md', join('config', 'local-paths.txt')].filter((f) => !existsSync(join(real, f)));
     if (missing.length) throw new InstallError(`setup did not produce ${missing.join(', ')} in ${real}: run "node student/install.mjs" there and read its message`);
     lines.push('done: setup files verified');
+    lines.push(BROWSER_STEP);
     lines.push(`SETUP OK: ${real}`);
     lines.push(`NEXT: start the interview now. Work from ${real}, run "node student/scripts/session-start.mjs" there, and follow student/AGENTS.student.md.`);
   }
