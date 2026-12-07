@@ -10,6 +10,9 @@ import { basename, join } from 'node:path';
 import { zonedInstant } from '../../lib/clock.mjs';
 import { resolvePaths } from '../../lib/paths.mjs';
 import { autopilot, hourly } from '../../scripts/autopilot.mjs';
+import { collect } from '../../scripts/browser-queue.mjs';
+import { main as contactSearch } from '../../scripts/contact-search.mjs';
+import { recordSkip } from '../../lib/read-runner.mjs';
 import { backfill } from '../../scripts/backfill.mjs';
 import { freshScan } from '../../scripts/fresh-scan.mjs';
 import { PACK_ROOT, TODAY, makeRoot, pipelineText } from '../helpers/script-harness.mjs';
@@ -21,6 +24,10 @@ const PASS = { result: 'pass', tasks: { form: { result: 'pass' }, gmail: { resul
 const NOON = () => zonedInstant('2026-12-03', 'America/Chicago', 12, 0);
 const SEND_OR_SUBMIT = /mail-send|linkedin-send|apply-gate|applied\.mjs|chrome\.mjs|gmail\.mjs/;
 const skips = (r) => (existsSync(join(r.data, 'skipped-reads.json')) ? JSON.parse(readFileSync(join(r.data, 'skipped-reads.json'), 'utf8')) : []);
+
+// A queue item that would let a session open a LinkedIn page without browser-queue.mjs begin (acknowledgement, guard, budget).
+const onLinkedinText = (i) => /linkedin\.com/i.test(`${i.url ?? ''} ${i.gate ?? ''} ${i.target ?? ''}`);
+const unheldLinkedin = (items) => items.filter((i) => !i.held && onLinkedinText(i) && !/^browser-queue\.mjs begin /.test(String(i.gate ?? '')));
 
 function recorder() {
   const children = [];
@@ -57,7 +64,8 @@ test('M-003-S2 a failed preflight makes one check, starts no reply-watch or cont
     const res = await hourly({ paths: resolvePaths({ root: r.root, dataDir: r.data }), today: '2026-12-03', deps: { runner, probe: PASS, preflight: async () => (preflights++, { ok: false, reason: 'not-connected' }), nowFn: NOON, out: () => {} } });
     assert.equal(preflights, 1);
     assert.deepEqual(children, []);
-    assert.deepEqual(skips(r).map((s) => [s.id, s.reason]).sort(), [['contacts:*', 'not-connected'], ['linkedin-accepted', 'not-connected'], ['linkedin-messages', 'not-connected']]);
+    // The contact search leaves no skip: the browser queue lists each due company as contacts:<company> behind begin.
+    assert.deepEqual(skips(r).map((s) => [s.id, s.reason]).sort(), [['linkedin-accepted', 'not-connected'], ['linkedin-messages', 'not-connected']]);
     assert.ok(res.lines.some((l) => /scheduled reads: 3 read\(s\) skipped \(not-connected\)/.test(l)), res.lines.join('\n'));
   } finally {
     r.cleanup();
@@ -71,7 +79,7 @@ test('M-003-S4 chrome_in_schedule yes with no read-probe record starts no child 
     const { children, runner } = recorder();
     const res = await hourly({ paths: resolvePaths({ root: r.root, dataDir: r.data }), today: '2026-12-03', deps: { runner, probe: null, preflight: async () => assert.fail('no preflight with the gate closed'), nowFn: NOON, out: () => {} } });
     assert.deepEqual(children, []);
-    assert.ok(skips(r).length >= 3 && skips(r).every((s) => s.reason === 'scheduled-reads-off'), JSON.stringify(skips(r)));
+    assert.deepEqual(skips(r).map((s) => [s.id, s.reason]).sort(), [['linkedin-accepted', 'scheduled-reads-off'], ['linkedin-messages', 'scheduled-reads-off']], 'no generic contacts:* entry');
     assert.ok(res.lines.includes('scheduled reads off: 3 read(s) wait for the browser queue'), res.lines.join('\n'));
   } finally {
     r.cleanup();
@@ -169,5 +177,32 @@ test('M-003-S13 backfill with the gate closed reports the LinkedIn week read and
     } finally {
       r.cleanup();
     }
+  }
+});
+
+// M-003 review M1
+test('M-003 review M1: under the default config the hourly run and contact-search due record no contacts skip, and the browser queue lists no LinkedIn read outside begin, even with a legacy contacts:* entry', async () => {
+  const r = makeRoot({ config: '' });
+  try {
+    const paths = resolvePaths({ root: r.root, dataDir: r.data });
+    // An entry the earlier hourly run left: an unmapped LinkedIn page that begin cannot start.
+    await recordSkip(paths, { id: 'contacts:*', kind: 'read', url: 'https://www.linkedin.com/search/results/people/', reason: 'scheduled-reads-off', at: '2026-12-03T17:00:00Z' });
+    const { runner } = recorder();
+    await hourly({ paths, today: '2026-12-03', deps: { runner, probe: null, preflight: async () => assert.fail('no preflight'), nowFn: NOON, out: () => {} } });
+    const said = [];
+    await contactSearch(['due', '--root', r.root, '--data-dir', r.data, '--today', '2026-12-03'], { say: (l) => said.push(l), nowFn: NOON, probe: null, queue: [{ company: 'Example Robotics' }] });
+    assert.match(said.join('\n'), /skipped: scheduled reads off/);
+    assert.deepEqual(skips(r).map((s) => s.id), ['contacts:*'], 'nothing new recorded under the default config');
+    const queue = [{ company: 'Example Robotics' }];
+    const items = await collect({ paths, config: {}, deps: { now: NOON(), queue } });
+    assert.deepEqual(unheldLinkedin(items), [], JSON.stringify(items));
+    assert.ok(!items.some(onLinkedinText), JSON.stringify(items));
+    // With the acknowledgement the due company is listed as contacts:<company> behind begin, never as a plain read.
+    const acked = await collect({ paths, config: { outreach: { linkedin_risk_ack: '2026-12-03' } }, deps: { now: NOON(), queue } });
+    assert.deepEqual(unheldLinkedin(acked), [], JSON.stringify(acked));
+    assert.ok(acked.some((i) => i.id === 'contacts:Example Robotics'), JSON.stringify(acked.map((i) => i.id)));
+    assert.ok(!acked.some((i) => i.id === 'contacts:*'), 'the legacy entry is never listed');
+  } finally {
+    r.cleanup();
   }
 });

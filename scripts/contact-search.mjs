@@ -24,7 +24,7 @@ import { createClock } from '../lib/clock.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { lower } from '../lib/outreach-state.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
-import { readPage, readProbeRecord, recordSkip } from '../lib/read-runner.mjs';
+import { readPage, readProbeRecord } from '../lib/read-runner.mjs';
 import { readGateOpen } from '../lib/shared/read-runner-core.mjs';
 import { readTsv, writeTsvAtomic } from '../lib/tsv.mjs';
 import { SOURCES, isEmail } from '../lib/shared/email-address.mjs';
@@ -213,7 +213,6 @@ export function dueCompanies({ queue = [], found = [], contactRows = [], actionR
 // remaining companies wait for the next run.
 async function cmdDue({ paths, config, flags, now, today, deps, say }) {
   if (!readGateOpen(config, deps.probe !== undefined ? deps.probe : readProbeRecord(paths))) {
-    await recordSkip(paths, { id: 'contacts:*', kind: 'read', url: 'https://www.linkedin.com/search/results/people/', reason: 'scheduled-reads-off', at: now.toISOString() });
     say('contact-search: skipped: scheduled reads off; the browser queue lists the due contact searches (run my browser queue)');
     return 0;
   }

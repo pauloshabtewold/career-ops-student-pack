@@ -319,8 +319,10 @@ export async function hourly({ paths, today, deps = {} }) {
     ...(contactsDue ? [{ id: CONTACTS_ID, kind: 'read', url: 'https://www.linkedin.com/search/results/people/', task: 'page' }] : []),
   ];
   const open = (task) => readGateOpen(config, record, task);
+  // The contact search leaves no skipped-reads entry: the browser queue lists each due company as contacts:<company>,
+  // held on the acknowledgement, the guard and the budget like every LinkedIn read begin starts.
   const skipAll = async (list, reason) => {
-    for (const r of list) {
+    for (const r of list.filter((x) => x.id !== CONTACTS_ID)) {
       const { task, ...entry } = r;
       await recordSkip(paths, { ...entry, reason, at: new Date(Number(nowMs)).toISOString() }).catch(() => {});
     }

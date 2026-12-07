@@ -42,7 +42,7 @@ Written by hand; the pack's `tools/parity.mjs` keeps this section when it rewrit
 | Finding | Look-alike companies | Sundays, suggestions only | Sundays, suggestions only | same | - |
 | Finding | Feed health and pipeline check | `local/feed-health.mjs --probe` and `verify-pipeline.mjs` in the daily run | feed health from files in the digest; no verify-pipeline step | gap | follow-up: decide whether the pack adds a verify-pipeline step and whether both share one feed-health check |
 | Schedule | Daily run | the steps of `shared/schedule-parity.mjs` | the steps of `lib/shared/schedule-parity.mjs` | same | - |
-| Schedule | Hourly run | fresh scan, reply watch, approved sends and submits | fresh scan, reply watch, approved sends and submits | same | - |
+| Schedule | Hourly run | fresh scan, reply watch and the daily contact search, read through the read runner behind the read gate; no sends or submits (a live session sends and submits from the browser queue) | fresh scan, reply watch and the daily contact search, read through the read runner behind the read gate; no sends or submits (a live session sends and submits from the browser queue) | same | - |
 | Schedule | Run ledger | daily and fresh rows in `data/v2/runs.tsv` | daily and fresh rows in `data/student-runs.tsv` | same | - |
 | Schedule | Run health | `run-health.mjs` writes a file and keeps a GitHub issue | a Run health section in the daily digest | differs-on-purpose | both judge with the shared run-health-core; a student's pack has no issue to publish to |
 | Other | Apply, outreach and after-apply | - | - | gap | follow-up: a feature-by-feature pass of these areas; this table covers finding and schedule only |
