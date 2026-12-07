@@ -461,8 +461,11 @@ export const outcomeCheck = (before) => `(() => {
   const before = ${JSON.stringify(signsOf(before))};
   if (!before) return { state: 'unconfirmed', detail: 'the page wording before the click could not be read' };
   ${SIGNS}
-  if (signs.password > before.password || signs.signin > before.signin) return { state: 'unconfirmed', detail: 'the submit led to a sign-in or create-account page' };
+  // A new password box is a sign-in or account wall whatever else the page says. New confirmation wording beats new
+  // sign-in wording: Greenhouse's confirmation page adds "Sign in to keep tabs on your application".
+  if (signs.password > before.password) return { state: 'unconfirmed', detail: 'the submit led to a sign-in or create-account page' };
   if (signs.confirm > before.confirm) return { state: 'confirmed', detail: 'confirmation text' };
+  if (signs.signin > before.signin) return { state: 'unconfirmed', detail: 'the submit led to a sign-in or create-account page' };
   return { state: 'waiting' }; })()`;
 
 const siteOf = (url) => {
