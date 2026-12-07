@@ -1,0 +1,300 @@
+#!/usr/bin/env node
+// The browser queue: every piece of browser work waiting for a live session in the student's own Chrome (Claude in
+// Chrome, or the Codex Chrome plugin), in one fixed order: the LinkedIn guard, reply reads, approved applications ready
+// to fill, approved sends, forms to read, then catch-up reads (the ones the schedule skipped or that are due). It only
+// lists and orders work and gates LinkedIn page reads: it never clicks, fills, submits or sends. Each item names the
+// gate that does the work (modes/run.md, modes/browser-queue.md). A LinkedIn read spends its budget at begin, before the
+// page opens, and done ingests only a page captured under a live single-use token.
+// Usage: browser-queue.mjs list [--json] | begin <item-id> | done <item-id> --token T --page FILE | script
+//        [--root R] [--data-dir D] [--today YYYY-MM-DD]
+// Exit 0 ok, 2 usage, 3 refused, 4 wait (a budget limit; the line names the earliest time).
+import { createHash, randomBytes } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { appendAction, readActionLog } from '../lib/action-log.mjs';
+import { UsageError, isMain, parseArgs, runCli } from '../lib/args.mjs';
+import { FIELDS_DIR, formFieldsFile } from '../lib/ats-fields.mjs';
+import { listBatches, readBatch } from '../lib/batch-file.mjs';
+import { createClock } from '../lib/clock.mjs';
+import { loadStudentConfig } from '../lib/config.mjs';
+import { withLock } from '../lib/dir-lock.mjs';
+import {
+  LINKEDIN_ACCEPTED_URL, LINKEDIN_FEED_URL, LINKEDIN_MESSAGING_URL, beginFresh, finishAccepted, finishFresh, finishMessages, finishPeople, finishProbe,
+} from '../lib/linkedin-read.mjs';
+import { resolvePaths } from '../lib/paths.mjs';
+import { readSkips } from '../lib/read-runner.mjs';
+import { readTsv } from '../lib/tsv.mjs';
+import { NOTHING_WAITING, TOKEN_TTL_MS, linkedinAction, orderItems, renderQueue } from '../lib/shared/browser-queue.mjs';
+import { ackGiven, guardMode, guardRefusal } from '../lib/shared/linkedin-guard.mjs';
+import { CAPTURE_SCRIPT, parseCapture, readOutputFromCapture } from '../lib/shared/page-capture.mjs';
+import { approvedUnsent, submittedLinks } from './autopilot.mjs';
+import { CEILINGS, approvedItem, evaluate } from './budget.mjs';
+import { dueCompanies, peopleSearchUrl } from './contact-search.mjs';
+import { FOUND_FILE, loadQueue } from './outreach-day.mjs';
+import { replyQuery } from './reply-watch.mjs';
+
+export const EXIT = Object.freeze({ ok: 0, usage: 2, refused: 3, wait: 4 });
+export const TOKENS_FILE = join('browser-queue', 'tokens.json');
+export const FORMS_FILE = 'forms-to-read.json';
+export const SCHEDULED_REFUSAL = 'browser-queue: never runs inside a scheduled run; a live session works the queue';
+const LINKEDIN_HOST = 'https://www.linkedin.com/';
+const SESSION = 'browser-queue';
+
+// The fill gate: the standard fill path lives in modes/run.md 'apply to N'; the queue only names it.
+export const fillGate = (batchId, item, tabUrl) => [
+  `modes/run.md 'apply to N' or 'fill batch B': open a new tab in the Claude tab group straight to the plan's tab.url (${tabUrl || 'the ATS apply URL'}), never a short link;`,
+  'the code-first fill (guided-filling thread) through javascript_tool, then Claude for the rest; upload plan.sent.resume with file_upload on the hidden file input;',
+  'after the resume upload read every field back with javascript_tool and show the student the table and a screenshot; the student clicks Submit themselves;',
+  `or they say 'submit it' and the session runs apply-gate.mjs record --submit --words '<their words>' (submit thread; it refuses when the page differs from the table they were shown and otherwise runs the budget check and logs apply.pending) and clicks Submit only after it exits 0, then reads the confirmation page;`,
+  `a refusal or no confirmation stops the session and the student clicks; then the submitted command applied.mjs --batch-id ${batchId} --item ${item}`,
+].join(' ');
+
+const readJson = (file, fallback) => {
+  try {
+    return existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : fallback;
+  } catch {
+    return fallback;
+  }
+};
+const atomicJson = (file, value) => {
+  mkdirSync(dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.tmp`;
+  writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`);
+  renameSync(tmp, file);
+};
+const formId = (url) => `form:${createHash('sha256').update(String(url)).digest('hex').slice(0, 12)}`;
+const toMinutes = (hhmm) => {
+  const [h, m] = String(hhmm).split(':').map(Number);
+  return h * 60 + m;
+};
+function inWindow(config, now) {
+  const t = createClock({ timezone: config.timezone }).localTime(now);
+  const mins = t.hour * 60 + t.minute;
+  return mins >= toMinutes(CEILINGS.window_start.value) && mins < toMinutes(CEILINGS.window_end.value);
+}
+const planFileOf = (dataDir, it) => it.plan || join(dataDir, 'fill-plans', it.batchId, `${it.item}.json`);
+const linkedinGate = (id, url) => `browser-queue.mjs begin ${id}; open ${url} in a Claude tab, run the output of browser-queue.mjs script there with javascript_tool, save the result to a file, then browser-queue.mjs done ${id} --token T --page FILE`;
+
+// Why a LinkedIn read waits, or null: { held, reason, wait } with wait set for a budget wait.
+function linkedinHold({ id, action, args, ctx, windowed }) {
+  const { config, rows, now, mode } = ctx;
+  if (!ackGiven(config.outreach?.linkedin_risk_ack)) return { reason: 'LinkedIn risk notice not acknowledged (linkedin-guard.mjs notice, then ack --yes)' };
+  if (id !== 'guard' && mode.mode !== 'run') return { reason: guardRefusal(mode) };
+  if (windowed && !inWindow(config, now)) return { reason: 'outside the LinkedIn window (08:00-22:00)' };
+  if (!action || id === 'guard') return null;
+  const verdict = evaluate({ action, args, history: rows, config, session: SESSION, now });
+  if (verdict.status === 'wait') return { reason: `budget wait; earliest ${verdict.earliest}`, wait: true };
+  if (verdict.status !== 'ok') return { reason: verdict.reason };
+  return null;
+}
+
+function linkedinItem({ id, kind, target, url, args, ctx, windowed = false }) {
+  const hold = linkedinHold({ id, action: linkedinAction(id), args, ctx, windowed });
+  return { id, kind, target, url, args, gate: linkedinGate(id, url), held: Boolean(hold), reason: hold?.reason ?? null, wait: Boolean(hold?.wait) };
+}
+
+async function sendItems(dataDir, rows) {
+  const out = [];
+  for (const id of listBatches(dataDir)) {
+    const b = readBatch(dataDir, id);
+    if (b?.kind !== 'outreach') continue;
+    (b.items ?? []).forEach((it, i) => {
+      if (!approvedItem(rows, id, i + 1)) return;
+      const tool = it.channel === 'email' ? 'mail-send.mjs' : 'linkedin-send.mjs';
+      out.push({ id: `send:${id}:${i + 1}`, kind: 'send', target: `${it.channel ?? 'linkedin'} to ${it.target ?? 'contact'} at ${it.company ?? ''}`, gate: `send it through ${tool} for batch ${id} item ${i + 1}, one at a time after its check passes (modes/browser-queue.md, Sends)` });
+    });
+  }
+  return out;
+}
+
+async function applyItems(dataDir, rows) {
+  const done = submittedLinks(dataDir, rows);
+  const fill = [];
+  const forms = [];
+  for (const it of await approvedUnsent(dataDir)) {
+    if (it.finish || done.has(String(it.link).toLowerCase())) continue;
+    const plan = readJson(planFileOf(dataDir, it), null);
+    if (Array.isArray(plan?.fields) && plan.fields.length) {
+      fill.push({ id: `fill:${it.batchId}:${it.item}`, kind: 'fill', target: `${it.company} (batch ${it.batchId} item ${it.item})`, gate: fillGate(it.batchId, it.item, plan?.tab?.url) });
+    } else if (it.link) {
+      forms.push({ id: formId(it.link), kind: 'form', target: `${it.company} ${it.link}`, gate: `open ${it.link} in a Claude tab, read the form with the session form read (modes/run.md), then fill-plan.mjs --replan for batch ${it.batchId} item ${it.item}` });
+    }
+  }
+  return { fill, forms };
+}
+
+function formRows(dataDir) {
+  const dir = join(dataDir, FIELDS_DIR);
+  const rows = readJson(join(dataDir, FORMS_FILE), []);
+  return (Array.isArray(rows) ? rows : []).filter((r) => /^https:\/\//.test(String(r?.url ?? '')) && !existsSync(formFieldsFile(dir, r.url))).map((r) => ({
+    id: formId(r.url), kind: 'form', target: `${r.company ?? ''} ${r.url}`.trim(), gate: `open ${r.url} in a Claude tab, read the form with the session form read (modes/run.md), then fill-plan.mjs --replan`,
+  }));
+}
+
+// LinkedIn reads are listed only once LinkedIn is in use (an acknowledgement of any date in the config, or any LinkedIn
+// row in the action log), so a student who never turned LinkedIn on sees an empty queue rather than held reads.
+const linkedinInUse = (config, rows) => Boolean(String(config.outreach?.linkedin_risk_ack ?? '').trim()) || rows.some((r) => String(r.action).startsWith('linkedin.'));
+
+const gmailGate = (query) => `search Gmail with the connector or in Chrome for ${query}, at most 10 conversations, write [{id,ts,from,subject,text,channel:email}] to a file, then reply-watch.mjs poll --input FILE`;
+
+// Every waiting item in queue order. deps: now (Date), queue (contact-search queue rows).
+export async function collect({ paths, config, deps = {} }) {
+  const now = deps.now ?? new Date();
+  const rows = await readActionLog(join(paths.dataDir, 'action-log.tsv'));
+  const mode = guardMode(rows);
+  const ctx = { config, rows, now, mode };
+  const items = [];
+  if (mode.mode === 'stopped') items.push({ id: 'guard', kind: 'guard', target: `LinkedIn guard stopped after a ${mode.state} page`, held: true, reason: 'resolve it in Chrome, then linkedin-guard.mjs clear --yes' });
+  if (mode.mode === 'paused') items.push(linkedinItem({ id: 'guard', kind: 'guard', target: 'LinkedIn is signed out: sign-in probe of the feed', url: LINKEDIN_FEED_URL, args: {}, ctx }));
+  const query = replyQuery(rows, now.getTime());
+  if (query) items.push({ id: 'replies-gmail', kind: 'replies', target: 'outreach replies in Gmail', query, gate: gmailGate(query) });
+  const linkedin = linkedinInUse(config, rows);
+  if (linkedin) {
+    items.push(linkedinItem({ id: 'linkedin-messages', kind: 'replies', target: 'LinkedIn messages', url: LINKEDIN_MESSAGING_URL, args: { target: 'messages' }, ctx }));
+    items.push(linkedinItem({ id: 'linkedin-accepted', kind: 'replies', target: 'LinkedIn accepted invitations', url: LINKEDIN_ACCEPTED_URL, args: { target: 'accepted' }, ctx }));
+  }
+  const { fill, forms } = await applyItems(paths.dataDir, rows);
+  items.push(...fill, ...(await sendItems(paths.dataDir, rows)), ...forms, ...formRows(paths.dataDir));
+  const listed = new Set(items.map((i) => i.id));
+  if (linkedin) {
+    items.push(linkedinItem({ id: 'linkedin-fresh', kind: 'read', target: 'LinkedIn fresh search (next saved search)', url: 'https://www.linkedin.com/jobs/search/', args: { target: 'fresh-search' }, ctx, windowed: true }));
+    const { rows: found } = await readTsv(join(paths.dataDir, FOUND_FILE));
+    const { rows: contactRows } = await readTsv(join(paths.dataDir, 'contacts.tsv'));
+    const queue = deps.queue ?? (await loadQueue({ paths, config, today: deps.today, actionRows: rows, n: config.outreach?.warm_to ?? 50 }).catch(() => []));
+    for (const company of dueCompanies({ queue, found, contactRows, actionRows: rows, nowMs: now.getTime() })) {
+      items.push(linkedinItem({ id: `contacts:${company}`, kind: 'read', target: `contact search: ${company}`, url: peopleSearchUrl(company), args: { target: 'contact-search', company }, ctx, windowed: true }));
+    }
+  }
+  for (const s of readSkips(paths)) {
+    if (!s?.id || listed.has(s.id) || items.some((i) => i.id === s.id) || String(s.id).startsWith('form:')) continue;
+    const id = String(s.id);
+    if (linkedinAction(id)) {
+      items.push({ ...linkedinItem({ id, kind: 'read', target: `${s.url ?? id} (skipped: ${s.reason})`, url: s.url ?? LINKEDIN_HOST, args: { target: id }, ctx }), skipped: s.reason });
+    } else {
+      items.push({ id, kind: 'read', target: `${s.query ?? s.url ?? id} (skipped: ${s.reason})`, gate: s.query ? gmailGate(s.query) : `read ${s.url} in a Claude tab`, skipped: s.reason });
+    }
+  }
+  return orderItems(items);
+}
+
+const loadConfig = async (paths) => (await loadStudentConfig({ root: paths.root })) ?? {};
+
+async function cmdList({ paths, config, flags, deps, say }) {
+  const items = await collect({ paths, config, deps });
+  say(flags.json ? JSON.stringify(items.map(({ args, wait, ...rest }) => rest), null, 2) : renderQueue(items));
+  return EXIT.ok;
+}
+
+async function cmdBegin({ paths, config, positionals, deps, say }) {
+  const id = positionals[0];
+  if (!id) throw new UsageError('begin needs an item id');
+  const action = linkedinAction(id);
+  if (!action) {
+    say(`browser-queue: begin takes a LinkedIn read only (linkedin-fresh, linkedin-messages, linkedin-accepted, contacts:<company>, guard); ${id} is worked in the session by its gate`);
+    return EXIT.refused;
+  }
+  const now = deps.now ?? new Date();
+  const item = (await collect({ paths, config, deps: { ...deps, now } })).find((i) => i.id === id);
+  if (!item) {
+    say(`browser-queue: ${id} is not in the queue`);
+    return EXIT.refused;
+  }
+  if (item.held) {
+    say(`browser-queue: ${id} held: ${item.reason}`);
+    return item.wait ? EXIT.wait : EXIT.refused;
+  }
+  const today = deps.today ?? createClock({ timezone: config.timezone }).localTime(now).date;
+  await appendAction(join(paths.dataDir, 'action-log.tsv'), { ts: now.toISOString(), date: today, session: SESSION, action, target: item.args?.target ?? id, company: item.args?.company ?? '', approval: '', detail: 'via=browser-queue' });
+  const pick = id === 'linkedin-fresh' ? beginFresh({ paths, config, now }) : null;
+  const url = pick?.url ?? item.url;
+  const token = randomBytes(8).toString('hex');
+  const file = join(paths.dataDir, TOKENS_FILE);
+  mkdirSync(dirname(file), { recursive: true });
+  await withLock(file, () => {
+    const live = readJson(file, []).filter((t) => !t.used && now.getTime() - t.issuedMs <= TOKEN_TTL_MS);
+    atomicJson(file, [...live, { token, id, url, pick, issuedMs: now.getTime(), used: false }]);
+  });
+  say(`url: ${url}`);
+  say(`token: ${token}`);
+  say('capture: run the output of browser-queue.mjs script in the page with javascript_tool and save the result to a file');
+  return EXIT.ok;
+}
+
+// The token check and the used mark happen in one locked section, so two done calls with one token ingest once.
+async function claimToken({ paths, id, token, nowMs }) {
+  const file = join(paths.dataDir, TOKENS_FILE);
+  mkdirSync(dirname(file), { recursive: true });
+  return withLock(file, () => {
+    const all = readJson(file, []);
+    const hit = all.find((t) => t.token === token);
+    if (!hit) return { refused: 'unknown token' };
+    if (nowMs - hit.issuedMs > TOKEN_TTL_MS) return { refused: 'the token is older than one hour; run begin again' };
+    if (hit.used) return { refused: 'the token was already used' };
+    // Any presentation of a live token spends it, so a token refused for another item cannot be retried.
+    atomicJson(file, all.map((t) => (t.token === token ? { ...t, used: true } : t)));
+    if (hit.id !== id) return { refused: `the token was issued for ${hit.id}` };
+    return { entry: hit };
+  });
+}
+
+const FINISH = {
+  'linkedin-fresh': (a) => finishFresh(a),
+  'linkedin-messages': (a) => finishMessages(a),
+  'linkedin-accepted': (a) => finishAccepted(a),
+  guard: (a) => finishProbe(a),
+};
+
+async function cmdDone({ paths, config, positionals, flags, deps, say }) {
+  const id = positionals[0];
+  if (!id || !flags.token || !flags.page) throw new UsageError('done needs <item-id> --token T --page FILE');
+  const now = deps.now ?? new Date();
+  const claim = await claimToken({ paths, id, token: flags.token, nowMs: now.getTime() });
+  if (claim.refused) {
+    say(`browser-queue: done refused (${claim.refused}); nothing ingested`);
+    return EXIT.refused;
+  }
+  let capture;
+  try {
+    capture = parseCapture(readFileSync(flags.page, 'utf8'));
+  } catch (err) {
+    say(`browser-queue: done refused (${String(err.message).split('\n')[0]}); nothing ingested`);
+    return EXIT.refused;
+  }
+  if (!capture.url.startsWith(LINKEDIN_HOST)) {
+    say('browser-queue: done refused (the page is not on https://www.linkedin.com/); nothing ingested');
+    return EXIT.refused;
+  }
+  const today = deps.today ?? createClock({ timezone: config.timezone }).localTime(now).date;
+  const args = { paths, config, output: readOutputFromCapture(capture), pick: claim.entry.pick, url: claim.entry.url, now, today, deps, say };
+  const res = id.startsWith('contacts:') ? await finishPeople({ ...args, company: id.slice('contacts:'.length) }) : await FINISH[id](args);
+  if (res.mode !== 'run') {
+    say(`LinkedIn showed a ${res.state} page; LinkedIn work is ${res.mode}`);
+    return EXIT.refused;
+  }
+  say(`browser-queue: ${id} done (${Object.entries(res).filter(([k]) => !['mode', 'state'].includes(k)).map(([k, v]) => `${k} ${v}`).join(', ') || 'ok'})`);
+  return EXIT.ok;
+}
+
+async function cmdScript({ say }) {
+  say(CAPTURE_SCRIPT);
+  return EXIT.ok;
+}
+
+const COMMANDS = { list: cmdList, begin: cmdBegin, done: cmdDone, script: cmdScript };
+
+export async function main(argv = process.argv.slice(2), deps = {}) {
+  const say = deps.out ?? ((l) => console.log(l));
+  if ((deps.env ?? process.env).CAREER_OPS_SCHEDULED === '1') {
+    say(SCHEDULED_REFUSAL);
+    return EXIT.refused;
+  }
+  const { command, positionals: rest, flags } = parseArgs(argv, { flags: { token: 'string', page: 'string' } });
+  if (!Object.hasOwn(COMMANDS, command ?? '')) throw new UsageError('usage: browser-queue.mjs list [--json] | begin <item-id> | done <item-id> --token T --page FILE | script');
+  const paths = resolvePaths({ root: flags.root, dataDir: flags.dataDir });
+  const config = await loadConfig(paths);
+  return COMMANDS[command]({ paths, config, positionals: rest, flags, deps: { ...deps, ...(flags.today ? { today: flags.today } : {}) }, say });
+}
+
+export { NOTHING_WAITING };
+
+if (isMain(import.meta.url)) await runCli(() => main());

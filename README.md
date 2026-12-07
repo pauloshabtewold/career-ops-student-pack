@@ -107,6 +107,15 @@ Applying, the Handshake pass and LinkedIn outreach run in a browser you sign in 
 - **Playwright.** Upstream also uses its own headless browser for some pages. In the career-ops folder run `npx playwright install chromium` once. Upstream's `doctor.mjs` also warns when the Playwright MCP tools are missing; the pack uses Claude in Chrome for browser steps, so that warning can be left alone.
 - **Fewer permission prompts.** `templates/claude-settings.suggested.json` in the pack lists the pack commands that are safe to allow without asking each time. `setup.mjs` adds them to `.claude/settings.local.json` in the career-ops folder, a project file that applies to that folder only; it never touches your own Claude Code settings.
 
+## Browser work: why it is built this way
+
+- The read runner (`lib/read-runner.mjs`) only reads. It runs `claude -p --chrome` with no built-in tools, only the Claude in Chrome tools, every write tool denied, `--permission-mode dontAsk`, and a PreToolUse hook (`lib/read-hook.mjs`) that blocks a non-read tool, an unsupplied script or another host before the call runs; the stream audit re-checks the same rules after the run. The hook is the control because an audit after exit cannot undo a click or a request that already left the machine.
+- The scheduled read gate is `chrome_in_schedule: yes` plus a pass result in `data/read-probe.json`. Only `tools/read-probe.mjs` writes it, on 127.0.0.1 mock pages; form and Gmail reads also need `read-probe --task form` and `--task gmail`. The runner refuses reads in a scheduled run (`CAREER_OPS_SCHEDULED=1`) while the gate is closed, because `chrome_in_schedule` alone could be switched on before the runner was ever checked on this machine.
+- One preflight per scheduled run: the runner checks the extension once per process and hands a pass to its child readers through `CAREER_OPS_PREFLIGHT`, and a failed check skips every read, so a disconnected or stalled extension (anthropics/claude-code#40669) costs one spawn per run.
+- Everything else waits in the browser queue (`scripts/browser-queue.mjs`), which a live session works from `modes/run.md`. The queue lists and gates work and never clicks, fills, submits or sends. A LinkedIn read spends its budget at `begin`, before the page opens, so a read that fails or crashes after the page opens has still spent its place, the same rule fresh-scan follows.
+- The shared modules are the source; the personal repo keeps byte copies checked by SHA256SUMS.
+- LinkedIn's terms forbid automating extensions, so the guard limits stay and the acknowledgement is asked again (only an acknowledgement dated 2026-12-07 or later counts).
+
 ## Update
 
 ```
