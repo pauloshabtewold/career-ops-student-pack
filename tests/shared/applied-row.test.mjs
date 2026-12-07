@@ -170,30 +170,52 @@ test('real upstream: a new posting gets an Applied row, an Evaluated row moves t
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('real upstream: student/scripts/applied.mjs records a session submit from its fill plan, once', { skip: UPSTREAM && existsSync(join(UPSTREAM, 'merge-tracker.mjs')) ? false : 'CAREER_OPS_UPSTREAM_DIR not set to a career-ops checkout' }, () => {
+test('real upstream: student/scripts/applied.mjs logs the two budget rows for an approved item, then its Applied row, once', { skip: UPSTREAM && existsSync(join(UPSTREAM, 'merge-tracker.mjs')) ? false : 'CAREER_OPS_UPSTREAM_DIR not set to a career-ops checkout' }, async () => {
   const dir = root();
   try {
-    mkdirSync(join(dir, 'data', 'fill-plans', 'b1'), { recursive: true });
-    writeFileSync(join(dir, 'data', 'fill-plans', 'b1', '1.json'), JSON.stringify({ batchId: 'b1', item: 1, company: 'Initech', role: 'SDET Intern', url: 'https://jobs.ashbyhq.com/initech/333', score: 4.1 }));
+    const dataDir = join(dir, 'data');
+    const short = 'https://go.vansh.nyc/fake-initech';
+    const ats = 'https://jobs.ashbyhq.com/initech/333/application';
+    const { writeBatches } = await import('../../lib/batch-file.mjs');
+    const [id] = writeBatches(dataDir, { date: '2026-12-07', kind: 'apply', items: [{ company: 'Initech', role: 'SDET Intern', score: 4.1, preview: 'Fake.', link: short }, { company: 'Hooli', role: 'QA Intern', score: 4.0, preview: 'Fake.', link: 'https://jobs.lever.co/hooli/444/apply' }] });
+    mkdirSync(join(dataDir, 'fill-plans', id), { recursive: true });
+    writeFileSync(join(dataDir, 'fill-plans', id, '1.json'), JSON.stringify({ batchId: id, item: 1, company: 'Initech', role: 'SDET Intern', url: short, link: short, tab: { url: ats }, score: 4.1 }));
+    writeFileSync(join(dataDir, 'fill-plans', id, '2.json'), JSON.stringify({ batchId: id, item: 2, company: 'Hooli', role: 'QA Intern', url: 'https://jobs.lever.co/hooli/444/apply', score: 4.0 }));
     const env = { ...process.env };
     delete env.CAREER_OPS_TRACKER;
-    const cli = (args) => {
-      try { return { code: 0, out: execFileSync(process.execPath, [join(import.meta.dirname, '..', '..', 'scripts', 'applied.mjs'), ...args, '--root', UPSTREAM, '--data-dir', join(dir, 'data')], { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }) }; }
+    const node = (script, args) => {
+      try { return { code: 0, out: execFileSync(process.execPath, [join(import.meta.dirname, '..', '..', 'scripts', script), ...args, '--root', UPSTREAM, '--data-dir', dataDir], { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }) }; }
       catch (err) { return { code: err.status, out: String(err.stdout) + String(err.stderr) }; }
     };
-    const first = cli(['--batch-id', 'b1', '--item', '1']);
+    const approve = node('batch.mjs', ['approve', id, 'approve 1']);
+    assert.equal(approve.code, 0, approve.out);
+    const cli = (args) => node('applied.mjs', args);
+    const first = cli(['--batch-id', id, '--item', '1']);
     assert.equal(first.code, 0, first.out);
+    assert.match(first.out, /budget: logged apply\.pending for item 1/);
+    assert.match(first.out, /budget: logged apply\.submit for item 1/);
     assert.match(first.out, /^tracker: added #3 Initech \u2014 SDET Intern as Applied$/m);
+    const log = readFileSync(join(dataDir, 'action-log.tsv'), 'utf8');
+    assert.equal((log.match(new RegExp(`\\tapply\\.pending\\t${short.replace(/[.]/g, '\\.')}\\tInitech\\t`, 'g')) ?? []).length, 1, log);
+    assert.equal((log.match(/\tapply\.submit\t/g) ?? []).length, 1, log);
+    const again = cli(['--batch-id', id, '--item', '1']);
+    assert.equal(again.code, 0, again.out);
+    assert.match(again.out, /already logged as submitted; no new budget rows/);
+    assert.match(again.out, /kept at Applied/);
+    const unapproved = cli(['--batch-id', id, '--item', '2']);
+    assert.equal(unapproved.code, 1, unapproved.out);
+    assert.match(unapproved.out, /budget: log apply\.pending refused/);
+    assert.match(unapproved.out, /tracker: added #4 Hooli \u2014 QA Intern as Applied/);
     const noUrl = cli(['--company', 'Acme Robotics', '--role', 'Software Engineer Intern']);
     assert.equal(noUrl.code, 1, 'no URL: refused, so a tracked posting never gets a second row');
     assert.match(noUrl.out, /names no posting URL/);
     const moved = cli(['--company', 'Acme Robotics', '--role', 'Software Engineer Intern', '--url', 'https://boards.greenhouse.io/acme/jobs/111']);
     assert.match(moved.out, /tracker: #1 Acme Robotics \u2014 Software Engineer Intern set to Applied \(was Evaluated\)/);
-    const again = cli(['--batch-id', 'b1', '--item', '1']);
-    assert.match(again.out, /kept at Applied/);
-    const text = readFileSync(join(dir, 'data', 'applications.md'), 'utf8');
-    assert.match(text, /\| Initech \| SDET Intern \| N\/A \| Applied \|.*submitted in a session, batch b1 item 1, fit 4\.1/);
+    const text = readFileSync(join(dataDir, 'applications.md'), 'utf8');
+    assert.match(text, /\| Initech \| SDET Intern \| N\/A \| Applied \|.*submitted by the student, batch .* item 1, fit 4\.1 \| \[ashby\]/);
+    assert.doesNotMatch(text, /go\.vansh\.nyc/, 'the tracker gets the employer URL');
     assert.equal(text.match(/Initech/g).length, 1);
     assert.equal(cli(['--item', '1']).code, 2);
+    if (process.env.PROOF_FILE) writeFileSync(process.env.PROOF_FILE, `${first.out}\n${again.out}\n${unapproved.out}\n${moved.out}\n${log}\n${text}`);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

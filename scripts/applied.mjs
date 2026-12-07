@@ -1,21 +1,63 @@
 #!/usr/bin/env node
-// applied.mjs: the Applied tracker row of a submitted application. trackApplied is the hook a confirmed submit calls
-// (the apply-gate "done --outcome confirmed" step); a submit the student made by hand runs this CLI once the site has
-// confirmed it. The row is written only through upstream merge-tracker.mjs (new row) or set-status.mjs (existing
-// row), see lib/shared/applied-row.mjs; nobody edits data/applications.md by hand. It records the tracker row only:
-// no budget log, no package mark, nothing sent.
+// applied.mjs: the step a session runs when the student says "submitted" after clicking Submit themselves in their own
+// Chrome. For a batch item it logs budget.mjs apply.pending and then apply.submit (apply.easy_apply with --kind
+// easy-apply), both with --batch-id, --item, --target and --company, then writes the Applied tracker row: a headed TSV
+// in batch/tracker-additions/ with the employer URL, merged by upstream merge-tracker.mjs, or set-status.mjs for a row
+// already tracked (see lib/shared/applied-row.mjs). Nobody edits data/applications.md by hand. An item whose submit is
+// already logged skips the two budget logs. A refused budget log still writes the tracker row, because the application
+// went out, and exits 1 with the refusal. A job with no batch item (--company/--role/--url) gets only the tracker row.
 // Usage (from the career-ops dir):
-//   node student/scripts/applied.mjs --batch-id ID --item N          (company, role and link from the fill plan)
+//   node student/scripts/applied.mjs --batch-id ID --item N [--kind apply|easy-apply]
 //   node student/scripts/applied.mjs --company C --role R --url U   (the URL keeps a tracked posting from a second row)
-// Exit 0 added, set or kept; 1 the row could not be written (the line says why); 2 usage.
+// Exit 0 logged and tracked; 1 a budget log or the tracker row failed (the lines say why); 2 usage.
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { UsageError, isMain, parseArgs, runCli } from '../lib/args.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { runResult } from '../lib/run.mjs';
+import { detailValue, readActionLog } from '../lib/action-log.mjs';
 import { appliedLine, recordApplied } from '../lib/shared/applied-row.mjs';
+import { isShortLink } from '../lib/shared/short-links.mjs';
 
-const FLAGS = { 'batch-id': 'string', item: 'int', company: 'string', role: 'string', url: 'string' };
+const KINDS = { apply: 'apply.submit', 'easy-apply': 'apply.easy_apply' };
+const SENDS = Object.values(KINDS);
+
+// The employer's own posting URL for the tracker: the ATS page the form was filled on (plan.tab.url), else the batch
+// link, never a job-list short link when anything else is known.
+export function employerUrl(plan) {
+  const urls = [plan.tab?.url, plan.link, plan.url].filter((u) => /^https?:\/\//.test(String(u ?? '')));
+  return urls.find((u) => !isShortLink(u)) ?? urls[0] ?? '';
+}
+
+// apply.pending then the send row, as chrome.mjs submit logged them around its click. Lines say what happened; returns
+// false when budget.mjs refused one.
+export async function logSubmit({ plan, paths, batchId, item, kind = 'apply', deps = {}, say }) {
+  const action = KINDS[kind];
+  const rows = await readActionLog(join(paths.dataDir, 'action-log.tsv'));
+  const mine = rows.filter((r) => detailValue(r.detail, 'batch') === batchId && Number(detailValue(r.detail, 'item')) === item);
+  if (mine.some((r) => SENDS.includes(r.action))) {
+    say(`budget: item ${item} of ${batchId} is already logged as submitted; no new budget rows`);
+    return true;
+  }
+  const run = deps.runner ?? runResult;
+  const common = ['--company', String(plan.company ?? ''), '--batch-id', batchId, '--item', String(item), '--root', paths.root, '--data-dir', paths.dataDir, '--target', String(plan.url ?? '')];
+  const steps = [
+    ...(mine.some((r) => r.action === 'apply.pending') ? [] : [['apply.pending']]),
+    [action, ...(plan.track ? ['--track', plan.track] : [])],
+  ];
+  for (const [step, ...extra] of steps) {
+    const res = run(process.execPath, [join(paths.packRoot, 'scripts', 'budget.mjs'), 'log', step, ...extra, ...common], { cwd: paths.root });
+    const line = String(res.stdout || res.stderr || '').trim().split(/\r?\n/).pop();
+    if (res.code !== 0) {
+      say(`budget: log ${step} refused (exit ${res.code}: ${line}); the application went out, so the tracker row is still written`);
+      return false;
+    }
+    say(`budget: logged ${step} for item ${item} of ${batchId}`);
+  }
+  return true;
+}
+
+const FLAGS = { 'batch-id': 'string', item: 'int', kind: 'string', company: 'string', role: 'string', url: 'string' };
 
 // The children get CAREER_OPS_ROOT so upstream writes to the same data root this pack reads. how names the submit path
 // in the row's note.
@@ -36,20 +78,19 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
   const { flags } = parseArgs(argv, { flags: FLAGS });
   const paths = resolvePaths({ root: flags.root, dataDir: flags.dataDir });
   const say = deps.say ?? ((line) => console.log(line));
-  let plan;
-  let how;
   if (flags.batchId || flags.item !== undefined) {
     if (!flags.batchId || !Number.isInteger(flags.item)) throw new UsageError('applied needs --batch-id ID --item N, or --company C --role R --url U');
+    const kind = flags.kind ?? 'apply';
+    if (!KINDS[kind]) throw new UsageError('--kind must be apply or easy-apply');
     const file = join(paths.dataDir, 'fill-plans', flags.batchId, `${flags.item}.json`);
     if (!existsSync(file)) throw new UsageError(`no fill plan at ${file}; pass --company, --role and --url instead`);
-    plan = JSON.parse(readFileSync(file, 'utf8'));
-    how = `submitted in a session, batch ${flags.batchId} item ${flags.item}`;
-  } else {
-    if (!flags.company || !flags.role) throw new UsageError('applied needs --batch-id ID --item N, or --company C --role R --url U');
-    plan = { company: flags.company, role: flags.role, url: flags.url ?? '' };
-    how = 'submitted by hand';
+    const plan = JSON.parse(readFileSync(file, 'utf8'));
+    const logged = await logSubmit({ plan, paths, batchId: flags.batchId, item: flags.item, kind, deps, say });
+    const res = await trackApplied({ plan: { ...plan, url: employerUrl(plan) }, paths, how: `submitted by the student, batch ${flags.batchId} item ${flags.item}`, deps, say });
+    return logged && res.state !== 'failed' ? 0 : 1;
   }
-  const res = await trackApplied({ plan, paths, how, deps, say });
+  if (!flags.company || !flags.role) throw new UsageError('applied needs --batch-id ID --item N, or --company C --role R --url U');
+  const res = await trackApplied({ plan: { company: flags.company, role: flags.role, url: flags.url ?? '' }, paths, how: 'submitted by hand', deps, say });
   return res.state === 'failed' ? 1 : 0;
 }
 
