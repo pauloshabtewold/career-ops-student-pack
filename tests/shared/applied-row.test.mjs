@@ -212,7 +212,7 @@ test('real upstream: student/scripts/applied.mjs logs the two budget rows for an
     const moved = cli(['--company', 'Acme Robotics', '--role', 'Software Engineer Intern', '--url', 'https://boards.greenhouse.io/acme/jobs/111']);
     assert.match(moved.out, /tracker: #1 Acme Robotics \u2014 Software Engineer Intern set to Applied \(was Evaluated\)/);
     const text = readFileSync(join(dataDir, 'applications.md'), 'utf8');
-    assert.match(text, /\| Initech \| SDET Intern \| N\/A \| Applied \|.*submitted by the student, batch .* item 1, fit 4\.1 \| \[ashby\]/);
+    assert.match(text, /\| Initech \| SDET Intern \| N\/A \| Applied \|.*submitted, batch .* item 1, fit 4\.1 \| \[ashby\]/);
     assert.doesNotMatch(text, /go\.vansh\.nyc/, 'the tracker gets the employer URL');
     assert.equal(text.match(/Initech/g).length, 1);
     assert.equal(cli(['--item', '1']).code, 2);

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// applied.mjs: the step a session runs when the student says "submitted" after clicking Submit themselves in their own
-// Chrome. For a batch item it logs budget.mjs apply.pending and then apply.submit (apply.easy_apply with --kind
+// applied.mjs: the step a session runs once a form went out: the student says "submitted" after clicking Submit in their own
+// Chrome, or the session clicked Submit on their instruction ("submit it") and the page shows the confirmation. For a
+// batch item it logs budget.mjs apply.pending and then apply.submit (apply.easy_apply with --kind
 // easy-apply), both with --batch-id, --item, --target and --company, then writes the Applied tracker row: a headed TSV
 // in batch/tracker-additions/ with the employer URL, merged by upstream merge-tracker.mjs, or set-status.mjs for a row
 // already tracked (see lib/shared/applied-row.mjs). Nobody edits data/applications.md by hand. An item whose submit is
@@ -86,7 +87,7 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     if (!existsSync(file)) throw new UsageError(`no fill plan at ${file}; pass --company, --role and --url instead`);
     const plan = JSON.parse(readFileSync(file, 'utf8'));
     const logged = await logSubmit({ plan, paths, batchId: flags.batchId, item: flags.item, kind, deps, say });
-    const res = await trackApplied({ plan: { ...plan, url: employerUrl(plan) }, paths, how: `submitted by the student, batch ${flags.batchId} item ${flags.item}`, deps, say });
+    const res = await trackApplied({ plan: { ...plan, url: employerUrl(plan) }, paths, how: `submitted, batch ${flags.batchId} item ${flags.item}`, deps, say });
     return logged && res.state !== 'failed' ? 0 : 1;
   }
   if (!flags.company || !flags.role) throw new UsageError('applied needs --batch-id ID --item N, or --company C --role R --url U');
