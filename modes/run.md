@@ -17,27 +17,27 @@ Run `node student/scripts/browser-queue.mjs list` and follow `modes/browser-queu
 
 ## 'apply to N' / 'fill batch B'
 
-Run the code-first fill script through javascript_tool (guided-filling thread), then Claude for the fields it left. Follow the standard fill path:
+The session process is step 5 of `modes/apply-loop.md` (5.1 to 5.5). The code fill runs first: `node student/scripts/session-fill.mjs page-script <batch-id> <n>`, and the script it prints runs once in the form's tab with javascript_tool. Then Claude fills the fields it skipped and records each value before typing it, through a JSON file: `node student/scripts/session-fill.mjs answer --batch-id <batch-id> --item <n> --input <file> --source <source>`. An answer the student wants kept is saved with `session-fill.mjs save --input <file>`, or as a rule with `session-fill.mjs rule <category> --input <file> --yes` once they say yes. The standard fill path:
 
 1. Prepare stays as it is.
 2. Open a new tab in the Claude tab group straight to the plan's `tab.url`, the ATS apply URL (for example `jobs.lever.co/.../apply`), and never the short link.
-3. Fill from the plan only: the code-first fill script first, then Claude finds each remaining field with find or read_page refs and sets text, checkboxes and selects with form_input. Custom pickers (school, location autocomplete) are click, type, then click the matching option.
+3. Fill from the plan only: the code fill first, then Claude finds each remaining field with find or read_page refs and sets text, checkboxes and selects with form_input. Custom pickers (school, location autocomplete) are click, type, then click the matching option.
 4. Upload `plan.sent.resume` with file_upload on the hidden file input, and never click the attach button (it opens a native dialog).
 5. A field not in the plan stays blank when optional and is asked about when required.
 6. Ignore the Simplify extension panel.
-7. Then read every field back with javascript_tool and compare it with the plan: after the resume upload, Lever re-parses the resume and can overwrite fields. Check URL fields with booleans such as `endsWith`, because the tool blocks output that contains URLs.
-8. Save a screenshot, stop before Submit and show the student a table of the read-back values.
+7. Then read every field back with the script `node student/scripts/session-fill.mjs read-script --batch-id <batch-id> --item <n>` prints, run once with javascript_tool, and compare it with the plan: after the resume upload, Lever re-parses the resume and can overwrite fields. Check URL fields with booleans such as `endsWith`, because the tool blocks output that contains URLs.
+8. Save a screenshot, run `node student/scripts/apply-gate.mjs record --batch-id <batch-id> --item <n> --read <file> --shot <png>`, stop before Submit and show the student the table it prints.
 9. Never use the automation profile, chrome.mjs, lib/cdp.mjs or Playwright for a real application.
 
 For an item already approved in a batch the student still clicks unless they say 'submit it' in this session.
 
 ## 'change X to Y'
 
-Use the guided-filling thread's learnRule for a texted answer or a rule change, then fill again and read every field back.
+Follow step 5.5 of `modes/apply-loop.md`. Write `{"label": "<question>", "value": "<answer>"}` with your file tool and run `node student/scripts/session-fill.mjs change <batch-id> <n> --input <file>`; to keep it, add `--save exact` for the saved answer to that question, or `--save rule --category <category> --yes` for the rule of its category, only after the student says yes. Then change the same field in the open tab, read every field back with the read script and rerun `node student/scripts/apply-gate.mjs record` without `--submit`, so the student sees the new table.
 
 ## 'submit it'
 
-Read the form again into a file, then run `node student/scripts/apply-gate.mjs record --batch-id B --item N --read FILE --submit --words '<their words>'` (submit thread). It refuses when the page differs from the table the student was shown, and otherwise runs the budget check and logs apply.pending. Only after it exits 0 does the session click Submit. Then read the confirmation page and run the 'submitted' step. A refusal or a missing confirmation stops the session and the student clicks.
+Read the form again into a file, then run `node student/scripts/apply-gate.mjs record --batch-id B --item N --read FILE --submit --words '<their words>'`. It refuses when the page differs from the table the student was shown, and otherwise runs the budget check and logs apply.pending. Only after it exits 0 does the session click Submit. Then read the confirmation page and run the 'submitted' step. A refusal or a missing confirmation stops the session and the student clicks.
 
 ## 'submitted'
 

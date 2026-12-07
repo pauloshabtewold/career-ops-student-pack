@@ -44,9 +44,9 @@ const SESSION = 'browser-queue';
 // The fill gate: the standard fill path lives in modes/run.md 'apply to N'; the queue only names it.
 export const fillGate = (batchId, item, tabUrl) => [
   `modes/run.md 'apply to N' or 'fill batch B': open a new tab in the Claude tab group straight to the plan's tab.url (${tabUrl || 'the ATS apply URL'}), never a short link;`,
-  'the code-first fill (guided-filling thread) through javascript_tool, then Claude for the rest; upload plan.sent.resume with file_upload on the hidden file input;',
-  'after the resume upload read every field back with javascript_tool and show the student the table and a screenshot; the student clicks Submit themselves;',
-  `or they say 'submit it' and the session reads the form again into a file and runs apply-gate.mjs record --batch-id ${batchId} --item ${item} --read FILE --submit --words '<their words>' (submit thread; it refuses when the page differs from the table they were shown and otherwise runs the budget check and logs apply.pending) and clicks Submit only after it exits 0, then reads the confirmation page;`,
+  `the session process is modes/apply-loop.md step 5: the code fill first (node student/scripts/session-fill.mjs page-script ${batchId} ${item}, the script it prints run once in the form's tab with javascript_tool), then Claude for the rest, recording each value with session-fill.mjs answer --input FILE; upload plan.sent.resume with file_upload on the hidden file input;`,
+  `after the resume upload read every field back with the script session-fill.mjs read-script --batch-id ${batchId} --item ${item} prints, run apply-gate.mjs record --batch-id ${batchId} --item ${item} --read FILE --shot PNG and show the student the table and a screenshot; the student clicks Submit themselves;`,
+  `or they say 'submit it' and the session reads the form again into a file and runs apply-gate.mjs record --batch-id ${batchId} --item ${item} --read FILE --submit --words '<their words>' (it refuses when the page differs from the table they were shown and otherwise runs the budget check and logs apply.pending) and clicks Submit only after it exits 0, then reads the confirmation page;`,
   `a refusal or no confirmation stops the session and the student clicks; then the submitted command applied.mjs --batch-id ${batchId} --item ${item}`,
 ].join(' ');
 

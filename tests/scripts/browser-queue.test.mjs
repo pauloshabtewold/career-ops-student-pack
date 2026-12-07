@@ -73,7 +73,7 @@ test('M-002-S1 list prints guard, replies, fill, sends, forms, then reads, and t
     assert.match(out, /linkedin-fresh/);
     assert.match(out, /contacts:Example Robotics/);
     const fill = JSON.parse((await run(r, ['list', '--json'])).out).find((i) => i.kind === 'fill').gate;
-    for (const want of [/modes\/run\.md/, /code-first fill/, /then Claude for the rest/, /tab\.url \(https:\/\/jobs\.lever\.co\/example\/abc\/apply\)/, /never a short link/, /plan\.sent\.resume with file_upload on the hidden file input/, /after the resume upload read every field back/, /clicks Submit themselves/, /'submit it'/, /apply-gate\.mjs record --batch-id 2026-12-06-apply-1 --item 1 --read FILE --submit --words/, /only after it exits 0/, /applied\.mjs --batch-id 2026-12-06-apply-1 --item 1/]) {
+    for (const want of [/modes\/run\.md/, /modes\/apply-loop\.md step 5/, /node student\/scripts\/session-fill\.mjs page-script 2026-12-06-apply-1 1/, /run once in the form's tab with javascript_tool/, /session-fill\.mjs answer --input FILE/, /session-fill\.mjs read-script --batch-id 2026-12-06-apply-1 --item 1/, /apply-gate\.mjs record --batch-id 2026-12-06-apply-1 --item 1 --read FILE --shot PNG/, /then Claude for the rest/, /tab\.url \(https:\/\/jobs\.lever\.co\/example\/abc\/apply\)/, /never a short link/, /plan\.sent\.resume with file_upload on the hidden file input/, /after the resume upload read every field back/, /clicks Submit themselves/, /'submit it'/, /apply-gate\.mjs record --batch-id 2026-12-06-apply-1 --item 1 --read FILE --submit --words/, /only after it exits 0/, /applied\.mjs --batch-id 2026-12-06-apply-1 --item 1/]) {
       assert.match(fill, want);
     }
   } finally {
@@ -252,14 +252,14 @@ const STANDARD_FILL = [/tab\.url/, /never the short link/, /file_upload/, /plan\
 
 test('M-002-S10 modes/browser-queue.md names the commands, the gates, the click rule, the stops and the standard fill path', () => {
   const text = doc('modes/browser-queue.md');
-  for (const want of [/browser-queue\.mjs list/, /begin/, /done/, /linkedin-send/, /mail-send/, /applied\.mjs --batch-id/, /--item/, /clicks Submit/, /submit it/, /apply-gate\.mjs record --batch-id B --item N --read FILE --submit --words/, /exits 0/, /CAPTCHA/, /emailed code/, /sign-in/, /never type a password/i, /Skip all approvals/, /modes\/run\.md/, ...STANDARD_FILL]) {
+  for (const want of [/step 5 of `modes\/apply-loop\.md`/, /node student\/scripts\/session-fill\.mjs page-script B N/, /session-fill\.mjs read-script --batch-id B --item N/, /browser-queue\.mjs list/, /begin/, /done/, /linkedin-send/, /mail-send/, /applied\.mjs --batch-id/, /--item/, /clicks Submit/, /submit it/, /apply-gate\.mjs record --batch-id B --item N --read FILE --submit --words/, /exits 0/, /CAPTCHA/, /emailed code/, /sign-in/, /never type a password/i, /Skip all approvals/, /modes\/run\.md/, ...STANDARD_FILL]) {
     assert.match(text, want);
   }
 });
 
 test('M-002-S11 modes/run.md maps each phrase to its step, carries the standard fill path and overrides the Apply scope Playwright rule', () => {
   const text = doc('modes/run.md');
-  for (const want of [/run my browser queue/, /browser-queue\.mjs list/, /modes\/browser-queue\.md/, /apply to N/, /fill batch B/, /code-first fill/, /then Claude for the rest|then Claude/, /change X to Y/, /learnRule/, /submit it/, /apply-gate\.mjs record --batch-id B --item N --read FILE --submit --words/, /confirmation page/, /submitted/, /applied\.mjs --batch-id B --item N/, /Apply scope/, /Playwright/, /mcp__claude-in-chrome__/, ...STANDARD_FILL]) {
+  for (const want of [/run my browser queue/, /browser-queue\.mjs list/, /modes\/browser-queue\.md/, /apply to N/, /fill batch B/, /step 5 of `modes\/apply-loop\.md`/, /node student\/scripts\/session-fill\.mjs page-script <batch-id> <n>/, /session-fill\.mjs answer --batch-id <batch-id> --item <n> --input <file> --source <source>/, /session-fill\.mjs save --input <file>/, /session-fill\.mjs rule <category> --input <file> --yes/, /session-fill\.mjs read-script --batch-id <batch-id> --item <n>/, /apply-gate\.mjs record --batch-id <batch-id> --item <n> --read <file> --shot <png>/, /then Claude for the rest|then Claude/, /change X to Y/, /step 5\.5 of `modes\/apply-loop\.md`/, /session-fill\.mjs change <batch-id> <n> --input <file>/, /--save exact/, /--save rule --category <category> --yes/, /submit it/, /apply-gate\.mjs record --batch-id B --item N --read FILE --submit --words/, /confirmation page/, /submitted/, /applied\.mjs --batch-id B --item N/, /Apply scope/, /Playwright/, /mcp__claude-in-chrome__/, ...STANDARD_FILL]) {
     assert.match(text, want);
   }
   const apply = text.slice(text.indexOf("'apply to N'"));
