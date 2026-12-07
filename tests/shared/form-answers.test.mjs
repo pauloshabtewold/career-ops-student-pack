@@ -10,7 +10,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  addMatches, readMatches, resolveMatch, RESUME_MAX_BYTES, cleanLabel, consistencyProblems, isProtectedQuestion, matchId, proposeMatches, takeMatch, eeoKey, isSalaryQuestion, needsAccount, pickOption, questionKind, readLimit, resumeFileName, salaryAnswer, sizeLimitBytes,
+  addMatches, readMatches, resolveMatch, RESUME_MAX_BYTES, cleanLabel, consistencyProblems, isProtectedQuestion, matchId, proposeMatches, takeMatch, eeoKey, isSalaryQuestion, needsAccount, pickOption, questionKind, readLimit, resumeFileName, salaryAnswer, sizeLimitBytes, postedRange,
 } from '../../lib/shared/form-answers.mjs';
 
 const EEO = [
@@ -245,4 +245,31 @@ test('salaryAnswer picks the part of a per-track target for the job track, and a
   assert.equal(salaryAnswer({ target_range: '$30/hr internship | $90K new grad' }, { type: 'text', label: 'Pay' }, { intern: false }), '$90K new grad', 'a | separator splits too');
   assert.equal(salaryAnswer({ target_range: '$30/hr internship\n$90K new grad' }, { type: 'text', label: 'Pay' }, { intern: true }), '$30/hr internship', 'so does a newline');
   assert.equal(salaryAnswer({ target_range: '$85K-100K' }, { type: 'text' }, { intern: true }), '$85K-100K', 'a one-part target is unchanged');
+});
+
+test('salaryAnswer moves the target into the posting range: max when the range is lower, min when it is higher', () => {
+  const comp = { target_range: '$45/hr (internship); $130K base (new grad)' };
+  const field = { label: 'Desired pay', type: 'text' };
+  assert.deepEqual(postedRange('Base pay range: $110,000 - $125,000 per year'), { min: 110000, max: 125000, hourly: false });
+  assert.deepEqual(postedRange('$30/hr - $40/hr'), { min: 30, max: 40, hourly: true });
+  assert.equal(postedRange('No pay listed'), null);
+  assert.equal(salaryAnswer(comp, field, { intern: false, posted: postedRange('$110,000 - $125,000') }), '$125,000');
+  assert.equal(salaryAnswer(comp, field, { intern: false, posted: postedRange('$140K\u2013$180K') }), '$140,000');
+  assert.equal(salaryAnswer(comp, { type: 'number' }, { intern: false, posted: postedRange('$140K to $180K') }), '140000');
+  // A range that holds the target, or one in the other unit, keeps the target as written.
+  assert.equal(salaryAnswer(comp, field, { intern: false, posted: postedRange('$120,000 to $150,000') }), '$130K base (new grad)');
+  assert.equal(salaryAnswer(comp, field, { intern: false, posted: postedRange('$30/hr - $40/hr') }), '$130K base (new grad)');
+  assert.equal(salaryAnswer(comp, field, { intern: true, posted: postedRange('$30/hr - $40/hr') }), '$40/hr');
+  assert.equal(salaryAnswer(comp, field, { intern: true, posted: postedRange('$50 - $60 per hour') }), '$50/hr');
+});
+
+test('postedRange skips ranges that are not the base pay, and salaryAnswer keeps other currencies and units', () => {
+  assert.deepEqual(postedRange('$1,000 - $2,000 signing bonus. Base salary: $120,000 - $150,000'), { min: 120000, max: 150000, hourly: false });
+  assert.equal(postedRange('We raised $20 - $30 million and have $100 - $200 employees'), null);
+  assert.equal(postedRange('Stipend $8,000 - $10,000 per month'), null);
+  assert.equal(postedRange('$1-$2B in revenue'), null);
+  assert.deepEqual(postedRange('Hourly rate: $35 - $45'), { min: 35, max: 45, hourly: true });
+  const field = { label: 'Desired pay', type: 'text' };
+  assert.equal(salaryAnswer({ target_range: '€60K', currency: 'EUR' }, field, { posted: postedRange('Base pay $100,000 - $120,000') }), '€60K');
+  assert.equal(salaryAnswer({ minimum: '$40/hr' }, { label: 'Desired pay', type: 'number' }, { posted: postedRange('Base pay $100,000 - $120,000') }), '40');
 });

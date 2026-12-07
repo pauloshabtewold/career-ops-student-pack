@@ -48,7 +48,7 @@ import { pageFill, shortWrapLines, softChecks, FILL_MIN } from '../lib/shared/re
 import { fillCheck } from '../lib/shared/fill-check.mjs';
 import { SHOW_FULL_FIRST, savePackage } from '../lib/shared/app-package.mjs';
 import { answerShape, checkAnswer, checkLetter, commonPhrases, factProblems, letterShape, packageRecord, parseWritingReply, repeatedPhrases, writingPrompt, writingRepairPrompt, writingSection } from '../lib/shared/application-writing.mjs';
-import { addMatches, consistencyProblems, isProtectedQuestion, needsAccount, pickOption, questionKind, readLimit, resumeFileName, salaryAnswer, sizeLimitBytes } from '../lib/shared/form-answers.mjs';
+import { addMatches, consistencyProblems, isProtectedQuestion, needsAccount, pickOption, postedRange, questionKind, readLimit, resumeFileName, salaryAnswer, sizeLimitBytes } from '../lib/shared/form-answers.mjs';
 import { applyRewrites, checkRewrites, dropIds, lengthenedIds, mergeRepair, namedIds, orderAndDrop, orderSkills, parseTailorReply, repairPrompt, restoreBullets, tailorPrompt } from '../lib/shared/resume-tailor.mjs';
 import { pageOverflow } from '../lib/page-overflow.mjs';
 import { JOB_RESERVE_CALLS, UsageCapError, remainingCalls } from '../lib/shared/usage-cap.mjs';
@@ -84,8 +84,8 @@ function readProfileDoc(root) {
 // The value for one canonical key, or undefined. Sponsorship is stored as a boolean and answered Yes or No. The salary
 // expectation comes from the comp settings (config/profile.yml compensation), fitted to the field; a learned question
 // key (questions.<saved question>) reads that saved answer.
-export function answerFor(key, { answers, candidate, comp, intern }, field = {}) {
-  if (key === SALARY_KEY) return salaryAnswer(comp ?? {}, field, { intern }) ?? undefined;
+export function answerFor(key, { answers, candidate, comp, intern, posted = null }, field = {}) {
+  if (key === SALARY_KEY) return salaryAnswer(comp ?? {}, field, { intern, posted }) ?? undefined;
   if (key.startsWith('questions.')) return matchQuestion(answers, key.slice(10));
   if (key.startsWith('candidate.')) {
     const name = String(candidate.full_name ?? '').trim().split(/\s+/);
@@ -608,7 +608,7 @@ export async function planRow(row, ctx) {
   const jobText = guarded.text.slice(0, JD_CHARS);
   const overrides = readOverrides(root);
   const form = mapForm(ctx.form?.fields ?? [], { url: row.url, dataDir, learnedOn: isOn('T3', { overrides }) });
-  const resolved = resolveFields({ url: row.url, fields: form.fields }, { answers, candidate, comp: ctx.comp ?? {}, intern: row.track ? /intern/i.test(row.track) : undefined });
+  const resolved = resolveFields({ url: row.url, fields: form.fields }, { answers, candidate, comp: ctx.comp ?? {}, intern: row.track ? /intern/i.test(row.track) : undefined, posted: postedRange(jobText) });
   const { blocked } = resolved;
   let { fields, unknown } = resolved;
   const outDir = ctx.outDir ?? join(dataDir, 'fill-plans', ctx.batchId ? `${ctx.batchId}-work` : `${today}-work`, String(ctx.item ?? 1));
