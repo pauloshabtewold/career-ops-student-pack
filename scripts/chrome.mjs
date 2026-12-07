@@ -58,6 +58,7 @@ import { which } from '../lib/which.mjs';
 import { approvedItem } from './budget.mjs';
 import { trimWords } from './daily-triage.mjs';
 import { markSent } from '../lib/shared/app-package.mjs';
+import { trackApplied } from './applied.mjs';
 
 export const STATE_FILE = '.chrome-automation';
 export const PROFILE_DIR = 'chrome-automation';
@@ -1257,7 +1258,11 @@ async function cmdSubmit({ dataDir, paths, flags, deps, say }) {
     return EXIT.notRunning;
   }
   const clicked = await withBrowser(live.port, (client) => clickSubmit(client, { plan, paths, item: flags.item, runner: deps.runner, wait: deps.wait }), deps);
-  return afterClick({ clicked, plan, paths, flags, action, dataDir, deps, say });
+  const code = afterClick({ clicked, plan, paths, flags, action, dataDir, deps, say });
+  // A confirmed submit adds or moves its Applied tracker row (applied.mjs); the submit already went out, so a tracker
+  // failure is one line saying how to add the row, never a failed submit.
+  if (code === EXIT.ok) await trackApplied({ plan, paths, how: `submitted by chrome.mjs, batch ${flags.batchId} item ${flags.item}`, deps, say: (line) => say(`chrome: ${line}`) });
+  return code;
 }
 
 // Adds a clicked job to finish these yourself. When the batch file stays locked, says so and returns false, so the caller

@@ -1,0 +1,163 @@
+// lib/shared/applied-row.mjs: the Applied tracker row of a confirmed submit, written only through upstream
+// merge-tracker.mjs (new row) or set-status.mjs (existing row). The unit cases use a scripted run(); the last case runs
+// the real upstream scripts when CAREER_OPS_UPSTREAM_DIR names a career-ops checkout. Temp folders and fake data only.
+//
+// Run:  node --test tests/shared/applied-row.test.mjs
+//       CAREER_OPS_UPSTREAM_DIR=<career-ops checkout> node --test tests/shared/applied-row.test.mjs
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { appliedLine, appliedTsv, mergeDecision, recordApplied, trackerStatus } from '../../lib/shared/applied-row.mjs';
+
+const TRACKER = `# Applications Tracker
+
+| # | Date | Company | Role | Score | Status | PDF | Report | Notes | URL |
+|---|------|---------|------|-------|--------|-----|--------|-------|-----|
+| 1 | 2026-12-01 | Acme Robotics | Software Engineer Intern | 4.2/5 | Evaluated | ❌ | — | fixture | https://boards.greenhouse.io/acme/jobs/111 |
+| 2 | 2026-12-01 | Globex | Data Engineer Intern | 3.9/5 | Interview | ❌ | — | fixture | https://jobs.lever.co/globex/222 |
+`;
+
+function root() {
+  const dir = mkdtempSync(join(tmpdir(), 'pack-applied-'));
+  mkdirSync(join(dir, 'data'), { recursive: true });
+  writeFileSync(join(dir, 'data', 'applications.md'), TRACKER);
+  return dir;
+}
+
+// A scripted upstream: dry-run and merge answer with the given logs, every call is recorded with the TSV it saw.
+function scripted({ dry, merge = '', reserve = '007' }) {
+  const calls = [];
+  const run = async (script, args) => {
+    calls.push([script, ...args]);
+    if (script === 'reserve-report-num.mjs') return { code: 0, stdout: args.length ? '' : `${reserve}\n`, stderr: '' };
+    if (script === 'merge-tracker.mjs') return { code: 0, stdout: args.includes('--dry-run') ? dry : merge, stderr: '' };
+    return { code: 0, stdout: '', stderr: '' };
+  };
+  return { run, calls };
+}
+
+test('appliedTsv writes a headed row with the Applied status, the N/A score sentinel and no report', () => {
+  const [head, row] = appliedTsv({ num: 7, date: '2026-12-07', company: 'Initech', role: 'SDET | Intern', url: 'https://jobs.ashbyhq.com/initech/333', note: 'submitted', pdf: true }).trimEnd().split('\n');
+  assert.equal(head, 'num\tdate\tcompany\trole\tstatus\tscore\tpdf\treport\tnotes\turl');
+  assert.deepEqual(row.split('\t'), ['7', '2026-12-07', 'Initech', 'SDET Intern', 'Applied', 'N/A', '✅', '—', 'submitted', 'https://jobs.ashbyhq.com/initech/333']);
+});
+
+test('mergeDecision reads an add, an update, a skipped re-eval and a refusal for this addition only', () => {
+  const who = { file: '007-initech-applied.tsv', company: 'Initech', role: 'SDET Intern' };
+  assert.deepEqual(mergeDecision('➕ Add #9: Other — Role (N/A)\n➕ Add #7: Initech — SDET Intern (N/A)', who), { kind: 'add' });
+  assert.deepEqual(mergeDecision('🔄 Update: #3 Initech — SDET Intern (0→0)', who), { kind: 'existing', num: 3 });
+  assert.deepEqual(mergeDecision('⏭️  Skipping 007-initech-applied.tsv: re-eval of #12 Initech — SDET Intern produced no score (N/A); keeping 4.0/5', who), { kind: 'existing', num: 12 });
+  assert.equal(mergeDecision('❌ 007-initech-applied.tsv: header refused', who).kind, 'unknown');
+  assert.equal(mergeDecision('➕ Add #9: Other — Role (N/A)', who).kind, 'unknown');
+});
+
+test('trackerStatus finds a row by # through the header labels', () => {
+  assert.equal(trackerStatus(TRACKER, 1), 'Evaluated');
+  assert.equal(trackerStatus(TRACKER, 2), 'Interview');
+  assert.equal(trackerStatus(TRACKER, 5), null);
+});
+
+test('a new posting is merged after a dry run names it an add, and the reserved number is released', async () => {
+  const dir = root();
+  try {
+    const up = scripted({ dry: '➕ Add #7: Initech — SDET Intern (N/A)', merge: '➕ Add #7: Initech — SDET Intern (N/A)' });
+    const res = await recordApplied({ dataRoot: dir, plan: { company: 'Initech', role: 'SDET Intern', url: 'https://jobs.ashbyhq.com/initech/333' }, date: '2026-12-07', note: 'n', run: up.run, env: {} });
+    assert.deepEqual(res, { state: 'added', num: 7 });
+    assert.deepEqual(up.calls.map((c) => c.join(' ')), ['reserve-report-num.mjs', 'merge-tracker.mjs --dry-run', 'merge-tracker.mjs', 'reserve-report-num.mjs --release 007']);
+    assert.equal(appliedLine(res, { company: 'Initech', role: 'SDET Intern' }), 'tracker: added #7 Initech — SDET Intern as Applied');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('an existing Evaluated row is moved with set-status, never merged over, and the TSV is removed', async () => {
+  const dir = root();
+  try {
+    const up = scripted({ dry: '⏭️  Skipping 007-acme-robotics-applied.tsv: re-eval of #1 Acme Robotics — Software Engineer Intern produced no score (N/A); keeping 4.2/5' });
+    const res = await recordApplied({ dataRoot: dir, plan: { company: 'Acme Robotics', role: 'Software Engineer Intern', url: 'https://boards.greenhouse.io/acme/jobs/111' }, date: '2026-12-07', note: 'submitted', run: up.run, env: {} });
+    assert.deepEqual(res, { state: 'set', num: 1, status: 'Evaluated' });
+    assert.ok(up.calls.some((c) => c.join(' ') === 'set-status.mjs --row 1 Applied --note submitted'));
+    assert.ok(!up.calls.some((c) => c.join(' ') === 'merge-tracker.mjs'), 'no real merge over an existing row');
+    assert.deepEqual(readdirSync(join(dir, 'batch', 'tracker-additions')), []);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a row already past Applied is kept, and a failed reserve writes nothing', async () => {
+  const dir = root();
+  try {
+    const up = scripted({ dry: '🔄 Update: #2 Globex — Data Engineer Intern (0→0)' });
+    const kept = await recordApplied({ dataRoot: dir, plan: { company: 'Globex', role: 'Data Engineer Intern', url: 'https://jobs.lever.co/globex/222' }, date: '2026-12-07', run: up.run, env: {} });
+    assert.deepEqual(kept, { state: 'kept', num: 2, status: 'Interview' });
+    assert.ok(!up.calls.some((c) => c[0] === 'set-status.mjs'));
+    const failed = await recordApplied({ dataRoot: dir, plan: { company: 'Globex', role: 'Data Engineer Intern', url: 'https://jobs.lever.co/globex/222' }, date: '2026-12-07', run: async () => ({ code: 4, stdout: '', stderr: 'lock busy' }), env: {} });
+    assert.equal(failed.state, 'failed');
+    const calls = [];
+    const noUrl = await recordApplied({ dataRoot: dir, plan: { company: 'Globex', role: 'Data Engineer Intern' }, date: '2026-12-07', run: async (...a) => (calls.push(a), { code: 0, stdout: '', stderr: '' }), env: {} });
+    assert.deepEqual([noUrl.state, calls.length], ['failed', 0], 'no posting URL: nothing reserved or written');
+    assert.match(appliedLine(failed, { company: 'Globex', role: 'Data Engineer Intern' }), /not written \(reserve-report-num\.mjs exit 4: lock busy\)/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+const UPSTREAM = process.env.CAREER_OPS_UPSTREAM_DIR;
+test('real upstream: a new posting gets an Applied row, an Evaluated row moves to Applied, an Interview row stays', { skip: UPSTREAM && existsSync(join(UPSTREAM, 'merge-tracker.mjs')) ? false : 'CAREER_OPS_UPSTREAM_DIR not set to a career-ops checkout' }, async () => {
+  const dir = root();
+  const env = { ...process.env, CAREER_OPS_ROOT: dir };
+  delete env.CAREER_OPS_TRACKER;
+  const run = async (script, args) => {
+    try { return { code: 0, stdout: execFileSync(process.execPath, [join(UPSTREAM, script), ...args], { cwd: dir, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }), stderr: '' }; }
+    catch (err) { return { code: err.status ?? 1, stdout: String(err.stdout ?? ''), stderr: String(err.stderr ?? '') }; }
+  };
+  try {
+    const added = await recordApplied({ dataRoot: dir, plan: { company: 'Initech', role: 'SDET Intern', url: 'https://jobs.ashbyhq.com/initech/333' }, date: '2026-12-07', note: 'submitted by chrome.mjs, batch b1 item 1', pdf: true, run, env });
+    const set = await recordApplied({ dataRoot: dir, plan: { company: 'Acme Robotics', role: 'Software Engineer Intern', url: 'https://boards.greenhouse.io/acme/jobs/111' }, date: '2026-12-07', note: 'submitted by chrome.mjs, batch b1 item 2', run, env });
+    const kept = await recordApplied({ dataRoot: dir, plan: { company: 'Globex', role: 'Data Engineer Intern', url: 'https://jobs.lever.co/globex/222' }, date: '2026-12-07', run, env });
+    const text = readFileSync(join(dir, 'data', 'applications.md'), 'utf8');
+    if (process.env.PROOF_FILE) writeFileSync(process.env.PROOF_FILE, `${[added, set, kept].map((r) => JSON.stringify(r)).join('\n')}\n\n${text}`);
+    assert.equal(added.state, 'added');
+    assert.equal(trackerStatus(text, added.num), 'Applied');
+    assert.match(text, /Initech \| SDET Intern \| N\/A \| Applied/);
+    assert.deepEqual(set, { state: 'set', num: 1, status: 'Evaluated' });
+    assert.equal(trackerStatus(text, 1), 'Applied');
+    assert.match(text, /\| 4\.2\/5 \| Applied \|/, 'the evaluated score is kept');
+    assert.deepEqual(kept, { state: 'kept', num: 2, status: 'Interview' });
+    assert.equal(trackerStatus(text, 2), 'Interview');
+    assert.ok(!existsSync(join(dir, 'reports')) || readdirSync(join(dir, 'reports')).every((f) => !f.includes('RESERVED')), 'reservations released');
+    const again = await recordApplied({ dataRoot: dir, plan: { company: 'Initech', role: 'SDET Intern', url: 'https://jobs.ashbyhq.com/initech/333' }, date: '2026-12-07', run, env });
+    assert.deepEqual(again, { state: 'kept', num: added.num, status: 'Applied' }, 'a second submit of the same posting adds no row');
+    // A fresh data root with no tracker: the empty tracker is created, then the row merged into it.
+    rmSync(join(dir, 'data', 'applications.md'));
+    const fresh = await recordApplied({ dataRoot: dir, plan: { company: 'Hooli', role: 'QA Intern', url: 'https://jobs.lever.co/hooli/444' }, date: '2026-12-07', run, env });
+    assert.equal(fresh.state, 'added');
+    assert.match(readFileSync(join(dir, 'data', 'applications.md'), 'utf8'), /\| Hooli \| QA Intern \| N\/A \| Applied \|/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('real upstream: student/scripts/applied.mjs records a session submit from its fill plan, once', { skip: UPSTREAM && existsSync(join(UPSTREAM, 'merge-tracker.mjs')) ? false : 'CAREER_OPS_UPSTREAM_DIR not set to a career-ops checkout' }, () => {
+  const dir = root();
+  try {
+    mkdirSync(join(dir, 'data', 'fill-plans', 'b1'), { recursive: true });
+    writeFileSync(join(dir, 'data', 'fill-plans', 'b1', '1.json'), JSON.stringify({ batchId: 'b1', item: 1, company: 'Initech', role: 'SDET Intern', url: 'https://jobs.ashbyhq.com/initech/333', score: 4.1 }));
+    const env = { ...process.env };
+    delete env.CAREER_OPS_TRACKER;
+    const cli = (args) => {
+      try { return { code: 0, out: execFileSync(process.execPath, [join(import.meta.dirname, '..', '..', 'scripts', 'applied.mjs'), ...args, '--root', UPSTREAM, '--data-dir', join(dir, 'data')], { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }) }; }
+      catch (err) { return { code: err.status, out: String(err.stdout) + String(err.stderr) }; }
+    };
+    const first = cli(['--batch-id', 'b1', '--item', '1']);
+    assert.equal(first.code, 0, first.out);
+    assert.match(first.out, /^tracker: added #3 Initech — SDET Intern as Applied$/m);
+    const noUrl = cli(['--company', 'Acme Robotics', '--role', 'Software Engineer Intern']);
+    assert.equal(noUrl.code, 1, 'no URL: refused, so a tracked posting never gets a second row');
+    assert.match(noUrl.out, /names no posting URL/);
+    const moved = cli(['--company', 'Acme Robotics', '--role', 'Software Engineer Intern', '--url', 'https://boards.greenhouse.io/acme/jobs/111']);
+    assert.match(moved.out, /tracker: #1 Acme Robotics — Software Engineer Intern set to Applied \(was Evaluated\)/);
+    const again = cli(['--batch-id', 'b1', '--item', '1']);
+    assert.match(again.out, /kept at Applied/);
+    const text = readFileSync(join(dir, 'data', 'applications.md'), 'utf8');
+    assert.match(text, /\| Initech \| SDET Intern \| N\/A \| Applied \|.*submitted in a session, batch b1 item 1, fit 4\.1/);
+    assert.equal(text.match(/Initech/g).length, 1);
+    assert.equal(cli(['--item', '1']).code, 2);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
