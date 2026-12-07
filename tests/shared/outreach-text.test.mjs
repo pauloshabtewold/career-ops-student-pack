@@ -21,8 +21,17 @@ test('warm-up and same-day first messages ask nothing; a referral ask names the 
   assert.ok(checkLinkedIn({ kind: 'advice', text: 'I enjoyed your post on robot testing.' }).some((p) => /one question/.test(p)));
   assert.ok(checkLinkedIn({ kind: 'referral-ask', text: 'Would you be open to referring me?', jobId: 'R-1042' }).some((p) => /job id R-1042/.test(p)));
   assert.deepEqual(checkLinkedIn({ kind: 'referral-ask', text: 'Thanks for the advice! Would you be open to referring me for job R-1042?', jobId: 'R-1042' }), []);
-  assert.ok(checkLinkedIn({ kind: 'same-day', text: 'I just applied to the intern role (R-1042) and would be grateful for a referral if you are comfortable.', jobId: 'R-1042' }).some((p) => /first message is a warm opener/.test(p)));
-  assert.deepEqual(checkLinkedIn({ kind: 'same-day', text: 'I just applied to the intern role (R-1042). What do you enjoy most about the team?', jobId: 'R-1042' }), []);
+  assert.ok(checkLinkedIn({ kind: 'same-day', text: 'I just applied to the intern role and would be grateful for a referral if you are comfortable.', jobId: 'R-1042' }).some((p) => /first message is a warm opener/.test(p)));
+  assert.deepEqual(checkLinkedIn({ kind: 'same-day', text: 'I just applied to the intern role. What do you enjoy most about the team?', jobId: 'R-1042' }), []);
+});
+
+test('a same-day message leaves out the job id; the role title alone passes', () => {
+  assert.deepEqual(checkLinkedIn({ kind: 'same-day', text: 'I applied today for the Software Engineering Intern role (R-1042). What do you enjoy most about the team?', jobId: 'R-1042' }), ['a same-day message leaves out the job id R-1042']);
+  assert.deepEqual(checkLinkedIn({ kind: 'same-day', text: 'I applied today for the Software Engineering Intern role. What do you enjoy most about the team?', jobId: 'R-1042' }), []);
+  // A whole-token, any-case match; a short all-digit id such as a year is not treated as an id.
+  assert.deepEqual(checkLinkedIn({ kind: 'same-day', text: 'I applied today for the Software Engineering Intern, Summer 2027 role. What is the team like?', jobId: '2027' }), []);
+  assert.deepEqual(checkLinkedIn({ kind: 'same-day', text: 'I applied today for the Intern role (A07E4E46-3721-4934-B57B-0D58412E22BA). What is the team like?', jobId: 'a07e4e46-3721-4934-b57b-0d58412e22ba' }), ['a same-day message leaves out the job id a07e4e46-3721-4934-b57b-0d58412e22ba']);
+  assert.deepEqual(checkLinkedIn({ kind: 'same-day', text: 'I applied today for the Intern role. A 4000001x code is not the id. What is the team like?', jobId: '4000001' }), []);
 });
 
 test('LinkedIn messages stay under the cap, plain text, no links or placeholders', () => {
