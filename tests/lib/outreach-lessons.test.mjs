@@ -263,6 +263,9 @@ test('M-002-S6-gprg a name or company starting with - or @ reads back under its 
     assert.equal(await recordStyles(r.data, [row]), 1);
     assert.match(r.read(`data/${STYLES_FILE}`), /\t'-Ann Example\t'@Co Example\t/, 'the ledger cells are quoted against spreadsheet formulas');
     assert.equal(readStyles(r.data).get('-ann example|@co example')?.style, 'short-call');
+    // contacts.tsv and action-log.tsv rows written through appendTsv keep the quote, so their key carries it too.
+    assert.equal(readStyles(r.data).get("'-ann example|'@co example")?.style, 'short-call', 'the quoted key as other readers build it');
+    assert.equal(await recordStyles(r.data, [{ ...row, name: "'-Ann Example", company: "'@Co Example", style: 'long-rapport' }]), 0, 'the quoted form adds no row');
     assert.equal(await recordStyles(r.data, [{ ...row, style: 'long-rapport' }]), 0, 'a second run adds no row');
     assert.equal(r.read(`data/${STYLES_FILE}`).trim().split('\n').length, 2);
   } finally {
