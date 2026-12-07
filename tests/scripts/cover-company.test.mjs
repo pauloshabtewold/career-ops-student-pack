@@ -37,11 +37,21 @@ async function run(t, replies, extra = {}) {
   return { res, prompts, dataDir };
 }
 
-test('companyOutsideSentences lists only the sentences naming the company outside a frame, exact and case-sensitive', () => {
+test('companyOutsideSentences lists only the sentences naming the company outside a frame', () => {
   const letter = `I am applying for the ${ROLE} role at ${COMPANY}. I wrote SQL reports. ${BAD}`;
   assert.deepEqual(companyOutsideSentences(letter, COMPANY), [BAD]);
-  assert.deepEqual(companyOutsideSentences('initrode labs has a strong engineering culture.', COMPANY), []);
   assert.deepEqual(companyOutsideSentences(letter, ''), []);
+  assert.deepEqual(companyOutsideSentences('Initrode Laboratories has a strong engineering culture.', COMPANY), []);
+});
+
+test('companyOutsideSentences matches the company in any case and with any whitespace, as the gate does', () => {
+  const sources = { cv: CV, company: COMPANY, role: ROLE, posting: POSTING };
+  for (const line of ['initrode labs has a strong engineering culture.', 'INITRODE LABS has a strong engineering culture.', 'Initrode   Labs has a strong engineering culture.', 'Initrode\tLabs has a strong engineering culture.']) {
+    assert.deepEqual(companyOutsideSentences(`I am applying for the ${ROLE} role at initrode labs. ${line}`, COMPANY), [line], line);
+  }
+  assert.deepEqual(companyOutsideSentences('Dear INITRODE  LABS hiring team,', COMPANY), []);
+  assert.deepEqual(companyOutsideSentences(BAD, '  Initrode   Labs '), [BAD]);
+  assert.ok(check('initrode labs has a strong engineering culture.', sources).length > 0);
 });
 
 test('the repair prompt quotes the failing sentence and asks for "your team"; a clean repair is written', async (t) => {
@@ -90,5 +100,37 @@ test('work claims at the company left in the repair reply are refused', async (t
     assert.ok(prompts[1].includes(QUOTE), `${line}: company-only failure gets the quote line`);
     assert.equal(res.ok, false, line);
     assert.ok(res.flags.some((f) => f.includes(COMPANY)), `${line}: ${JSON.stringify(res.flags)}`);
+  }
+});
+
+test('"your team" work claims are flagged by the gate; honest "your team" lines stay clean', () => {
+  const sources = { cv: 'Built a scheduler in Python.', company: COMPANY, role: ROLE };
+  for (const line of [
+    'I interned with your team. I received a return offer.',
+    'I worked with your team on the scheduler.',
+    'I was an intern on your team.',
+    'Your team hired me last summer.',
+    'Your team brought me on as an intern.',
+    'Your team gave me a return offer.',
+    'I received a return offer from your team.',
+    'Your engineers mentored me last summer.',
+  ]) assert.ok(check(line, sources).some((f) => /your|you/.test(f)), `${line}: ${JSON.stringify(check(line, sources))}`);
+  for (const line of [
+    'I would love to join your team.',
+    'I want to help your team ship a scheduler.',
+    "Your team's work on Python caught my eye.",
+    `I am applying for the ${ROLE} role at ${COMPANY}.`,
+  ]) assert.deepEqual(check(line, sources), [], line);
+});
+
+test('a "your team" rewrite in the repair reply that claims work there is refused and nothing is written', async (t) => {
+  for (const line of ['I interned with your team. I received a return offer.', 'Your team hired me last summer.']) {
+    const { res, prompts, dataDir } = await run(t, [NAMED, [P0, `${P1} ${line}`, P2]]);
+    assert.equal(prompts.length, 2, line);
+    assert.ok(prompts[1].includes(QUOTE), `${line}: the repair call got the quote line`);
+    assert.equal(res.ok, false, line);
+    assert.equal(res.path, null, line);
+    assert.ok(res.flags.some((f) => /your team/.test(f)), `${line}: ${JSON.stringify(res.flags)}`);
+    assert.ok(!existsSync(join(dataDir, 'covers')), line);
   }
 });
