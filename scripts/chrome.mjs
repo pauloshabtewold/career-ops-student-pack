@@ -42,7 +42,7 @@ import { dirname, join } from 'node:path';
 import { detailValue, readActionLog } from '../lib/action-log.mjs';
 import { UsageError, isMain, parseArgs, runCli } from '../lib/args.mjs';
 import { EMPTY_READ_TRIES, FIELDS_DIR, SENSITIVE_KEY, atsOf, clearEmptyReads, formFieldsFile, formUrl, recordEmptyRead } from '../lib/ats-fields.mjs';
-import { addFinishYourself, readBatch } from '../lib/batch-file.mjs';
+import { addFinishYourself, clearFinishYourself, readBatch } from '../lib/batch-file.mjs';
 import { APPLY_SUBMIT, LINK_STYLE, allowedLabel, attachById, attachTo, checkedClick, chooseRadio, describeField, evaluate, insideForm, readApplicationForm, readField, readText, openPage, readValue, screenshot, selectOption, setChecked, setFileInputFiles, setValue, submitButton, submitGate, withBrowser } from '../lib/cdp.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { load as loadJd, saveIfAbsent as saveJdIfAbsent } from '../lib/jd-store.mjs';
@@ -53,7 +53,7 @@ import { isSensitive } from '../lib/profile-answers.mjs';
 import { LockTimeoutError, isPidAlive, withLock } from '../lib/dir-lock.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { runResult } from '../lib/run.mjs';
-import { writeAtomic } from '../lib/tsv.mjs';
+import { readTsv, writeAtomic } from '../lib/tsv.mjs';
 import { which } from '../lib/which.mjs';
 import { approvedItem } from './budget.mjs';
 import { trimWords } from './daily-triage.mjs';
@@ -945,12 +945,18 @@ export async function commitPlan(client, plan, { shotFile = null, now = () => ne
 
 async function cmdCommit({ dataDir, flags, deps, say }) {
   if (!flags.batchId || !Number.isInteger(flags.item)) throw new UsageError('commit needs --batch-id ID --item N');
-  const found = resolveSubmitPlan(dataDir, flags.batchId, flags.item);
+  const found = resolveSubmitPlan(dataDir, flags.batchId, flags.item, { allowFinish: true });
   if (found.problem || found.unverified) {
     say(`chrome: ${found.problem ?? `batch ${flags.batchId} has no batch file, so item ${flags.item} cannot be matched to its line`}; nothing was committed`);
     return found.refused || found.unverified ? EXIT.refused : EXIT.usage;
   }
   const { plan } = found;
+  const logRows = found.finish ? await readActionLog(join(dataDir, 'action-log.tsv')) : [];
+  // The raw rows, not readActionLog's dated ones: a clicked row with a bad timestamp must still keep the job parked.
+  if (found.finish && submitClicked((await readTsv(join(dataDir, 'action-log.tsv'))).rows, flags.batchId, flags.item)) {
+    say(`chrome: item ${flags.item} of batch ${flags.batchId} is on finish these yourself (${found.finish.link}); a submit was already clicked for it, so it stays the student's; nothing was committed`);
+    return EXIT.refused;
+  }
   const live = await liveState(dataDir, deps);
   if (!live) {
     say('chrome: automation Chrome is not running; run node student/scripts/chrome.mjs open');
@@ -965,10 +971,20 @@ async function cmdCommit({ dataDir, flags, deps, say }) {
     say(`chrome: the read-back of item ${flags.item} did not match, so the plan was not changed; fix the fields in the tab, then commit again`);
     return res.code;
   }
+  // A parked job leaves finish these yourself only when the live read found a submit button with its label.
+  if (found.finish && !(res.plan.submitSelector && typeof res.plan.submitText === 'string' && res.plan.submitText)) {
+    say(`chrome: item ${flags.item} of ${flags.batchId} stays on finish these yourself: the live form still shows no sure submit button; nothing was committed`);
+    return EXIT.refused;
+  }
   // The plan before the commit stays beside it, so a wrong commit can be undone by hand.
   copyFileSync(plan.planFile, `${plan.planFile}.bak-commit`);
   const { planFile, ...stored } = res.plan;
   writeAtomic(planFile, `${JSON.stringify(stored, null, 2)}\n`);
+  if (found.finish) {
+    clearFinishYourself(dataDir, flags.batchId, found.finish.link);
+    say(`chrome: item ${flags.item} left finish these yourself (${found.finish.reason ?? 'CAPTCHA'}): the live form shows the submit button "${res.plan.submitText}"`);
+    if (!approvedItem(logRows, flags.batchId, flags.item)) say(`chrome: item ${flags.item} has no approval yet; the student approves it first with node student/scripts/batch.mjs approve`);
+  }
   say(`chrome: committed item ${flags.item} of ${flags.batchId}: ${res.changed.length} field(s) from the session${res.changed.length ? ` (${res.changed.join(', ')})` : ''}; commit ${res.plan.session.commit.hash}`);
   say(`chrome: waits for the student's OK on the filled form${res.plan.shot ? ` (screenshot ${res.plan.shot})` : ''}; after it: node student/scripts/chrome.mjs ok --batch-id ${flags.batchId} --item ${flags.item} "<their words>", then submit`);
   return EXIT.ok;
@@ -1030,7 +1046,7 @@ export function planFor(dataDir, batchId, item) {
 // The plan behind the numbered line the student approved. Item numbers follow the batch page, which renumbers when a
 // CAPTCHA moves a job out before approval, so the plan is found through the batch JSON (its item's plan file) and its
 // link must equal that line's link. Returns { plan } or { problem }; a batch with no JSON gives { plan, unverified }.
-export function resolveSubmitPlan(dataDir, batchId, item) {
+export function resolveSubmitPlan(dataDir, batchId, item, { allowFinish = false } = {}) {
   const batch = readBatch(dataDir, batchId);
   if (!batch) {
     const plan = planFor(dataDir, batchId, item);
@@ -1042,9 +1058,15 @@ export function resolveSubmitPlan(dataDir, batchId, item) {
   const plan = { ...JSON.parse(readFileSync(line.plan, 'utf8')), batchId, item, planFile: line.plan };
   if ((plan.link ?? plan.url) !== line.link) return { problem: `the fill plan for item ${item} is for ${plan.link ?? plan.url}, not the approved ${line.link}`, refused: true };
   // A job on finish these yourself is the student's now (they may have sent it by hand), so automation never submits it.
-  if ((batch.finishYourself ?? []).some((f) => f.link === line.link)) return { problem: `item ${item} of batch ${batchId} is on finish these yourself (${line.link})`, refused: true };
-  return { plan };
+  // Only commit may take one back (allowFinish), after checking that no submit was ever clicked for it.
+  const finish = (batch.finishYourself ?? []).find((f) => f.link === line.link) ?? null;
+  if (finish && !allowFinish) return { problem: `item ${item} of batch ${batchId} is on finish these yourself (${line.link})`, refused: true };
+  return { plan, finish };
 }
+
+// True when a submit was clicked (an apply.pending row) or logged for this item; such a job never leaves finish these
+// yourself.
+const submitClicked = (rows, batchId, item) => rows.some((r) => ['apply.pending', 'apply.submit', 'apply.easy_apply'].includes(r.action) && detailValue(r.detail, 'batch') === batchId && Number(detailValue(r.detail, 'item')) === item);
 
 // Why a numbered line with no unspent logged approval is refused, or null. Checked before the fill-plan lookup, so an item
 // left out of the approval exits 3 whether or not it has a plan. A missing batch or line, or a line on finish these

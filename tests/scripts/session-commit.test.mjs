@@ -86,3 +86,27 @@ test('mergeLive at submit: a committed form reads as unchanged, an answer added 
   assert.deepEqual(removed.changed, ['Cover']);
   assert.deepEqual(removed.plan.uploads, []);
 });
+
+test('commit refuses a job on finish these yourself once a submit was clicked for it; only commit may take one back', async () => {
+  const { writeBatches, addFinishYourself, updateBatch } = await import('../../lib/batch-file.mjs');
+  const { resolveSubmitPlan } = await import('../../scripts/chrome.mjs');
+  const { writeFileSync, mkdirSync } = await import('node:fs');
+  const r = makeRoot();
+  try {
+    const url = 'https://jobs.lever.co/exampleco/0000-fake/apply';
+    const [id] = writeBatches(r.data, { date: '2026-12-07', kind: 'apply', items: [{ company: 'Example Co', role: 'Intern', link: url }] });
+    const file = join(r.data, 'fill-plans', id, '1.json');
+    mkdirSync(join(r.data, 'fill-plans', id), { recursive: true });
+    writeFileSync(file, JSON.stringify({ url, link: url, fields: [] }));
+    updateBatch(r.data, id, (b) => ({ ...b, approved: { items: [1] }, items: b.items.map((it) => ({ ...it, plan: file })) }));
+    addFinishYourself(r.data, id, { company: 'Example Co', role: 'Intern', link: url, reason: 'no submit button found in the form read' });
+    assert.match(resolveSubmitPlan(r.data, id, 1).problem, /is on finish these yourself/);
+    assert.equal(resolveSubmitPlan(r.data, id, 1, { allowFinish: true }).finish.reason, 'no submit button found in the form read');
+    writeFileSync(join(r.data, 'action-log.tsv'), `ts\tdate\tsession\taction\ttarget\tcompany\tapproval\tdetail\n2026-12-07T05:00:00Z\t2026-12-07\t\tapply.pending\t${url}\tExample Co\t\tbatch=${id};item=1\n`);
+    const res = spawnSync(process.execPath, [join(W, 'scripts', 'chrome.mjs'), 'commit', '--batch-id', id, '--item', '1', '--root', r.root, '--data-dir', r.data], { cwd: W, encoding: 'utf8' });
+    assert.equal(res.status, 3, res.stdout + res.stderr);
+    assert.match(res.stdout + res.stderr, /a submit was already clicked for it, so it stays the student's; nothing was committed/);
+  } finally {
+    r.cleanup();
+  }
+});

@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { gate, openChrome, runChromeCli, stopAll } from '../helpers/chrome-harness.mjs';
 import { startMockAts } from '../helpers/mock-ats-server.mjs';
 import { PACK_ROOT as W, makeRoot } from '../helpers/script-harness.mjs';
-import { writeBatches, updateBatch } from '../../lib/batch-file.mjs';
+import { addFinishYourself, readBatch, writeBatches, updateBatch } from '../../lib/batch-file.mjs';
 import { readActionLog } from '../../lib/action-log.mjs';
 import { readState } from '../../scripts/chrome.mjs';
 import { planWait } from '../../scripts/autopilot.mjs';
@@ -103,6 +103,32 @@ test('[e2e] session commit: a hand-finished form waits for the OK, refuses a cha
       assert.equal(post.files.cover_letter, 'Jordan_Testwell_cover_letter.pdf');
       const actions = (await readActionLog(join(r.data, 'action-log.tsv'))).filter((x) => x.detail.includes(`batch=${id};`)).map((x) => x.action);
       assert.deepEqual(actions, ['batch.approve', 'apply.form_ok', 'apply.pending', 'apply.submit']);
+    });
+
+    await t.test('a job parked before any click leaves finish these yourself at commit, then goes out after the OK', async () => {
+      const url = `${ats.url}/greenhouse/form?job=43`;
+      const { id, file } = prepare(r, url, 'Example Co U');
+      // batch.mjs approve records the approved items on the page; a page with them keeps a parked job's line.
+      updateBatch(r.data, id, (b) => ({ ...b, approved: { items: [1] } }));
+      addFinishYourself(r.data, id, { company: 'Example Co U', role: 'Software Engineering Intern', link: url, reason: 'no submit button found in the form read' });
+      assert.equal((await cli(r, ['fill', '--plan', file])).code, 0);
+      const parked = await cli(r, ['submit', '--batch-id', id, '--item', '1']);
+      assert.equal(parked.code, 3, out(parked));
+      await inTab(r, url, async (client, s) => {
+        assert.equal(await selectOption(client, s, '#work_auth', 'Yes'), true);
+        assert.equal(await setValue(client, s, '#question_fav', ANSWER), true);
+      });
+      const committed = await cli(r, ['commit', '--batch-id', id, '--item', '1']);
+      assert.equal(committed.code, 0, out(committed));
+      console.log(out(committed).trim());
+      assert.match(out(committed), /left finish these yourself \(no submit button found in the form read\)/);
+      assert.deepEqual(readBatch(r.data, id).finishYourself, []);
+      assert.equal((await cli(r, ['submit', '--batch-id', id, '--item', '1'])).code, 5);
+      assert.equal((await cli(r, ['ok', '--batch-id', id, '--item', '1', 'looks right, send it'])).code, 0);
+      const sent = await cli(r, ['submit', '--batch-id', id, '--item', '1']);
+      assert.equal(sent.code, 0, out(sent));
+      console.log(out(sent).trim());
+      assert.ok(ats.posted().some((x) => x.job === 43 && x.fields.question_fav === ANSWER));
     });
 
     await t.test('a required field left empty in the tab is not committed', async () => {
