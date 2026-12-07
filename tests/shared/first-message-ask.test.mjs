@@ -9,6 +9,8 @@ import { rails } from '../../scripts/outreach-drafts.mjs';
 
 const ASK_FLAG = /first message is a warm opener/;
 const ASKS = [
+  'Can you submit a referral on my behalf?', 'Could you send a referral my way?', 'Could you put in a referral?', 'Could you help me get a referral?',
+  'I would appreciate a referral.', 'Would a referral be possible?',
   'Could I send you my resume?', 'Could you forward my profile to the recruiter?', 'Could you refer my application?', 'Would you be my referral?',
   'Could you introduce me to the hiring manager?', 'Could you connect me with the recruiter?', 'Could you refer me to the hiring manager?',
   'Would you be open to referring me?', 'Could you put in a word for me?', 'Could you put a word in with the team?',
@@ -19,6 +21,7 @@ const ASKS = [
   'Could you put my name forward?',
 ];
 const NOT_ASKS = [
+  'What would you recommend me focusing on?', 'Could you tell me how your referral program works?',
   'I am sending my application today for the Intern role. What do you enjoy about the team?', "I'm submitting my resume today for the Intern role.",
   'Could you recommend me a good book on distributed systems?', 'What would you recommend me to learn before an infra internship?',
   'Could you refer me to any public talks by your team?', 'I got a referral from my professor.', 'Thanks for any referral tips you have posted.',
