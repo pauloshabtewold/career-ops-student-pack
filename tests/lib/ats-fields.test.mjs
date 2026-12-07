@@ -53,3 +53,15 @@ test('M-002-S35-osdr with T3 off a field label answered in a session writes no l
     const offKeys = (offMapped.fields ?? offMapped).map((f) => keyOf(f.key !== undefined ? f.key : f));
     assert.ok(!offKeys.includes('questions.mascot'), 'with T3 off the learned file is not read');
   }));
+
+test('new Greenhouse boards: "Attach" upload boxes take their slot from the input id; a non-file id is not used', async () => {
+  const { atsOf, mapField } = await import('../../lib/ats-fields.mjs');
+  const ats = atsOf('https://job-boards.greenhouse.io/exampleco/jobs/1001');
+  assert.equal(ats, 'greenhouse');
+  const resume = mapField({ id: 'resume', name: '', label: 'Attach', type: 'file' }, { ats });
+  assert.deepEqual([resume.key, resume.slot], ['upload.resume', 'resume']);
+  const cover = mapField({ id: 'cover_letter', name: '', label: 'Attach', type: 'file' }, { ats });
+  assert.deepEqual([cover.key, cover.slot], ['upload.cover_letter', 'cover']);
+  assert.equal(mapField({ id: 'resume', name: '', label: 'Attach', type: 'text' }, { ats }).key, null);
+  assert.equal(mapField({ id: 'other_file', name: '', label: 'Attach', type: 'file' }, { ats }).key, null);
+});
