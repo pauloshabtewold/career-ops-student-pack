@@ -90,9 +90,10 @@ test('M-002-S21 compat-hash --write rewrites only budgetSha256, keeping key orde
 // phase 4 alone 7984e9c0...). The session-commit OK (owner decision 2026-12-07: answers a session adds after the batch
 // approval need the owner's OK on the filled form) added the apply.form_ok log row (was 512f8233d182d703...). Approved
 // LinkedIn sends made by an agent in the student's own Chrome (owner decision 2026-12-07: no automation Chrome) added
-// the linkedin.pending row and its pairing check (was 6108c10bfffb6201...).
+// the linkedin.pending row and its pairing check (was 6108c10bfffb6201...). The same send gate for approved emails
+// (scripts/mail-send.mjs) added the gmail.send / apply.followup pairing after gmail.pending (was c1589598b97e88e1...).
 test('M-001-S13-vuak keep: scripts/budget.mjs and compat.json budgetSha256 stay byte-identical', () => {
-  const PINNED = 'c1589598b97e88e1231f56b747964cc0af0fe038e81924051317a2f9a0f2ed3b';
+  const PINNED = 'cd20af7942f894ad6b5ed010530f954ab1dafe5ff43c910a407bb2a64bc3593c';
   assert.equal(sha(join(PACK_ROOT, 'scripts', 'budget.mjs')), PINNED);
   assert.equal(JSON.parse(readFileSync(join(PACK_ROOT, 'compat.json'), 'utf8')).budgetSha256, PINNED);
 });
