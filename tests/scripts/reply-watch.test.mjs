@@ -113,7 +113,7 @@ test('the LinkedIn inbox read needs the acknowledgement and keeps its hourly lim
   } finally {
     plain.cleanup();
   }
-  const r = setup('  linkedin_risk_ack: "2026-12-01"\n');
+  const r = setup('  linkedin_risk_ack: "2026-12-07"\n');
   try {
     const reads = [];
     const runner = (cmd, args) => (reads.push(args), 'Messaging\nJordan Fixture: thanks for connecting');
@@ -131,7 +131,7 @@ test('the LinkedIn inbox read parses conversations into the poll and records acc
   const { htmlLines } = await import('../../lib/shared/reply-watch.mjs');
   const { PACK_ROOT } = await import('../helpers/script-harness.mjs');
   const fix = join(PACK_ROOT, 'tests', 'fixtures', 'linkedin-guard');
-  const r = setup('  linkedin_risk_ack: "2026-12-01"\n');
+  const r = setup('  linkedin_risk_ack: "2026-12-07"\n');
   try {
     writeFileSync(join(r.data, 'contacts.tsv'), serializeTsv(['date', 'company', 'name', 'stage'], [{ date: '2026-11-28', company: 'Example Robotics', name: 'Morgan Mock', stage: 'connect' }]));
     const pages = { messaging: htmlLines(readFileSync(join(fix, 'messaging.html'), 'utf8')), connections: htmlLines(readFileSync(join(fix, 'connections.html'), 'utf8')) };

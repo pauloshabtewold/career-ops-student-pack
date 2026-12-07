@@ -11,7 +11,7 @@ import { PACK_ROOT, makeRoot } from '../helpers/script-harness.mjs';
 import { main, parsePeople, webQueries } from '../../scripts/contact-search.mjs';
 
 const FIX = join(PACK_ROOT, 'tests', 'fixtures', 'linkedin-guard');
-const ACK = 'outreach:\n  linkedin_risk_ack: "2026-12-01"\n  school: "State University"\n';
+const ACK = 'outreach:\n  linkedin_risk_ack: "2026-12-07"\n  school: "State University"\n';
 const at = (iso) => () => new Date(iso);
 const cli = async (r, argv, deps = {}) => {
   const lines = [];

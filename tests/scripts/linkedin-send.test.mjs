@@ -23,7 +23,7 @@ const ITEMS = [
 ];
 
 async function pack(items = '1,2,3') {
-  const p = await makePack({ config: 'outreach:\n  linkedin_risk_ack: "2026-03-01"\n' });
+  const p = await makePack({ config: 'outreach:\n  linkedin_risk_ack: "2026-12-07"\n' });
   const [id] = writeBatches(p.dataDir, { date: DAY, kind: 'outreach', items: ITEMS });
   assert.equal(id, OB);
   writeContacts(p.dataDir, [contact('2026-02-20', GLOBEX, B, 'connect'), contact('2026-02-22', GLOBEX, B, 'accepted')]);

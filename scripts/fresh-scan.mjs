@@ -148,7 +148,7 @@ export const rowLine = (j, today) => `- [ ] ${j.url} | ${cell(j.company)} | ${ce
 
 const JOB_VIEW = /\/jobs\/view\/(?:[^/?#\s]*-)?(\d{6,})/;
 
-const LINK_REF = /^\[\d+\]\s*(.*?)\s*->\s*(\S+)$/;
+const LINK_REF = /^\[\d+\]\s*(.*?)\s*(?:->\s*)?(https?:\/\/\S+)$/;
 const VERIFIED = /\s+with verification$/i;
 // chrome.mjs linkRefs keeps 60 characters of link text; a cut that ends on a space loses it to LINK_REF's trim.
 const LINK_TEXT_CUT = 59;
@@ -281,7 +281,7 @@ const firstLine = (res) => res.out.trim().split('\n')[0] || `exit ${res.code}`;
 // One LinkedIn saved-search page, only when the schedule reaches Chrome and the budget allows the hourly read. The read is
 // logged before it starts (budget.mjs log is a compare-and-set under the action-log lock), so a read that fails or
 // times out still uses the hour. Returns the job cards read (empty when nothing was read) and whether a page was read.
-function readRotation(dataDir) {
+export function readRotation(dataDir) {
   try {
     return JSON.parse(readFileSync(join(dataDir, ROTATION_FILE), 'utf8'));
   } catch {
@@ -423,6 +423,24 @@ async function runPrefilter(paths, config) {
   return lines.length;
 }
 
+// The new postings among jobs go into Pending (with their repost history), every posting read is marked seen, and the
+// free rules run on what was added. The fresh scan and a LinkedIn page read in a session (lib/linkedin-read.mjs) both
+// end here, so a job card is queued the same way whichever read found it. Returns { fresh, seed, added, failed }.
+export async function ingestJobs({ paths, config, today, jobs, seedOnly = [], seenRows: given = null }) {
+  const seenFile = join(paths.dataDir, SEEN_FILE);
+  const seenRows = given ?? (await readTsv(seenFile)).rows;
+  const seen = new Set(seenRows.map((r) => r.url_key));
+  const split = freshOf(jobs, { seen, pipelineRows: readPipelineRows(paths.dataDir) });
+  const fresh = withHistory(split.fresh, seenRows, today);
+  const seed = seedOnly.filter((j) => !seen.has(urlKey(j.url)));
+  const newSeen = [...fresh, ...split.repeats, ...seed].map((j) => seenRow(j, today));
+  const repeatTitles = new Set(split.repeats.map(titleKey).filter(Boolean));
+  const added = fresh.length || repeatTitles.size ? await mergeRows(paths.dataDir, fresh, today, { repeatTitles, allSeen: [...seenRows, ...newSeen] }) : 0;
+  await appendTsv(seenFile, SEEN_HEADER, newSeen);
+  const failed = added ? await runPrefilter(paths, config) : 0;
+  return { fresh, seed, added, failed };
+}
+
 /**
  * deps: fetchFn (fetch-shaped), robots ({ check }), sleep, runner (child processes), now, rng, linkedinGuard (async () => { ok, reason }).
  * firstScan replaces fresh_first_scan; linkedinSearch { keywords, windowS } reads that search in place of the rotation's.
@@ -442,18 +460,10 @@ export async function freshScan({ paths, today, deps = {}, linkedinOnly = false,
   const sleep = deps.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
   const seenFile = join(paths.dataDir, SEEN_FILE);
   const seenRows = (await readTsv(seenFile)).rows;
-  const seen = new Set(seenRows.map((r) => r.url_key));
   const seenBoards = new Set(seenRows.map((r) => r.board).filter(Boolean));
   const { jobs, seedOnly, boardFailures } = await readBoards(boards, fetchFn, notes, { seenBoards, firstMax: firstScan ?? config.fresh_first_scan ?? 25 });
   const linkedin = await linkedinFresh({ paths, config, runner, notes, sleep, rng: deps.rng, nowFn: deps.now ?? (() => new Date()), force: linkedinOnly, linkedinGuard: deps.linkedinGuard ?? null, explicit: linkedinSearch ? explicitSearch({ config, ...linkedinSearch }) : null });
-  const split = freshOf([...jobs, ...linkedin.jobs], { seen, pipelineRows: readPipelineRows(paths.dataDir) });
-  const fresh = withHistory(split.fresh, seenRows, today);
-  const seed = seedOnly.filter((j) => !seen.has(urlKey(j.url)));
-  const newSeen = [...fresh, ...split.repeats, ...seed].map((j) => seenRow(j, today));
-  const repeatTitles = new Set(split.repeats.map(titleKey).filter(Boolean));
-  const added = fresh.length || repeatTitles.size ? await mergeRows(paths.dataDir, fresh, today, { repeatTitles, allSeen: [...seenRows, ...newSeen] }) : 0;
-  await appendTsv(seenFile, SEEN_HEADER, newSeen);
-  const failed = added ? await runPrefilter(paths, config) : 0;
+  const { fresh, seed, added, failed } = await ingestJobs({ paths, config, today, jobs: [...jobs, ...linkedin.jobs], seedOnly, seenRows });
   const newLinkedin = fresh.filter((j) => j.src === 'fresh-linkedin').length;
   const linkedinLine = linkedin.pages ? [`fresh LinkedIn page: ${linkedin.jobs.length} job card(s) read, ${newLinkedin} new row(s) in Pending noted src=fresh-linkedin`] : [];
   const summary = `fresh scan: ${boards.length} board(s), ${added} new row(s), ${failed} failed the free rules${seed.length ? `, ${seed.length} older posting(s) marked seen on a first scan` : ''}`;

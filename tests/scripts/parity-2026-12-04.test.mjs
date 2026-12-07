@@ -39,7 +39,7 @@ test('parity: the defaults file states the triage daily default the code uses', 
 // ---- Approved outreach emails go out from the hourly job; replies are read hourly; contacts once a day, hourly job.
 
 
-const ACK_LINE = 'outreach:\n  linkedin_risk_ack: "2026-12-01"\n';
+const ACK_LINE = 'outreach:\n  linkedin_risk_ack: "2026-12-07"\n';
 const TEXT = 'Hello Contact,\n\nThanks for the chat about the campus team.\n\nBest regards,\nSam Placeholder';
 
 async function emailPack({ config = 'chrome_in_schedule: "yes"\n', approved = '1' } = {}) {
