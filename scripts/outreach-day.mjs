@@ -6,7 +6,8 @@
 // data/contacts-found.tsv (written by contact-search.mjs), and drafts:
 //   - a LinkedIn connection request with no note, for a new contact (one engineer per company on LinkedIn);
 //   - a same-day LinkedIn warm opener to an accepted contact at a company applied to today (role and job id, no ask);
-//   - a referral ask by job id to a contact who replied (warm-up openers asking advice stay with outreach-drafts.mjs);
+//   - a referral ask by job id once outreach-state recommends it (two exchanges; warm-up openers asking advice stay
+//     with outreach-drafts.mjs);
 //   - a first email to a university recruiter whose address was sourced (50 to 100 words, short subject, plain text,
 //     no link or attachment, only the LinkedIn URL in the signature), on the recipient's weekday morning;
 //   - an email asking the recruiter to link a referral that came after the application, by job id (code-written).
@@ -28,7 +29,7 @@ import { createClock } from '../lib/clock.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { runHeadless } from '../lib/headless.mjs';
 import { readLessons } from '../lib/outreach-lessons.mjs';
-import { closedStage, contactRecords, inviteAccepted, lower } from '../lib/outreach-state.mjs';
+import { closedStage, contactRecords, inviteAccepted, lower, nextAction } from '../lib/outreach-state.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { parsePipeline } from '../lib/pipeline-md.mjs';
 import { appendTsv, readTsv } from '../lib/tsv.mjs';
@@ -150,7 +151,9 @@ export function planDay({ queue, found, records, contactRows = [], actionRows = 
     const sameDay = sameDayKeys.has(lower(r.company));
     for (const c of records.filter((x) => lower(x.company) === lower(r.company))) {
       if (stops.has(keyOf(c.name, c.company)) || waiting.has(keyOf(c.name, c.company)) || closedStage(c, nowMs)) continue;
-      const kind = linkedinKind({ accepted: inviteAccepted(c), replied: c.replies.length > 0, messaged: c.messages.length > 0, sameDay, jobId: p.jobId });
+      // A referral ask only when outreach-state recommends one: two exchanges (rapport), their reply unanswered, an open posting.
+      const askReady = nextAction(c, { nowMs, openPostings: new Set([lower(r.company)]) }).action === 'referral-ask';
+      const kind = linkedinKind({ accepted: inviteAccepted(c), replied: askReady, messaged: c.messages.length > 0, sameDay, jobId: p.jobId });
       const sheet = c.sheetStage;
       if (kind === 'referral-ask' && !['referral-ask', 'referred'].includes(sheet)) jobs.push({ ...p, contact: { name: c.name, company: c.company }, channel: 'linkedin', kind, sameDay });
       else if (kind === 'same-day') jobs.push({ ...p, contact: { name: c.name, company: c.company }, channel: 'linkedin', kind, sameDay });

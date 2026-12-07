@@ -78,9 +78,11 @@ test('a full day: connect with no note, recruiter email in the morning, one per 
   }
 });
 
-test('same-day message to an accepted contact and a referral ask after a reply both name the job id', async () => {
+test('same-day message to an accepted contact and a referral ask after two exchanges both name the job id', async () => {
   const contacts = [{ date: '2026-11-20', company: 'Co2 Example', name: 'Avery Example', stage: 'accepted' }, { date: '2026-11-20', company: 'Co13 Example', name: 'Quinn Example', stage: 'accepted' }];
   const actions = [
+    { ts: '2026-11-22T15:00:00Z', date: '2026-11-22', session: 's', action: 'linkedin.message', target: 'Quinn Example', company: 'Co13 Example', approval: 'send all', detail: '' },
+    { ts: '2026-11-23T15:00:00Z', date: '2026-11-23', session: 's', action: 'linkedin.reply', target: 'Quinn Example', company: 'Co13 Example', approval: '', detail: '' },
     { ts: '2026-11-25T15:00:00Z', date: '2026-11-25', session: 's', action: 'linkedin.message', target: 'Quinn Example', company: 'Co13 Example', approval: 'send all', detail: '' },
     { ts: '2026-11-26T15:00:00Z', date: '2026-11-26', session: 's', action: 'linkedin.reply', target: 'Quinn Example', company: 'Co13 Example', approval: '', detail: '' },
   ];
@@ -94,6 +96,21 @@ test('same-day message to an accepted contact and a referral ask after a reply b
     const ask = res.items.find((it) => it.target === 'Quinn Example');
     assert.equal(ask.action, 'referral-ask');
     assert.match(ask.message, /4000012/);
+  } finally {
+    r.cleanup();
+  }
+});
+
+test('one reply is not enough for a referral ask: outreach-state needs two exchanges', async () => {
+  const contacts = [{ date: '2026-11-20', company: 'Co13 Example', name: 'Quinn Example', stage: 'accepted' }];
+  const actions = [
+    { ts: '2026-11-25T15:00:00Z', date: '2026-11-25', session: 's', action: 'linkedin.message', target: 'Quinn Example', company: 'Co13 Example', approval: 'send all', detail: '' },
+    { ts: '2026-11-26T15:00:00Z', date: '2026-11-26', session: 's', action: 'linkedin.reply', target: 'Quinn Example', company: 'Co13 Example', approval: '', detail: '' },
+  ];
+  const { r, paths } = setup({ contacts, actions, foundRows: [] });
+  try {
+    const res = await outreachDay({ paths, today: TODAY, deps: { queue, headless: fakeHeadless().fn, nowMs: NOW, email: mx, lessons: '' }, say: () => {} });
+    assert.equal(res.items.find((it) => it.target === 'Quinn Example' && it.action === 'referral-ask'), undefined, JSON.stringify(res.items.map((i) => [i.target, i.action])));
   } finally {
     r.cleanup();
   }
