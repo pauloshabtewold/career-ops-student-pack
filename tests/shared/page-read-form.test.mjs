@@ -24,13 +24,15 @@ const FILL_FIXTURE = fileURLToPath(new URL('../fixtures/page-read/fill-form.html
 const CHROME = findChrome();
 
 // Signals Chrome's whole process group (the browser, renderer, GPU and utility helpers it started); a group that is
-// already gone is fine. On Windows, where there are no process groups, only the browser process is signalled.
+// already gone is fine: ESRCH, or EPERM, which macOS returns for a group whose members have all exited but are not yet
+// reaped. The group is this test's own detached Chrome, so EPERM never means another user's process. On Windows, where
+// there are no process groups, only the browser process is signalled.
 function signalGroup(child, signal) {
   if (process.platform === 'win32') return void child.kill(signal);
   try {
     process.kill(-child.pid, signal);
   } catch (err) {
-    if (err.code !== 'ESRCH') throw err;
+    if (err.code !== 'ESRCH' && err.code !== 'EPERM') throw err;
   }
 }
 
