@@ -168,6 +168,15 @@ function codexConfig({ root, packRoot, dryRun, lines }) {
   }
 }
 
+// Entries an earlier template carried that pre-approve a step leading to a click (budget.mjs log writes the approval
+// and the pre-click rows); setup takes them out of an existing file so the prompt comes back.
+export const RETIRED_ALLOW = [
+  'Bash(node student/scripts/budget.mjs:*)',
+  'Bash(node student/scripts/apply-gate.mjs:*)',
+  'Bash(node student/scripts/linkedin-send.mjs:*)',
+  'Bash(node student/scripts/mail-send.mjs:*)',
+];
+
 function claudeSettings({ root, packRoot, dryRun, lines }) {
   const dest = join(root, '.claude', 'settings.local.json');
   const want = JSON.parse(readFileSync(join(packRoot, CLAUDE_TEMPLATE), 'utf8'));
@@ -194,15 +203,18 @@ function claudeSettings({ root, packRoot, dryRun, lines }) {
     lines.push('skipped: .claude/settings.local.json kept as you have it; it is not valid JSON of the expected shape, so add the entries from student/templates/claude-settings.suggested.json by hand');
     return;
   }
-  const known = new Set(allow ?? []);
+  const kept = (allow ?? []).filter((e) => !RETIRED_ALLOW.includes(e));
+  const retired = (allow ?? []).length - kept.length;
+  const known = new Set(kept);
   const missing = want.permissions.allow.filter((e) => !known.has(e));
-  if (!missing.length) {
+  if (!missing.length && !retired) {
     lines.push('skipped: .claude/settings.local.json already has the suggested Claude Code permissions');
     return;
   }
-  have.permissions = { ...(have.permissions ?? {}), allow: [...(allow ?? []), ...missing] };
+  have.permissions = { ...(have.permissions ?? {}), allow: [...kept, ...missing] };
   write(have);
-  lines.push(`${verb}: .claude/settings.local.json: added ${missing.length} missing permission entries, kept everything else`);
+  const parts = [missing.length ? `added ${missing.length} missing permission entries` : '', retired ? `removed ${retired} retired entr${retired === 1 ? 'y' : 'ies'} that skipped the prompt before a click` : ''].filter(Boolean);
+  lines.push(`${verb}: .claude/settings.local.json: ${parts.join(', ')}, kept everything else`);
 }
 
 // Still needed with browser work in the everyday Chrome: build-resume.mjs renders resume PDFs in Playwright's Chromium

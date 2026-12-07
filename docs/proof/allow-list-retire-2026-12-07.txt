@@ -1,0 +1,10 @@
+$ cat .claude/settings.local.json   (before)
+{"permissions":{"allow":["Bash(node student/scripts/budget.mjs:*)","Bash(node student/scripts/apply-gate.mjs:*)"]}}
+$ node student/setup.mjs --skip-playwright
+done: .claude/settings.local.json: added 31 missing permission entries, removed 2 retired entries that skipped the prompt before a click, kept everything else
+$ grep budget .claude/settings.local.json
+      "Bash(node student/scripts/budget.mjs check:*)",
+      "Bash(node student/scripts/budget.mjs status:*)",
+      "Bash(node student/scripts/budget.mjs session-start:*)",
+      "Bash(node student/scripts/budget.mjs warning:*)",
+      "Bash(node student/scripts/budget.mjs due-withdrawals:*)",
