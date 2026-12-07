@@ -27,7 +27,7 @@ const planned = (today, markerText) => new Set(plannedSteps({ today, markerText,
 // 2026-12-10 is a Thursday past the monthly window; 2026-12-13 a Sunday; 2026-12-03 a day the monthly steps are due.
 const WEEKDAY = planned('2026-12-10', '2026-12');
 
-const CONFIG = 'automation: scheduled-discovery-plus-triage\nchrome_in_schedule: "yes"\nmailbox:\n  backend: connector\n  schedule: on\noutreach:\n  linkedin_risk_ack: "2026-12-01"\n';
+const CONFIG = 'automation: scheduled-discovery-plus-triage\nchrome_in_schedule: "yes"\nmailbox:\n  backend: connector\n  schedule: on\noutreach:\n  linkedin_risk_ack: "2026-12-07"\n';
 
 test('schedule parity: the table compares exactly the cadences it names, and every pack name is a string', () => {
   for (const r of SCHEDULE) assert.ok(r.pack.every((n) => typeof n === 'string' && n), r.step);

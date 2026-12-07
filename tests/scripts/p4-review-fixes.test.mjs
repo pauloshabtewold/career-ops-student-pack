@@ -29,7 +29,7 @@ import { makeRoot } from '../helpers/script-harness.mjs';
 
 const TODAY = '2026-12-03';
 const NOW = new Date('2026-12-03T15:00:00Z');
-const ACK = 'outreach:\n  linkedin_risk_ack: "2026-12-01"\n  school: "State University"\n';
+const ACK = 'outreach:\n  linkedin_risk_ack: "2026-12-07"\n  school: "State University"\n';
 const CV = '# Sam Placeholder\n\nState University, B.S. Computer Science, 2027\n\n## Experience\n\n### Example Labs\n**Software Engineering Intern**\nJune 2026 - August 2026\n- Built a Python service that cut report time by 40 percent\n';
 const row = (ts, action, extra = {}) => ({ ts, date: ts.slice(0, 10), session: 's', action, target: '', company: '', approval: '', detail: '', ms: Date.parse(ts), ...extra });
 const writeLog = (r, rows) => r.write('data/action-log.tsv', serializeTsv([...LOG_HEADER], rows.map(({ ms, ...x }) => x)));
@@ -186,7 +186,7 @@ test('fix 6: a second referral ask to the same person is refused until a new rep
     row('2026-12-02T15:00:00Z', 'batch.approve', { detail: 'batch=b2;items=1' }),
     row('2026-12-02T16:00:00Z', 'linkedin.message', { target: 'Quinn Example', company: 'Co13 Example', approval: 'send all', detail: 'batch=b1;item=1' }),
   ];
-  const check = (history) => evaluateCheck({ action: 'linkedin.message', args: { target: 'Quinn Example', company: 'Co13 Example', batchId: 'b2', item: 1 }, history, config: { timezone: 'America/Chicago', outreach: { linkedin_risk_ack: '2026-12-01' } }, now: NOW, batch: batches.b2, batchOf: (id) => batches[id] ?? null });
+  const check = (history) => evaluateCheck({ action: 'linkedin.message', args: { target: 'Quinn Example', company: 'Co13 Example', batchId: 'b2', item: 1 }, history, config: { timezone: 'America/Chicago', outreach: { linkedin_risk_ack: '2026-12-07' } }, now: NOW, batch: batches.b2, batchOf: (id) => batches[id] ?? null });
   const again = check(base);
   assert.equal(again.status, 'refused');
   assert.match(again.reason, /referral ask with no reply since/);

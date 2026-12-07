@@ -79,9 +79,13 @@ test('a sign-in probe is due every 30 minutes while paused, never while stopped 
   assert.equal(probeDue([], t0), false);
 });
 
-test('the acknowledgement is a date; the notice names the risk and the opt-out', () => {
-  assert.equal(ackGiven('2026-12-03'), true);
+test('M-001-S11 the acknowledgement is a date on or after 2026-12-07; the notice names the risk, the opt-out and Claude in Chrome', () => {
+  assert.equal(ackGiven('2026-12-07'), true);
+  assert.equal(ackGiven('2027-01-02'), true);
+  assert.equal(ackGiven('2026-12-03'), false);
   for (const v of ['', null, undefined, 'yes', true, '12/03/2026']) assert.equal(ackGiven(v), false, String(v));
+  assert.match(LINKEDIN_RISK_NOTICE, /Claude in Chrome/);
+  assert.doesNotMatch(LINKEDIN_RISK_NOTICE, /automation Chrome/);
   assert.match(LINKEDIN_RISK_NOTICE, /User Agreement/);
   assert.match(LINKEDIN_RISK_NOTICE, /restrict/);
   assert.match(LINKEDIN_RISK_NOTICE, /do not acknowledge/);
