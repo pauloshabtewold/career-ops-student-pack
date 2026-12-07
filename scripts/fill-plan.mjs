@@ -157,12 +157,15 @@ export function resolveFields(form, ctx) {
         source = `rule ${rule.category}`;
       }
     }
-    // How the student wants this kind of per-application question handled: a fixed answer they stated fills it, an
-    // instruction goes to the session as a note and is never filled by code. Salary handling waits for a posting with no
-    // pay range.
+    // How the student wants this kind of per-application question handled, only for a field nothing saved answered (a
+    // saved exact answer or canonical key always wins): a fixed answer they stated fills it, an instruction or "ask"
+    // goes to the session as a note and is never filled by code. Salary handling waits for a posting with no pay range
+    // and a profile with no compensation target.
     if (value === undefined && !guarded && f.label) {
-      const handled = handlingAnswer(f, ctx.handling ?? {}, { posted: ctx.posted ?? null });
-      if (handled?.how) notes.push(`handling ${handled.category} for "${f.label}": ${handled.how}`);
+      const comp = ctx.comp ?? {};
+      const handled = handlingAnswer(f, ctx.handling ?? {}, { posted: ctx.posted ?? null, compTarget: [comp.target_range, comp.target, comp.minimum].some((v) => String(v ?? '').trim()) });
+      if (handled?.ask) notes.push(`handling ${handled.category} for "${f.label}": ask the student on this form`);
+      else if (handled?.how) notes.push(`handling ${handled.category} for "${f.label}": ${handled.how}`);
       else if (handled?.unknown) notes.push(`handling ${handled.category} did not answer "${f.label}": ${handled.reason}`);
       else if (handled) {
         value = handled.value;

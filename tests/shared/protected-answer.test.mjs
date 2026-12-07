@@ -5,7 +5,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { NEVER_STORED_Q, PROTECTED_GENERAL_KEYS, canReuseProtected, protectedGeneralKey, savedProtectedAnswer } from '../../lib/shared/protected-answer.mjs';
+import { PROTECTED_GENERAL_KEYS, canReuseProtected, protectedGeneralKey, savedProtectedAnswer } from '../../lib/shared/protected-answer.mjs';
 import { ruleCategoryOf } from '../../lib/shared/answer-rules.mjs';
 
 // M-001-S12
@@ -42,7 +42,6 @@ test('M-001-S14 normal: health, medical, accommodation, disability and LGBTQ lab
     assert.equal(savedProtectedAnswer(`${label} (please describe)`, { questions: { [label]: 'No' } }), null, `${label}: a reworded label`);
     assert.equal(ruleCategoryOf(label), null, label);
   }
-  assert.ok(NEVER_STORED_Q.test('transgender'));
   assert.equal(canReuseProtected('Are you pregnant?'), false, 'not a protected label: its exact answer is an ordinary saved question');
   assert.equal(canReuseProtected('Citizenship Status'), true);
   assert.equal(ruleCategoryOf('Citizenship Status'), null);

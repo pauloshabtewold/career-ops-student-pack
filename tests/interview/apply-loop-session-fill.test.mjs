@@ -61,7 +61,12 @@ test('a changed answer reruns the read-back and apply-gate record and shows the 
 test('step 5 saves answers by default, names the per-application questions, and asks once how to handle each kind', () => {
   assert.match(step5, /Save the answer the student gives as the exact answer to that question without asking/);
   assert.match(step5, /why-us and cover letter text, salary and compensation, start date and availability, location preference, relatives, previous employment and referral/);
-  assert.match(step5, /`save` refuses them \(exit 3\)/);
+  assert.match(step5, /`save` refuses them \(exit 2, nothing written\)/);
+  assert.match(step5, /`saveDecision` in `lib\/shared\/answer-rules\.mjs`/);
+  assert.match(step5, /Handling for relatives, previously_employed or referral can only be `ask`/);
+  assert.match(step5, /a saved exact answer or a canonical profile key always wins over handling/);
+  assert.match(step5, /--save handle --category <category> --yes/);
+  assert.doesNotMatch(step5, /exit 3\)\. The first time/);
   assert.match(step5, /session-fill\.mjs handle <category> --input <file> --yes/);
   assert.match(step5, /source `handling:<category>`/);
   assert.match(step5, /salary handling never overrides a posted pay range/);

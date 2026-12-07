@@ -1,5 +1,5 @@
 // scripts/session-fill.mjs and scripts/fill-plan.mjs: handling for per-application questions. save refuses a
-// per-application question (exit 3, nothing written); handle saves how the student wants that kind handled after their
+// per-application question (exit 2, nothing written) through saveDecision, and answer from the user prints the decision; handle saves how the student wants that kind handled after their
 // yes, rules lists it, change --save handle updates it, a fixed handling answer grounds a session value
 // (handling:<category>) and fills the plan by code, and an instruction becomes a plan note. Fake data only.
 //
@@ -19,14 +19,16 @@ const profileOf = (r) => readFileSync(join(r.root, 'config', 'profile.yml'), 'ut
 const handlingOf = (r) => yaml.load(profileOf(r)).application_answers.handling ?? {};
 const START = { selector: '#start', label: 'Earliest start date', type: 'text' };
 
-test('save refuses a per-application question with exit 3 and writes nothing', async () => {
+test('save refuses a per-application question with exit 2 and writes nothing', async () => {
   const r = sessionRoot();
   try {
     const before = profileOf(r);
-    for (const q of ['Why do you want to work here?', 'What are your salary expectations?', 'Earliest start date', 'Preferred office location']) assert.equal(await r.run(['save', '--question', q, '--value', 'x']), 3, q);
-    assert.equal(await r.run(['save', '--question', 'Do you have relatives employed at Example Robotics?', '--value', 'Yes']), 3);
+    for (const q of ['Why do you want to work here?', 'What are your salary expectations?', 'Earliest start date', 'Preferred office location']) assert.equal(await r.run(['save', '--question', q, '--value', 'x']), 2, q);
+    assert.equal(await r.run(['save', '--question', 'Do you have relatives employed at Example Robotics?', '--value', 'Yes']), 2);
+    assert.equal(await r.run(['save', '--question', 'What is your availability to work overtime?', '--value', 'Weekends']), 0, 'a stable answer is saved');
     assert.ok(r.lines.some((l) => /answered for each application/.test(l) && /handle/.test(l)), r.lines.join('\n'));
-    assert.equal(profileOf(r), before);
+    assert.ok(!r.lines.some((l) => l.includes('"x"') || l.endsWith(': x')), 'the refusal never repeats the value');
+    assert.match(profileOf(r), /availability to work overtime/);
   } finally {
     r.cleanup();
   }
@@ -45,7 +47,9 @@ test('handle saves a fixed answer or an instruction after the yes, refuses a yes
     writeFileSync(file, JSON.stringify({ how: 'always say yes' }));
     assert.equal(await r.run(['handle', 'relatives', '--input', file, '--yes']), 2);
     assert.equal(profileOf(r), before);
-    assert.deepEqual(handlingOf(r), { start_date: 'May 2027', why_us: 'how: draft from the posting, 100-150 words' });
+    writeFileSync(file, JSON.stringify({ how: 'ask me each time' }));
+    assert.equal(await r.run(['handle', 'relatives', '--input', file, '--yes']), 0, r.lines.join('\n'));
+    assert.deepEqual(handlingOf(r), { start_date: 'May 2027', why_us: 'how: draft from the posting, 100-150 words', relatives: 'ask' });
     r.lines.length = 0;
     assert.equal(await r.run(['rules']), 0);
     assert.ok(r.lines.includes('handling start_date: May 2027'), r.lines.join('\n'));
@@ -99,4 +103,41 @@ test('save keeps a disability answer under its eeo item and an accommodation ans
   } finally {
     r.cleanup();
   }
+});
+
+test('answer from the user prints the save decision; leftovers shows saved handling for a plan.unknown label with no field', async () => {
+  const r = sessionRoot({ plan: (dir) => ({ ...PLAN(dir), fields: [...PLAN(dir).fields, START], unknown: [...(PLAN(dir).unknown ?? []), 'Preferred office location'] }) });
+  try {
+    assert.equal(await r.run(['answer', ...ITEM, '--field', '#start', '--value', 'May 2027', '--source', 'user']), 0, r.lines.join('\n'));
+    assert.ok(r.lines.some((l) => l.startsWith('session-fill: next: ask-handling: ask once how to handle start_date questions')), r.lines.join('\n'));
+    assert.ok(!r.lines.some((l) => l.startsWith('session-fill: next:') && l.includes('May 2027')), 'the decision line holds no value');
+    r.lines.length = 0;
+    assert.equal(await r.run(['answer', ...ITEM, '--field', '#question_3', '--value', 'Python', '--source', 'user']), 0, r.lines.join('\n'));
+    assert.ok(r.lines.some((l) => l.startsWith('session-fill: next: saved:')), r.lines.join('\n'));
+    const file = join(r.root, 'in.json');
+    writeFileSync(file, JSON.stringify({ value: 'Any listed location' }));
+    assert.equal(await r.run(['handle', 'location_preference', '--input', file, '--yes']), 0, r.lines.join('\n'));
+    r.lines.length = 0;
+    assert.equal(await r.run(['leftovers', ...ITEM, '--json']), 0);
+    const rows = JSON.parse(r.lines[0])[0].rows;
+    assert.deepEqual(rows.find((x) => x.label === 'Preferred office location')?.handlingSaved, 'value', JSON.stringify(rows));
+  } finally {
+    r.cleanup();
+  }
+});
+
+test('a saved exact answer wins over handling on a mapped or reworded label; handling fills only what nothing saved answers', () => {
+  const handling = readHandling({ handling: { start_date: 'May 2027', location_preference: 'Any listed location' } });
+  const ctx = { answers: { start_date: 'August 2027', questions: { 'preferred office location': 'Austin' } }, candidate: {}, comp: {}, handling };
+  const res = resolveFields({ url: 'https://jobs.lever.co/examplerobotics/abc/apply', fields: [
+    { label: 'Earliest start date', name: 'mapped', type: 'text' },
+    { label: 'Earliest possible start date', name: 'reworded', type: 'text' },
+    { label: 'Preferred office location', name: 'exact', type: 'text' },
+    { label: 'Which office would you prefer?', name: 'reworded2', type: 'text' },
+  ] }, ctx);
+  const by = Object.fromEntries(res.fields.map((f) => [f.name, f]));
+  assert.equal(by.mapped.value, 'August 2027', 'the canonical start_date answer wins on a mapped label');
+  assert.equal(by.exact.value, 'Austin', 'the saved exact answer wins');
+  assert.deepEqual([by.reworded.value, by.reworded.source], ['May 2027', 'handling start_date']);
+  assert.deepEqual([by.reworded2.value, by.reworded2.source], ['Any listed location', 'handling location_preference']);
 });
