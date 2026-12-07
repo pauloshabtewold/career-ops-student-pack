@@ -1,5 +1,6 @@
 // lib/shared/resume-checks.mjs, resume-tailor.mjs, fill-check.mjs, bank-suggest.mjs and application-writing.mjs carry verbatim
-// copies of helpers from bullet-bank.mjs and locked-facts.mjs, because a shared module imports only node: builtins. Each "---- Copied verbatim from <file>" region
+// copies of helpers from bullet-bank.mjs and locked-facts.mjs, and answer-rules.mjs, session-answer.mjs and
+// protected-answer.mjs carry copies from form-answers.mjs, because a shared module imports only node: builtins. Each "---- Copied verbatim from <file>" region
 // must hold, declaration by declaration, the same text as its source module with `export ` dropped; a copy may hold a
 // subset. The personal local/v2/shared files are byte-identical (manifest test), so this covers both repos.
 //
@@ -47,6 +48,21 @@ for (const file of ['resume-checks.mjs', 'resume-tailor.mjs', 'fill-check.mjs', 
     const regions = copiedRegions(read(file));
     assert.ok(regions.length >= 1, `${file} has a copied region`);
     for (const { source, text } of regions) {
+      const copied = declarations(text);
+      const original = declarations(read(source));
+      assert.ok(copied.size >= 1, `${file}: the region copied from ${source} holds declarations`);
+      for (const [name, body] of copied) {
+        assert.ok(original.has(name), `${file}: ${name} is not declared in ${source}`);
+        assert.equal(body, original.get(name), `${file}: ${name} differs from ${source}`);
+      }
+    }
+  });
+}
+
+// The form-answers.mjs copies.
+for (const file of ['answer-rules.mjs', 'session-answer.mjs', 'protected-answer.mjs']) {
+  test(`${file}: every copied form-answers.mjs declaration matches its source module text`, () => {
+    for (const { source, text } of copiedRegions(read(file))) {
       const copied = declarations(text);
       const original = declarations(read(source));
       assert.ok(copied.size >= 1, `${file}: the region copied from ${source} holds declarations`);

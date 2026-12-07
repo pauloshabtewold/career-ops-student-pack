@@ -207,7 +207,7 @@ const readPlan = (file) => {
 export function planWait(plan) {
   // A form finished in a session goes out only from a session, after the student's OK on the filled form; a refill here
   // would also wipe what was picked by hand.
-  if (plan?.session?.changed) return 'waits for you: it was finished in a session; it goes out after your OK on the filled form (chrome.mjs commit, ok, submit)';
+  if (plan?.session?.changed) return 'waits for you: it was finished in a session; it goes out after your OK on the filled form (your own Chrome: read back, apply-gate.mjs record, your "submit it", then applied.mjs; the automation profile: chrome.mjs commit, ok, submit)';
   if (!Array.isArray(plan?.fields) || !plan.fields.length) return 'waits for a fill in a session (no form was read for it)';
   const finish = planFinishReason(plan);
   if (finish) return `not submitted: finish these yourself: ${finish}`;

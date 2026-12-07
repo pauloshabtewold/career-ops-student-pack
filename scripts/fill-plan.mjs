@@ -57,7 +57,10 @@ import { urlKey } from '../lib/url-key.mjs';
 import { append, zeroRow } from '../lib/usage-ledger.mjs';
 import { effectiveLimits } from './budget.mjs';
 import { applyTriageFile, parseResults } from './apply-triage.mjs';
-import { dailyCap } from './rank-queue.mjs';
+import { dailyCap, referredContact } from './rank-queue.mjs';
+import { keyOfFromConfig } from '../lib/job-prefs.mjs';
+import { readRules, ruleAnswer, ruleProblems } from '../lib/shared/answer-rules.mjs';
+import { savedProtectedAnswer } from '../lib/shared/protected-answer.mjs';
 import { DEFAULT_ORDER, EXIT_WAIT, buildResume } from './build-resume.mjs';
 import { sourceContacts, sourceWords, textLayerProblems } from './check-resume.mjs';
 import { ensureBaseLetter, markBaseShown, personalTies, writeCover } from './cover.mjs';
@@ -111,10 +114,13 @@ export function fieldSelector(field) {
   return undefined;
 }
 
-// Every mapped field gets its value by code; an unmapped field is filled from a saved question or listed as unknown.
+// Every mapped field gets its value by code; an unmapped field is filled from a saved question, else a general rule
+// (application_answers.rules, lib/shared/answer-rules.mjs), or listed as unknown.
 // form = { url, fields } with raw fields (mapped here through lib/ats-fields.mjs) or fields mapForm already mapped.
 // A sensitive field (SSN, card, bank) gets no value and is listed in blocked: the student fills it, it is never asked
-// as an unknown question, so its answer never reaches the answer bank.
+// as an unknown question, so its answer never reaches the answer bank. A protected question with no EEO key (Citizenship
+// Status) fills only from an exact saved answer (lib/shared/protected-answer.mjs), never from a rule or a reworded match.
+// ctx.rules, ctx.referral ({ name } or null) and ctx.cvNamesCompany feed the rules.
 export function resolveFields(form, ctx) {
   const ats = atsOf(form.url);
   const unknown = [];
@@ -130,13 +136,32 @@ export function resolveFields(form, ctx) {
       blocked.push(f.label || f.name);
       return { ...f, value: undefined };
     }
-    let value = f.key ? answerFor(f.key, ctx, f) : matchQuestion(ctx.answers, f.label);
-    // A dropdown takes only an option the form offers, and a text never runs past the field's maxlength; a saved
-    // answer that does not fit is asked instead of being filled wrong.
+    const eeo = String(f.key ?? '').startsWith('eeo.') ? f.key : null;
+    const guarded = !f.key && isProtectedQuestion(f.label);
+    let source;
+    let value;
+    if (guarded) {
+      const saved = savedProtectedAnswer(f.label, ctx.answers, { eeo: null });
+      value = saved?.value;
+      if (saved) source = `saved ${saved.key}`;
+      else notes.push(`"${f.label}" is a protected question with no exact saved answer; you answer it on this form`);
+    } else {
+      value = f.key ? answerFor(f.key, ctx, f) : matchQuestion(ctx.answers, f.label);
+    }
+    if (value === undefined && !guarded && f.label) {
+      const rule = ruleAnswer(f, ctx.rules ?? {}, { referral: ctx.referral ?? null, cvNamesCompany: Boolean(ctx.cvNamesCompany), eeo, company: ctx.company ?? '' });
+      if (rule?.unknown) notes.push(`rule ${rule.category} did not answer "${f.label}": ${rule.reason}`);
+      else if (rule) {
+        value = rule.value;
+        source = `rule ${rule.category}`;
+      }
+    }
+    // A dropdown (a select or a combobox with read options) takes only an option the form offers, and a text never runs
+    // past the field's maxlength; a saved answer that does not fit is asked instead of being filled wrong.
     if (value !== undefined && Array.isArray(f.options) && f.options.length) {
-      // An EEO answer takes only an exact option, a decline or a clear yes or no, never a containment guess.
-      const strict = String(f.key ?? '').startsWith('eeo.');
-      const picked = pickOption(value, f.options, { strict }) ?? pickOption(yesNoOf(f.key, value), f.options);
+      // An EEO or protected answer takes only an exact option, a decline or a clear yes or no, never a containment guess.
+      const strict = Boolean(eeo) || guarded;
+      const picked = pickOption(value, f.options, { strict }) ?? (guarded ? null : pickOption(yesNoOf(f.key, value), f.options));
       if (picked === null) notes.push(`saved answer for "${f.label}" is not one of the form's options; asked instead`);
       value = picked ?? undefined;
     } else if (typeof value === 'string' && Number(f.maxlength) > 0 && value.length > Number(f.maxlength)) {
@@ -144,7 +169,7 @@ export function resolveFields(form, ctx) {
       value = undefined;
     }
     if (value === undefined && f.label) unknown.push(f.label);
-    return { ...f, value };
+    return { ...f, value, ...(value !== undefined && source ? { source } : {}) };
   });
   return { fields, unknown, blocked, notes };
 }
@@ -544,7 +569,7 @@ export function formNeeds(fields, { ties = [], answers = {} } = {}) {
 
 // The 20 newest letters already written, for the repetition check: the avoid list sent with the call and the note after
 // it.
-function previousLetters(dataDir, except) {
+export function previousLetters(dataDir, except) {
   const dir = join(dataDir, 'covers');
   if (!existsSync(dir)) return [];
   const files = readdirSync(dir).filter((f) => f.endsWith('.txt') && join(dir, f) !== except).map((f) => ({ f, at: statSync(join(dir, f)).mtimeMs }));
@@ -557,7 +582,7 @@ const sizeLimit = (field) => sizeLimitBytes(`${field?.label ?? ''} ${field?.hint
 // The writing call's drafts, checked: answers that pass become field values, the rest are asked; the letter and the
 // failed answers share one repair call while the job still has a write slot (two writing calls in all; the third call
 // of the reserve is the review). Returns { draft, answers: Map(id -> text), notes }.
-async function draftAnswers(ctx, { needs, draft, counter, jobText, row, role, facts }) {
+export async function draftAnswers(ctx, { needs, draft, counter, jobText, row, role, facts }) {
   const notes = [];
   if (!needs.questions.length) return { draft, answers: new Map(), sources: new Map(), notes };
   const actx = { sources: [ctx.cv, ...ctx.ties], names: [row.company, role, ctx.candidate?.full_name].filter(Boolean), company: row.company, role, vocabulary: cvVocabulary(ctx.cv), companyText: jobText, ties: ctx.ties };
@@ -589,6 +614,47 @@ async function draftAnswers(ctx, { needs, draft, counter, jobText, row, role, fa
   return { draft, answers, sources, notes };
 }
 
+// The student's referred contact at company from data/contacts.tsv (a missing or empty file reads as ''), with the
+// ranker's company key and contacts format; null when there is none.
+export function referralFor(dataDir, company, config = {}) {
+  const file = join(dataDir, 'contacts.tsv');
+  const text = existsSync(file) ? readFileSync(file, 'utf8') : '';
+  return referredContact(text, company, { keyOf: keyOfFromConfig(config ?? {}), format: config?.rank?.contacts_format ?? 'stage' });
+}
+
+// True when cv.md names the company as a whole word (case-insensitive): the previously-employed rule then stays silent.
+export function namesCompany(cv, company) {
+  const name = String(company ?? '').trim();
+  if (!name) return false;
+  const esc = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(^|[^\\p{L}\\p{N}])${esc}($|[^\\p{L}\\p{N}])`, 'iu').test(String(cv ?? ''));
+}
+
+/**
+ * sessionDraft(plan, ctx) -> { answers: [{ label, selector, kind, text, source }], noTie, notes, held? } for the why-us
+ * and open questions of an approved plan that still have no value: the same formNeeds pick, answerShape sizing, writing
+ * call and checkAnswer with one repair call fill-plan uses, so a session draft passes the checks a planned one does.
+ * text is null for an answer that did not pass. ctx = { cv, ties, candidate, jobText, headless, agent, dataDir, date }.
+ */
+export async function sessionDraft(plan, ctx) {
+  const ties = ctx.ties ?? [];
+  const needs = formNeeds(plan.fields ?? [], { ties, answers: {} });
+  if (!needs.questions.length) return { answers: [], noTie: needs.noTie, notes: [] };
+  const row = { company: plan.company, url: plan.url };
+  const role = plan.role;
+  const facts = cvBullets(ctx.cv).map((b) => b.text);
+  const counter = { calls: 0 };
+  const wctx = { ...ctx, agentName: ctx.agent, ties };
+  const step = await heldOn(async () => {
+    const first = await tailorCall({ ...wctx, counter }, writingPrompt({ facts, posting: ctx.jobText, letter: null, answers: needs.questions, ties, baseLetter: '', company: row.company, role, avoid: [] }), 'write', 'M8');
+    const parsed = first.error ? null : parseWritingReply(first.text);
+    return draftAnswers(wctx, { needs, draft: parsed?.ok ? parsed : null, counter, jobText: ctx.jobText, row, role, facts });
+  });
+  if (step.held) return { answers: [], noTie: needs.noTie, notes: [], held: step.held };
+  const { answers, sources, notes } = step.value;
+  return { answers: needs.questions.map((q) => ({ label: q.label, selector: q.selector, kind: q.kind, text: answers.get(q.id) ?? null, source: sources.get(q.id) ?? null })), noTie: needs.noTie, notes };
+}
+
 /**
  * One plan per ranked row. row = { url, company, role, score, triage?, track, jobText? }; the plan's score is the 0-5
  * fit (fitScore) and rank keeps rank-queue's weighted score when the row has a triage score.
@@ -608,7 +674,8 @@ export async function planRow(row, ctx) {
   const jobText = guarded.text.slice(0, JD_CHARS);
   const overrides = readOverrides(root);
   const form = mapForm(ctx.form?.fields ?? [], { url: row.url, dataDir, learnedOn: isOn('T3', { overrides }) });
-  const resolved = resolveFields({ url: row.url, fields: form.fields }, { answers, candidate, comp: ctx.comp ?? {}, intern: row.track ? /intern/i.test(row.track) : undefined, posted: postedRange(jobText) });
+  const rules = { rules: readRules(answers), referral: referralFor(dataDir, row.company, ctx.config), cvNamesCompany: namesCompany(cv, row.company), company: row.company ?? '' };
+  const resolved = resolveFields({ url: row.url, fields: form.fields }, { answers, candidate, comp: ctx.comp ?? {}, intern: row.track ? /intern/i.test(row.track) : undefined, posted: postedRange(jobText), ...rules });
   const { blocked } = resolved;
   let { fields, unknown } = resolved;
   const outDir = ctx.outDir ?? join(dataDir, 'fill-plans', ctx.batchId ? `${ctx.batchId}-work` : `${today}-work`, String(ctx.item ?? 1));
@@ -841,6 +908,7 @@ export async function replanItem({ paths, batchId, item, today, deps = {} }) {
   const read = formRead(await (deps.fieldsFor ?? (() => []))(row));
   if (!read.fields.length) return { code: 3, reasons: [`the form of ${line.link} has not been read (node student/scripts/chrome.mjs read-form --url ${line.link})`] };
   const ctx = await planContext(paths, today, deps);
+  for (const problem of ruleProblems(ctx.answers)) (deps.say ?? console.log)(`fill-plan: profile rule skipped: ${problem}`);
   const plan = await planRow(row, { ...ctx, form: { ...read, url: row.url }, batchId, item, outDir: join(paths.dataDir, 'fill-plans', `${batchId}-work`, String(item)) });
   if (plan.wait) return { code: EXIT_WAIT, reasons: plan.flags };
   if (plan.held) return { code: 3, reasons: [`held: ${plan.reason}`] };
@@ -903,6 +971,8 @@ export function defaultCloseRow(paths, today) {
  */
 export async function fillPlans({ paths, rows, today, limit = Infinity, deps = {}, say = console.log }) {
   const ctxBase = await planContext(paths, today, deps);
+  // A malformed rules entry is skipped, never guessed; each one is named once per run with no value.
+  for (const line of ruleProblems(ctxBase.answers)) say(`fill-plan: profile rule skipped: ${line}`);
   const ready = [];
   let used = 0;
   let held = 0;

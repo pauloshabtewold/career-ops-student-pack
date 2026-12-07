@@ -12,7 +12,7 @@ Everything career-ops itself does works when asked in plain words. Say any phras
 - "apply" or "start applying": picks today's list and fills the forms in batches of 3, never submitting on its own (`modes/apply-loop.md`).
 - "read my kept-out postings": reads the application form of each posting the digest kept out, so the next run can plan it (`modes/apply-loop.md`).
 - "read my finish-yourself list": lists every job left for you to finish by hand, with its reason and link (`modes/apply-loop.md`).
-- "submit all" or "submit 1,3": submits only the numbered forms you name (`modes/apply-loop.md`).
+- "fill my applications": fills the waiting batch in your session, records each answer with its source and stops before Submit; "show my answer rules" lists your saved general answers; "submit all" or "submit 1,3" submits only the numbered forms you name (`modes/apply-loop.md`).
 - "show my question matches": lists reworded questions the plan matched to a saved answer, then confirms or rejects the one you name, once (`scripts/profile-answers.mjs`).
 - "change a saved answer": changes one saved answer, such as work authorization or an EEO item (`AGENTS.student.md`).
 - Resume bullets: each tailored resume rewords bullets from `data/bullet-bank.yml`, which holds only cv.md bullets and ones you state yourself. The agent runs `node student/scripts/bank.mjs` with `sync` (refresh from cv.md), `list`, `add --entry E --text T`, `questions` (asked once each), `suggest` (one model call; every suggestion stays pending) or `approve <id>` (makes one suggestion usable).

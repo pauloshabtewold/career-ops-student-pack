@@ -11,7 +11,7 @@ Run `node student/scripts/outreach-drafts.mjs` once a day. It drafts one round f
 Run `node student/scripts/outreach-day.mjs` before `outreach-drafts.mjs` each day (the autopilot runs both). It reads the application queue (`rank-queue.mjs`) and works until every company a week of applications reaches has a contact, warming the companies ranked 11 to 50 (`outreach.warm_from` and `outreach.warm_to`). Contacts come from `data/contacts-found.tsv`, in this order: someone the student knows, university recruiters, alumni engineers, early-career engineers, and a hiring manager only when the posting names one; inside a lane, moderately weak ties (second degree, a few mutual connections) come first. It drafts:
 
 - a connection request with no note to one new engineer per company (`connect`, sent as `linkedin.connect`);
-- a same-day message to an accepted contact at a company applied to today, naming the job id; it may ask for a referral (`same-day`, sent as `linkedin.message`);
+- a same-day message to an accepted contact at a company applied to today, naming the role by title and never the job id; it asks for nothing beyond a conversation (`same-day`, sent as `linkedin.message`);
 - a referral ask by job id to a contact who answered a warm-up message (`referral-ask`, sent as `linkedin.message`); once it is sent, add a `referral-ask` row for that person to `data/contacts.tsv` so no other ask is drafted;
 - a first email to a university recruiter whose address was sourced (`intro`, sent with `mail-send.mjs`): 50 to 100 words, a short subject, plain text, no link or attachment, only the LinkedIn URL in the signature;
 - after a referral that came once the application was in, a code-written email asking the recruiter to link it by job id (`referral-link`).

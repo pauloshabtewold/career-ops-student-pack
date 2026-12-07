@@ -5,7 +5,7 @@
 // early-career engineers, a hiring manager only when the posting names one; moderately weak ties first) from
 // data/contacts-found.tsv (written by contact-search.mjs), and drafts:
 //   - a LinkedIn connection request with no note, for a new contact (one engineer per company on LinkedIn);
-//   - a same-day LinkedIn warm opener to an accepted contact at a company applied to today (role and job id, no ask);
+//   - a same-day LinkedIn warm opener to an accepted contact at a company applied to today (role title, no job id, no ask);
 //   - a referral ask by job id once outreach-state recommends it (two exchanges; warm-up openers asking advice stay
 //     with outreach-drafts.mjs);
 //   - a first email to a university recruiter whose address was sourced (50 to 100 words, short subject, plain text,

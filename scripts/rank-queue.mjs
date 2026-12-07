@@ -125,6 +125,33 @@ function statusNotesState(text, keyOf, today) {
   return { state, missing: [] };
 }
 
+// The contact who referred the student at company, from contacts.tsv text: { name } of the first row at that company key
+// whose stage is referred (stage format) or whose notes hold status:referred (status-notes format), or null. Missing or
+// empty text, or no such contact, is the no-referral case; it never throws. fill-plan and session-fill read it for the
+// referral and heard_about rules, with the same company key the ranker uses.
+export function referredContact(contactsText, company, { keyOf = keyOfFromConfig({}), format = 'stage' } = {}) {
+  const want = keyOf(company ?? '');
+  const text = String(contactsText ?? '');
+  if (!want || !text.trim()) return null;
+  const named = (name) => ({ name: String(name ?? '').trim() || null });
+  if (format === 'status-notes') {
+    const lines = text.split(/\r?\n/).filter((l) => l !== '');
+    const header = lines[0].replace(/^#\s*/, '').split('\t').map((h) => h.trim().toLowerCase());
+    const at = { company: header.indexOf('company'), notes: header.indexOf('notes'), name: header.indexOf('name') };
+    if (at.company === -1 || at.notes === -1) return null;
+    const hit = lines.slice(1).map((l) => l.split('\t')).find((c) => keyOf(c[at.company] ?? '') === want && /status:referred/i.test(c[at.notes] ?? ''));
+    return hit ? named(at.name === -1 ? null : hit[at.name]) : null;
+  }
+  let rows;
+  try {
+    rows = parseTsv(text).rows;
+  } catch {
+    return null;
+  }
+  const hit = rows.find((r) => r.stage === 'referred' && keyOf(r.company ?? '') === want);
+  return hit ? named(hit.name) : null;
+}
+
 // Returns { state, missing }; missing is non-empty only for status-notes contacts whose header lacks a required column.
 function contactState(text, keyOf, { format = 'stage', today } = {}) {
   return format === 'status-notes' ? statusNotesState(text, keyOf, today) : { state: stageState(text, keyOf), missing: [] };

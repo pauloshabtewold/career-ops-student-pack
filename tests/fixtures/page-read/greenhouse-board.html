@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Software Engineering Intern - Example Robotics</title>
+<!-- Synthetic fixture modelled on job-boards.greenhouse.io markup after the user filled part of the form: react-select
+     comboboxes (an input with role=combobox labelled by aria-labelledby or label[for], a chosen .select__single-value
+     chip, a hidden RequiredInput proxy beside each), one open menu in a body-level portal reached through
+     aria-controls, an upload widget that shows the attached name, a LinkedIn box holding a link, an empty url box, a radio group, a consent checkbox, a password and an
+     SSN box, and a submit button with no id. A recorder counts every event and DOM change so a test can prove the read
+     only reads. No real person's or company's data. -->
+<style>
+  .select__control { display: flex; border: 1px solid #888; width: 320px; min-height: 32px; }
+  .select__value-container { flex: 1; position: relative; }
+  .required-proxy { opacity: 0; width: 1px; height: 1px; position: absolute; }
+</style>
+</head>
+<body>
+<main>
+<h1>Software Engineering Intern</h1>
+<form id="application-form">
+  <div class="field"><label for="first_name">First Name<span>*</span></label> <input id="first_name" name="first_name" type="text" required value="Jordan"></div>
+  <div class="field"><label for="email">Email*</label> <input id="email" name="email" type="email" required maxlength="120" value=""></div>
+  <div class="field"><label for="start_term">Start term</label>
+    <select id="start_term" name="start_term"><option value="">Select...</option><option selected>Summer 2027</option><option>Fall 2027</option></select></div>
+
+  <div class="field"><label id="question_1-label" for="question_1">Are you legally authorized to work in the United States?*</label>
+    <div class="select__container"><div class="select__control"><div class="select__value-container">
+      <div class="select__single-value">Yes</div>
+      <input class="select__input" id="question_1" type="text" role="combobox" aria-labelledby="question_1-label" aria-expanded="false" value="">
+    </div></div><input class="required-proxy" tabindex="-1" aria-hidden="true" required value=""><input type="hidden" name="question_1" value="Yes"></div></div>
+
+  <div class="field"><div id="question_2-label">How did you hear about this job?</div>
+    <div class="select__container"><div class="select__control"><div class="select__value-container">
+      <input class="select__input" id="question_2" type="text" role="combobox" aria-labelledby="question_2-label" aria-expanded="true" aria-controls="react-select-question_2-listbox" value="">
+    </div></div><input class="required-proxy" tabindex="-1" aria-hidden="true" value=""><input type="hidden" name="question_2" value=""></div></div>
+
+  <div class="field upload"><label for="resume">Resume/CV*</label> <input id="resume" name="resume" type="file" required> <div class="file-name">Jordan_Testwell_resume.pdf</div></div>
+  <div class="field upload"><label for="cover_letter">Cover Letter</label> <input id="cover_letter" name="cover_letter" type="file"> <div class="file-name"></div></div>
+
+  <fieldset><legend>Will you now or in the future require sponsorship?*</legend>
+    <label><input type="radio" name="sponsorship" value="yes" required> Yes</label>
+    <label><input type="radio" name="sponsorship" value="no" checked> No</label></fieldset>
+
+  <div class="field"><label for="ssn">Social Security Number</label> <input id="ssn" name="ssn" type="text" value="000-00-0000"></div>
+  <div class="field"><label for="pw">Create a password</label> <input id="pw" name="pw" type="password" value="fixture-only"></div>
+  <div class="field"><label><input type="checkbox" id="consent" name="consent" value="1" checked> I agree to the privacy notice</label></div>
+  <div class="field"><label for="linkedin">LinkedIn Profile (see https://www.linkedin.com/help)</label> <input id="linkedin" name="linkedin" type="text" value="https://www.linkedin.com/in/jordan-testwell"></div>
+  <div class="field"><label for="portfolio">Portfolio</label> <input id="portfolio" name="portfolio" type="url" value=""></div>
+  <div class="field"><label for="why">Why Example Robotics?</label> <textarea id="why" name="why" maxlength="500"></textarea></div>
+  <div class="field"><button type="button">Remove</button> <button type="submit">Submit application</button></div>
+</form>
+</main>
+<div class="select__menu"><div role="listbox" id="react-select-question_2-listbox">
+  <div role="option" id="o1">LinkedIn</div><div role="option" id="o2">Indeed</div><div role="option" id="o3">Employee Referral</div>
+</div></div>
+<script>
+  window.__events = [];
+  for (const type of ['focus', 'focusin', 'click', 'mousedown', 'keydown', 'input', 'change', 'submit', 'scroll']) {
+    document.addEventListener(type, () => window.__events.push(type), true);
+  }
+  window.__mutations = 0;
+  new MutationObserver((list) => { window.__mutations += list.length; }).observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
+</script>
+</body>
+</html>
