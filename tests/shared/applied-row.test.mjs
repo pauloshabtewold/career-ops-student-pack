@@ -17,8 +17,8 @@ const TRACKER = `# Applications Tracker
 
 | # | Date | Company | Role | Score | Status | PDF | Report | Notes | URL |
 |---|------|---------|------|-------|--------|-----|--------|-------|-----|
-| 1 | 2026-12-01 | Acme Robotics | Software Engineer Intern | 4.2/5 | Evaluated | ❌ | — | fixture | https://boards.greenhouse.io/acme/jobs/111 |
-| 2 | 2026-12-01 | Globex | Data Engineer Intern | 3.9/5 | Interview | ❌ | — | fixture | https://jobs.lever.co/globex/222 |
+| 1 | 2026-12-01 | Acme Robotics | Software Engineer Intern | 4.2/5 | Evaluated | ❌ | \u2014 | fixture | https://boards.greenhouse.io/acme/jobs/111 |
+| 2 | 2026-12-01 | Globex | Data Engineer Intern | 3.9/5 | Interview | ❌ | \u2014 | fixture | https://jobs.lever.co/globex/222 |
 `;
 
 function root() {
@@ -43,16 +43,16 @@ function scripted({ dry, merge = '', reserve = '007' }) {
 test('appliedTsv writes a headed row with the Applied status, the N/A score sentinel and no report', () => {
   const [head, row] = appliedTsv({ num: 7, date: '2026-12-07', company: 'Initech', role: 'SDET | Intern', url: 'https://jobs.ashbyhq.com/initech/333', note: 'submitted', pdf: true }).trimEnd().split('\n');
   assert.equal(head, 'num\tdate\tcompany\trole\tstatus\tscore\tpdf\treport\tnotes\turl');
-  assert.deepEqual(row.split('\t'), ['7', '2026-12-07', 'Initech', 'SDET Intern', 'Applied', 'N/A', '✅', '—', 'submitted', 'https://jobs.ashbyhq.com/initech/333']);
+  assert.deepEqual(row.split('\t'), ['7', '2026-12-07', 'Initech', 'SDET Intern', 'Applied', 'N/A', '✅', '\u2014', 'submitted', 'https://jobs.ashbyhq.com/initech/333']);
 });
 
 test('mergeDecision reads an add, an update, a skipped re-eval and a refusal for this addition only', () => {
   const who = { file: '007-initech-applied.tsv', company: 'Initech', role: 'SDET Intern' };
-  assert.deepEqual(mergeDecision('➕ Add #9: Other — Role (N/A)\n➕ Add #7: Initech — SDET Intern (N/A)', who), { kind: 'add' });
-  assert.deepEqual(mergeDecision('🔄 Update: #3 Initech — SDET Intern (0→0)', who), { kind: 'existing', num: 3 });
-  assert.deepEqual(mergeDecision('⏭️  Skipping 007-initech-applied.tsv: re-eval of #12 Initech — SDET Intern produced no score (N/A); keeping 4.0/5', who), { kind: 'existing', num: 12 });
+  assert.deepEqual(mergeDecision('➕ Add #9: Other \u2014 Role (N/A)\n➕ Add #7: Initech \u2014 SDET Intern (N/A)', who), { kind: 'add' });
+  assert.deepEqual(mergeDecision('🔄 Update: #3 Initech \u2014 SDET Intern (0→0)', who), { kind: 'existing', num: 3 });
+  assert.deepEqual(mergeDecision('⏭️  Skipping 007-initech-applied.tsv: re-eval of #12 Initech \u2014 SDET Intern produced no score (N/A); keeping 4.0/5', who), { kind: 'existing', num: 12 });
   assert.equal(mergeDecision('❌ 007-initech-applied.tsv: header refused', who).kind, 'unknown');
-  assert.equal(mergeDecision('➕ Add #9: Other — Role (N/A)', who).kind, 'unknown');
+  assert.equal(mergeDecision('➕ Add #9: Other \u2014 Role (N/A)', who).kind, 'unknown');
 });
 
 test('trackerStatus finds a row by # through the header labels', () => {
@@ -64,18 +64,18 @@ test('trackerStatus finds a row by # through the header labels', () => {
 test('a new posting is merged after a dry run names it an add, and the reserved number is released', async () => {
   const dir = root();
   try {
-    const up = scripted({ dry: '➕ Add #7: Initech — SDET Intern (N/A)', merge: '➕ Add #7: Initech — SDET Intern (N/A)' });
+    const up = scripted({ dry: '➕ Add #7: Initech \u2014 SDET Intern (N/A)', merge: '➕ Add #7: Initech \u2014 SDET Intern (N/A)' });
     const res = await recordApplied({ dataRoot: dir, plan: { company: 'Initech', role: 'SDET Intern', url: 'https://jobs.ashbyhq.com/initech/333' }, date: '2026-12-07', note: 'n', run: up.run, env: {} });
     assert.deepEqual(res, { state: 'added', num: 7 });
     assert.deepEqual(up.calls.map((c) => c.join(' ')), ['reserve-report-num.mjs', 'merge-tracker.mjs --dry-run', 'merge-tracker.mjs', 'reserve-report-num.mjs --release 007']);
-    assert.equal(appliedLine(res, { company: 'Initech', role: 'SDET Intern' }), 'tracker: added #7 Initech — SDET Intern as Applied');
+    assert.equal(appliedLine(res, { company: 'Initech', role: 'SDET Intern' }), 'tracker: added #7 Initech \u2014 SDET Intern as Applied');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('an existing Evaluated row is moved with set-status, never merged over, and the TSV is removed', async () => {
   const dir = root();
   try {
-    const up = scripted({ dry: '⏭️  Skipping 007-acme-robotics-applied.tsv: re-eval of #1 Acme Robotics — Software Engineer Intern produced no score (N/A); keeping 4.2/5' });
+    const up = scripted({ dry: '⏭️  Skipping 007-acme-robotics-applied.tsv: re-eval of #1 Acme Robotics \u2014 Software Engineer Intern produced no score (N/A); keeping 4.2/5' });
     const res = await recordApplied({ dataRoot: dir, plan: { company: 'Acme Robotics', role: 'Software Engineer Intern', url: 'https://boards.greenhouse.io/acme/jobs/111' }, date: '2026-12-07', note: 'submitted', run: up.run, env: {} });
     assert.deepEqual(res, { state: 'set', num: 1, status: 'Evaluated' });
     assert.ok(up.calls.some((c) => c.join(' ') === 'set-status.mjs --row 1 Applied --note submitted'));
@@ -87,7 +87,7 @@ test('an existing Evaluated row is moved with set-status, never merged over, and
 test('a row already past Applied is kept, and a failed reserve writes nothing', async () => {
   const dir = root();
   try {
-    const up = scripted({ dry: '🔄 Update: #2 Globex — Data Engineer Intern (0→0)' });
+    const up = scripted({ dry: '🔄 Update: #2 Globex \u2014 Data Engineer Intern (0→0)' });
     const kept = await recordApplied({ dataRoot: dir, plan: { company: 'Globex', role: 'Data Engineer Intern', url: 'https://jobs.lever.co/globex/222' }, date: '2026-12-07', run: up.run, env: {} });
     assert.deepEqual(kept, { state: 'kept', num: 2, status: 'Interview' });
     assert.ok(!up.calls.some((c) => c[0] === 'set-status.mjs'));
@@ -147,12 +147,12 @@ test('real upstream: student/scripts/applied.mjs records a session submit from i
     };
     const first = cli(['--batch-id', 'b1', '--item', '1']);
     assert.equal(first.code, 0, first.out);
-    assert.match(first.out, /^tracker: added #3 Initech — SDET Intern as Applied$/m);
+    assert.match(first.out, /^tracker: added #3 Initech \u2014 SDET Intern as Applied$/m);
     const noUrl = cli(['--company', 'Acme Robotics', '--role', 'Software Engineer Intern']);
     assert.equal(noUrl.code, 1, 'no URL: refused, so a tracked posting never gets a second row');
     assert.match(noUrl.out, /names no posting URL/);
     const moved = cli(['--company', 'Acme Robotics', '--role', 'Software Engineer Intern', '--url', 'https://boards.greenhouse.io/acme/jobs/111']);
-    assert.match(moved.out, /tracker: #1 Acme Robotics — Software Engineer Intern set to Applied \(was Evaluated\)/);
+    assert.match(moved.out, /tracker: #1 Acme Robotics \u2014 Software Engineer Intern set to Applied \(was Evaluated\)/);
     const again = cli(['--batch-id', 'b1', '--item', '1']);
     assert.match(again.out, /kept at Applied/);
     const text = readFileSync(join(dir, 'data', 'applications.md'), 'utf8');
