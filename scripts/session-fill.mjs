@@ -17,7 +17,7 @@
 //   answer for one question; rule saves a general answer for a category, only after the student said yes to it (--yes).
 //   letter writes a missing cover letter through cover.mjs, resume names the upload First_Last_resume.pdf, draft writes
 //   the why-us and open answers through fill-plan's drafting and checks.
-//        session-fill.mjs read-script | import-read --read FILE (--url URL | --batch-id ID --item N)
+//        session-fill.mjs read-script [--batch-id ID --item N] | import-read --read FILE (--url URL | --batch-id ID --item N)
 //        session-fill.mjs page-script <batchId> <item> | change <batchId> <item> --label Q --value V [--save exact | --save rule --category C --yes]
 //   page-script prints the code-first in-page fill of the plan's values (text, textarea, select, radio, checkbox; the
 //   only click is on a checkbox or radio input whose state must change, never a file or a picker); change applies a new answer the user gave to the plan, and with --save to the saved
@@ -47,7 +47,7 @@ import { RULE_CATEGORIES, readRules, ruleAnswer, ruleCategoryOf, ruleProblems } 
 import { commonPhrases } from '../lib/shared/application-writing.mjs';
 import { addMatches, eeoKey, isProtectedQuestion, questionKind, readLimit, resumeFileName } from '../lib/shared/form-answers.mjs';
 import { canReuseProtected } from '../lib/shared/protected-answer.mjs';
-import { PAGE_READ_FORM_SCRIPT, formReadFromPage, pageFillScript } from '../lib/shared/page-read-form.mjs';
+import { formReadFromPage, pageFillScript, pageReadFormScript } from '../lib/shared/page-read-form.mjs';
 import { checkSessionAnswer, markSession, parseSource } from '../lib/shared/session-answer.mjs';
 import { remainingCalls } from '../lib/shared/usage-cap.mjs';
 import { ensureBaseLetter, personalTies, writeCover } from './cover.mjs';
@@ -487,6 +487,10 @@ export async function draftItem({ paths, batchId, item, today, deps = {}, now = 
 
 const draft = ({ paths, flags, deps, now, say }) => draftItem({ paths, batchId: flags.batchId, item: flags.item, today: flags.today ?? now().slice(0, 10), deps, now, say });
 
+// The plan fields holding a link (a LinkedIn, portfolio or website answer), as the read script's checks.
+const LINK_VALUE = /^(?:https?:\/\/|www\.)|^[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}\//i;
+export const linkChecksOf = (plan) => (plan.fields ?? []).filter((f) => f.selector && typeof f.value === 'string' && LINK_VALUE.test(f.value.trim())).map((f) => ({ selector: f.selector, value: f.value }));
+
 // The batch and item of a command that takes them as <batchId> <item> or as --batch-id ID --item N.
 const itemOf = (flags, positionals) => ({ batchId: flags.batchId ?? positionals[0], item: Number.isInteger(flags.item) ? flags.item : Number(positionals[1]) });
 
@@ -543,8 +547,20 @@ function changeAnswer(ctx) {
 }
 
 // The page script the session runs in the student's Chrome with the browser's JavaScript tool to read the open form.
-function readScript({ say }) {
-  say(PAGE_READ_FORM_SCRIPT);
+// With --batch-id/--item it embeds the plan's link values, so each link field reads back as matches: true|false, the
+// boolean apply-gate record compares (the tool's output cannot hold a URL).
+function readScript({ paths, flags, say }) {
+  if (flags.batchId === undefined && flags.item === undefined) {
+    say(pageReadFormScript([]));
+    return EXIT.ok;
+  }
+  if (!flags.batchId || !Number.isInteger(flags.item)) throw new UsageError('read-script takes --batch-id ID --item N together');
+  const got = loadItem(paths, flags.batchId, flags.item);
+  if (!got) {
+    say(`session-fill: no plan for item ${flags.item} of ${flags.batchId}`);
+    return EXIT.missing;
+  }
+  say(pageReadFormScript(linkChecksOf(got.plan)));
   return EXIT.ok;
 }
 

@@ -1,12 +1,12 @@
 // modes/apply-loop.md step 5 (session fill): names the plan fields a pack plan has, keeps page text out of shell
-// arguments through --input files, says how EEO answers are saved, and hands off to the Submit section with the budget
-// logs and tracker steps for a Submit the student clicks. Each assertion is a probe from the 2026-12-07 review.
+// arguments through --input files, says how EEO answers are saved, and hands off to apply-gate record and applied.mjs
+// for the read-back, the stop before Submit and the Applied row. Each assertion is a probe from the 2026-12-07 review.
 //
 // Run:  node --test tests/interview/apply-loop-session-fill.test.mjs
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PACK_ROOT } from '../helpers/script-harness.mjs';
 
@@ -36,15 +36,17 @@ test('step 5 says EEO answers are saved only as exact answers, never as rules, a
   assert.doesNotMatch(step5, /export control, health, accommodation\) are never saved/);
 });
 
-test('step 5 hands off to the Submit section and logs a Submit the student clicks: apply.pending, apply.submit, tracker TSV, merge-tracker', () => {
+test('step 5 hands off to apply-gate record and applied.mjs: read-back, record, STOP, submit only on "submit it", applied after "submitted"', () => {
   assert.doesNotMatch(step5, /read-back, record and Submit steps below/);
-  assert.match(step5, /hand off to the Submit section below and the submit gate \(`apply-gate`/);
-  const pending = step5.indexOf('budget.mjs log apply.pending --company');
-  const submit = step5.indexOf('budget.mjs log apply.submit --company');
-  const merge = step5.indexOf('node merge-tracker.mjs');
-  assert.ok(pending > 0 && submit > pending && merge > submit, 'pending, then submit, then merge');
-  assert.match(step5.slice(pending, submit), /--batch-id <batch-id> --item <n>/);
-  assert.match(step5, /batch\/tracker-additions\//);
-  assert.doesNotMatch(step5, /budget\.mjs [^`]*--kind/, 'the pack budget has no --kind flag');
-  assert.match(step5, /returns no URL/);
+  const read = step5.indexOf('session-fill.mjs read-script --batch-id <batch-id> --item <n>');
+  const record = step5.indexOf('student/scripts/apply-gate.mjs record --batch-id <batch-id> --item <n> --read <file>');
+  const submit = step5.indexOf("record --submit --words '<their words>'");
+  const applied = step5.indexOf('student/scripts/applied.mjs --batch-id <batch-id> --item <n>');
+  assert.ok(read > 0 && record > read && submit > record && applied > submit, 'read, record, submit on request, applied');
+  assert.match(step5, /STOP with the table it prints: the student clicks Submit/);
+  assert.match(step5, /exit 0 is the only "click Submit now"/);
+  assert.match(step5, /adding the tab address from the tab list as `url`/);
+  assert.doesNotMatch(step5, /budget\.mjs log apply\.(pending|submit) --company|merge-tracker/, 'applied.mjs does the logs and the tracker row');
+  assert.match(step5, /returns the record format with no URL/);
+  for (const file of ['scripts/apply-gate.mjs', 'scripts/applied.mjs']) assert.ok(existsSync(join(PACK_ROOT, file)), file);
 });

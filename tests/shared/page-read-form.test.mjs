@@ -14,7 +14,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { evaluate, openPage, withBrowser } from '../../lib/cdp.mjs';
-import { PAGE_READ_FORM_SCRIPT, formReadFromPage, pageFillScript } from '../../lib/shared/page-read-form.mjs';
+import { PAGE_READ_FORM_SCRIPT, formReadFromPage, pageFillScript, pageReadFormScript } from '../../lib/shared/page-read-form.mjs';
+import { compareRead } from '../../scripts/apply-gate.mjs';
 import { findChrome, launchArgs, waitForDevtools } from '../../scripts/chrome.mjs';
 
 const FIXTURE = fileURLToPath(new URL('../fixtures/page-read/greenhouse-board.html', import.meta.url));
@@ -124,4 +125,24 @@ test('the code-first fill sets plain fields, clicks only checkbox and radio inpu
   assert.equal(state.react, true, 'a click-driven (React-style) checkbox state took the change');
   assert.equal(state.hash, '', 'the link inside the consent label was not followed');
   assert.equal(state.submits, 0, 'the form was never submitted');
+});
+
+test('the read with the plan link checks is accepted by apply-gate record: planned values compare ok, a link compares as a boolean, no URL is output', { skip: !CHROME && 'no Chrome binary found' }, async () => {
+  const checks = [{ selector: '#linkedin', value: 'https://www.linkedin.com/in/jordan-testwell/' }, { selector: '#portfolio', value: 'https://jordan.example/' }];
+  const read = await inChrome(FIXTURE, (run) => run(pageReadFormScript(checks)));
+  assert.equal(JSON.stringify(read).includes('http'), false, 'the read output holds no URL');
+  const by = Object.fromEntries(read.fields.map((f) => [f.id || f.name, f]));
+  assert.deepEqual([by.linkedin.kind, by.linkedin.matches, by.portfolio.matches], ['url', true, false], 'scheme, www. and a trailing slash are ignored; an empty box does not match');
+  const plan = { fields: [
+    { label: 'First Name', selector: '#first_name', type: 'text', value: 'Jordan' },
+    { label: 'Start term', selector: '#start_term', type: 'select', value: 'Summer 2027' },
+    { label: 'Will you now or in the future require sponsorship?*', selector: '#sp_no', type: 'radio', value: 'No' },
+    { label: 'LinkedIn Profile', selector: '#linkedin', type: 'text', value: 'https://www.linkedin.com/in/jordan-testwell/' },
+    { label: 'Resume/CV', selector: '#resume', type: 'file', value: '/tmp/out/Jordan_Testwell_resume.pdf' },
+  ] };
+  // The session adds the tab address from the tab list, as apply-gate record asks.
+  const { rows } = compareRead(plan, { url: 'https://job-boards.greenhouse.io/examplerobotics/jobs/7001', fields: read.fields });
+  const planned = rows.filter((r) => plan.fields.some((f) => f.label === r.label));
+  assert.deepEqual(planned.map((r) => [r.label, r.status]), plan.fields.map((f) => [f.label, 'ok']), JSON.stringify(rows));
+  assert.equal(planned.find((r) => r.label === 'LinkedIn Profile').page, 'matches');
 });
