@@ -1,0 +1,172 @@
+// lib/shared/page-read-form.mjs: PAGE_READ_FORM_SCRIPT, run in a headless Chrome (launched with chrome.mjs's own flags,
+// in a temp profile) on a job-boards.greenhouse.io-style fixture, returns the apply-gate read format (react-select proxy
+// skipped, comboboxes labelled with their chosen text, the open menu's options, the shown upload name, one radio entry
+// per group, no password and no SSN value) and only reads: no event fires and the DOM does not change. formReadFromPage
+// keeps the form shape and drops what the page held. Skips the browser test when no Chrome binary is found. Fake data.
+//
+// Run:  node --test tests/shared/page-read-form.test.mjs
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { mkdtempSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { evaluate, openPage, withBrowser } from '../../lib/cdp.mjs';
+import { PAGE_READ_FORM_SCRIPT, formReadFromPage, pageFillScript, pageReadFormScript } from '../../lib/shared/page-read-form.mjs';
+import { compareRead } from '../../scripts/apply-gate.mjs';
+import { findChrome, launchArgs, waitForDevtools } from '../../scripts/chrome.mjs';
+
+const FIXTURE = fileURLToPath(new URL('../fixtures/page-read/greenhouse-board.html', import.meta.url));
+const FILL_FIXTURE = fileURLToPath(new URL('../fixtures/page-read/fill-form.html', import.meta.url));
+const CHROME = findChrome();
+
+// Signals Chrome's whole process group (the browser, renderer, GPU and utility helpers it started); a group that is
+// already gone is fine: ESRCH, or EPERM, which macOS returns for a group whose members have all exited but are not yet
+// reaped. The group is this test's own detached Chrome, so EPERM never means another user's process. On Windows, where
+// there are no process groups, only the browser process is signalled.
+function signalGroup(child, signal) {
+  if (process.platform === 'win32') return void child.kill(signal);
+  try {
+    process.kill(-child.pid, signal);
+  } catch (err) {
+    if (err.code !== 'ESRCH' && err.code !== 'EPERM') throw err;
+  }
+}
+
+// Runs fn(run) on a fixture page in a throwaway headless Chrome, where run(expression) evaluates in that page. Chrome
+// runs in its own process group, and cleanup stops the whole group and waits for the browser to exit before removing
+// the profile: a helper process left running keeps writing into it, and the removal then fails with ENOTEMPTY.
+async function inChrome(fixture, fn) {
+  const profile = mkdtempSync(join(tmpdir(), 'pack-page-read-'));
+  const sandbox = typeof process.getuid === 'function' && process.getuid() === 0 ? ['--no-sandbox'] : [];
+  const child = spawn(CHROME, [...launchArgs(profile, { headless: true }), ...sandbox, 'about:blank'], { stdio: 'ignore', detached: process.platform !== 'win32' });
+  const exited = new Promise((res) => child.once('exit', res));
+  try {
+    const { port, ready } = await waitForDevtools(profile, child.pid);
+    assert.ok(ready, 'the test Chrome answered on its debugging port');
+    return await withBrowser(port, async (client) => {
+      const { sessionId } = await openPage(client, pathToFileURL(fixture).href);
+      return fn((expression) => evaluate(client, sessionId, expression));
+    });
+  } finally {
+    signalGroup(child, 'SIGTERM');
+    await exited;
+    signalGroup(child, 'SIGKILL');
+    await rm(profile, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+  }
+}
+
+// Reads the fixture: { read, before, after } with the page's event and mutation counts.
+const readFixture = () => inChrome(FIXTURE, async (run) => {
+  const probe = '({ mutations: window.__mutations, html: document.documentElement.outerHTML, active: document.activeElement && document.activeElement.tagName, events: window.__events })';
+  const before = await run(probe);
+  const read = await run(PAGE_READ_FORM_SCRIPT);
+  const after = await run(probe);
+  return { read, before, after };
+});
+
+test('the page read returns the read format on a Greenhouse-style form and only reads', { skip: !CHROME && 'no Chrome binary found' }, async () => {
+  const { read, before, after } = await readFixture();
+  assert.deepEqual(after.events, [], 'no event fired');
+  assert.equal(after.mutations, before.mutations, 'no DOM change');
+  assert.equal(after.html, before.html);
+  assert.equal(after.active, before.active, 'focus did not move');
+  assert.equal(read.submitText, 'Submit application');
+  assert.equal(read.form, '#application-form');
+  assert.ok(read.submit);
+  const by = Object.fromEntries(read.fields.map((f) => [f.id || f.name, f]));
+  assert.deepEqual(Object.keys(by), ['first_name', 'email', 'start_term', 'question_1', 'question_2', 'resume', 'cover_letter', 'sponsorship', 'ssn', 'consent', 'linkedin', 'portfolio', 'why'], 'proxies and the password box are not listed');
+  assert.deepEqual([by.question_1.type, by.question_1.label, by.question_1.text, by.question_1.required], ['combobox', 'Are you legally authorized to work in the United States?*', 'Yes', true]);
+  assert.deepEqual([by.question_2.label, by.question_2.options], ['How did you hear about this job?', ['LinkedIn', 'Indeed', 'Employee Referral']]);
+  assert.deepEqual([by.start_term.text, by.start_term.options], ['Summer 2027', ['Summer 2027', 'Fall 2027']]);
+  assert.deepEqual(by.resume.files, ['Jordan_Testwell_resume.pdf'], 'the name the upload widget shows');
+  assert.deepEqual([by.sponsorship.type, by.sponsorship.text, by.sponsorship.options], ['radio', 'No', ['Yes', 'No']]);
+  assert.equal(by.ssn.value, '', 'an SSN box never carries its value');
+  assert.equal(JSON.stringify(read).includes('fixture-only'), false, 'no password value');
+});
+
+test('the page read returns no URL: the hostname only, [link] in labels, and kind url with present for a link value', { skip: !CHROME && 'no Chrome binary found' }, async () => {
+  const { read } = await readFixture();
+  assert.equal('url' in read, false, 'no page address');
+  assert.equal(read.host, '', 'a file:// page has no hostname');
+  const json = JSON.stringify(read);
+  for (const bit of ['http', 'www.', 'linkedin.com/', 'file:', 'page-read/']) assert.equal(json.includes(bit), false, `no ${bit} in the read`);
+  const by = Object.fromEntries(read.fields.map((f) => [f.id || f.name, f]));
+  assert.deepEqual([by.linkedin.label, by.linkedin.value, by.linkedin.kind, by.linkedin.present], ['LinkedIn Profile (see [link])', '', 'url', true]);
+  assert.deepEqual([by.portfolio.value, by.portfolio.kind, by.portfolio.present], ['', 'url', false], 'an empty url box says only that it is empty');
+  assert.equal(by.first_name.value, 'Jordan', 'plain values are still read back');
+});
+
+test('formReadFromPage keeps the form shape, drops what the page held and refuses what is not a page read', () => {
+  const { read, problems } = formReadFromPage({ url: 'https://example.com/apply', form: '#f', submit: '#go', submitText: ' Submit ', fields: [
+    { selector: '#a', label: 'Email', type: 'EMAIL', required: true, value: 'x@example.com', maxlength: 80 },
+    { selector: '#b', label: 'Pick', type: 'combobox', text: 'Yes', options: ['Yes', ' No ', ''] },
+    { label: 'No selector' },
+  ] });
+  assert.deepEqual(read, { url: 'https://example.com/apply', form: '#f', submit: '#go', submitText: 'Submit', fields: [
+    { selector: '#a', label: 'Email', name: '', id: '', type: 'email', required: true, maxlength: 80 },
+    { selector: '#b', label: 'Pick', name: '', id: '', type: 'combobox', required: false, options: ['Yes', 'No'] },
+  ] });
+  assert.deepEqual(problems, ['left out a field with no selector ("No selector")']);
+  assert.equal(formReadFromPage({ fields: [], submit: '#go' }).read, undefined);
+  assert.equal(formReadFromPage([]).read, undefined);
+  assert.equal(formReadFromPage({ fields: [{ selector: '#a' }], submit: '#go' }).read.submit, null, 'a submit with no label is not kept');
+});
+
+test('the code-first fill sets plain fields, clicks only checkbox and radio inputs, skips pickers, files, passwords and read-only boxes, and never submits', { skip: !CHROME && 'no Chrome binary found' }, async () => {
+  const plan = [
+    { label: 'First Name', selector: '#first_name', type: 'text', value: 'Jordan' },
+    { label: 'Why Example Robotics?', selector: '#why', type: 'textarea', value: 'Route planning.' },
+    { label: 'Start term', selector: '#start_term', type: 'select-one', value: 'Fall 2027' },
+    { label: 'Will you require sponsorship?', selector: '#sp_yes', type: 'radio', value: 'No' },
+    { label: 'I acknowledge the privacy notice', selector: '#privacy', type: 'checkbox', value: 'accept' },
+    { label: 'I consent to the collection of my demographic data', selector: '#react_box', type: 'checkbox', value: 'Yes' },
+    { label: 'Requisition', selector: '#locked', type: 'text', value: 'R-2' },
+    { label: 'How did you hear about this job?', selector: '#question_2', type: 'combobox', value: 'LinkedIn' },
+    { label: 'Resume', selector: '#resume', type: 'file', value: '/tmp/Jordan_Testwell_resume.pdf' },
+    { label: 'Password', selector: '#pw', type: 'text', value: 'fixture-only' },
+  ];
+  const { out, state } = await inChrome(FILL_FIXTURE, async (run) => ({
+    out: await run(pageFillScript(plan)),
+    state: await run('({ first: first_name.value, why: why.value, term: start_term.value, no: sp_no.checked, privacy: privacy.checked, locked: locked.value, q2: question_2.value, pw: pw.value, clicks: window.__clicks, clicked: window.__clicked, react: window.__reactBox, hash: location.hash, submits: window.__submits })'),
+  }));
+  assert.deepEqual(out.filled, ['First Name', 'Why Example Robotics?', 'Start term', 'Will you require sponsorship?', 'I acknowledge the privacy notice', 'I consent to the collection of my demographic data']);
+  assert.deepEqual(out.skipped.map((x) => x.label), ['Requisition', 'How did you hear about this job?', 'Resume', 'Password']);
+  assert.equal(JSON.stringify(out).includes('Jordan'), false, 'no value in the output');
+  assert.deepEqual([state.first, state.why, state.term, state.no, state.privacy], ['Jordan', 'Route planning.', 'f27', true, true]);
+  assert.deepEqual([state.locked, state.q2, state.pw], ['R-1', '', ''], 'skipped fields are untouched');
+  assert.deepEqual(state.clicked, ['INPUT:radio', 'INPUT:checkbox', 'INPUT:checkbox'], 'only the radio and the two checkboxes were clicked');
+  assert.equal(state.clicks, 3);
+  assert.equal(state.react, true, 'a click-driven (React-style) checkbox state took the change');
+  assert.equal(state.hash, '', 'the link inside the consent label was not followed');
+  assert.equal(state.submits, 0, 'the form was never submitted');
+});
+
+test('the read with the plan link checks is accepted by apply-gate record: planned values compare ok, a link compares as a boolean, no URL is output', { skip: !CHROME && 'no Chrome binary found' }, async () => {
+  const checks = [{ selector: '#linkedin', value: 'https://www.linkedin.com/in/jordan-testwell/' }, { selector: '#portfolio', value: 'https://jordan.example/' }];
+  const read = await inChrome(FIXTURE, (run) => run(pageReadFormScript(checks)));
+  assert.equal(JSON.stringify(read).includes('http'), false, 'the read output holds no URL');
+  const by = Object.fromEntries(read.fields.map((f) => [f.id || f.name, f]));
+  assert.deepEqual([by.linkedin.kind, by.linkedin.matches, by.portfolio.matches], ['url', true, false], 'scheme, www. and a trailing slash are ignored; an empty box does not match');
+  const plan = { fields: [
+    { label: 'First Name', selector: '#first_name', type: 'text', value: 'Jordan' },
+    { label: 'Start term', selector: '#start_term', type: 'select', value: 'Summer 2027' },
+    { label: 'Are you legally authorized to work in the United States?*', selector: '#question_1', type: 'combobox', value: 'Yes' },
+    { label: 'Will you now or in the future require sponsorship?*', selector: '#sp_no', type: 'radio', value: 'No' },
+    { label: 'LinkedIn Profile', selector: '#linkedin', type: 'text', value: 'https://www.linkedin.com/in/jordan-testwell/' },
+    { label: 'Resume/CV', selector: '#resume', type: 'file', value: '/tmp/out/Jordan_Testwell_resume.pdf' },
+  ] };
+  // The session adds the tab address from the tab list, as apply-gate record asks.
+  const { rows } = compareRead(plan, { url: 'https://job-boards.greenhouse.io/examplerobotics/jobs/7001', fields: read.fields });
+  const planned = rows.filter((r) => plan.fields.some((f) => f.label === r.label));
+  assert.deepEqual(planned.map((r) => [r.label, r.status]), plan.fields.map((f) => [f.label, 'ok']), JSON.stringify(rows));
+  assert.equal(planned.find((r) => r.label === 'LinkedIn Profile').page, 'matches');
+  assert.equal(by.question_1.value, 'Yes', 'a react-select combobox reads its chosen option as its value');
+  // A required combobox the session picked by hand, with no plan row, is a filled field, not a required one left empty.
+  const handPicked = compareRead({ fields: plan.fields.filter((f) => f.selector !== '#question_1') }, { url: 'https://job-boards.greenhouse.io/examplerobotics/jobs/7001', fields: read.fields });
+  assert.equal(handPicked.empty.includes('Are you legally authorized to work in the United States?*'), false, JSON.stringify(handPicked.empty));
+  assert.deepEqual(handPicked.rows.find((r) => r.label === 'Are you legally authorized to work in the United States?*')?.status, 'not in plan');
+});
