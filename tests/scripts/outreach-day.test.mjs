@@ -10,7 +10,8 @@ import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { serializeTsv } from '../../lib/tsv.mjs';
-import { FOUND_FILE, FOUND_HEADER, outreachDay, planDay } from '../../scripts/outreach-day.mjs';
+import { FOUND_FILE, FOUND_HEADER, outreachDay, planDay, readTemplates } from '../../scripts/outreach-day.mjs';
+import { DEFAULT_TEMPLATES, draftPrompt, hasFirstMessageAsk, parseTemplates } from '../../lib/shared/outreach-text.mjs';
 import { makeRoot } from '../helpers/script-harness.mjs';
 
 const TODAY = '2026-12-03';
@@ -197,6 +198,31 @@ test('outreach off drafts nothing', async () => {
   try {
     const res = await outreachDay({ paths, today: TODAY, deps: { queue, headless: async () => assert.fail('no call'), nowMs: NOW, email: mx }, say: () => {} });
     assert.equal(res.items.length, 0);
+  } finally {
+    r.cleanup();
+  }
+});
+
+// Approved templates (owner rule, 2026-12-07): defaults ship in the shared module; the student's data-folder file
+// replaces a kind.
+test('templates: the prompt carries the template for each kind it drafts, and a user file replaces a default', async () => {
+  const items = [{ id: '1', channel: 'linkedin', kind: 'same-day', contact: { name: 'Avery Example' } }, { id: '2', channel: 'email', kind: 'intro', contact: { name: 'Riley Example' } }];
+  const prompt = draftPrompt({ items, posting: { company: 'Co2 Example', title: 'Intern', jobId: '4000002' }, templates: DEFAULT_TEMPLATES, tag: 't' });
+  assert.ok(prompt.includes(DEFAULT_TEMPLATES['same-day']) && prompt.includes(DEFAULT_TEMPLATES.intro));
+  assert.ok(!prompt.includes(DEFAULT_TEMPLATES['referral-ask']), 'only the kinds being drafted');
+  for (const k of ['advice', 'same-day', 'intro', 'follow-up']) assert.equal(hasFirstMessageAsk(DEFAULT_TEMPLATES[k]), false, k);
+  assert.deepEqual(parseTemplates('# mine\n## same-day\n<!-- a note -->\nHi there, {role}?\n## nonsense\nx\n## intro\n\n'), { 'same-day': 'Hi there, {role}?' });
+  const contacts = [{ date: '2026-11-20', company: 'Co2 Example', name: 'Avery Example', stage: 'accepted' }];
+  const { r, paths } = setup({ contacts, foundRows: [] });
+  try {
+    writeFileSync(join(r.data, 'outreach-templates.md'), '## same-day\nMy own same-day shape, {role} ({job id}). What is your team like?\n');
+    const own = readTemplates(r.data);
+    assert.equal(own['same-day'], 'My own same-day shape, {role} ({job id}). What is your team like?');
+    assert.equal(own.intro, DEFAULT_TEMPLATES.intro, 'other kinds keep the default');
+    const seen = [];
+    const fn = async (a) => { seen.push(a.prompt); return fakeHeadless().fn(a); };
+    await outreachDay({ paths, today: TODAY, deps: { queue, headless: fn, nowMs: NOW, email: mx, lessons: '' }, say: () => {} });
+    assert.ok(seen.some((pr) => pr.includes('My own same-day shape')), 'outreach-day reads the templates file');
   } finally {
     r.cleanup();
   }

@@ -35,7 +35,7 @@ import { parsePipeline } from '../lib/pipeline-md.mjs';
 import { appendTsv, readTsv } from '../lib/tsv.mjs';
 import { checkBullet, problemText } from '../lib/shared/locked-facts.mjs';
 import { emailNotBefore, jobIdOf, linkedinKind, outreachAhead, rankContacts, splitBudget, spreadTimes, warmTargets } from '../lib/shared/outreach-plan.mjs';
-import { assembleEmail, assembleLinkedIn, checkEmail, checkLinkedIn, contactNameProblem, draftPrompt, messageFeatures, parseDrafts, referralLinkEmail, signature } from '../lib/shared/outreach-text.mjs';
+import { DEFAULT_TEMPLATES, TEMPLATES_FILE, assembleEmail, assembleLinkedIn, checkEmail, checkLinkedIn, contactNameProblem, draftPrompt, messageFeatures, parseDrafts, parseTemplates, referralLinkEmail, signature } from '../lib/shared/outreach-text.mjs';
 import { isStopRequest } from '../lib/shared/reply-watch.mjs';
 import { SOURCES } from '../lib/shared/email-address.mjs';
 import { effectiveLimits } from './budget.mjs';
@@ -117,6 +117,13 @@ export function appliedPostings(dataDir, actionRows) {
     out.set(lower(r.company), { date: r.date, url: listed?.link ?? listed?.url ?? '', title: listed?.title ?? listed?.role ?? '' });
   }
   return out;
+}
+
+// The approved templates: the shipped defaults, replaced kind by kind by the user's own outreach-templates.md in the
+// data folder when it exists.
+export function readTemplates(dataDir) {
+  const file = join(dataDir, TEMPLATES_FILE);
+  return { ...DEFAULT_TEMPLATES, ...(existsSync(file) ? parseTemplates(readFileSync(file, 'utf8')) : {}) };
 }
 
 /**
@@ -243,7 +250,7 @@ async function draftCompany(all, ctx) {
 
 async function draftGroup(group, ctx) {
   const items = group.map((j, i) => ({ ...j, id: String(i + 1) }));
-  const prompt = draftPrompt({ items, facts: ctx.facts, posting: { company: group[0].company, title: group[0].title, jobId: group[0].jobId }, student: ctx.student, lessons: ctx.lessons, tag: ctx.tag() });
+  const prompt = draftPrompt({ items, facts: ctx.facts, posting: { company: group[0].company, title: group[0].title, jobId: group[0].jobId }, student: ctx.student, lessons: ctx.lessons, templates: ctx.templates, tag: ctx.tag() });
   const call = async (text, step) => parseDrafts((await ctx.headless({ agent: ctx.agent, prompt: text, step, feature: 'P4', dataDir: ctx.dataDir, date: ctx.today, source: ctx.source, root: ctx.root })).text).drafts;
   const out = new Map();
   let drafts;
@@ -336,7 +343,7 @@ export async function outreachDay({ paths, today, flags = {}, deps = {}, say = c
   const { cv, digest, candidate, facts } = studentFacts(paths);
   const studentName = String(candidate.full_name ?? '').trim() || (/^#\s+([^:\n]+)/m.exec(cv)?.[1].trim() ?? '');
   const sign = signature({ name: studentName, school: config.outreach?.school ?? '', linkedin: config.outreach?.linkedin_url ?? '' });
-  const ctx = { facts, sources: [cv, digest, ...Object.values(candidate).map(String)].join('\n'), sign, student: { name: studentName, school: config.outreach?.school ?? '' }, lessons: deps.lessons ?? readLessons(paths.dataDir), tag: () => Math.random().toString(16).slice(2, 10), agent: config.agent ?? 'claude', dataDir: paths.dataDir, today, source: deps.source ?? 'session', root: paths.root, headless: deps.headless ?? runHeadless };
+  const ctx = { facts, sources: [cv, digest, ...Object.values(candidate).map(String)].join('\n'), sign, student: { name: studentName, school: config.outreach?.school ?? '' }, lessons: deps.lessons ?? readLessons(paths.dataDir), templates: deps.templates ?? readTemplates(paths.dataDir), tag: () => Math.random().toString(16).slice(2, 10), agent: config.agent ?? 'claude', dataDir: paths.dataDir, today, source: deps.source ?? 'session', root: paths.root, headless: deps.headless ?? runHeadless };
   const needModel = plan.jobs.filter((j) => MODEL_KINDS.has(j.kind));
   const byCompany = new Map();
   for (const j of needModel) byCompany.set(lower(j.company), [...(byCompany.get(lower(j.company)) ?? []), j]);
