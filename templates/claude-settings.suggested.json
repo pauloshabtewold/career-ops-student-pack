@@ -23,7 +23,12 @@
       "Bash(node student/update.mjs:*)",
       "Bash(node plugins.mjs run github-lists:*)",
       "Bash(node doctor.mjs --json:*)",
-      "Bash(node set-status.mjs:*)"
+      "Bash(node set-status.mjs:*)",
+      "Bash(node student/scripts/apply-gate.mjs:*)",
+      "Bash(node student/scripts/linkedin-send.mjs:*)",
+      "Bash(node student/scripts/mail-send.mjs:*)",
+      "Bash(node student/scripts/applied.mjs:*)",
+      "Bash(node student/scripts/browser-queue.mjs:*)"
     ]
   }
 }
