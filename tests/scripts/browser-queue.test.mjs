@@ -27,7 +27,7 @@ function setup({ config = ACK, rows = [], apply = true, outreach = true } = {}) 
   if (apply) {
     const [id] = writeBatches(r.data, { date: '2026-12-06', kind: 'apply', items: [{ company: 'Example Robotics', role: 'Intern', link: 'https://jobs.lever.co/example/abc', plan: '' }, { company: 'Sample Labs', role: 'Intern', link: 'https://boards.greenhouse.io/sample/jobs/1', plan: '' }] });
     mkdirSync(join(r.data, 'fill-plans', id), { recursive: true });
-    writeFileSync(join(r.data, 'fill-plans', id, '1.json'), JSON.stringify({ fields: [{ label: 'First name' }], tab: { url: 'https://jobs.lever.co/example/abc/apply' }, sent: { resume: '/tmp/r.pdf' } }));
+    writeFileSync(join(r.data, 'fill-plans', id, '1.json'), JSON.stringify({ fields: [{ label: 'First name' }], url: 'https://jobs.lever.co/example/abc/apply', resume: '/tmp/r.pdf' }));
     log.push(row({ action: 'batch.approve', detail: `batch=${id};items=1,2` }));
   }
   if (outreach) {
@@ -73,7 +73,7 @@ test('M-002-S1 list prints guard, replies, fill, sends, forms, then reads, and t
     assert.match(out, /linkedin-fresh/);
     assert.match(out, /contacts:Example Robotics/);
     const fill = JSON.parse((await run(r, ['list', '--json'])).out).find((i) => i.kind === 'fill').gate;
-    for (const want of [/modes\/run\.md/, /modes\/apply-loop\.md step 5/, /node student\/scripts\/session-fill\.mjs page-script 2026-12-06-apply-1 1/, /run once in the form's tab with javascript_tool/, /session-fill\.mjs answer --input FILE/, /session-fill\.mjs read-script --batch-id 2026-12-06-apply-1 --item 1/, /apply-gate\.mjs record --batch-id 2026-12-06-apply-1 --item 1 --read FILE --shot PNG/, /then Claude for the rest/, /tab\.url \(https:\/\/jobs\.lever\.co\/example\/abc\/apply\)/, /never a short link/, /plan\.sent\.resume with file_upload on the hidden file input/, /after the resume upload read every field back/, /clicks Submit themselves/, /'submit it'/, /apply-gate\.mjs record --batch-id 2026-12-06-apply-1 --item 1 --read FILE --submit --words/, /only after it exits 0/, /applied\.mjs --batch-id 2026-12-06-apply-1 --item 1/]) {
+    for (const want of [/modes\/run\.md/, /modes\/apply-loop\.md step 5/, /node student\/scripts\/session-fill\.mjs page-script 2026-12-06-apply-1 1/, /run once in the form's tab with javascript_tool/, /session-fill\.mjs answer --input FILE/, /session-fill\.mjs read-script --batch-id 2026-12-06-apply-1 --item 1/, /apply-gate\.mjs record --batch-id 2026-12-06-apply-1 --item 1 --read FILE --shot PNG/, /then Claude for the rest/, /plan\.url \(https:\/\/jobs\.lever\.co\/example\/abc\/apply\)/, /never a short link/, /plan\.resume with file_upload on the hidden file input/, /after the resume upload read every field back/, /clicks Submit themselves/, /'submit it'/, /apply-gate\.mjs record --batch-id 2026-12-06-apply-1 --item 1 --read FILE --submit --words/, /only after it exits 0/, /applied\.mjs --batch-id 2026-12-06-apply-1 --item 1/]) {
       assert.match(fill, want);
     }
   } finally {
@@ -248,7 +248,7 @@ test('M-002-S8 skipped reads appear as read items with their reason, and a read 
 });
 
 const doc = (rel) => readFileSync(join(PACK_ROOT, rel), 'utf8');
-const STANDARD_FILL = [/tab\.url/, /never the short link/, /file_upload/, /plan\.sent\.resume/, /hidden file input/, /never click the attach button/, /optional.*blank|blank when optional/s, /required.*ask|asked about when required/s, /Simplify/, /after the resume upload/, /read every field back/, /screenshot/];
+const STANDARD_FILL = [/plan\.url/, /never the short link/, /file_upload/, /plan\.resume/, /hidden file input/, /never click the attach button/, /optional.*blank|blank when optional/s, /required.*ask|asked about when required/s, /Simplify/, /after the resume upload/, /read every field back/, /screenshot/];
 
 test('M-002-S10 modes/browser-queue.md names the commands, the gates, the click rule, the stops and the standard fill path', () => {
   const text = doc('modes/browser-queue.md');
@@ -263,5 +263,5 @@ test('M-002-S11 modes/run.md maps each phrase to its step, carries the standard 
     assert.match(text, want);
   }
   const apply = text.slice(text.indexOf("'apply to N'"));
-  assert.match(apply, /tab\.url/);
+  assert.match(apply, /plan\.url/);
 });

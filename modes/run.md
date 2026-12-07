@@ -20,9 +20,9 @@ Run `node student/scripts/browser-queue.mjs list` and follow `modes/browser-queu
 The session process is step 5 of `modes/apply-loop.md` (5.1 to 5.5). The code fill runs first: `node student/scripts/session-fill.mjs page-script <batch-id> <n>`, and the script it prints runs once in the form's tab with javascript_tool. Then Claude fills the fields it skipped and records each value before typing it, through a JSON file: `node student/scripts/session-fill.mjs answer --batch-id <batch-id> --item <n> --input <file> --source <source>`. An answer the student wants kept is saved with `session-fill.mjs save --input <file>`, or as a rule with `session-fill.mjs rule <category> --input <file> --yes` once they say yes. The standard fill path:
 
 1. Prepare stays as it is.
-2. Open a new tab in the Claude tab group straight to the plan's `tab.url`, the ATS apply URL (for example `jobs.lever.co/.../apply`), and never the short link.
+2. Open a new tab in the Claude tab group straight to the ATS apply URL in `plan.url` (for example `jobs.lever.co/.../apply`), and never the short link.
 3. Fill from the plan only: the code fill first, then Claude finds each remaining field with find or read_page refs and sets text, checkboxes and selects with form_input. Custom pickers (school, location autocomplete) are click, type, then click the matching option.
-4. Upload `plan.sent.resume` with file_upload on the hidden file input, and never click the attach button (it opens a native dialog).
+4. Upload `plan.resume` with file_upload on the hidden file input, and never click the attach button (it opens a native dialog).
 5. A field not in the plan stays blank when optional and is asked about when required.
 6. Ignore the Simplify extension panel.
 7. Then read every field back with the script `node student/scripts/session-fill.mjs read-script --batch-id <batch-id> --item <n>` prints, run once with javascript_tool, and compare it with the plan: after the resume upload, Lever re-parses the resume and can overwrite fields. Check URL fields with booleans such as `endsWith`, because the tool blocks output that contains URLs.

@@ -43,8 +43,8 @@ const SESSION = 'browser-queue';
 
 // The fill gate: the standard fill path lives in modes/run.md 'apply to N'; the queue only names it.
 export const fillGate = (batchId, item, tabUrl) => [
-  `modes/run.md 'apply to N' or 'fill batch B': open a new tab in the Claude tab group straight to the plan's tab.url (${tabUrl || 'the ATS apply URL'}), never a short link;`,
-  `the session process is modes/apply-loop.md step 5: the code fill first (node student/scripts/session-fill.mjs page-script ${batchId} ${item}, the script it prints run once in the form's tab with javascript_tool), then Claude for the rest, recording each value with session-fill.mjs answer --input FILE; upload plan.sent.resume with file_upload on the hidden file input;`,
+  `modes/run.md 'apply to N' or 'fill batch B': open a new tab in the Claude tab group straight to the ATS apply URL in plan.url (${tabUrl || 'the ATS apply URL'}), never a short link;`,
+  `the session process is modes/apply-loop.md step 5: the code fill first (node student/scripts/session-fill.mjs page-script ${batchId} ${item}, the script it prints run once in the form's tab with javascript_tool), then Claude for the rest, recording each value with session-fill.mjs answer --input FILE; upload plan.resume with file_upload on the hidden file input;`,
   `after the resume upload read every field back with the script session-fill.mjs read-script --batch-id ${batchId} --item ${item} prints, run apply-gate.mjs record --batch-id ${batchId} --item ${item} --read FILE --shot PNG and show the student the table and a screenshot; the student clicks Submit themselves;`,
   `or they say 'submit it' and the session reads the form again into a file and runs apply-gate.mjs record --batch-id ${batchId} --item ${item} --read FILE --submit --words '<their words>' (it refuses when the page differs from the table they were shown and otherwise runs the budget check and logs apply.pending) and clicks Submit only after it exits 0, then reads the confirmation page;`,
   `a refusal or no confirmation stops the session and the student clicks; then the submitted command applied.mjs --batch-id ${batchId} --item ${item}`,
@@ -116,7 +116,7 @@ async function applyItems(dataDir, rows) {
     if (it.finish || done.has(String(it.link).toLowerCase())) continue;
     const plan = readJson(planFileOf(dataDir, it), null);
     if (Array.isArray(plan?.fields) && plan.fields.length) {
-      fill.push({ id: `fill:${it.batchId}:${it.item}`, kind: 'fill', target: `${it.company} (batch ${it.batchId} item ${it.item})`, gate: fillGate(it.batchId, it.item, plan?.tab?.url) });
+      fill.push({ id: `fill:${it.batchId}:${it.item}`, kind: 'fill', target: `${it.company} (batch ${it.batchId} item ${it.item})`, gate: fillGate(it.batchId, it.item, plan?.url) });
     } else if (it.link) {
       forms.push({ id: formId(it.link), kind: 'form', target: `${it.company} ${it.link}`, gate: `open ${it.link} in a Claude tab, read the form with the session form read (modes/run.md), then fill-plan.mjs --replan for batch ${it.batchId} item ${it.item}` });
     }
