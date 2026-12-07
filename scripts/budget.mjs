@@ -122,8 +122,10 @@ const CHECKABLE = [
 // linkedin.reply and linkedin.declined record what a contact did, so hygiene rules can stop after a no or a silence.
 // apply.pending is logged by chrome.mjs right before a submit click, and gmail.pending by lib/gmail-chrome.mjs right
 // before a Send click, so an item stays used even when the send log after the click fails.
-const OBSERVED = ['apply.form_ok', 'linkedin.accept', 'linkedin.reply', 'linkedin.declined', 'apply.track-confirm', 'apply.policy', 'batch.approve', 'apply.pending', 'gmail.pending'];
-const PENDING = ['apply.pending', 'gmail.pending'];
+// linkedin.pending --kind <send kind> is logged by scripts/linkedin-send.mjs right before the agent clicks Connect or Send
+// in the student's own Chrome: the same compare-and-set, and it counts as that send until the send is logged.
+const OBSERVED = ['apply.form_ok', 'linkedin.accept', 'linkedin.reply', 'linkedin.declined', 'apply.track-confirm', 'apply.policy', 'batch.approve', 'apply.pending', 'gmail.pending', 'linkedin.pending'];
+const PENDING = ['apply.pending', 'gmail.pending', 'linkedin.pending'];
 // Send kinds whose check needs a logged, unused approved batch item. A follow-up is checked as apply.followup and as its
 // channel (gmail.send with --followup) with the same batch item; both checks run before either is logged.
 const SEND_KINDS = ['apply.submit', 'apply.easy_apply', ...LINKEDIN_SENDS, 'gmail.send', 'apply.followup'];
@@ -163,6 +165,19 @@ export function drawGapMs(config, rng) {
   return Math.round((values.gap_min_s + rng() * (max - values.gap_min_s)) * 1000);
 }
 
+// An unconfirmed linkedin.pending row (no send row for its item yet) read as the send it stands for, so the caps, the gap
+// and the hygiene rules count a click whose log never ran; the item checked or logged now (exceptItem) is left out.
+const itemKeyOf = (r) => `${detailValue(r.detail, 'batch')}#${detailValue(r.detail, 'item')}`;
+export function withLinkedInPending(rows, exceptItem = null) {
+  const sent = new Set(rows.filter((r) => LINKEDIN_SENDS.includes(r.action)).map(itemKeyOf));
+  return rows.flatMap((r) => {
+    if (r.action !== 'linkedin.pending') return [r];
+    const kind = detailValue(r.detail, 'kind');
+    if (sent.has(itemKeyOf(r)) || itemKeyOf(r) === exceptItem || !LINKEDIN_SENDS.includes(kind)) return [];
+    return [{ ...r, action: kind }];
+  });
+}
+
 const result = (status, reason, extra = {}) => ({ status, reason, remaining: null, earliest: null, ...extra });
 
 function makeContext({ action, args, history, contacts = [], config, session, now }) {
@@ -170,7 +185,8 @@ function makeContext({ action, args, history, contacts = [], config, session, no
   const local = createClock({ timezone: config.timezone }).localTime(now);
   const nowMs = now.getTime();
   // A gmail.pending row with no gmail.send counts as that email for every rule, except the item checked or logged now.
-  const rows = withPendingSends(history, `${args.batchId}#${args.item}`).map((r) => ({ ...r, ms: r.ms ?? Date.parse(r.ts) }));
+  const current = `${args.batchId}#${args.item}`;
+  const rows = withPendingSends(withLinkedInPending(history, current), current).map((r) => ({ ...r, ms: r.ms ?? Date.parse(r.ts) }));
   const remainingFrom = [];
   const refuse = (reason, extra = {}) => result('refused', reason, { period: 'day', ...extra });
   const cap = (limit, used, what) => {
@@ -615,11 +631,11 @@ export const sameTrack = (track) => {
 // --batch is the integer fill-session size; --batch-id names an approval batch and --item its numbered line.
 // --email is the address of a gmail.send whose --target is the contact's name; --nudge marks that email as the contact's
 // follow-up; --followup marks it as an application's follow-up, with the application as --target.
-const FLAGS = { reply: 'string', target: 'string', company: 'string', approval: 'string', track: 'string', length: 'int', batch: 'int', score: 'string', search: 'string', pending: 'int', tier: 'string', 'batch-id': 'string', item: 'int', items: 'string', email: 'string', nudge: 'boolean', followup: 'boolean', commit: 'string' };
+const FLAGS = { reply: 'string', target: 'string', company: 'string', approval: 'string', track: 'string', length: 'int', batch: 'int', score: 'string', search: 'string', pending: 'int', tier: 'string', kind: 'string', 'batch-id': 'string', item: 'int', items: 'string', email: 'string', nudge: 'boolean', followup: 'boolean', commit: 'string' };
 const COMMANDS = ['check', 'log', 'session-start', 'status', 'warning', 'due-withdrawals'];
 // Outreach sends name the person and the company, so the hygiene rules never run on half a key. An application
 // follow-up email (gmail.send --followup) names the application and needs no company.
-const NEEDS_PERSON = [...LINKEDIN_SENDS, 'gmail.send', 'gmail.pending'];
+const NEEDS_PERSON = [...LINKEDIN_SENDS, 'gmail.send', 'gmail.pending', 'linkedin.pending'];
 
 function sessionFile(dataDir) {
   return join(dataDir, '.student-session.json');
@@ -780,6 +796,28 @@ async function cmdCheckLog(env) {
   if (command === 'log' && action === 'apply.form_ok') return logFormOk({ ...env, history: all });
   if (command === 'log' && action === 'apply.pending') return logPending(env);
   if (command === 'log' && action === 'gmail.pending') return logGmailPending(env);
+  if (command === 'log' && action === 'linkedin.pending') return logLinkedInPending(env);
+  // A LinkedIn send logged after its linkedin.pending row: the click already happened under the full check, so only the
+  // pairing is checked (a re-check could refuse a send that went out, a click at 21:59 logged at 22:00 for one).
+  // A send with no pending row (one the student made by hand) still goes through the full check below, so it counts.
+  const paired = command === 'log' && LINKEDIN_SENDS.includes(action) ? history.find((r) => r.action === 'linkedin.pending' && itemKeyOf(r) === `${flags.batchId}#${flags.item}`) : null;
+  if (paired) {
+    if (history.some((r) => r.action === action && itemKeyOf(r) === itemKeyOf(paired))) {
+      console.log(`refused: ${action} for item ${flags.item} of ${flags.batchId} is already logged`);
+      return EXIT.refused;
+    }
+    if (detailValue(paired.detail, 'kind') !== action) {
+      console.log(`refused: ${action} for item ${flags.item} of ${flags.batchId} does not match its linkedin.pending row (${detailValue(paired.detail, 'kind')})`);
+      return EXIT.refused;
+    }
+    // The send row must name the person the click was checked for, so the counts per target stay true.
+    const same = (a, b) => String(a ?? '').trim().toLowerCase() === String(b ?? '').trim().toLowerCase();
+    if (!same(paired.target, flags.target) || !same(paired.company, flags.company)) {
+      console.log(`refused: ${action} for item ${flags.item} of ${flags.batchId} names ${flags.target} at ${flags.company}, but its linkedin.pending row is for ${paired.target} at ${paired.company}`);
+      return EXIT.refused;
+    }
+    return logAllowed({ action, now, env, res: result('ok', 'logged after its linkedin.pending click') });
+  }
   if (command === 'log' && action === 'linkedin.fresh_search') return logFreshSearch(env);
   if (command === 'log' && OBSERVED.includes(action)) {
     // A reply logged with --reply (its message id or text hash) is logged once per contact, so reading it again adds nothing.
@@ -859,6 +897,21 @@ function logGmailPending(env) {
     return res.status === 'ok' ? null : res;
   };
   return logPendingRow(env, 'gmail.pending', check, [`batch=${flags.batchId}`, `item=${flags.item}`, flags.email && `email=${flags.email}`, flags.nudge && 'nudge=1', flags.followup && 'followup=1']);
+}
+
+// linkedin.pending, logged by scripts/linkedin-send.mjs before the agent's Connect or Send click: the full check of its
+// send kind (the approval bound to its target, the item's window, the caps, the hygiene rules and the gap) must still
+// pass on the fresh rows. It carries the next LinkedIn gap, so the next send waits from the click.
+function logLinkedInPending(env) {
+  const { flags, paths, config, session, clock, rng } = env;
+  if (!LINKEDIN_SENDS.includes(flags.kind)) throw new UsageError(`linkedin.pending needs --kind, one of ${LINKEDIN_SENDS.join(', ')}`);
+  const check = async (rows) => {
+    const { rows: contacts } = await readTsv(join(paths.dataDir, 'contacts.tsv'));
+    const res = evaluateCheck({ action: flags.kind, args: argsFrom(flags), history: rows, contacts, config, session, now: clock.now(), batch: readBatch(paths.dataDir, flags.batchId), batchOf: (id) => (id ? readBatch(paths.dataDir, id) : null) });
+    return res.status === 'ok' ? null : res;
+  };
+  const note = flags.kind === 'linkedin.connect' && flags.length > 0 ? `note=${flags.length}` : '';
+  return logPendingRow(env, 'linkedin.pending', check, [`batch=${flags.batchId}`, `item=${flags.item}`, `kind=${flags.kind}`, note, `next_allowed=${new Date(clock.now().getTime() + drawGapMs(config, rng)).toISOString()}`]);
 }
 
 // linkedin.fresh_search is logged before the page read, as a compare-and-set under the action-log lock: the fresh rows
