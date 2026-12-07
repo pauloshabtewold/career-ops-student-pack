@@ -185,6 +185,7 @@ test('real upstream: student/scripts/applied.mjs logs the two budget rows for an
     writeFileSync(join(dataDir, 'fill-plans', id, '1.json'), JSON.stringify({ batchId: id, item: 1, company: 'Initech', role: 'SDET Intern', url: short, link: short, tab: { url: ats }, package: manifest, score: 4.1 }));
     // Item 3 is the posting tracked as Evaluated in row 1; its form page adds /application to the posting URL.
     writeFileSync(join(dataDir, 'fill-plans', id, '3.json'), JSON.stringify({ batchId: id, item: 3, company: 'Acme Robotics', role: 'Software Engineer Intern', url: 'https://boards.greenhouse.io/acme/jobs/111', tab: { url: 'https://boards.greenhouse.io/acme/jobs/111/application' }, score: 4.0 }));
+    writeFileSync(join(dataDir, 'fill-plans', id, '5.json'), JSON.stringify({ batchId: id, item: 5, company: 'Hooli', role: 'Data Intern', url: 'https://www.linkedin.com/jobs/view/777', link: 'https://www.linkedin.com/jobs/view/777', tab: { url: 'https://jobs.lever.co/hooli/777/apply' }, score: 4.0 }));
     // Item 4 has only the job-list short link, as a plan from prepare does before any fill.
     writeFileSync(join(dataDir, 'fill-plans', id, '4.json'), JSON.stringify({ batchId: id, item: 4, company: 'Pied Piper', role: 'Data Intern', url: 'https://go.vansh.nyc/fake-piper', link: 'https://go.vansh.nyc/fake-piper', score: 4.0 }));
     writeFileSync(join(dataDir, 'fill-plans', id, '2.json'), JSON.stringify({ batchId: id, item: 2, company: 'Hooli', role: 'QA Intern', url: 'https://jobs.lever.co/hooli/444/apply', score: 4.0 }));
@@ -221,16 +222,26 @@ test('real upstream: student/scripts/applied.mjs logs the two budget rows for an
     assert.match(moved.out, /tracker: #1 Acme Robotics \u2014 Software Engineer Intern set to Applied \(was Evaluated\)/);
     const shortOnly = cli(['--batch-id', id, '--item', '4']);
     assert.equal(shortOnly.code, 1, shortOnly.out);
-    assert.match(shortOnly.out, /holds only a job-list short link; run this again with --url/);
+    assert.match(shortOnly.out, /holds no employer posting URL \(only a job-list short link or a job-board page\); run this again with --url/);
     assert.match(shortOnly.out, /names no posting URL/);
     const withUrl = cli(['--batch-id', id, '--item', '4', '--url', 'https://jobs.lever.co/piedpiper/555']);
     assert.match(withUrl.out, /tracker: added #5 Pied Piper \u2014 Data Intern as Applied/);
+    const board = cli(['--batch-id', id, '--item', '5']);
+    assert.match(board.out, /tracker: added #6 Hooli \u2014 Data Intern as Applied/);
+    const byHand = cli(['--company', 'Globex', '--role', 'Test Intern', '--url', 'https://jobs.lever.co/globex/666']);
+    assert.equal(byHand.code, 0, byHand.out);
+    assert.match(byHand.out, /tracker: added #7 Globex \u2014 Test Intern as Applied/);
+    const shortGiven = cli(['--company', 'Globex', '--role', 'Other Intern', '--url', 'https://go.vansh.nyc/fake-globex']);
+    assert.equal(shortGiven.code, 1, shortGiven.out);
+    assert.match(shortGiven.out, /is a job-list short link; pass the ATS page instead/);
     const text = readFileSync(join(dataDir, 'applications.md'), 'utf8');
     assert.match(text, /\| Initech \| SDET Intern \| N\/A \| Applied \|.*submitted, batch .* item 1, fit 4\.1 \| \[ashby\]/);
     assert.doesNotMatch(text, /go\.vansh\.nyc/, 'the tracker gets the employer URL');
     assert.equal(text.match(/Initech/g).length, 1);
     assert.equal(text.match(/Acme Robotics/g).length, 1, 'the form page URL never makes a second Acme row');
+    assert.match(text, /\| Hooli \| Data Intern \| N\/A \| Applied \|.*\[lever\]\(https:\/\/jobs\.lever\.co\/hooli\/777\/apply\)/);
+    assert.doesNotMatch(text, /linkedin\.com/, 'a job-board URL never reaches the tracker when the employer page is known');
     assert.equal(cli(['--item', '1']).code, 2);
-    if (process.env.PROOF_FILE) writeFileSync(process.env.PROOF_FILE, `${first.out}\n${again.out}\n${unapproved.out}\n${moved.out}\n${shortOnly.out}\n${withUrl.out}\n${log}\n${text}`);
+    if (process.env.PROOF_FILE) writeFileSync(process.env.PROOF_FILE, `${first.out}\n${again.out}\n${unapproved.out}\n${moved.out}\n${shortOnly.out}\n${withUrl.out}\n${board.out}\n${byHand.out}\n${shortGiven.out}\n${log}\n${text}`);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

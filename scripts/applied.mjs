@@ -25,13 +25,27 @@ import { isShortLink } from '../lib/shared/short-links.mjs';
 const KINDS = { apply: 'apply.submit', 'easy-apply': 'apply.easy_apply' };
 const SENDS = Object.values(KINDS);
 
+// Job boards that re-list an employer's posting. AGENTS.md makes the employer's own URL canonical for those, and
+// merge-tracker.mjs falls back to company + role when one side is an aggregator, so the tracker gets the employer page.
+const AGGREGATORS = ['linkedin.com', 'indeed.com', 'glassdoor.com', 'ziprecruiter.com', 'monster.com', 'simplify.jobs', 'jobright.ai', 'zapply.jobs', 'wellfound.com'];
+const hostOf = (u) => { try { return new URL(u).hostname.toLowerCase(); } catch { return ''; } };
+const aggregator = (u) => AGGREGATORS.some((h) => hostOf(u) === h || hostOf(u).endsWith(`.${h}`));
+
 // The employer's own posting URL for the tracker: the plan's posting URL first, because merge-tracker.mjs reads two
 // different employer URLs as two postings and the form page (tab.url, with /apply or /application added) would turn a
-// row already tracked as Evaluated into a second row; then the batch link, then the form page. A job-list short link is
-// never used: with nothing else known this returns '' and the tracker row waits for --url.
-export function employerUrl(plan) {
-  return [plan.url, plan.link, plan.tab?.url].find((u) => /^https?:\/\//.test(String(u ?? '')) && !isShortLink(u)) ?? '';
+// row already tracked as Evaluated into a second row; then the batch link, then the form page. An aggregator page is
+// used only for Easy Apply, where it is the page the application went through. A job-list short link is never used:
+// with nothing else known this returns '' and the tracker row waits for --url.
+export function employerUrl(plan, kind = 'apply') {
+  const urls = [plan.url, plan.link, plan.tab?.url].filter((u) => /^https?:\/\//.test(String(u ?? '')) && !isShortLink(u));
+  return urls.find((u) => !aggregator(u)) ?? (kind === 'easy-apply' ? urls[0] : undefined) ?? '';
 }
+
+// --url as given, unless it is a short link, which the tracker never gets.
+const givenUrl = (url, say) => {
+  if (url && isShortLink(url)) { say(`tracker: --url ${url} is a job-list short link; pass the ATS page instead`); return ''; }
+  return url;
+};
 
 // apply.pending then the send row, as chrome.mjs submit logged them around its click. Lines say what happened; returns
 // false when budget.mjs refused one.
@@ -99,13 +113,13 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
         say(`package: ${plan.package} not marked sent (${err.message})`);
       }
     }
-    const url = flags.url ?? employerUrl(plan);
-    if (!url) say('tracker: the plan holds only a job-list short link; run this again with --url <the ATS page the form was on>');
+    const url = flags.url !== undefined ? givenUrl(flags.url, say) : employerUrl(plan, kind);
+    if (!url && flags.url === undefined) say('tracker: the plan holds no employer posting URL (only a job-list short link or a job-board page); run this again with --url <the ATS page the form was on>');
     const res = await trackApplied({ plan: { ...plan, url }, paths, how: `submitted, batch ${flags.batchId} item ${flags.item}`, deps, say });
     return logged && res.state !== 'failed' ? 0 : 1;
   }
   if (!flags.company || !flags.role) throw new UsageError('applied needs --batch-id ID --item N, or --company C --role R --url U');
-  const res = await trackApplied({ plan: { company: flags.company, role: flags.role, url: flags.url ?? '' }, paths, how: 'submitted by hand', deps, say });
+  const res = await trackApplied({ plan: { company: flags.company, role: flags.role, url: givenUrl(flags.url ?? '', say) }, paths, how: 'submitted by hand', deps, say });
   return res.state === 'failed' ? 1 : 0;
 }
 
