@@ -9,7 +9,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -22,11 +23,25 @@ const FIXTURE = fileURLToPath(new URL('../fixtures/page-read/greenhouse-board.ht
 const FILL_FIXTURE = fileURLToPath(new URL('../fixtures/page-read/fill-form.html', import.meta.url));
 const CHROME = findChrome();
 
-// Runs fn(run) on a fixture page in a throwaway headless Chrome, where run(expression) evaluates in that page.
+// Signals Chrome's whole process group (the browser, renderer, GPU and utility helpers it started); a group that is
+// already gone is fine. On Windows, where there are no process groups, only the browser process is signalled.
+function signalGroup(child, signal) {
+  if (process.platform === 'win32') return void child.kill(signal);
+  try {
+    process.kill(-child.pid, signal);
+  } catch (err) {
+    if (err.code !== 'ESRCH') throw err;
+  }
+}
+
+// Runs fn(run) on a fixture page in a throwaway headless Chrome, where run(expression) evaluates in that page. Chrome
+// runs in its own process group, and cleanup stops the whole group and waits for the browser to exit before removing
+// the profile: a helper process left running keeps writing into it, and the removal then fails with ENOTEMPTY.
 async function inChrome(fixture, fn) {
   const profile = mkdtempSync(join(tmpdir(), 'pack-page-read-'));
   const sandbox = typeof process.getuid === 'function' && process.getuid() === 0 ? ['--no-sandbox'] : [];
-  const child = spawn(CHROME, [...launchArgs(profile, { headless: true }), ...sandbox, 'about:blank'], { stdio: 'ignore' });
+  const child = spawn(CHROME, [...launchArgs(profile, { headless: true }), ...sandbox, 'about:blank'], { stdio: 'ignore', detached: process.platform !== 'win32' });
+  const exited = new Promise((res) => child.once('exit', res));
   try {
     const { port, ready } = await waitForDevtools(profile, child.pid);
     assert.ok(ready, 'the test Chrome answered on its debugging port');
@@ -35,9 +50,10 @@ async function inChrome(fixture, fn) {
       return fn((expression) => evaluate(client, sessionId, expression));
     });
   } finally {
-    child.kill();
-    await new Promise((res) => (child.exitCode !== null ? res() : child.once('exit', res)));
-    rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    signalGroup(child, 'SIGTERM');
+    await exited;
+    signalGroup(child, 'SIGKILL');
+    await rm(profile, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   }
 }
 
@@ -136,6 +152,7 @@ test('the read with the plan link checks is accepted by apply-gate record: plann
   const plan = { fields: [
     { label: 'First Name', selector: '#first_name', type: 'text', value: 'Jordan' },
     { label: 'Start term', selector: '#start_term', type: 'select', value: 'Summer 2027' },
+    { label: 'Are you legally authorized to work in the United States?*', selector: '#question_1', type: 'combobox', value: 'Yes' },
     { label: 'Will you now or in the future require sponsorship?*', selector: '#sp_no', type: 'radio', value: 'No' },
     { label: 'LinkedIn Profile', selector: '#linkedin', type: 'text', value: 'https://www.linkedin.com/in/jordan-testwell/' },
     { label: 'Resume/CV', selector: '#resume', type: 'file', value: '/tmp/out/Jordan_Testwell_resume.pdf' },
@@ -145,4 +162,9 @@ test('the read with the plan link checks is accepted by apply-gate record: plann
   const planned = rows.filter((r) => plan.fields.some((f) => f.label === r.label));
   assert.deepEqual(planned.map((r) => [r.label, r.status]), plan.fields.map((f) => [f.label, 'ok']), JSON.stringify(rows));
   assert.equal(planned.find((r) => r.label === 'LinkedIn Profile').page, 'matches');
+  assert.equal(by.question_1.value, 'Yes', 'a react-select combobox reads its chosen option as its value');
+  // A required combobox the session picked by hand, with no plan row, is a filled field, not a required one left empty.
+  const handPicked = compareRead({ fields: plan.fields.filter((f) => f.selector !== '#question_1') }, { url: 'https://job-boards.greenhouse.io/examplerobotics/jobs/7001', fields: read.fields });
+  assert.equal(handPicked.empty.includes('Are you legally authorized to work in the United States?*'), false, JSON.stringify(handPicked.empty));
+  assert.deepEqual(handPicked.rows.find((r) => r.label === 'Are you legally authorized to work in the United States?*')?.status, 'not in plan');
 });

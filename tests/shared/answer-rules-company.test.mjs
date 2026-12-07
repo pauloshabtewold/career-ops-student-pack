@@ -1,12 +1,12 @@
 // lib/shared/answer-rules.mjs: the relatives, previously_employed and referral rules answer only a question about the
 // posting's own company, and the demographic_consent rule never answers a label that also asks an EEO question. Each
-// case is a probe from the 2026-12-07 review. Pure functions; fake data only.
+// case is a probe from the 2026-12-07 reviews (US read as "us", a referral claimed through heard_about). Pure functions; fake data only.
 //
 // Run:  node --test tests/shared/answer-rules-company.test.mjs
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readRules, ruleAnswer, ruleCategoryOf, ruleProblems } from '../../lib/shared/answer-rules.mjs';
+import { RuleError, readRules, ruleAnswer, ruleCategoryOf, ruleProblems, validateRule } from '../../lib/shared/answer-rules.mjs';
 import { eeoKey } from '../../lib/shared/form-answers.mjs';
 
 const NO_RULES = { previously_employed: 'No', relatives: 'No', referral: 'No' };
@@ -64,4 +64,39 @@ test('demographic_consent never answers a label that also asks an EEO question',
   }
   assert.deepEqual(ruleAnswer({ label: 'I consent to the processing of my demographic data', type: 'checkbox' }, rules), { value: 'Yes', category: 'demographic_consent' });
   assert.equal(ruleAnswer({ label: 'I consent to the processing of my demographic data', type: 'select', options: ['Yes', 'No', 'Hispanic or Latino'] }, rules), null, 'an option that is an EEO value is not a consent field');
+});
+
+test('a question about the US or another country is never about this company: "US" is not "us"', () => {
+  for (const label of [
+    'Have you ever worked in the US?',
+    'Have you ever worked for a US company?',
+    'Do you have relatives who work in the US?',
+    'Have you ever worked for Example Robotics in a country other than the US?',
+    'Have you previously worked in the U.S.?',
+    'Have you ever been employed in the United States?',
+    'Have you previously worked in the USA?',
+    'Have you ever worked abroad?',
+  ]) {
+    const res = ruleAnswer({ label, ...YES_NO }, NO_RULES, AT);
+    assert.equal(res?.unknown, true, `${label}: ${JSON.stringify(res)}`);
+    assert.match(res.reason, /another organization/, label);
+  }
+  assert.deepEqual(ruleAnswer({ label: 'Have you ever worked for us?', ...YES_NO }, NO_RULES, AT), { value: 'No', category: 'previously_employed' }, 'a lowercase "us" is still this company');
+  assert.deepEqual(ruleAnswer({ label: 'Have you previously been employed by US Foods?', ...YES_NO }, NO_RULES, { company: 'US Foods' }), { value: 'No', category: 'previously_employed' }, 'the company\'s own name is not a country');
+  assert.deepEqual(ruleAnswer({ label: 'Do you have relatives employed at Bank of America?', ...YES_NO }, NO_RULES, { company: 'Bank of America' }), { value: 'No', category: 'relatives' });
+});
+
+test('heard_about never claims a referral: a referral source is refused as a rule, skipped as a legacy answer and never picked', () => {
+  for (const value of ['Employee Referral', 'Referral from a friend', 'Referred by Alex Sample']) {
+    assert.throws(() => validateRule('heard_about', value), (err) => err instanceof RuleError && /contacts\.tsv/.test(err.reason), value);
+    assert.equal(readRules({ rules: { heard_about: value } }).heard_about, undefined, value);
+    assert.equal(readRules({ how_heard: value }).heard_about, undefined, `legacy how_heard ${value}`);
+  }
+  assert.deepEqual(ruleProblems({ rules: { heard_about: 'Employee Referral' } }), ['rules.heard_about: a referral answer comes only from a referred contact in data/contacts.tsv, never from a saved source']);
+  const field = { label: 'How did you hear about this job?', type: 'select', options: ['LinkedIn', 'Employee Referral', 'Other'] };
+  const passed = ruleAnswer(field, { heard_about: 'Employee Referral' }, AT);
+  assert.deepEqual([passed?.unknown, passed?.category], [true, 'heard_about'], 'a referral value passed in directly is not picked');
+  assert.equal(ruleAnswer({ label: 'How did you hear about this job?', type: 'text' }, { heard_about: 'LinkedIn' }, AT).value, 'LinkedIn');
+  assert.equal(ruleAnswer({ label: 'How did you hear about this job?', type: 'text' }, { heard_about: 'Referred by Alex Sample' }, AT)?.unknown, true, 'a text box gets no referral claim from a saved source');
+  assert.deepEqual(ruleAnswer(field, {}, { ...AT, referral: { name: 'Alex Sample' } }), { value: 'Employee Referral', category: 'heard_about' }, 'a referred contact still answers Employee Referral');
 });

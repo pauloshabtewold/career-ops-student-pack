@@ -2,7 +2,9 @@
 // general relatives, previously_employed or referral rule; cv grounds only a whole word or phrase of 4 or more
 // characters, never a yes/no answer and never a trap question; change checks the answer against the field before it
 // saves anything; --input FILE carries page text so it never goes into a shell argument; the rule check reads the
-// referral with the student's contacts format; a saved EEO answer is a grounded source for its own question. Fake data.
+// referral with the student's contacts format; a saved EEO answer is a grounded source for its own question. From the
+// second review: heard_about never saves a referral claim, and a demographic_consent rule saves from its consent box.
+// Fake data.
 //
 // Run:  node --test tests/scripts/session-fill-review.test.mjs
 
@@ -11,6 +13,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { UsageError } from '../../lib/args.mjs';
+import { learnRule } from '../../lib/profile-answers.mjs';
 import { BATCH, PLAN, PROFILE, sessionRoot } from '../helpers/session-fill-fixture.mjs';
 
 const ITEM = ['--batch-id', BATCH, '--item', '1'];
@@ -117,6 +120,33 @@ test('a saved EEO answer is a grounded source for its own question only', async 
     assert.equal(await r.run(['answer', ...ITEM, '--field', '#gender', '--value', 'Decline to self-identify', '--source', 'saved:eeo.veteran']), 3, 'another EEO item is not its source');
     assert.equal(await r.run(['answer', ...ITEM, '--field', '#gender', '--value', 'Decline to self-identify', '--source', 'saved:eeo.gender']), 0, r.lines.join('\n'));
     assert.deepEqual([r.read().fields.find((f) => f.selector === '#gender').source], ['saved:eeo.gender']);
+  } finally {
+    r.cleanup();
+  }
+});
+
+test('rule heard_about refuses a referral claim: a referral answer comes only from data/contacts.tsv', async () => {
+  const r = sessionRoot();
+  try {
+    const profile = profileOf(r);
+    for (const value of ['Employee Referral', 'Referral from a friend']) assert.equal(await r.run(['rule', 'heard_about', value, '--yes']), 2, value);
+    assert.ok(r.lines.some((l) => /a referral answer comes only from a referred contact in data\/contacts\.tsv/.test(l)), r.lines.join('\n'));
+    assert.equal(profileOf(r), profile, 'the profile is unchanged');
+  } finally {
+    r.cleanup();
+  }
+});
+
+test('a demographic_consent rule saves from its consent box: learnRule reads the field type, and change passes it', async () => {
+  const question = 'I consent to the processing of my demographic data';
+  assert.throws(() => learnRule('demographic_consent', 'accept', { question }), /reads as privacy_ack/, 'with no field, the label alone is a privacy notice');
+  assert.deepEqual(learnRule('demographic_consent', 'accept', { question, type: 'checkbox' }), { rules: { demographic_consent: 'accept' } });
+  assert.deepEqual(learnRule('demographic_consent', 'accept', { question, type: 'select', options: ['I consent', 'I do not consent'] }), { rules: { demographic_consent: 'accept' } });
+  const r = sessionRoot({ plan: withFields([{ selector: '#demo_consent', label: question, type: 'checkbox' }]) });
+  try {
+    assert.equal(await r.run(['change', BATCH, '1', '--label', question, '--value', 'Yes', '--save', 'rule', '--category', 'demographic_consent', '--yes']), 0, r.lines.join('\n'));
+    assert.match(profileOf(r), /demographic_consent: accept/);
+    assert.equal(r.read().fields.find((f) => f.selector === '#demo_consent').value, 'Yes', 'the box keeps the answer the user gave');
   } finally {
     r.cleanup();
   }

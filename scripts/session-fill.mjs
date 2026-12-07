@@ -60,6 +60,8 @@ const OPTION_CHARS = 60;
 
 export const planFile = (dataDir, batchId, item) => join(dataDir, 'fill-plans', batchId, `${item}.json`);
 const flat = (text, max = 300) => String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
+// A value that agrees: a ticked box (Yes, true, on, checked) or an agreeing option (I consent, I agree, I accept).
+const AGREES = /^(yes|true|on|checked|accept|i (consent|agree|accept))\b/i;
 const empty = (v) => v === undefined || v === null || v === '';
 
 function readProfileDoc(paths) {
@@ -268,7 +270,7 @@ function saveAnswer({ paths, flags, say }) {
   return EXIT.ok;
 }
 
-function saveRule({ paths, positionals, flags, say }) {
+function saveRule({ paths, positionals, flags, say, ruleField = {} }) {
   if (positionals.length !== 2) throw new UsageError(`usage: session-fill.mjs rule <category> <value> --yes [--question Q]; categories: ${Object.keys(RULE_CATEGORIES).join(', ')}`);
   const [category, value] = positionals;
   if (!flags.yes) {
@@ -279,7 +281,7 @@ function saveRule({ paths, positionals, flags, say }) {
   if (!file) return EXIT.missing;
   let patch;
   try {
-    patch = learnRule(category, value, { question: flags.question });
+    patch = learnRule(category, value, { question: flags.question, type: ruleField.type, options: ruleField.options });
   } catch (err) {
     if (!(err instanceof ProfileAnswerError)) throw err;
     say(`session-fill: rule not saved: ${err.message}`);
@@ -540,7 +542,11 @@ function changeAnswer(ctx) {
     if (code !== EXIT.ok) return code;
   }
   if (flags.save === 'rule') {
-    const code = saveRule({ ...ctx, positionals: [flags.category, flags.value], flags: { ...flags, question: field.label } });
+    // The field's type and options go with the question, so a consent box reads as demographic_consent; an accept rule
+    // stores accept for a ticked box or an agreeing option, and any other value is refused by the rule's own check.
+    const accept = RULE_CATEGORIES[flags.category]?.answer === 'accept' && AGREES.test(flat(flags.value));
+    const ruleField = { type: field.kind ?? field.type, options: field.options };
+    const code = saveRule({ ...ctx, ruleField, positionals: [flags.category, accept ? 'accept' : flags.value], flags: { ...flags, question: field.label } });
     if (code !== EXIT.ok) return code;
   }
   return answerItem({ ...ctx, flags: { ...flags, batchId, item, field: field.selector, source: 'user' } });
