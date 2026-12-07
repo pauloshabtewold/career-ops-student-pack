@@ -118,6 +118,10 @@ test('M-001-S17 readGmail returns plain-token messages of at most cap threads an
   const off = await readGmail({ paths, id: 'gmail-alerts', query: 'x', say, deps: deps(fake, { preflight: 'ok', gmail: { list, threads: [{ threadId: 't1', url: 'https://evil.example.com/', messages: [] }] } }) });
   assert.equal(off.reason, 'audit');
   resetPreflight();
+  // A conversation whose capture names no host (about:blank, for one) counts as another host.
+  const blank = await readGmail({ paths, id: 'gmail-alerts', query: 'x', say, deps: deps(fake, { preflight: 'ok', gmail: { list, threads: [{ threadId: 't1', url: '', host: '', messages: [] }] } }) });
+  assert.equal(blank.reason, 'audit');
+  resetPreflight();
   const unloaded = await readGmail({ paths, id: 'gmail-alerts', query: 'x', say, deps: deps(fake, { preflight: 'ok', gmail: { list: { listFound: false, rows: [] }, threads: [] } }) });
   assert.equal(unloaded.reason, 'no-answer');
   assert.ok(existsSync(join(paths.dataDir, 'skipped-reads.json')));
@@ -146,8 +150,8 @@ test('the PreToolUse hook blocks an unsupplied script, a write tool and another 
   const { paths, fake } = setup();
   const gmail = await readGmail({ paths, id: 'replies-gmail', query: 'x', say: () => {}, deps: deps(fake, { preflight: 'ok', gmail: { list: { listFound: true, rows: [] }, threads: [], extra: cases[2] } }) });
   assert.equal(gmail.reason, 'audit');
-  assert.ok(fake.calls().includes('blocked mcp__claude-in-chrome__navigate'));
-  assert.ok(!fake.calls().some((c) => c.startsWith('blocked') && !c.endsWith('navigate') && !c.endsWith('javascript_tool')));
+  // The one blocked javascript_tool call is the preflight's deliberate hook check; the Gmail scripts themselves ran.
+  assert.deepEqual(fake.calls().filter((c) => c.startsWith('blocked')), ['blocked mcp__claude-in-chrome__javascript_tool', 'blocked mcp__claude-in-chrome__navigate']);
 });
 
 test('a preflight whose hook check call is not blocked (hooks off) or not made skips every read as not-connected', posixOnly, async () => {
@@ -210,9 +214,14 @@ test('at the daily usage cap the runner spawns nothing and skips the read as usa
 test('a normal close also ends what the agent left running in its process group', posixOnly, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'read-runner-orphan-'));
   const agent = join(dir, 'agent.sh');
-  writeFileSync(agent, '#!/bin/sh\nsleep 30 &\necho $!\n');
+  // The background sleep gets its own stdio, so the agent's pipes close when the script ends and the run takes the
+  // normal-close path rather than the timeout kill.
+  writeFileSync(agent, '#!/bin/sh\nsleep 30 </dev/null >/dev/null 2>&1 &\necho $!\n');
   execFileSync('chmod', ['755', agent]);
+  const started = Date.now();
   const res = await spawnClaude(agent, [], '', 5000, { graceMs: 200 });
+  assert.equal(res.timedOut, false, 'the run closed normally');
+  assert.ok(Date.now() - started < 4000, 'the run ended before the read limit');
   const pid = Number(res.stdout.trim());
   assert.ok(pid > 0, res.stdout);
   let alive = true;

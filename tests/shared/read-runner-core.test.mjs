@@ -55,6 +55,9 @@ test('javascript_tool passes only when every script key holds a supplied script 
     [{ text: CAPTURE_SCRIPT, args: [rogue] }, /input key args/],
     [{ tabId: 1 }, /not supplied/],
     ['just a string', /not supplied/],
+    [{ text: CAPTURE_SCRIPT, action: 'document.forms[0].submit()' }, /action is not javascript_exec/],
+    [{ text: CAPTURE_SCRIPT, action: 'javascript_exec', tabId: '1' }, /tabId is not a number/],
+    [{ text: CAPTURE_SCRIPT, tabId: 1.5 }, /tabId is not a number/],
   ];
   for (const [input, why] of bad) {
     assert.match(hookDecision(policy, ev(input)) ?? '', why, JSON.stringify(input));
@@ -67,6 +70,28 @@ test('a policy with no host (the preflight) blocks every navigate, javascript:, 
   for (const url of ['javascript:document.forms[0].submit()', 'file:///etc/passwd', 'chrome://settings', 'back', 'forward', URL_OK, undefined]) {
     assert.match(hookDecision(readPolicy(), ev(url)) ?? '', /no target host/, String(url));
     assert.match(auditStream(stream(init(), use(`${P}navigate`, { url })), { host: null }).unexpected ?? '', /no target host/);
+  }
+});
+
+test('no input of any tool may name a non-http address, with or without a target host; plain text with a colon passes', () => {
+  const ev = (tool, input) => ({ hook_event_name: 'PreToolUse', tool_name: `${P}${tool}`, tool_input: input });
+  const calls = [
+    ['tabs_create_mcp', { url: 'javascript:alert(1)' }],
+    ['tabs_create_mcp', { url: 'file:///etc/passwd' }],
+    ['tabs_create_mcp', { url: ' JavaScript: void(0)' }],
+    ['tabs_create_mcp', { url: 'data:text/html,<b>x</b>' }],
+    ['find', { tabId: 1, query: 'chrome://settings' }],
+    ['read_page', { tabId: 1, ref: 'about:blank' }],
+    ['get_page_text', { tabId: 1, extra: ['view-source:https://www.linkedin.com/'] }],
+  ];
+  for (const host of [null, HOST]) {
+    for (const [tool, input] of calls) {
+      assert.match(hookDecision(readPolicy({ host }), ev(tool, input)) ?? '', /named a non-http address/, `${tool} ${JSON.stringify(input)} host ${host}`);
+      assert.match(auditStream(stream(init(), use(`${P}${tool}`, input)), { host }).unexpected ?? '', /named a non-http address/);
+    }
+    for (const [tool, input] of [['find', { tabId: 1, query: 'Note: apply by Friday' }], ['find', { tabId: 1, query: 'Easy Apply button' }], ['tabs_create_mcp', {}]]) {
+      assert.equal(hookDecision(readPolicy({ host }), ev(tool, input)), null, `${tool} ${JSON.stringify(input)} host ${host}`);
+    }
   }
 });
 
@@ -213,6 +238,9 @@ test('the capture scripts return no URL; parseCapture rebuilds the page and link
   const thread = parseGmailThread(JSON.stringify({ host: 'mail.google.com', threadId: 't1', messages: [{ id: 'm1', links: [{ host: 'jobs.example.com', path: '/j/1?ref=mail' }, { host: 'x', path: 'nope' }] }] }));
   assert.equal(thread.url, 'https://mail.google.com/');
   assert.deepEqual(thread.messages[0].links, ['https://jobs.example.com/j/1?ref=mail']);
+  assert.equal(parseGmailThread(JSON.stringify({ host: '', threadId: 't1', messages: [] })).url, '', 'about:blank has no host');
+  assert.match(CAPTURE_SCRIPT, /path: location\.pathname \+ location\.search/, 'the page frame keeps its query');
+  assert.equal(parseCapture(JSON.stringify({ host: 'www.linkedin.com', path: '/jobs/search/?keywords=x', secure: true })).url, 'https://www.linkedin.com/jobs/search/?keywords=x');
 });
 
 test('M-001-S14 the Gmail parsers keep only plain-token ids and https links', () => {
