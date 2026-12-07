@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { InstallError } from '../../install.mjs';
-import { syncedFolder, setup } from '../../setup.mjs';
+import { RETIRED_ALLOW, syncedFolder, setup } from '../../setup.mjs';
 import { withTempDir } from '../../lib/temp-dir.mjs';
 import { makePack, put, snapshot } from './_pack-repo.mjs';
 
@@ -192,6 +192,19 @@ test('claude settings: written when missing, merge keeps every other key and ent
     assert.ok(lines.some((l) => l.includes('.claude/settings.local.json kept as you have it')));
   }));
 
+test('claude settings: retired entries that skipped the prompt before a click are removed, the rest kept', () =>
+  withPack({ upstreamVersion: MAX }, (p) => {
+    const dest = join(p.root, '.claude', 'settings.local.json');
+    mkdirSync(join(p.root, '.claude'), { recursive: true });
+    writeFileSync(dest, JSON.stringify({ permissions: { allow: ['Bash(ls:*)', ...RETIRED_ALLOW] } }));
+    const lines = run(p);
+    const allow = JSON.parse(readFileSync(dest, 'utf8')).permissions.allow;
+    for (const e of RETIRED_ALLOW) assert.ok(!allow.includes(e), e);
+    assert.equal(allow[0], 'Bash(ls:*)');
+    assert.ok(lines.some((l) => l.includes(`removed ${RETIRED_ALLOW.length} retired entries`)), lines.join('\n'));
+    assert.ok(run(p).some((l) => l.startsWith('skipped: .claude/settings.local.json already has')));
+  }));
+
 test('playwright failure is a warning, not fatal; success and --skip-playwright lines', () =>
   withPack({ upstreamVersion: MAX }, (p) => {
     const failing = fakeRunner({ fail: (cmd) => cmd === 'npx' });
@@ -352,3 +365,11 @@ test('setup names the everyday-Chrome extension step in a real run and a dry run
     const dry = run(p, { runner, dryRun: true });
     assert.ok(dry.some((l) => l.startsWith('next step:') && l.includes('Claude in Chrome')), dry.join('\n'));
   }));
+
+test('the suggested allow list never pre-approves a step that leads to a click', () => {
+  const allow = JSON.parse(readFileSync(new URL('../../templates/claude-settings.suggested.json', import.meta.url), 'utf8')).permissions.allow;
+  // apply-gate record --submit and the pending steps of linkedin-send and mail-send let a session click: every run prompts.
+  assert.ok(!allow.some((e) => /apply-gate|send\.mjs:\*|budget\.mjs(:\*| log)/.test(e)), allow.join(', '));
+  for (const e of RETIRED_ALLOW) assert.ok(!allow.includes(e), e);
+  assert.ok(allow.includes('Bash(node student/scripts/linkedin-send.mjs next:*)'));
+});
