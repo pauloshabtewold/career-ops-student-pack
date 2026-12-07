@@ -818,6 +818,20 @@ async function cmdCheckLog(env) {
     }
     return logAllowed({ action, now, env, res: result('ok', 'logged after its linkedin.pending click') });
   }
+  // An email logged after its gmail.pending row (scripts/mail-send.mjs done): the same reasoning, since the switch, a
+  // decline or the follow-up window can change between the click and the log. Only the item and the person are checked.
+  const mailed = command === 'log' && ['gmail.send', 'apply.followup'].includes(action) ? history.find((r) => r.action === 'gmail.pending' && itemKeyOf(r) === `${flags.batchId}#${flags.item}`) : null;
+  if (mailed) {
+    if (history.some((r) => r.action === action && itemKeyOf(r) === itemKeyOf(mailed))) {
+      console.log(`refused: ${action} for item ${flags.item} of ${flags.batchId} is already logged`);
+      return EXIT.refused;
+    }
+    if (lower(mailed.target) !== lower(flags.target)) {
+      console.log(`refused: ${action} for item ${flags.item} of ${flags.batchId} names ${flags.target}, but its gmail.pending row is for ${mailed.target}`);
+      return EXIT.refused;
+    }
+    return logAllowed({ action, now, env, res: result('ok', 'logged after its gmail.pending click') });
+  }
   if (command === 'log' && action === 'linkedin.fresh_search') return logFreshSearch(env);
   if (command === 'log' && OBSERVED.includes(action)) {
     // A reply logged with --reply (its message id or text hash) is logged once per contact, so reading it again adds nothing.
