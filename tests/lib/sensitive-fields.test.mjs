@@ -1,6 +1,5 @@
-// SSN, card and bank fields on the fill path: resolveFields gives them no value and lists them as blocked, and
-// chrome.mjs fillPlan never types into them and exits 5 (needs the user). Fake labels and a fake CDP client only; no
-// browser runs.
+// SSN, card and bank fields on the fill path: resolveFields gives them no value and lists them as blocked. Fake labels
+// only.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -23,39 +22,4 @@ test('M-002 resolveFields never fills a sensitive field and lists it as blocked,
   assert.deepEqual(res.blocked, SENSITIVE.map((f) => f.label));
   assert.deepEqual(res.unknown, []);
   assert.equal(res.fields.find((x) => x.name === 'email').value, 'casey.sample@example.com');
-});
-
-function fakeCdp(fields) {
-  const calls = [];
-  const send = async (method, params = {}) => {
-    calls.push({ method, params });
-    if (method === 'Target.getTargets') return { targetInfos: [{ type: 'page', url: URL_GH, targetId: 't1' }] };
-    if (method === 'Target.attachToTarget') return { sessionId: 's1' };
-    if (method === 'Runtime.evaluate') {
-      const expr = String(params.expression);
-      if (expr.includes('recaptcha')) return { result: { value: null } };
-      const sel = fields.find((f) => expr.includes(JSON.stringify(f.selector)));
-      if (expr.includes('autocomplete: (el.autocomplete')) return { result: { value: { tag: 'input', type: 'text', autocomplete: sel?.autocomplete ?? '' } } };
-      return { result: { value: true } };
-    }
-    return {};
-  };
-  return { send, calls };
-}
-
-test('M-002 chrome.mjs fillPlan types nothing into SSN, card or bank fields and exits 5 naming them blocked-on-user', async () => {
-  const { fillPlan, EXIT } = await import('../../scripts/chrome.mjs');
-  const fields = [
-    { selector: '#email', label: 'Email', type: 'text', value: 'casey.sample@example.com' },
-    { selector: '#ssn', label: 'Social Security Number', type: 'text', value: '000-00-0000' },
-    { selector: '#cc', label: 'Payment', type: 'text', value: '4111111111111111', autocomplete: 'cc-number' },
-  ];
-  const client = fakeCdp(fields);
-  const res = await fillPlan(client, { url: URL_GH, fields }, { dataDir: '/nonexistent' });
-  assert.equal(res.code, EXIT.needsUser);
-  assert.equal(res.filled, 1);
-  const typed = client.calls.map((c) => String(c.params.expression ?? '')).join('\n');
-  assert.ok(typed.includes('casey.sample@example.com'));
-  assert.ok(!typed.includes('000-00-0000') && !typed.includes('4111111111111111'), 'no sensitive value reached the page');
-  assert.equal(res.problems.filter((p) => p.startsWith('blocked-on-user:')).length, 2, res.problems.join('\n'));
 });

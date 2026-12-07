@@ -1,5 +1,5 @@
-// lib/shared/page-read-form.mjs: PAGE_READ_FORM_SCRIPT, run in a headless Chrome (launched with chrome.mjs's own flags,
-// in a temp profile) on a job-boards.greenhouse.io-style fixture, returns the apply-gate read format (react-select proxy
+// lib/shared/page-read-form.mjs: PAGE_READ_FORM_SCRIPT, run in a throwaway headless Chrome (tests/helpers/headless-chrome.mjs,
+// a temp profile) on a job-boards.greenhouse.io-style fixture, returns the apply-gate read format (react-select proxy
 // skipped, comboboxes labelled with their chosen text, the open menu's options, the shown upload name, one radio entry
 // per group, no password and no SSN value) and only reads: no event fires and the DOM does not change. formReadFromPage
 // keeps the form shape and drops what the page held. Skips the browser test when no Chrome binary is found. Fake data.
@@ -14,10 +14,9 @@ import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { evaluate, openPage, withBrowser } from '../../lib/cdp.mjs';
 import { PAGE_READ_FORM_SCRIPT, formReadFromPage, pageFillScript, pageReadFormScript } from '../../lib/shared/page-read-form.mjs';
 import { compareRead } from '../../scripts/apply-gate.mjs';
-import { findChrome, launchArgs, waitForDevtools } from '../../scripts/chrome.mjs';
+import { evaluate, findChrome, launchArgs, openPage, waitForDevtools, withBrowser } from '../helpers/headless-chrome.mjs';
 
 const FIXTURE = fileURLToPath(new URL('../fixtures/page-read/greenhouse-board.html', import.meta.url));
 const FILL_FIXTURE = fileURLToPath(new URL('../fixtures/page-read/fill-form.html', import.meta.url));

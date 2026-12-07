@@ -4,12 +4,13 @@
 // data/action-log.tsv when the mode changes, and pings the student. budget.mjs reads those rows before any LinkedIn
 // action: signed out pauses LinkedIn jobs until a later read shows a signed-in page (probe reads one page every 30
 // minutes while paused); a checkpoint, captcha or restricted page stops every LinkedIn job with no retries until the
-// student resolves it in the automation Chrome and runs clear.
+// student resolves it in their own Chrome and runs clear.
 // stop records a checkpoint, captcha or restricted page the agent saw itself while driving LinkedIn in Chrome.
 // Usage: linkedin-guard.mjs notice | ack [--yes] | status [--json] | check --file PAGE.html [--url URL] | probe | stop --state S | clear [--yes]
 //        [--root R] [--data-dir D] [--today YYYY-MM-DD]
 // Exit codes: 0 ok (check: page is ok or unknown), 2 usage, 3 check or probe found a pause or stop page, or stop recorded one, 5 needs the student
-// (ack or clear without --yes, or a probe with no acknowledgement), 7 automation Chrome not running (probe).
+// (ack or clear without --yes, or a probe with no acknowledgement), 7 probe not read (scheduled reads off, so the browser
+// queue lists it, or the read runner skipped the page).
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { appendAction, readActionLog } from '../lib/action-log.mjs';
@@ -18,8 +19,9 @@ import { createClock } from '../lib/clock.mjs';
 import { loadStudentConfig, writeConfigKey } from '../lib/config.mjs';
 import { ping } from '../lib/outreach-ping.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
-import { runText } from '../lib/run.mjs';
-import { CLEAR_ACTION, GUARD_ACTION, LINKEDIN_RISK_NOTICE, PROBE_ACTION, STOP_STATES, ackGiven, classifyLinkedInPage, splitFrame, guardMode, guardRefusal, guardTransition, pageFromHtml, probeDue } from '../lib/shared/linkedin-guard.mjs';
+import { readPage, readProbeRecord } from '../lib/read-runner.mjs';
+import { readGateOpen } from '../lib/shared/read-runner-core.mjs';
+import { CLEAR_ACTION, GUARD_ACTION, LINKEDIN_RISK_NOTICE, PROBE_ACTION, STOP_STATES, ackGiven, classifyLinkedInPage, guardMode, guardRefusal, guardTransition, pageFromHtml, probeDue } from '../lib/shared/linkedin-guard.mjs';
 
 export const FEED_URL = 'https://www.linkedin.com/feed/';
 const logFile = (paths) => join(paths.dataDir, 'action-log.tsv');
@@ -59,6 +61,12 @@ export async function observeLinkedIn({ paths, config = {}, page, verdict: given
   }
   if (step.ping) await ping({ dataDir: paths.dataDir, config, kind: 'guard', line: step.ping, now, fetchFn: deps.fetchFn, env: deps.env });
   return { verdict, mode: step.mode, ping: step.ping };
+}
+
+// A LinkedIn read the read runner skipped at a sign-in page is recorded as a signed-out page, so the guard pauses
+// LinkedIn jobs as it would for the page itself.
+export function pauseForSignIn({ paths, config, url = '', now = new Date(), today, deps = {} }) {
+  return observeLinkedIn({ paths, config, page: { url, title: '', text: '' }, verdict: { state: 'logged-out', evidence: 'the read runner stopped at a sign-in page' }, now, ...(today ? { today } : {}), deps });
 }
 
 async function cmdNotice({ say }) {
@@ -119,18 +127,21 @@ async function cmdProbe({ paths, config, now, today, deps, say }) {
     say(`linkedin-guard: ${mode.mode === 'run' ? 'running; no probe needed' : 'paused; next probe not due yet'}`);
     return 0;
   }
-  await appendAction(logFile(paths), mkRow(paths, now, today, PROBE_ACTION));
-  const runner = deps.runner ?? runText;
-  let text;
-  try {
-    text = String(runner(process.execPath, [join(paths.packRoot, 'scripts', 'chrome.mjs'), 'read', FEED_URL, '--frame', '--root', paths.root, '--data-dir', paths.dataDir], { cwd: paths.root, timeout: 120000 }) ?? '');
-  } catch (err) {
-    say(`linkedin-guard: probe could not read LinkedIn (${String(err?.stdout ?? err?.message ?? err).split('\n')[0]})`);
+  if (!readGateOpen(config, deps.probe !== undefined ? deps.probe : readProbeRecord(paths))) {
+    say('linkedin-guard: scheduled reads off; the sign-in probe waits for the browser queue (run my browser queue)');
     return 7;
   }
-  const res = await observeLinkedIn({ paths, config, page: splitFrame(text, FEED_URL), now, today, deps });
-  say(`linkedin-guard: probe read ${res.verdict.state}; guard ${res.mode}`);
-  return res.mode === 'run' ? 0 : 3;
+  await appendAction(logFile(paths), mkRow(paths, now, today, PROBE_ACTION));
+  const res = await (deps.readPage ?? readPage)({ paths, id: 'guard', kind: 'guard', url: FEED_URL, today, say: () => {} });
+  if (!res?.ok) {
+    if (res?.reason === 'sign-in') await pauseForSignIn({ paths, config, url: FEED_URL, now, today, deps });
+    say(`linkedin-guard: probe could not read LinkedIn (${res?.reason ?? 'error'})`);
+    return 7;
+  }
+  const { finishProbe } = await import('../lib/linkedin-read.mjs');
+  const seen = await finishProbe({ paths, config, output: res.output, now, today, deps });
+  say(`linkedin-guard: probe read ${seen.state}; guard ${seen.mode}`);
+  return seen.mode === 'run' ? 0 : 3;
 }
 
 // A stop page the agent saw while it drove LinkedIn in Chrome (sending approved requests or messages, opening postings):
@@ -139,7 +150,7 @@ async function cmdStop({ paths, flags, config, now, today, deps, say }) {
   const state = String(flags.state ?? '').trim();
   if (!STOP_STATES.includes(state)) throw new UsageError(`stop needs --state, one of ${STOP_STATES.join(', ')}`);
   const res = await observeLinkedIn({ paths, config, page: { url: flags.url ?? '', title: '', text: '' }, verdict: { state, evidence: 'seen by the agent in Chrome' }, now, today, deps });
-  say(`linkedin-guard: recorded a ${state} page; guard ${res.mode}; every LinkedIn job stays stopped until you resolve it in the automation Chrome and run clear --yes`);
+  say(`linkedin-guard: recorded a ${state} page; guard ${res.mode}; every LinkedIn job stays stopped until you resolve it in your own Chrome and run clear --yes`);
   return 3;
 }
 
@@ -150,7 +161,7 @@ async function cmdClear({ paths, flags, now, today, say }) {
     return 0;
   }
   if (!flags.yes) {
-    say(`linkedin-guard: LinkedIn jobs are ${mode.mode} after a ${mode.state} page. Clear only after you resolved it yourself in the automation Chrome. Type: clear --yes`);
+    say(`linkedin-guard: LinkedIn jobs are ${mode.mode} after a ${mode.state} page. Clear only after you resolved it yourself in your own Chrome. Type: clear --yes`);
     return 5;
   }
   await appendAction(logFile(paths), mkRow(paths, now, today, CLEAR_ACTION, `was=${mode.state}`));

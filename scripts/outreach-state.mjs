@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Prints where outreach stands with no model call: the stage-driven next action per contact (due), the contacts whose
 // reply waits for an answer (replies), and the weekly sent count (weekly). archive appends one message to the contact's
-// thread file in data/threads/ (a LinkedIn message after it is sent and logged, or a reply read in the automation Chrome).
+// thread file in data/threads/ (a LinkedIn message after it is sent and logged, or a reply read through Claude in Chrome).
 // Usage: outreach-state.mjs due|replies|weekly [--json] [--root R] [--data-dir D] [--today YYYY-MM-DD]
 //        outreach-state.mjs archive --target NAME --company C --direction sent|received [--channel linkedin|email] --text-file F
 import { existsSync, readFileSync } from 'node:fs';

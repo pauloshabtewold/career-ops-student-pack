@@ -4,13 +4,13 @@ Why the daily pipeline is built the way it is. The code shows what each step doe
 
 ## Flow
 
-scheduled.mjs (daily) -> daily.mjs (zero-token ingest: feeds, scan, merge, prefilter, jd-rules, posting-risk, triage-cache, digest) -> inbox-pass.mjs when `mailbox.schedule` is on -> daily-triage.mjs (model only for survivors) when `automation` is `scheduled-discovery-plus-triage` -> autopilot.mjs once setup has recorded `chrome_in_schedule` (rank, fill plans, cover letters, tailored resumes, outreach drafts, follow-ups, weekly outreach lessons) -> one-page batches -> student reply -> batch.mjs approve -> chrome.mjs fill and submit for approved items only -> digest.
+scheduled.mjs (daily) -> daily.mjs (zero-token ingest: feeds, scan, merge, prefilter, jd-rules, posting-risk, triage-cache, digest) -> inbox-pass.mjs when `mailbox.schedule` is on -> daily-triage.mjs (model only for survivors) when `automation` is `scheduled-discovery-plus-triage` -> autopilot.mjs once setup has recorded `chrome_in_schedule` (rank, fill plans, cover letters, tailored resumes, outreach drafts, follow-ups, weekly outreach lessons) -> one-page batches -> student reply -> batch.mjs approve -> a session fills approved items in the student's own Chrome (modes/run.md); the student clicks Submit, or the session clicks after apply-gate.mjs record --submit -> digest.
 
-scheduled.mjs --fresh (hourly) -> fresh-scan.mjs -> autopilot.mjs --hourly when `chrome_in_schedule` is yes and the automation Chrome is open: reply-watch.mjs gmail and linkedin (drafts into batches only), once a day inside the LinkedIn window and after the LinkedIn notice the contact search for queued companies with no contact (contact-search.mjs due), then each approved, unsent outreach email item through lib/gmail-chrome.mjs (the same budget checks, item binding and send window as `gmail.mjs send` in a session; nothing while the daily run is in progress).
+scheduled.mjs --fresh (hourly) -> fresh-scan.mjs -> autopilot.mjs --hourly: when the read gate is open (`chrome_in_schedule` yes and a `tools/read-probe.mjs` pass), one preflight, then reply-watch.mjs gmail and linkedin (drafts into batches only) and, once a day inside the LinkedIn window and after the LinkedIn notice, the contact search for queued companies with no contact (contact-search.mjs due). Every read goes through lib/read-runner.mjs; a closed gate or a failed preflight records a skip for the browser queue. Nothing is filled, submitted or sent by a scheduled run.
 
 The hourly entry (`scheduled.mjs --fresh`) runs only fresh-scan.mjs, which makes no model call.
 
-The autopilot needs `chrome_in_schedule`: setup-flow runs tools/schedule-probe.mjs right after the schedule step and records `no` whenever the probe cannot answer, and scheduled.mjs treats a key still unset after onboarding as `no`, so the batches are always prepared and only the Chrome steps (read forms, fill and submit approved items, outcome mail) wait for an open Chrome.
+The autopilot's reads need `chrome_in_schedule` yes and a pass record in `data/read-probe.json`, which only `tools/read-probe.mjs` writes (per task: page, form, gmail). Setup records `no` until the student turns scheduled reads on, so the batches are always prepared and the reads (forms, outcome mail, replies) wait in the browser queue.
 
 ## Invariants
 
@@ -18,8 +18,8 @@ The autopilot needs `chrome_in_schedule`: setup-flow runs tools/schedule-probe.m
 - Nothing is submitted or sent outside a batch the student approved. Every submit and send first asks budget.mjs, which refuses an item with no unused logged approval (exit 3); one approval item is spent once. Filling never asks for approval; the two asks are unknown questions (saved to the answer bank) and "submit this batch?". The approval is the submit decision: once it is logged the approved items go out with no third ask.
 - A CAPTCHA or bot check is never solved or bypassed. The job goes to a "finish these yourself" list with a direct link.
 - Passwords, card numbers and API keys are never typed. Sign-ins are the student's.
-- The automation Chrome profile is separate from the default profile because Chrome blocks remote debugging on the default one. The debugging endpoint is accepted on loopback only.
-- Every PDF render and Chrome launch asks the browser-slot command first (`BROWSER_SLOT_CMD`, else `browser.slot_cmd`); any non-zero answer means wait (exit 4) and nothing is launched.
+- Browser work runs in the student's own Chrome through Claude in Chrome. A scheduled run only reads: its tools are the extension's read tools, the write tools are denied by name, a PreToolUse hook blocks any other call before it runs, and a stream audit discards a run that tried one (`docs/browser.md`).
+- Every headless PDF render asks the browser-slot command first (`BROWSER_SLOT_CMD`, else `browser.slot_cmd`); any non-zero answer means wait (exit 4) and nothing is launched.
 - Every model call appends a row to data/usage-ledger.tsv, and the daily run adds zero-token rows for its code-only steps (digest, catch-up, reply rates, the skill list every 50 submits).
 - Every student-facing message ends with Next, Type and Why lines, says the student can ask for more, and offers "I'll do X, approve?" before asking the student to do anything by hand.
 
@@ -41,15 +41,15 @@ Defaults are 15 connection requests per day and 80 per rolling 7 days; the stude
 
 ## Scripted LinkedIn reads (owner decision 2026-11-30)
 
-This replaces the earlier rejection of scripted LinkedIn reads. The owner accepted the terms-of-service risk for reads in the student's own automation Chrome, with guards:
+This replaces the earlier rejection of scripted LinkedIn reads. The owner accepted the terms-of-service risk for reads in the student's own Chrome, with guards:
 
 - Every automated LinkedIn read (the hourly fresh-jobs search, people search for contacts, the messaging page, accepted invitations, the sign-in probe) waits for a one-time acknowledgement of the risk notice (`linkedin-guard.mjs notice`, then `ack --yes`, stored as `outreach.linkedin_risk_ack` in `config/student.yml`). `budget.mjs` refuses `linkedin.fresh_search`, `linkedin.contact_search` and `linkedin.inbox_read` until then (plan reading, lead decision 2026-12-03: the fresh-jobs read too; the owner accepted the LinkedIn account risk 2026-12-03), and the digest and setup say so while it is missing.
-- Stop wording (checkpoint, captcha, restriction) counts only in the page frame: the final address after redirects (`chrome.mjs read --frame`), the title, and the top of the page; result lists and message bodies are other people's words.
+- Stop wording (checkpoint, captcha, restriction) counts only in the page frame: the final address after redirects, the title, and the top of the page; result lists and message bodies are other people's words.
 - Every reply reply-watch matches is logged as `linkedin.reply` and a stop request also as `linkedin.declined`, so the send checks and the draft steps honor it. A second referral ask to one person waits for a new reply. A person with a draft waiting for approval gets no second draft.
 - The email cap of 10 a day counts outreach emails: application follow-ups and answers to someone who already wrote back are not counted. A morning email carries a two-hour window (`not_before` to `not_after`); outside it the send waits for the next weekday window.
 - With `outreach.ping: email-self` the ping stays in `pings.md` and the digest; career-ops has no sender for it and never sends it by code.
 - Each read type has its own hourly limit (3 people searches, 2 inbox reads an hour); a full hour is a wait, not a refusal.
 - The LinkedIn guard reads every LinkedIn page first. Signed out pauses every LinkedIn job, pings the student, and resumes after a later signed-in read: while paused, the hourly fresh-jobs run starts the guard's probe, which reads the feed at most every 30 minutes and only after the risk notice is acknowledged. The agent records a stop page it sees itself while driving LinkedIn in Chrome with `linkedin-guard.mjs stop --state captcha|checkpoint|restricted`. A checkpoint, captcha or restricted page stops every LinkedIn job with no retries, pings the student, and stays stopped until the student resolves it in Chrome and runs `linkedin-guard.mjs clear --yes`.
-- Sending stays behind the batch approval: connection requests (no note by default), messages and emails go out only as approved batch items, at or after each item's `not_before` time. Approved emails go out from the hourly job (`autopilot.mjs --hourly`) when the schedule reaches Chrome, or by `gmail.mjs send` in a session; LinkedIn items are sent in a session.
+- Sending stays behind the batch approval: connection requests (no note by default), messages and emails go out only as approved batch items, at or after each item's `not_before` time. Approved emails and LinkedIn items are sent in a session from the browser queue, each through its own send gate (`mail-send`, `linkedin-send`).
 - When LinkedIn cannot be read, contact search falls back to web-search queries and LinkedIn notification emails in Gmail are the backup for replies.
 

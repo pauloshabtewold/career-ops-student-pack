@@ -1,11 +1,14 @@
 #!/usr/bin/env node
 // Hourly fresh-jobs scan with zero model calls. It reads the public Greenhouse, Lever and Ashby boards of the companies
 // in portals.yml, keeps only postings not seen before (data/fresh-seen.tsv), drops rows already in the queue by url key or
-// company plus title, runs the free prefilter rules and merges the rest into Pending under the pipeline lock. When the
-// schedule reaches Chrome (chrome_in_schedule yes) and the automation Chrome is up, it also reads one LinkedIn
-// saved-search page (the search whose turn it is, looking back to that search's last read) through chrome.mjs read --links, after budget.mjs allows linkedin.fresh_search and logs it (before the
-// read, so a failed read still counts), and takes the job cards from that text by code: the same seen-file and pipeline
-// dedupe as the boards, then Pending, then a digest line naming the new LinkedIn rows. A failed board, and a LinkedIn read
+// company plus title, runs the free prefilter rules and merges the rest into Pending under the pipeline lock. While the
+// read gate is open (lib/shared/read-runner-core.mjs readGateOpen: chrome_in_schedule yes and a pass read probe), it also
+// reads one LinkedIn saved-search page (the search whose turn it is, looking back to that search's last read) through the
+// read runner (lib/read-runner.mjs readPage, Claude in Chrome in the student's own Chrome), after budget.mjs allows
+// linkedin.fresh_search and logs it (before the read, so a failed read still counts), and hands the page to
+// lib/linkedin-read.mjs finishFresh: the guard, then the same seen-file and pipeline dedupe as the boards, then Pending,
+// then a digest line naming the new LinkedIn rows. A skipped read (gate closed, preflight, timeout, sign-in) is a note and
+// a recorded skip the browser queue lists; a sign-in skip also pauses the LinkedIn guard. A failed board, and a LinkedIn read
 // the budget did not allow, is named in the digest and on stdout and the scan goes on. A model sees a row only later, in
 // the daily triage or the fresh-jobs mode, and only if it is new.
 // The scan writes its own digest, data/digest/fresh-<today>.md, which the daily run never overwrites; a run that found
@@ -18,10 +21,10 @@
 // Usage: fresh-scan.mjs [--linkedin] [--first-scan N] [--linkedin-window hour|week --search TEXT] [--root R] [--data-dir D] [--today YYYY-MM-DD] [--log-file F]
 // --first-scan N replaces fresh_first_scan for this run (scripts/backfill.mjs passes backfill.first_scan).
 // --linkedin-window with --search reads one LinkedIn page for that search text, looking back an hour or a week, in place
-// of the hourly rotation's read, at any hour: the same LinkedIn guard, acknowledgement and budget.mjs check and log, and
-// the rotation is left as it was. scripts/backfill.mjs passes week once per saved search.
-// --linkedin reads only the LinkedIn page, whatever chrome_in_schedule says: a session in which the student asked for
-// fresh LinkedIn jobs reaches the automation Chrome even when the schedule does not.
+// of the hourly rotation's read, at any hour: the same read gate, LinkedIn guard, acknowledgement and budget.mjs check and
+// log, and the rotation is left as it was; with the gate closed it prints 'skipped: scheduled reads off; run my browser
+// queue' and reads nothing. scripts/backfill.mjs passes week once per saved search.
+// --linkedin reads nothing: LinkedIn reads in a session go through browser-queue.mjs begin and done.
 // The hourly run asks budget.mjs only inside the LinkedIn window (08:00 to 22:00 local): a window refusal is logged and
 // would stop the student's LinkedIn work for the whole day. It waits a random 0 to 10 minutes first, so the read does
 // not land on the same minute every hour; the wait never crosses into the next clock hour, and the window is asked
@@ -41,16 +44,18 @@ import { resolvePaths } from '../lib/paths.mjs';
 import { appendLines, ensureSections, formatRow, getSection, parsePipeline, sectionRows, serializePipeline } from '../lib/pipeline-md.mjs';
 import { loadMerged } from '../lib/presets.mjs';
 import { politeFetch } from '../lib/robots.mjs';
+import { readPage, readProbeRecord, recordSkip } from '../lib/read-runner.mjs';
 import { runText } from '../lib/run.mjs';
+import { readGateOpen } from '../lib/shared/read-runner-core.mjs';
+import { ackGiven } from '../lib/shared/linkedin-guard.mjs';
 import { appendTsv, readTsv, writeAtomic } from '../lib/tsv.mjs';
 import { urlKey } from '../lib/url-key.mjs';
 import { append as appendLedger, zeroRow } from '../lib/usage-ledger.mjs';
-import { HOUR_S, linkedinSearchUrl, markOk, markRead, normalizeSearches, pickSearch } from '../lib/shared/search-rotation.mjs';
+import { HOUR_S, linkedinSearchUrl, normalizeSearches } from '../lib/shared/search-rotation.mjs';
 import { readArchetypes, savedSearches } from './alert-plan.mjs';
 import { applyTriageFile, parseResults } from './apply-triage.mjs';
 import { CEILINGS, effectiveLimits } from './budget.mjs';
-import { currentMode, observeLinkedIn } from './linkedin-guard.mjs';
-import { splitFrame } from '../lib/shared/linkedin-guard.mjs';
+import { currentMode, pauseForSignIn } from './linkedin-guard.mjs';
 import { prefilter } from './prefilter.mjs';
 
 export const SEEN_FILE = 'fresh-seen.tsv';
@@ -150,7 +155,7 @@ const JOB_VIEW = /\/jobs\/view\/(?:[^/?#\s]*-)?(\d{6,})/;
 
 const LINK_REF = /^\[\d+\]\s*(.*?)\s*(?:->\s*)?(https?:\/\/\S+)$/;
 const VERIFIED = /\s+with verification$/i;
-// chrome.mjs linkRefs keeps 60 characters of link text; a cut that ends on a space loses it to LINK_REF's trim.
+// Link refs can arrive with 60 characters of link text; a cut that ends on a space loses it to LINK_REF's trim.
 const LINK_TEXT_CUT = 59;
 
 // Classic search cards put the visible title, a hidden copy and a "with verification" badge in one anchor's innerText.
@@ -163,7 +168,7 @@ function cleanTitle(text) {
 const sane = (s) => Boolean(s) && s.length < 100 && !s.includes('://');
 
 // Finds a card in the page text, searching only from `from` on: cards and their anchors come in the same order, so a
-// cursor keeps two cards with one title (or one 60-character prefix) on their own lines. chrome.mjs linkRefs cuts link
+// cursor keeps two cards with one title (or one 60-character prefix) on their own lines. Link refs can cut link
 // text to 60 characters, so a classic card's doubled title arrives cut inside the first copy, the hidden copy or the
 // badge; the card's title line names it whole. The first line from the cursor on that equals the cleaned title, that
 // starts with link text cut at the 60-character limit, or that the link text starts with at a word boundary is the
@@ -189,7 +194,7 @@ function cardFromText(pageLines, text, from) {
   return sane(pageLines[i]) ? { title, company: pageLines[i], next: i + 1 } : { title, company: '', next: i };
 }
 
-// Job cards from chrome.mjs read --links output: a jobs/view link opens a card. A company link between a card's link and
+// Job cards from a page read in frame text with link refs (lib/shared/page-capture.mjs readOutputFromCapture): a jobs/view link opens a card. A company link between a card's link and
 // the next card's link is that card's own and names its employer. Otherwise the page text before the refs does, and a
 // company link after the last card names it only when the page text gives none: those links belong to the selected
 // card's detail pane, not to the last card. A trailing " logo" (image alt text) is dropped from a link's name. Only url,
@@ -297,16 +302,35 @@ export function explicitSearch({ config, keywords, windowS }) {
   return { index: 0, search, windowS, url: linkedinSearchUrl({ ...search, windowS: HOUR_S }).replace(/f_TPR=r\d+/, `f_TPR=r${windowS}`) };
 }
 
-async function linkedinFresh({ paths, config, runner, notes, nowFn, sleep, force = false, rng = Math.random, linkedinGuard = null, explicit = null }) {
-  // An explicit search (the backfill's) opens LinkedIn in the automation Chrome, which the student allowed only by
-  // answering yes to chrome_in_schedule, so it never forces a read past that answer.
-  if (explicit && config.chrome_in_schedule !== 'yes') {
-    notes.push(`fresh scan: LinkedIn search "${explicit.search.keywords}" not read: chrome_in_schedule is not yes`);
+export const SESSION_LINKEDIN_LINE = 'LinkedIn reads in a session go through browser-queue.mjs begin and done';
+export const READS_OFF_LINE = 'skipped: scheduled reads off; run my browser queue';
+const FRESH_ID = 'linkedin-fresh';
+const FRESH_SEARCH_URL = 'https://www.linkedin.com/jobs/search/';
+
+// The LinkedIn read ingest lives in lib/linkedin-read.mjs, which imports this file, so it is loaded when first needed.
+const linkedinRead = () => import('../lib/linkedin-read.mjs');
+
+async function linkedinFresh({ paths, config, runner, notes, nowFn, sleep, force = false, rng = Math.random, linkedinGuard = null, explicit = null, probe, today, deps = {} }) {
+  if (force) {
+    notes.push(`fresh scan: ${SESSION_LINKEDIN_LINE}`);
     return { pages: 0, jobs: [] };
   }
-  if (explicit) force = true;
-  if (!force && (config.chrome_in_schedule !== 'yes' || !inLinkedinWindow(config, nowFn()))) return { pages: 0, jobs: [] };
-  if (!force) {
+  const gateOpen = readGateOpen(config, probe);
+  // An explicit search (the backfill's) reads only through the open read gate, at any hour.
+  if (explicit && !gateOpen) {
+    notes.push(`fresh scan: LinkedIn search "${explicit.search.keywords}" ${READS_OFF_LINE}`);
+    return { pages: 0, jobs: [] };
+  }
+  if (!explicit) {
+    if (!inLinkedinWindow(config, nowFn())) return { pages: 0, jobs: [] };
+    if (!gateOpen) {
+      // Only once LinkedIn is in use (the acknowledgement): the queue then lists the read the schedule left.
+      if (ackGiven(config.outreach?.linkedin_risk_ack)) {
+        notes.push(`fresh scan: LinkedIn ${READS_OFF_LINE}`);
+        await recordSkip(paths, { id: FRESH_ID, kind: 'read', url: FRESH_SEARCH_URL, reason: 'scheduled-reads-off', at: nowFn().toISOString() });
+      }
+      return { pages: 0, jobs: [] };
+    }
     await sleep(Math.floor(rng() * jitterRoom(config, nowFn())));
     // The window is asked again after the wait: a check that lands at 22:00 would log a refusal for the whole day.
     if (!inLinkedinWindow(config, nowFn())) return { pages: 0, jobs: [] };
@@ -321,12 +345,9 @@ async function linkedinFresh({ paths, config, runner, notes, nowFn, sleep, force
   // A signed-out pause lifts only after a signed-in read, and every LinkedIn read is refused while paused, so the hourly
   // run starts the guard's sign-in probe (one feed read at most every 30 minutes, only after the acknowledgement).
   if ((await currentMode(paths)).mode === 'paused') {
-    const probe = packScript(paths, runner, 'linkedin-guard.mjs', ['probe'], 120 * 1000);
-    notes.push(`fresh scan: LinkedIn jobs were paused (signed out); sign-in probe: ${firstLine(probe)}`);
+    const res = packScript(paths, runner, 'linkedin-guard.mjs', ['probe'], 120 * 1000);
+    notes.push(`fresh scan: LinkedIn jobs were paused (signed out); sign-in probe: ${firstLine(res)}`);
   }
-  const searches = explicit ? [explicit.search] : savedSearches({ config, archetypes: readArchetypes(paths.dataDir) });
-  const rotation = readRotation(paths.dataDir);
-  const pick = explicit ?? pickSearch(searches, rotation, nowFn());
   for (const command of ['check', 'log']) {
     const res = packScript(paths, runner, 'budget.mjs', [command, 'linkedin.fresh_search', '--target', 'fresh-search']);
     if (!res.ok) {
@@ -334,30 +355,25 @@ async function linkedinFresh({ paths, config, runner, notes, nowFn, sleep, force
       return { pages: 0, jobs: [] };
     }
   }
-  // The logged read spends the hour whether or not the page loads, so the rotation moves on with it; only a page that
-  // loads moves the start of that search's next window (lastOk).
+  const { beginFresh, finishFresh } = await linkedinRead();
+  // The logged read spends the hour whether or not the page loads, so beginFresh moves the rotation on with it; only a
+  // page that loads moves the start of that search's next window. An explicit search leaves the rotation as it was.
   const at = nowFn();
-  const marked = markRead(rotation, pick.search, at, searches);
-  if (!explicit) writeAtomic(join(paths.dataDir, ROTATION_FILE), `${JSON.stringify(marked)}\n`);
-  const read = packScript(paths, runner, 'chrome.mjs', ['read', pick.url, '--links', '--frame'], 120 * 1000);
-  if (!read.ok) {
-    notes.push(`fresh scan: LinkedIn page not read (${firstLine(read)})`);
+  const pick = explicit ? { url: explicit.url, at: at.toISOString() } : beginFresh({ paths, config, now: at });
+  const read = await (deps.readPage ?? readPage)({ paths, id: FRESH_ID, url: pick.url, today, say: () => {} });
+  if (!read?.ok) {
+    if (read?.reason === 'sign-in') await pauseForSignIn({ paths, config, url: pick.url, now: at, today });
+    notes.push(`fresh scan: LinkedIn page not read (skipped: ${read?.reason ?? 'error'}; the browser queue lists it)`);
     return { pages: 0, jobs: [] };
   }
-  // The LinkedIn guard reads every LinkedIn page: signed out pauses LinkedIn jobs, a checkpoint stops them.
-  const page = splitFrame(read.out, pick.url);
-  const seen = await observeLinkedIn({ paths, config, page, now: nowFn() });
-  if (seen.mode !== 'run') {
-    notes.push(`fresh scan: LinkedIn showed a ${seen.verdict.state} page; LinkedIn jobs are ${seen.mode}`);
+  const done = await finishFresh({ paths, config, output: read.output, pick, now: at, today });
+  if (done.mode !== 'run') {
+    notes.push(`fresh scan: LinkedIn showed a ${done.state} page; LinkedIn jobs are ${done.mode}`);
     return { pages: 1, jobs: [] };
   }
-  if (explicit) {
-    notes.push(`fresh scan: LinkedIn search "${pick.search.keywords}" read (past ${explicit.windowS >= LINKEDIN_WINDOWS.week ? 'week' : 'hour'})`);
-    return { pages: 1, jobs: linkedinJobs(page.text) };
-  }
-  writeAtomic(join(paths.dataDir, ROTATION_FILE), `${JSON.stringify(markOk(marked, pick.search, at, searches))}\n`);
-  notes.push(`fresh scan: LinkedIn search ${pick.index + 1} of ${searches.length} read ("${pick.search.keywords}", past ${Math.round(pick.windowS / 60)} min)`);
-  return { pages: 1, jobs: linkedinJobs(page.text) };
+  if (explicit) notes.push(`fresh scan: LinkedIn search "${explicit.search.keywords}" read (past ${explicit.windowS >= LINKEDIN_WINDOWS.week ? 'week' : 'hour'})`);
+  else notes.push(`fresh scan: LinkedIn search ${pick.index + 1} of ${pick.count} read ("${pick.search.keywords}", past ${Math.round(pick.windowS / 60)} min)`);
+  return { pages: 1, jobs: [], read: done.read ?? 0, added: done.added ?? 0 };
 }
 
 // Postings neither seen by an earlier scan nor in the pipeline; T13 off keeps the seen-file check only.
@@ -442,7 +458,8 @@ export async function ingestJobs({ paths, config, today, jobs, seedOnly = [], se
 }
 
 /**
- * deps: fetchFn (fetch-shaped), robots ({ check }), sleep, runner (child processes), now, rng, linkedinGuard (async () => { ok, reason }).
+ * deps: fetchFn (fetch-shaped), robots ({ check }), sleep, runner (child processes), now, rng, linkedinGuard (async () => { ok, reason }),
+ * probe (the read-probe record), readPage (the read runner stand-in).
  * firstScan replaces fresh_first_scan; linkedinSearch { keywords, windowS } reads that search in place of the rotation's.
  * Returns { added, failed (rows that failed the free rules), boardFailures, linkedinPages, linkedinNew, notes }.
  */
@@ -462,10 +479,13 @@ export async function freshScan({ paths, today, deps = {}, linkedinOnly = false,
   const seenRows = (await readTsv(seenFile)).rows;
   const seenBoards = new Set(seenRows.map((r) => r.board).filter(Boolean));
   const { jobs, seedOnly, boardFailures } = await readBoards(boards, fetchFn, notes, { seenBoards, firstMax: firstScan ?? config.fresh_first_scan ?? 25 });
-  const linkedin = await linkedinFresh({ paths, config, runner, notes, sleep, rng: deps.rng, nowFn: deps.now ?? (() => new Date()), force: linkedinOnly, linkedinGuard: deps.linkedinGuard ?? null, explicit: linkedinSearch ? explicitSearch({ config, ...linkedinSearch }) : null });
-  const { fresh, seed, added, failed } = await ingestJobs({ paths, config, today, jobs: [...jobs, ...linkedin.jobs], seedOnly, seenRows });
-  const newLinkedin = fresh.filter((j) => j.src === 'fresh-linkedin').length;
-  const linkedinLine = linkedin.pages ? [`fresh LinkedIn page: ${linkedin.jobs.length} job card(s) read, ${newLinkedin} new row(s) in Pending noted src=fresh-linkedin`] : [];
+  const probe = deps.probe !== undefined ? deps.probe : readProbeRecord(paths);
+  const linkedin = await linkedinFresh({ paths, config, runner, notes, sleep, rng: deps.rng, nowFn: deps.now ?? (() => new Date()), force: linkedinOnly, linkedinGuard: deps.linkedinGuard ?? null, explicit: linkedinSearch ? explicitSearch({ config, ...linkedinSearch }) : null, probe, today, deps });
+  // finishFresh already queued the LinkedIn cards and appended them to the seen file, so the boards re-read it.
+  const { seed, added: boardAdded, failed } = await ingestJobs({ paths, config, today, jobs, seedOnly, seenRows: linkedin.pages ? null : seenRows });
+  const newLinkedin = linkedin.added ?? 0;
+  const added = boardAdded + newLinkedin;
+  const linkedinLine = linkedin.pages && linkedin.read !== undefined ? [`fresh LinkedIn page: ${linkedin.read} job card(s) read, ${newLinkedin} new row(s) in Pending noted src=fresh-linkedin`] : [];
   const summary = `fresh scan: ${boards.length} board(s), ${added} new row(s), ${failed} failed the free rules${seed.length ? `, ${seed.length} older posting(s) marked seen on a first scan` : ''}`;
   appendFreshDigest({ dataDir: paths.dataDir, today, lines: [summary, ...linkedinLine, ...notes] });
   await appendLedger(paths.dataDir, [zeroRow({ date: today, step: 'fresh-scan', feature: 'U1', rows: boards.length }), zeroRow({ date: today, step: 'fresh-linkedin', feature: 'M12', rows: linkedin.pages })]);

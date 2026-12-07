@@ -10,10 +10,10 @@ import { summaryLines } from '../../lib/digest.mjs';
 import { setupFlow } from '../../scripts/setup-flow.mjs';
 import { PACK_ROOT } from '../helpers/script-harness.mjs';
 
-test('S-6 the digest offers to open the automation Chrome instead of handing over the command', () => {
-  const text = summaryLines({ waitingChrome: ['submitting approved applications'], chromeInSchedule: 'yes' }).join('\n');
-  assert.match(text, /waiting for Chrome: submitting approved applications; I'll open the automation Chrome and run them, approve\? Type: open my automation Chrome/);
-  assert.ok(!/open it with node/.test(text), text);
+test('S-6 the digest offers the browser queue phrase instead of handing over the command', () => {
+  const text = summaryLines({ waitingChrome: ['reading outcome mail'] }).join('\n');
+  assert.match(text, /browser steps waiting: 1 \(reading outcome mail\); say "run my browser queue"/);
+  assert.ok(!/open it with node|automation Chrome/.test(text), text);
 });
 
 test('S-6 setup offers to move a broken profile.yml aside and rebuild it', async () => {

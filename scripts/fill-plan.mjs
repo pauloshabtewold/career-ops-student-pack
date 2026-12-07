@@ -9,7 +9,7 @@
 // items stay out and say why.
 // Usage: fill-plan.mjs [--rows FILE] [--fields-dir DIR] [--n N] [--root R] [--data-dir D] [--today YYYY-MM-DD] [--unattended]
 //   --rows: JSON array of ranked rows (default: rank-queue.mjs --json); --fields-dir: the folder of <url-key-file>.json
-//   form fields per row (default data/form-fields, written by chrome.mjs read-form), each a list of fields or
+//   form fields per row (default data/form-fields, written by the form read), each a list of fields or
 //   { ats, url, fields }.
 //        fill-plan.mjs --replan --batch-id ID --item N   rebuilds one approved item's plan from its form read since
 //   (replanItem); exit 3 when it was not rebuilt (the printed reason goes back to the student, nothing is submitted).
@@ -105,7 +105,7 @@ export function answerFor(key, { answers, candidate, comp, intern, posted = null
 
 const cssString = (text) => `"${String(text).replace(/["\\]/g, '\\$&')}"`;
 
-// The CSS selector chrome.mjs fill types into: the field's own selector, else its id, else its name. A form read records
+// The CSS selector the fill types into: the field's own selector, else its id, else its name. A form read records
 // id and name, and a field without a selector is never filled or uploaded.
 export function fieldSelector(field) {
   if (field.selector) return field.selector;
@@ -680,7 +680,7 @@ export async function planRow(row, ctx) {
   let { fields, unknown } = resolved;
   const outDir = ctx.outDir ?? join(dataDir, 'fill-plans', ctx.batchId ? `${ctx.batchId}-work` : `${today}-work`, String(ctx.item ?? 1));
   const flags = [];
-  // The form read and its button go with the plan, so chrome.mjs submit clicks only inside the form that was read.
+  // The form read and its button go with the plan, so a submit clicks only inside the form that was read.
   const formRead = ctx.form?.form !== undefined ? { formSelector: ctx.form.form ?? null, submitSelector: ctx.form.submit ?? null, ...(typeof ctx.form.submitText === 'string' ? { submitText: ctx.form.submitText } : {}), ...(ctx.form.submit && ctx.form.submitSignature ? { submitSignature: ctx.form.submitSignature } : {}), ...(ctx.form.uploadOutside ? { uploadOutside: true } : {}) } : {};
   // A read that recorded its form but saved no submit, or a submit with no saved text (a stale read), can never be
   // submitted by script, so the row is never batch-ready: finish is the reason it goes to finish these yourself, before
@@ -826,7 +826,7 @@ export async function planRow(row, ctx) {
   };
 }
 
-// The job text a CLI run plans with: the text saved in data/jds (by daily triage's fetch or chrome.mjs read-form), else
+// The job text a CLI run plans with: the text saved in data/jds (by daily triage's fetch or the form read), else
 // upstream fetch-jd.mjs through daily triage's own fetch gate (public ATS hosts, else robots.txt and the request gap) when
 // the career-ops folder has it; '' when neither finds any. A closed posting gives ''.
 // fetch(url) is daily-triage's fetchPosting bound to one fetch gate for the whole run.
@@ -906,7 +906,7 @@ export async function replanItem({ paths, batchId, item, today, deps = {} }) {
   const old = JSON.parse(readFileSync(file, 'utf8'));
   const row = { url: line.link, company: old.company ?? line.company, role: old.role ?? line.role, track: old.track, ...(old.rank !== undefined ? { triage: old.score, score: old.rank } : { score: old.score }) };
   const read = formRead(await (deps.fieldsFor ?? (() => []))(row));
-  if (!read.fields.length) return { code: 3, reasons: [`the form of ${line.link} has not been read (node student/scripts/chrome.mjs read-form --url ${line.link})`] };
+  if (!read.fields.length) return { code: 3, reasons: [`the form of ${line.link} has not been read (the browser queue lists it under forms to read: run my browser queue)`] };
   const ctx = await planContext(paths, today, deps);
   for (const problem of ruleProblems(ctx.answers)) (deps.say ?? console.log)(`fill-plan: profile rule skipped: ${problem}`);
   const plan = await planRow(row, { ...ctx, form: { ...read, url: row.url }, batchId, item, outDir: join(paths.dataDir, 'fill-plans', `${batchId}-work`, String(item)) });
@@ -1040,7 +1040,7 @@ export async function fillPlans({ paths, rows, today, limit = Infinity, deps = {
     updateBatch(paths.dataDir, id, (b) => {
       const items = b.items.map((it, k) => {
         const file = join(paths.dataDir, 'fill-plans', id, `${k + 1}.json`);
-        // batchId and item let chrome.mjs fill move a CAPTCHA-stopped job to this batch's finish-yourself list.
+        // batchId and item let the fill move a CAPTCHA-stopped job to this batch's finish-yourself list.
         writeAtomic(file, `${JSON.stringify({ ...ready[offset + k], batchId: id, item: k + 1 }, null, 2)}\n`);
         return { ...it, plan: file };
       });

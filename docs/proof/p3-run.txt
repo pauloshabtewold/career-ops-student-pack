@@ -1,3 +1,4 @@
+# automation Chrome retired 2026-12-07 (lib/cdp.mjs and scripts/chrome.mjs removed); kept as run.
 root: $R   form: $URL (local fixture form; chromium 156.0.8078.4 via Playwright)
 --- form read (lib/cdp.mjs readApplicationForm): label | type | maxlength | options
 First Name * | text

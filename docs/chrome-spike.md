@@ -1,5 +1,7 @@
 # Chrome spike record (P0)
 
+The automation Chrome was retired on 2026-12-07: `scripts/chrome.mjs`, `lib/cdp.mjs`, `lib/gmail-chrome.mjs`, `scripts/gmail.mjs` and `tools/schedule-probe.mjs` are gone, and browser work runs in the student's own Chrome through Claude in Chrome (`docs/browser.md`). This record is kept as it was run.
+
 This file records whether the automation Chrome profile is reachable from each place the pack runs, and which schedule
 mode follows from that. The tests named below produce the evidence. `tools/schedule-probe.mjs` appends a dated line to
 `data/chrome-probe.log` in the career-ops data folder each time it runs; maintainer runs copy that line under Schedule

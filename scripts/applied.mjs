@@ -47,7 +47,7 @@ const givenUrl = (url, say) => {
   return url;
 };
 
-// apply.pending then the send row, as chrome.mjs submit logged them around its click. Lines say what happened; returns
+// apply.pending then the send row, logged after the click the student or the session made. Lines say what happened; returns
 // false when budget.mjs refused one.
 export async function logSubmit({ plan, paths, batchId, item, kind = 'apply', deps = {}, say }) {
   const action = KINDS[kind];
@@ -104,8 +104,8 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     if (!existsSync(file)) throw new UsageError(`no fill plan at ${file}; pass --company, --role and --url instead`);
     const plan = JSON.parse(readFileSync(file, 'utf8'));
     const logged = await logSubmit({ plan, paths, batchId: flags.batchId, item: flags.item, kind, deps, say });
-    // The application went out, so its package counts as sent (sentCount stops the first-applications full view), as
-    // chrome.mjs submit marked it after its click. A re-run keeps the first sentAt.
+    // The application went out, so its package counts as sent (sentCount stops the first-applications full view). A
+    // re-run keeps the first sentAt.
     if (plan.package && existsSync(plan.package)) {
       try {
         if (JSON.parse(readFileSync(plan.package, 'utf8')).status !== 'sent') markSent(plan.package);

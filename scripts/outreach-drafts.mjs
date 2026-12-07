@@ -386,7 +386,7 @@ const HISTORY = {
   'linkedin.accept': () => 'the reader accepted the student\'s LinkedIn connection request',
   'linkedin.message': () => 'the student sent the reader a LinkedIn message',
   'linkedin.nudge': () => 'the student sent the reader a LinkedIn follow-up message',
-  // lib/gmail-chrome.mjs logs an email reply as linkedin.reply too (one reply event for both channels), so no channel.
+  // the mail send path logs an email reply as linkedin.reply too (one reply event for both channels), so no channel.
   'linkedin.reply': () => 'the reader replied to the student',
   'gmail.send': (r) => `the student sent the reader ${detailValue(r.detail, 'nudge') === '1' ? 'a follow-up email' : 'an email'}`,
 };

@@ -6,9 +6,10 @@
 // allows today and stays under run_lock_hours (triageChildTimeoutMs in daily-triage.mjs); it also gets that timeout as
 // --deadline so it ends cleanly before the kill.
 // Usage: scheduled.mjs [--root R] [--data-dir D] [--today YYYY-MM-DD] [--log-file F] [--agent claude|codex] [--agent-path PATH] [--claude PATH] [--check] [--fresh]
-// --fresh is the hourly entry: the zero-token fresh-scan.mjs, then autopilot.mjs --hourly (reply watch and approved
-// emails and applications, which wait on their own gates: chrome_in_schedule yes, the automation Chrome open, no daily run
-// in progress).
+// --fresh is the hourly entry: the zero-token fresh-scan.mjs, then autopilot.mjs --hourly, whose reads (replies, contact
+// search) go only through the read runner (lib/read-runner.mjs) while readGateOpen holds; nothing scheduled submits or
+// sends. Both entries set CAREER_OPS_SCHEDULED=1 for themselves and their children, so the browser queue refuses to run
+// and the read runner checks the gate itself.
 // A paused schedule (data/.schedule-paused, set by schedule.mjs pause) exits 0 and starts nothing. Each run is recorded in
 // data/student-runs.tsv; missed daily slots since the last success are written to data/.missed-runs.txt for the digest,
 // and the daily steps run once, followed by the autopilot (scripts/autopilot.mjs).
@@ -129,8 +130,8 @@ async function dailySteps({ root, packRoot, passThrough, agent, agentPath, claud
   return 0;
 }
 
-// The hourly entry: the fresh-jobs scan, which makes no model call, then autopilot.mjs --hourly (the reply watch, which
-// drafts only, the approved outreach emails and the approved applications). It exits 0 without work while paused.
+// The hourly entry: the fresh-jobs scan, then autopilot.mjs --hourly (the reply watch, which drafts only, and the
+// contact search), both reading only through the read runner when readGateOpen. It exits 0 without work while paused.
 // Each run is recorded in data/student-runs.tsv with kind fresh, which the daily missed-slot check never counts; a
 // failed record is reported and never fails the run.
 // Once a week it also starts the full ATS sweep (scripts/ats-sweep.mjs) as its own detached process, which runs for
@@ -225,6 +226,8 @@ function triageTimeout({ config, dataDir, today }) {
 }
 
 async function main() {
+  // A scheduled run: the browser queue refuses and the read runner checks the read gate itself, here and in every child.
+  process.env.CAREER_OPS_SCHEDULED = '1';
   const { flags } = parseArgs(process.argv.slice(2), { flags: { agent: 'string', 'agent-path': 'string', claude: 'string', 'log-file': 'string', check: 'boolean', fresh: 'boolean' } });
   const paths = resolvePaths({ root: flags.root, dataDir: flags.dataDir });
   // The schedule points --log-file at data/logs, which a student may have deleted since install; both children append to it.

@@ -317,7 +317,7 @@ function scoreRow({ row, triage, key, age, state, closesIn }, { weights, marquee
   if (closesIn !== null) why.push(closesIn === 0 ? 'closes today' : `closes in ${closesIn} day${closesIn === 1 ? '' : 's'}`);
   const inMetro = metroTests.some((test) => test(row.location)) ? 1 : 0;
   const nudge = weights.marquee * (marquee.has(key) ? 1 : 0) + weights.metro * inMetro + weights.effort * effortFactor(row, easyHosts) + (rates ? replyBoost(row, rates, base) : 0);
-  // track goes into the fill plan, so chrome.mjs submit passes --track and budget.mjs runs its other-track check.
+  // track goes into the fill plan, so the submit check passes --track and budget.mjs runs its other-track check.
   return {
     url: row.url, company: row.company, title: row.title, location: row.location, triage, score: weights.triage * triage, nudge,
     ageDays: age.realPosted ? age.age : null, reposts: Number(row.notes.get('reposts')) || 0, referral: Boolean(state.referred), warm: Boolean(state.warm || connections.get(key)),

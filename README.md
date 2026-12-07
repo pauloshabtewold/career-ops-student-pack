@@ -100,10 +100,12 @@ Keep the career-ops folder out of iCloud Drive, OneDrive, Dropbox and Google Dri
 
 ## Browser setup
 
-Applying, the Handshake pass and LinkedIn outreach run in a browser you sign in to yourself; the agent never types a password.
+Applying, Gmail reads, the Handshake pass and LinkedIn outreach run in your own everyday Chrome, which you sign in to yourself; the agent never types a password. There is no separate automation Chrome. Details are in [docs/browser.md](docs/browser.md).
 
-- **Codex.** On macOS Codex uses the ChatGPT in-app browser. Windows has no Codex browser tool, so browser steps stay in Claude Code there.
-- **Claude in Chrome.** Install Google Chrome and the Claude in Chrome extension from the Chrome Web Store, then sign in to LinkedIn, Handshake and your job sites in that Chrome.
+- **Claude in Chrome.** Install Google Chrome and the Claude in Chrome extension from the Chrome Web Store, sign in to LinkedIn, Gmail, Handshake and your job sites in that Chrome, and start Claude Code with `claude --chrome`. Then tell setup: `node student/scripts/setup-flow.mjs --browser-ready`.
+- **Codex.** The Codex app's Chrome plugin is the counterpart; it is not verified with the pack yet. Where it does not work, browser steps stay in Claude Code.
+- **Browser queue.** Scheduled runs never fill, submit or send. Approved applications, sends, forms to read and reads the schedule skipped wait in a queue: say "run my browser queue" in a session (`node student/scripts/browser-queue.mjs list`). You click Submit yourself, or say "submit it" after you checked the read-back table.
+- **Scheduled reads (optional).** The schedule can read through Claude in Chrome while you are away once `node student/tools/read-probe.mjs` passes and `chrome_in_schedule` is `yes`; until then those reads wait in the queue.
 - **Playwright.** Upstream also uses its own headless browser for some pages. In the career-ops folder run `npx playwright install chromium` once. Upstream's `doctor.mjs` also warns when the Playwright MCP tools are missing; the pack uses Claude in Chrome for browser steps, so that warning can be left alone.
 - **Fewer permission prompts.** `templates/claude-settings.suggested.json` in the pack lists the pack commands that are safe to allow without asking each time. `setup.mjs` adds them to `.claude/settings.local.json` in the career-ops folder, a project file that applies to that folder only; it never touches your own Claude Code settings.
 
@@ -133,6 +135,8 @@ This updates the pack and career-ops together and keeps career-ops inside the ve
 - **Inbox.** `node student/scripts/inbox.mjs` reads pasted or connector-provided mail and updates the tracker.
 - **Pilot report.** `node student/scripts/pilot-report.mjs` prints weekly counts and nothing else.
 - **After applying.** `node student/scripts/after-apply.mjs` handles what comes after a submit: an OA's deadline is read from the mail ("within 7 days"; if none is given you are asked once) with reminders when it arrives, 3 days before and 1 day before, and `plan` orders open OAs by deadline and rank in your OA hours (an extension request is drafted when one cannot fit). An interview invite gets a booking prepared for your OK when it has a scheduling link, or a drafted reply offering 3 slots (Tuesday to Thursday mid-morning unless your best hours say otherwise, clear of your calendar). An interview gets reminders 1 day and 1 hour before and a prep pack; afterwards a thank-you draft, then follow-up drafts at 10 days and at most 2 more. Stale processes are closed as Discarded after the days set in `after_apply.stale_days`. Every message is a draft; nothing is sent or booked without your yes. Calendar entries go to Google Calendar through the Claude connector in a session, and every entry is also an `.ics` file in data/calendar for Codex or any calendar app. No help is given during an OA.
+
+- **Running career-ops.** The phrases a session in your own Chrome understands ("run my browser queue", "apply to N", "submit it", "submitted") are in [modes/run.md](modes/run.md).
 
 Details are in [docs/usage.md](docs/usage.md); the reasoning behind the design is in [docs/architecture.md](docs/architecture.md).
 

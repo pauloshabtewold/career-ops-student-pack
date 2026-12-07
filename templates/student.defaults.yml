@@ -92,8 +92,8 @@ audit:
   require_triage: false
   keyword_match: word
   duplicate_reason: first
-# yes when a scheduled run reaches the automation Chrome (tools/schedule-probe.mjs decides); no keeps Chrome steps for
-# when Chrome is open. unset until the probe or setup runs.
+# 'no' until tools/read-probe.mjs passes on your machine, then 'yes' lets the schedule read (never submit or send)
+# through Claude in Chrome in your own Chrome. unset until setup runs; setup records no.
 chrome_in_schedule: unset
 # LinkedIn saved searches the hourly fresh scan rotates through, at most 5; it still reads one page per hour in total.
 # Empty: one search per role archetype (the first 5).
@@ -111,9 +111,7 @@ backfill:
   first_scan: 200
   alert_days: 30
 browser:
-  # Empty means <data>/chrome-automation.
-  automation_profile: ""
-  # Command run before every automation Chrome launch; any non-zero exit means wait. BROWSER_SLOT_CMD overrides it.
+  # Command run before every headless PDF render; any non-zero exit means wait. BROWSER_SLOT_CMD overrides it.
   slot_cmd: ""
 # After applying (scripts/after-apply.mjs). oa_hours: when OA work blocks go on the calendar; interview_days and
 # interview_hours: the slots offered for an interview (your best hours override the mid-morning default); buffer_minutes:

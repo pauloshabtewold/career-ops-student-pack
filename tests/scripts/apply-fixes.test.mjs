@@ -1,4 +1,4 @@
-// M-002 review fixes outside chrome.mjs: fill-plan keeps one work folder per run, stops with exit 4 and no batch on a
+// M-002 review fixes outside the browser: fill-plan keeps one work folder per run, stops with exit 4 and no batch on a
 // refused browser slot, and uploads the letter the self-check fixed; setup-flow reads the student's lever off switch;
 // a second batch approval adds items. Every resume, letter and approval step is an injected fake (the CLI case uses a
 // slot command that cannot start, so nothing renders); no agent or browser runs. Fake data only.

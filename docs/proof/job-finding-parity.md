@@ -1,5 +1,7 @@
 # Job-finding parity, live acceptance (student)
 
+The automation Chrome was retired on 2026-12-07: `scripts/chrome.mjs`, `lib/cdp.mjs`, `lib/gmail-chrome.mjs`, `scripts/gmail.mjs` and `tools/schedule-probe.mjs` are gone, and browser work runs in the student's own Chrome through Claude in Chrome (`docs/browser.md`). This record is kept as it was run.
+
 Status: run on 2026-12-04 in a cloud container, pack at main 91998e2 plus the two fixes on this branch (ceebf36 cap line,
 d60ef9e backfill scan line; the run itself used ceebf36). Upstream career-ops release 1.40.0 (the release `setup.mjs`
 checks out).

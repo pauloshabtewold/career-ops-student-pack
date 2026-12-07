@@ -1,6 +1,7 @@
-// scripts/contact-search.mjs: the people search reads LinkedIn only after the risk acknowledgement, under the guard and
-// the hourly limit (logged before the read); a saved page is read for people in the outreach lanes; web queries and add
-// cover the fallback. Synthetic people and companies only; the saved pages are tests/fixtures/linkedin-guard/*.html.
+// scripts/contact-search.mjs: a session search goes through the browser queue; the scheduled due search reads LinkedIn
+// through the read runner (a fake deps.readPage behind the open read gate) only after the risk acknowledgement, under the
+// guard and the hourly limit (logged before the read); a saved page is read for people in the outreach lanes; web
+// queries and add cover the fallback. Synthetic people and companies only; the saved pages are tests/fixtures/linkedin-guard/*.html.
 //
 // Run:  node --test tests/scripts/contact-search.test.mjs
 import { test } from 'node:test';
@@ -12,6 +13,8 @@ import { main, parsePeople, webQueries } from '../../scripts/contact-search.mjs'
 
 const FIX = join(PACK_ROOT, 'tests', 'fixtures', 'linkedin-guard');
 const ACK = 'outreach:\n  linkedin_risk_ack: "2026-12-07"\n  school: "State University"\n';
+const OPEN = 'chrome_in_schedule: "yes"\n';
+const PASS = { result: 'pass' };
 const at = (iso) => () => new Date(iso);
 const cli = async (r, argv, deps = {}) => {
   const lines = [];
@@ -48,29 +51,40 @@ test('a saved checkpoint page stops LinkedIn jobs and reads no people', async ()
   }
 });
 
-test('a live search needs the acknowledgement, logs before the read, and waits at the hourly limit', async () => {
-  const plain = makeRoot();
+test('a session search prints the browser-queue command and reads nothing', async () => {
+  const r = makeRoot({ config: `${OPEN}${ACK}` });
   try {
-    const res = await cli(plain, ['search', '--company', 'Example Robotics'], { runner: () => assert.fail('no read without the ack') });
+    const res = await cli(r, ['search', '--company', 'Example Robotics'], { probe: PASS, readPage: async () => assert.fail('a session search reads nothing here') });
+    assert.equal(res.code, 3);
+    assert.match(res.out, /browser-queue\.mjs begin contacts:Example Robotics/);
+  } finally {
+    r.cleanup();
+  }
+});
+
+test('a scheduled due search needs the acknowledgement, logs before the read, and waits at the hourly limit', async () => {
+  const queue = ['Alpha Co', 'Beta Co', 'Gamma Co', 'Delta Co'].map((company) => ({ company }));
+  const plain = makeRoot({ config: OPEN });
+  try {
+    const res = await cli(plain, ['due'], { probe: PASS, queue, readPage: async () => assert.fail('no read without the ack') });
     assert.equal(res.code, 3);
     assert.match(res.out, /risk notice not acknowledged/);
   } finally {
     plain.cleanup();
   }
-  const r = makeRoot({ config: ACK });
+  const r = makeRoot({ config: `${OPEN}${ACK}` });
   try {
-    const calls = [];
-    const runner = (cmd, args) => {
-      calls.push(args);
+    const urls = [];
+    const readPage = async ({ url }) => {
       assert.match(r.read('data/action-log.tsv'), /linkedin\.contact_search/, 'logged before the read');
-      return LIVE;
+      urls.push(url);
+      return { ok: true, output: LIVE };
     };
-    for (let i = 0; i < 3; i++) assert.equal((await cli(r, ['search', '--company', 'Example Robotics'], { runner })).code, 0);
-    assert.equal(calls.length, 3);
-    assert.ok(calls[0].some((a) => a.startsWith('https://www.linkedin.com/search/results/people/')));
-    const fourth = await cli(r, ['search', '--company', 'Example Robotics'], { runner });
-    assert.equal(fourth.code, 4);
-    assert.equal(calls.length, 3);
+    const res = await cli(r, ['due'], { probe: PASS, queue, readPage });
+    assert.equal(res.code, 0, res.out);
+    assert.equal(urls.length, 3, 'three people searches an hour');
+    assert.ok(urls[0].startsWith('https://www.linkedin.com/search/results/people/'));
+    assert.match(res.out, /3 of 4 due companies searched; stopped at Delta Co \(exit 4\)/);
     assert.match(r.read('data/contacts-found.tsv'), /Jordan Fixture/);
   } finally {
     r.cleanup();
@@ -78,12 +92,13 @@ test('a live search needs the acknowledgement, logs before the read, and waits a
 });
 
 test('a signed-out read pauses LinkedIn jobs', async () => {
-  const r = makeRoot({ config: ACK });
+  const r = makeRoot({ config: `${OPEN}${ACK}` });
   try {
-    const res = await cli(r, ['search', '--company', 'Example Robotics'], { runner: () => 'Sign in to LinkedIn\nJoin now\nEmail or phone\nPassword' });
+    const queue = [{ company: 'Example Robotics' }];
+    const res = await cli(r, ['due'], { probe: PASS, queue, readPage: async () => ({ ok: true, output: 'Sign in to LinkedIn\nJoin now\nEmail or phone\nPassword' }) });
     assert.equal(res.code, 3);
     assert.match(res.out, /LinkedIn jobs are paused/);
-    const next = await cli(r, ['search', '--company', 'Example Robotics'], { runner: () => assert.fail('paused') });
+    const next = await cli(r, ['due'], { probe: PASS, queue: [{ company: 'Sample Labs' }], readPage: async () => assert.fail('paused') });
     assert.match(next.out, /paused/);
   } finally {
     r.cleanup();

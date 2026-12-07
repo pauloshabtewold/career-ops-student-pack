@@ -1,18 +1,15 @@
-// M-007 fix round 2, N2-2: a plan built before its form was read never reaches a click. The batch line says "form not
-// read yet", chrome.mjs submit refuses a plan with no fields (exit 3, "read the form first"), fill-plan --replan rebuilds
-// an approved item's plan in place from its read form (fields, cover letter, uploads; same batch id, item and link), a
-// rebuilt plan that fails a gate is not written, and the autopilot reads and replans an approved unread item before its
-// fill. budget.mjs, resume, letter and model steps are fakes; no browser or network. Fake data only.
+// M-007 fix round 2, N2-2: a plan built before its form was read shows "form not read yet", fill-plan --replan rebuilds
+// an approved item in place from its saved form read, and a rebuilt plan that fails a gate is not written. Resume, letter
+// and model steps are injected fakes. Fake data only.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
-import { FIELDS_DIR, readFields } from '../../lib/ats-fields.mjs';
+import { basename, dirname, join } from 'node:path';
+import {FIELDS_DIR, atsOf, formFieldsFile, readFields } from '../../lib/ats-fields.mjs';
 import { readBatch } from '../../lib/batch-file.mjs';
 import { appendTsv } from '../../lib/tsv.mjs';
 import { autopilot, hourly } from '../../scripts/autopilot.mjs';
-import { EXIT, main as chromeMain, saveFormFields } from '../../scripts/chrome.mjs';
 import { UNREAD_PREVIEW, fillPlans, replanItem } from '../../scripts/fill-plan.mjs';
 import { LOG_HEADER, row as logRow } from '../helpers/budget-harness.mjs';
 import { PACK_ROOT } from '../helpers/script-harness.mjs';
@@ -21,6 +18,15 @@ import { echoReply } from '../helpers/tailor-stubs.mjs';
 // Every row with job text is tailored and reviewed: the tailoring call gets the identity echo, the review a clean
 // verdict, and every other step goes to the test's own stub.
 const tailorAware = (base = async () => ({ text: '' })) => async (opts) => (opts.step === 'tailor-resume' ? { text: echoReply(opts.prompt), usage: null, model: 'sonnet' } : opts.step === 'review' ? { text: 'VERDICT: CLEAN', usage: null, model: 'sonnet' } : base(opts));
+
+
+// A saved form read as the session form read writes it: { ats, url, fields } under data/form-fields.
+function saveFormFields(dataDir, url, fields) {
+  const file = formFieldsFile(join(dataDir, FIELDS_DIR), url);
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, `${JSON.stringify({ ats: atsOf(url), url, fields }, null, 2)}\n`);
+  return file;
+}
 
 const TODAY = '2026-11-03';
 const LINK = 'https://boards.greenhouse.io/examplerobotics/jobs/7301';
@@ -85,27 +91,6 @@ test('M-007-fix2-N2-2a a plan built before its form was read shows "form not rea
   }
 });
 
-// M-007-fix2-N2-2b
-test('M-007-fix2-N2-2b chrome.mjs submit refuses an approved plan with no fields: exit 3, read the form first, nothing clicked', async () => {
-  const r = scratch();
-  try {
-    const { id } = await unreadApproved(r);
-    const said = [];
-    const budget = [];
-    const code = await chromeMain(['submit', '--batch-id', id, '--item', '1', '--root', r.root, '--data-dir', r.dataDir], {
-      say: (l) => said.push(String(l)),
-      runner: (cmd, args) => (budget.push(args[2]), { code: 0, stdout: 'ok', stderr: '' }),
-    });
-    assert.equal(code, EXIT.refused, said.join('\n'));
-    assert.match(said.join('\n'), /read the form first/);
-    assert.match(said.join('\n'), /fill-plan\.mjs --replan --batch-id/);
-    assert.ok(!budget.includes('apply.pending'), 'no pending row');
-  } finally {
-    r.cleanup();
-  }
-});
-
-// M-007-fix2-N2-2c
 test('M-007-fix2-N2-2c --replan rebuilds the approved item in place from its read form with the letter and both uploads', async () => {
   const r = scratch();
   try {
@@ -143,41 +128,6 @@ test('M-007-fix2-N2-2d a rebuilt plan that fails a gate is not written and the r
   }
 });
 
-// M-007-fix2-N2-2e
-test('M-007-fix2-N2-2e the autopilot reads the form and replans an approved unread item before its fill and submit', async () => {
-  const r = scratch('chrome_in_schedule: yes\ndaily_target: 5\nscore_floor: 3.0\n');
-  try {
-    const { id, planFile } = await unreadApproved(r);
-    const order = [];
-    const runner = (cmd, args) => {
-      const script = basename(String(args[0]));
-      order.push(script === 'chrome.mjs' || script === 'fill-plan.mjs' ? `${script} ${args[1]}` : script);
-      if (script === 'rank-queue.mjs') return '[]';
-      if (script === 'chrome.mjs' && args[1] === 'read-form') saveFormFields(r.dataDir, LINK, FORM, { form: '#application_form', submit: '#submit_app', submitText: 'submit application' });
-      if (script === 'fill-plan.mjs' && args[1] === '--replan') {
-        const plan = JSON.parse(readFileSync(planFile, 'utf8'));
-        writeFileSync(planFile, JSON.stringify({ ...plan, formSelector: '#application_form', submitSelector: '#submit_app', submitText: 'submit application', fields: FORM.map((f) => ({ ...f, value: f.type === 'file' ? undefined : 'x' })), uploads: [] }));
-      }
-      if (script === 'chrome.mjs' && args[1] === 'fill') {
-        const plan = JSON.parse(readFileSync(planFile, 'utf8'));
-        writeFileSync(planFile, JSON.stringify({ ...plan, tab: { targetId: 'T1', url: LINK, sentinel: { selector: '#first_name', value: 'x' } } }));
-        return 'chrome: filled 2 field(s) on boards.greenhouse.io';
-      }
-      return '';
-    };
-    await autopilot({ paths: r.paths, today: TODAY, deps: { runner, chromeOpen: () => true, out: () => {} } });
-    assert.ok(!order.some((o) => /^chrome\.mjs (fill|submit)$/.test(o)), `the daily run neither fills nor submits: ${order.join('\n')}`);
-    order.length = 0;
-    await hourly({ paths: r.paths, today: TODAY, deps: { runner, chromeState: async () => ({ port: 9 }), dailyRunActive: () => false, out: () => {} } });
-    const seq = order.filter((o) => /^(chrome|fill-plan)\.mjs (read-form|--replan|fill|submit)$/.test(o));
-    assert.deepEqual(seq, ['chrome.mjs read-form', 'fill-plan.mjs --replan', 'chrome.mjs fill', 'chrome.mjs submit'], order.join('\n'));
-    assert.ok(id);
-  } finally {
-    r.cleanup();
-  }
-});
-
-// M-007-fix2-N2-2f
 test('M-007-fix2-N2-2f modes/apply-loop.md names read-form, --replan, fill and submit for an approved unread item', () => {
   const text = readFileSync(join(PACK_ROOT, 'modes', 'apply-loop.md'), 'utf8');
   assert.match(text, /form not read yet/);

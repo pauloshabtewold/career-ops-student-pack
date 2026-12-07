@@ -1,7 +1,7 @@
-// scripts/setup-flow.mjs on a fresh fixture install: every step it can do itself runs, and it stops only at the
-// sign-in step with a Next/Type/Why block. Resume build, ATS check, automation Chrome and schedule are injected fakes,
-// so no browser and no agent runs. Fake person only.
-// deps used here (ruling): { buildResume, atsCheck, chrome, schedule, say }.
+// scripts/setup-flow.mjs on a fresh fixture install: every step it can do itself runs, and once the student said the
+// browser extension is ready (--browser-ready) it stops only at the sign-in step with a Next/Type/Why block. Resume build,
+// ATS check and schedule are injected fakes, so no browser and no agent runs. Fake person only.
+// deps used here (ruling): { buildResume, atsCheck, schedule, say }.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -22,7 +22,7 @@ function freshInstall() {
 }
 
 function fakeDeps(r) {
-  const rec = { build: [], chrome: [], schedule: [], lines: [] };
+  const rec = { build: [], schedule: [], lines: [] };
   return {
     rec,
     deps: {
@@ -35,7 +35,6 @@ function fakeDeps(r) {
         return { html: join(out, 'resume.html'), pdf: join(out, 'resume.pdf') };
       },
       atsCheck: async () => ({ ok: true, problems: [] }),
-      chrome: async (...args) => (rec.chrome.push(args), { code: 0 }),
       schedule: async (...args) => (rec.schedule.push(args), { code: 0 }),
       say: (...a) => rec.lines.push(a.join(' ')),
     },
@@ -48,7 +47,7 @@ test('M-002-S1-osdr setup-flow on a fresh fixture install builds the resume and 
   const r = freshInstall();
   try {
     const { rec, deps } = fakeDeps(r);
-    await setupFlow({ paths: r.paths, flags: {}, today: '2026-11-03', deps });
+    await setupFlow({ paths: r.paths, flags: { browserReady: true }, today: '2026-11-03', deps });
     assert.equal(rec.build.length, 1, 'the resume is built by the flow itself');
     assert.ok(existsSync(join(r.dataDir, 'setup-state.json')), 'setup state written');
     const state = readSetupState(r.dataDir);
@@ -97,5 +96,44 @@ test('P1X-B1 setup-flow offers the guided intake when the resume has few bullets
     assert.ok(readSetupState(r.dataDir).resume, 'the resume step still counts as done');
   } finally {
     r.cleanup();
+  }
+});
+
+// Moved from tests/scripts/chrome-submit.test.mjs (deleted with chrome.mjs); their subjects, pipelineState and
+// readSetupState, stay. The batch has plan files written the way fill-plan.mjs writes them.
+test('N6 pipelineState counts unknown questions of waiting batches and drops ones the answer bank now covers', async () => {
+  const { pipelineState } = await import('../../scripts/setup-flow.mjs');
+  const { readBatch, updateBatch, writeBatches } = await import('../../lib/batch-file.mjs');
+  const d = mkdtempSync(join(tmpdir(), 'setup-flow-n6-'));
+  try {
+    const link = (n) => `https://boards.greenhouse.io/examplerobotics/jobs/${4000 + n}`;
+    const [id] = writeBatches(d, { date: '2026-11-03', kind: 'apply', items: [1, 2].map((n) => ({ company: `Example Co ${n}`, role: 'Data Intern', score: 4.1, preview: 'Fake.', link: link(n) })) });
+    updateBatch(d, id, (b) => ({
+      ...b,
+      items: b.items.map((it, k) => {
+        const file = join(d, 'fill-plans', id, `${k + 1}.json`);
+        mkdirSync(join(d, 'fill-plans', id), { recursive: true });
+        writeFileSync(file, JSON.stringify({ batchId: id, item: k + 1, url: it.link, link: it.link, company: it.company, role: it.role, score: 4.1, fields: [] }));
+        return { ...it, plan: file };
+      }),
+    }));
+    const b = readBatch(d, id);
+    writeFileSync(b.items[0].plan, JSON.stringify({ ...JSON.parse(readFileSync(b.items[0].plan, 'utf8')), unknown: ['Favorite board game?', 'Why us?'] }));
+    writeFileSync(b.items[1].plan, JSON.stringify({ ...JSON.parse(readFileSync(b.items[1].plan, 'utf8')), unknown: ['Why us?'] }));
+    assert.equal(pipelineState(d).unknownQuestions, 2);
+    assert.equal(pipelineState(d, { answers: { questions: { 'why us': 'Fake answer.' } } }).unknownQuestions, 1);
+  } finally {
+    rmSync(d, { recursive: true, force: true });
+  }
+});
+
+test('N7 a corrupt setup-state.json reads as nothing done instead of throwing', async () => {
+  const { readSetupState } = await import('../../scripts/setup-flow.mjs');
+  const d = mkdtempSync(join(tmpdir(), 'setup-flow-n7-'));
+  try {
+    writeFileSync(join(d, 'setup-state.json'), '{not json');
+    assert.deepEqual(readSetupState(d), { signins: {} });
+  } finally {
+    rmSync(d, { recursive: true, force: true });
   }
 });

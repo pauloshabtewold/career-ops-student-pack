@@ -51,11 +51,9 @@ test('step 5 hands off to apply-gate record and applied.mjs: read-back, record, 
   for (const file of ['scripts/apply-gate.mjs', 'scripts/applied.mjs']) assert.ok(existsSync(join(PACK_ROOT, file)), file);
 });
 
-test('a changed answer reruns the read-back and apply-gate record and shows the new table; a session-changed plan points to the same hand-off', async () => {
+test('a changed answer reruns the read-back and apply-gate record and shows the new table; AGENTS.student.md names the same submit gate', () => {
   const change = step5.slice(step5.indexOf('5. Change an answer'));
   assert.match(change, /read the form back with the read script, rerun `apply-gate\.mjs record` as below \(no `--submit`\) and show the student the new table/);
   const agents = readFileSync(join(PACK_ROOT, 'AGENTS.student.md'), 'utf8');
-  assert.match(agents, /own Chrome: `apply-gate\.mjs record --submit`/);
-  const { planWait } = await import('../../scripts/autopilot.mjs');
-  assert.match(planWait({ session: { changed: true }, fields: [{ selector: '#a', value: 'x' }] }), /your own Chrome: read back, apply-gate\.mjs record, your "submit it", then applied\.mjs/);
+  assert.match(agents, /`apply-gate\.mjs record --submit --words '<their words>'` exits 0; then `applied\.mjs --batch-id <id> --item <n>`/);
 });

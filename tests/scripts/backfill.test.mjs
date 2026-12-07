@@ -23,7 +23,8 @@ test('all offline: fresh-scan reads no search, so it is failed and data/student-
     throw new Error('getaddrinfo ENOTFOUND');
   };
   const out = [];
-  const { sources } = await backfill({ paths: { root: r.root, dataDir: r.data, packRoot: PACK_ROOT }, today: TODAY, deps: { runner, sweep: () => null, out: (l) => out.push(l) } });
+  // The read gate is open (a read-probe pass), so each saved search is tried.
+  const { sources } = await backfill({ paths: { root: r.root, dataDir: r.data, packRoot: PACK_ROOT }, today: TODAY, deps: { runner, probe: { result: 'pass' }, sweep: () => null, out: (l) => out.push(l) } });
   assert.equal(sources['fresh-scan'], 'failed');
   assert.equal(calls.filter((c) => c === 'fresh-scan.mjs').length, 2);
   assert.ok(!Object.entries(sources).some(([name, s]) => s === 'staged' && !['merge-post', 'ats-sweep'].includes(name)), JSON.stringify(sources));

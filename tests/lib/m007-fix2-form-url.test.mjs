@@ -1,9 +1,8 @@
 // M-007 fix round 2, S-8 from the personal review: Lever keeps the application form at <posting>/apply and Ashby at
-// <posting>/application, so read-form and fill open formUrl(posting). Fake CDP client only; no network.
+// <posting>/application, so formUrl(posting) maps them. No network.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { formUrl } from '../../lib/ats-fields.mjs';
-import { fillPlan, readForm } from '../../scripts/chrome.mjs';
 
 // M-007-fix2-S8a
 test('M-007-fix2-S8a formUrl maps Lever to /apply and Ashby to /application and leaves every other link as it is', () => {
@@ -41,16 +40,3 @@ function client() {
   };
   return { send, waitFor: () => Object.assign(Promise.resolve({}), { cancel: () => {} }), close: () => {}, opened };
 }
-
-// M-007-fix2-S8b
-test('M-007-fix2-S8b read-form and fill open the Lever form page, not the posting page', async () => {
-  const posting = 'https://jobs.lever.co/examplerobotics/0a1b2c3d';
-  const read = client();
-  await readForm(read, posting);
-  // The form is read on /apply; since fix3 N3-1 the posting page is opened after it only for its job text.
-  assert.equal(read.opened[0], `${posting}/apply`);
-  assert.deepEqual(read.opened.slice(1), [posting]);
-  const fill = client();
-  await fillPlan(fill, { url: posting, fields: [] }, { dataDir: '/nonexistent' });
-  assert.deepEqual(fill.opened, [`${posting}/apply`]);
-});
