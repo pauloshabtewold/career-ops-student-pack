@@ -51,7 +51,7 @@ function dayHeadless({ bad = false } = {}) {
     const drafts = [...prompt.matchAll(/- id (\d+): (linkedin|email) (\S+)/g)].map(([, id, , kind]) => ({
       id,
       subject: kind === 'intro' ? 'State University student, Software Engineering Intern' : '',
-      body: bad ? 'I led a team of 12 at Globex Example.' : kind === 'intro' ? INTRO.replace('JOBID', jobId) : kind === 'same-day' ? `I applied today for the Software Engineering Intern role, job id ${jobId}. What do you enjoy most about the team?` : `Thank you for the advice. Would you be comfortable referring me for job id ${jobId}?`,
+      body: bad ? 'I led a team of 12 at Globex Example.' : kind === 'intro' ? INTRO.replace('JOBID', jobId) : kind === 'same-day' ? 'I applied today for the Software Engineering Intern role. What do you enjoy most about the team?' : `Thank you for the advice. Would you be comfortable referring me for job id ${jobId}?`,
     }));
     return { text: JSON.stringify({ drafts }) };
   };

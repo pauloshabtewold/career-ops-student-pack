@@ -1,7 +1,7 @@
 // scripts/outreach-day.mjs: today's companies and the warm-up companies ranked 11 to 50 get contacts in lane order; a new
 // LinkedIn contact gets a connection request with no note, an accepted contact at a company applied to today a same-day
-// message naming the job id, a contact who replied a referral ask by job id, a university recruiter with a sourced
-// address an intro email on their weekday morning, and a referral after applying a referral-link email. Drafts that fail
+// message naming the role but never the job id, a contact who replied a referral ask by job id, a university recruiter
+// with a sourced address an intro email on their weekday morning, and a referral after applying a referral-link email. Drafts that fail
 // the shape or fact checks are asked for once more, then held. Nothing is sent. Synthetic people and companies only.
 //
 // Run:  node --test tests/scripts/outreach-day.test.mjs
@@ -45,7 +45,7 @@ function fakeHeadless({ bad = false } = {}) {
     const drafts = [...prompt.matchAll(/- id (\d+): (linkedin|email) (\S+)/g)].map(([, id, , kind]) => ({
       id,
       subject: kind === 'intro' ? 'State University student, Software Engineering Intern' : '',
-      body: bad && calls.length === 1 ? 'I led a team of 12 at Globex Example. https://example.com/x' : kind === 'intro' ? INTRO.replace('JOBID', jobId) : kind === 'same-day' ? `I applied today for the Software Engineering Intern role, job id ${jobId}. What do you enjoy most about the team?` : `Thank you for the advice. Would you be comfortable referring me for job id ${jobId}?`,
+      body: bad && calls.length === 1 ? 'I led a team of 12 at Globex Example. https://example.com/x' : kind === 'intro' ? INTRO.replace('JOBID', jobId) : kind === 'same-day' ? 'I applied today for the Software Engineering Intern role. What do you enjoy most about the team?' : `Thank you for the advice. Would you be comfortable referring me for job id ${jobId}?`,
     }));
     return { text: JSON.stringify({ drafts }) };
   };
@@ -79,7 +79,7 @@ test('a full day: connect with no note, recruiter email in the morning, one per 
   }
 });
 
-test('same-day message to an accepted contact and a referral ask after two exchanges both name the job id', async () => {
+test('same-day message to an accepted contact names the role but not the job id; a referral ask after two exchanges names it', async () => {
   const contacts = [{ date: '2026-11-20', company: 'Co2 Example', name: 'Avery Example', stage: 'accepted' }, { date: '2026-11-20', company: 'Co13 Example', name: 'Quinn Example', stage: 'accepted' }];
   const actions = [
     { ts: '2026-11-22T15:00:00Z', date: '2026-11-22', session: 's', action: 'linkedin.message', target: 'Quinn Example', company: 'Co13 Example', approval: 'send all', detail: '' },
@@ -92,7 +92,8 @@ test('same-day message to an accepted contact and a referral ask after two excha
     const res = await outreachDay({ paths, today: TODAY, deps: { queue, headless: fakeHeadless().fn, nowMs: NOW, email: mx, lessons: '' }, say: () => {} });
     const sameDay = res.items.find((it) => it.target === 'Avery Example');
     assert.equal(sameDay.action, 'same-day');
-    assert.match(sameDay.message, /4000001/);
+    assert.match(sameDay.message, /Software Engineering Intern/);
+    assert.doesNotMatch(sameDay.message, /4000001/, 'a same-day message leaves out the job id');
     assert.doesNotMatch(sameDay.message, /refer/i, 'a first message carries no referral ask');
     const ask = res.items.find((it) => it.target === 'Quinn Example');
     assert.equal(ask.action, 'referral-ask');
