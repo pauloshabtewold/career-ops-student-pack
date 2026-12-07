@@ -1,5 +1,7 @@
 # Live test (P6)
 
+The automation Chrome was retired on 2026-12-07: `scripts/chrome.mjs`, `lib/cdp.mjs`, `lib/gmail-chrome.mjs`, `scripts/gmail.mjs` and `tools/schedule-probe.mjs` are gone, and browser work runs in the student's own Chrome through Claude in Chrome (`docs/browser.md`). This record is kept as it was run.
+
 A live test of every module with fake data only, run after the P5 release. Rules for every row: applications are submitted only on the local mock form (`tests/helpers/mock-ats-server.mjs`), outreach goes only to addresses the maintainer owns, LinkedIn is read-only, and no real student data is used. Each row is filled in when the run happens; PASS needs the evidence named.
 
 Run 2026-11-24 at pack commits b9cd223 and 23b3778 (fake student "Sam Placeholder", @example.com only): 30 PASS, 1 FAIL (M12 needs the maintainer's one-time LinkedIn sign-in in the automation Chrome). M12 re-run 2026-11-25 at 9520ac2 after the sign-in: PASS, so 31 PASS. G11 passed on the Windows CI run of merge commit 6486c00. 14 real Sonnet calls (about 59k tokens) and 1 Codex call. Evidence paths (ev-A/, ev-B/, ev-C/) are files in the maintainer's local proof folder, kept out of this public repo.

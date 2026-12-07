@@ -31,7 +31,7 @@ Prepare stays as it is. Then:
 5. Ignore the Simplify extension panel.
 6. Then read every field back with the script `node student/scripts/session-fill.mjs read-script --batch-id B --item N` prints, run once with javascript_tool, and compare it with the plan: after the resume upload, Lever re-parses the resume and can overwrite fields. Check URL fields with booleans such as `endsWith`, because the tool blocks output that contains URLs.
 7. Save a screenshot, stop before Submit and show the student a table of the read-back values.
-8. Never use the automation profile, chrome.mjs, lib/cdp.mjs or Playwright for a real application.
+8. Never use Playwright or a separate browser profile for a real application.
 
 The student clicks Submit themselves. For an item already approved in a batch the student still clicks unless they say 'submit it' in this session. On 'submit it', read the form again into a file and run `node student/scripts/apply-gate.mjs record --batch-id B --item N --read FILE --submit --words '<their words>'` and click Submit only after it exits 0, then check the confirmation page. A refusal or no confirmation stops the session and the student clicks. After either path, run the submitted step: `node student/scripts/applied.mjs --batch-id B --item N`.
 

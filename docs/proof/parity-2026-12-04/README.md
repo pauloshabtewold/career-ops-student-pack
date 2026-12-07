@@ -14,3 +14,5 @@ Fixture data only (placeholder names, example.com addresses, temp folders). `run
 | A send that fails in Chrome; a signed-out Gmail | `hourly()` with a fake browser that finds no Send button, and a sign-in check that reports signed out | signed out: both approved emails wait and nothing is logged; no Send button: one compose attempt, item 1 spent (`gmail.pending`), the run stops and item 2 stays unspent for the next run |
 
 Not proven here: a real Gmail send, a real Gmail or LinkedIn read, and the live automation Chrome. Those stay owner steps.
+
+automation Chrome retired 2026-12-07; run-proof.mjs removed, output.txt is the record

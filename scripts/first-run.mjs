@@ -35,6 +35,8 @@ import { oneLine, stepErrorText } from '../lib/text.mjs';
 import { BACKFILL_MARKER, backfillTimeoutMs, backfillWork } from './backfill.mjs';
 import { showNotice } from './metrics.mjs';
 import { defaultRunner } from '../lib/upstream.mjs';
+import { readProbeRecord } from '../lib/read-runner.mjs';
+import { readGateOpen } from '../lib/shared/read-runner-core.mjs';
 
 const DEFAULT_SHOWN = 20;
 const TOP_LIST_SIZE = 10;
@@ -145,7 +147,7 @@ function targetEmployers(dataDir) {
 // The one-time backfill as a child process; its lines, or the reason it stopped, are report lines.
 function runBackfill({ root, dataDir, packRoot, today, runner, out, config }) {
   try {
-    const timeout = backfillTimeoutMs({ ...backfillWork({ root, dataDir, config }), alerts: config.chrome_in_schedule === 'yes' });
+    const timeout = backfillTimeoutMs({ ...backfillWork({ root, dataDir, config }), alerts: readGateOpen(config, readProbeRecord({ dataDir }), 'gmail') });
     const text = String(runner(process.execPath, [join(packRoot, 'scripts', 'backfill.mjs'), '--root', root, '--data-dir', dataDir, '--today', today], { cwd: root, timeout }) ?? '');
     for (const line of text.split('\n').filter((l) => l.trim())) out(`first-run: backfill ${line}`);
   } catch (err) {

@@ -24,7 +24,7 @@ import {
 import { resolvePaths } from '../lib/paths.mjs';
 import { readSkips } from '../lib/read-runner.mjs';
 import { readTsv } from '../lib/tsv.mjs';
-import { NOTHING_WAITING, TOKEN_TTL_MS, linkedinAction, orderItems, renderQueue } from '../lib/shared/browser-queue.mjs';
+import { NOTHING_WAITING, TOKEN_TTL_MS, linkedinAction, listableSkip, orderItems, renderQueue } from '../lib/shared/browser-queue.mjs';
 import { ackGiven, guardMode, guardRefusal } from '../lib/shared/linkedin-guard.mjs';
 import { CAPTURE_SCRIPT, parseCapture, readOutputFromCapture } from '../lib/shared/page-capture.mjs';
 import { approvedUnsent, submittedLinks } from './autopilot.mjs';
@@ -167,7 +167,7 @@ export async function collect({ paths, config, deps = {} }) {
     }
   }
   for (const s of readSkips(paths)) {
-    if (!s?.id || listed.has(s.id) || items.some((i) => i.id === s.id) || String(s.id).startsWith('form:')) continue;
+    if (!s?.id || listed.has(s.id) || items.some((i) => i.id === s.id) || String(s.id).startsWith('form:') || !listableSkip(s)) continue;
     const id = String(s.id);
     if (linkedinAction(id)) {
       items.push({ ...linkedinItem({ id, kind: 'read', target: `${s.url ?? id} (skipped: ${s.reason})`, url: s.url ?? LINKEDIN_HOST, args: { target: id }, ctx }), skipped: s.reason });

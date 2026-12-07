@@ -1,8 +1,8 @@
 // SYNTHETIC FIXTURE: placeholder searches only.
 // Three schedule gates: the triage budget is never raised on its own (the backlog line names the student's own budget
 // and, for a long backlog, the commands that price and raise it); the backfill's explicit LinkedIn search reads nothing
-// in the automation Chrome unless chrome_in_schedule is yes; and with an unreadable config the hourly entry says the
-// weekly sweep only proposes. Children and fetches are stand-ins; no network, no browser.
+// unless the read gate is open (chrome_in_schedule yes and a read-probe pass); and with an unreadable config the hourly
+// entry says the weekly sweep only proposes. Children, fetches and the read runner are stand-ins; no network, no browser.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { basename } from 'node:path';
@@ -42,7 +42,7 @@ test('backfill: the line it ends with names the student budget, and its hint whe
   }
 });
 
-test('backfill: without chrome_in_schedule yes no LinkedIn search runs; one fresh-scan run reads the boards alone', async () => {
+test('backfill: with the read gate closed no LinkedIn search runs; one fresh-scan run reads the boards alone', async () => {
   const r = makeRoot({ config: 'presets: []\nlinkedin_searches:\n  - data intern\n  - analyst intern\n' });
   try {
     const fresh = [];
@@ -51,19 +51,20 @@ test('backfill: without chrome_in_schedule yes no LinkedIn search runs; one fres
       return '';
     };
     const out = [];
-    const { sources } = await backfill({ paths: { root: r.root, dataDir: r.data, packRoot: PACK_ROOT }, today: TODAY, deps: { runner, sweep: () => null, out: (l) => out.push(l) } });
+    const { sources } = await backfill({ paths: { root: r.root, dataDir: r.data, packRoot: PACK_ROOT }, today: TODAY, deps: { runner, probe: null, sweep: () => null, out: (l) => out.push(l) } });
     assert.equal(fresh.length, 1, JSON.stringify(fresh));
     assert.ok(!fresh[0].includes('--search') && !fresh[0].includes('--linkedin-window'), JSON.stringify(fresh[0]));
     assert.ok(fresh[0].includes('--first-scan'));
     assert.equal(sources['fresh-scan'], 'skipped');
-    assert.match(out.join('\n'), /fresh-scan.*LinkedIn searches skipped: chrome_in_schedule is not yes/);
+    assert.match(out.join('\n'), /fresh-scan.*LinkedIn searches skipped: scheduled reads off; run my browser queue/);
   } finally {
     r.cleanup();
   }
 });
 
-test('fresh-scan: an explicit search without chrome_in_schedule yes opens no LinkedIn page and asks no budget', async () => {
-  for (const [config, read] of [['linkedin_searches:\n  - data intern\n', false], ['chrome_in_schedule: "yes"\nlinkedin_searches:\n  - data intern\n', true]]) {
+test('fresh-scan: an explicit search with the read gate closed opens no LinkedIn page and asks no budget', async () => {
+  const gated = 'chrome_in_schedule: "yes"\nlinkedin_searches:\n  - data intern\n';
+  for (const [config, probe, read] of [['linkedin_searches:\n  - data intern\n', { result: 'pass' }, false], [gated, null, false], [gated, { result: 'pass' }, true]]) {
     const r = makeRoot({ config });
     try {
       r.write('portals.yml', 'tracked_companies: []\n');
@@ -72,14 +73,15 @@ test('fresh-scan: an explicit search without chrome_in_schedule yes opens no Lin
       const runner = (cmd, args = []) => {
         const script = basename(String(args[0] ?? ''));
         calls.push(script);
-        if (script === 'budget.mjs' || script === 'chrome.mjs') return '';
+        if (script === 'budget.mjs') return '';
         throw new Error(`unexpected child process: ${script}`);
       };
-      const res = await freshScan({ paths: resolvePaths({ root: r.root, dataDir: r.data }), today: TODAY, linkedinSearch: { keywords: 'data intern', windowS: 604800 }, deps: { runner, sleep: async () => {}, fetchFn: async () => { throw new Error('no fetch'); } } });
-      if (read) assert.ok(calls.includes('chrome.mjs'), `${config}: ${calls.join(', ')}`);
+      const readPage = async () => (calls.push('readPage'), { ok: false, reason: 'timeout' });
+      const res = await freshScan({ paths: resolvePaths({ root: r.root, dataDir: r.data }), today: TODAY, linkedinSearch: { keywords: 'data intern', windowS: 604800 }, deps: { runner, probe, readPage, sleep: async () => {}, fetchFn: async () => { throw new Error('no fetch'); } } });
+      if (read) assert.ok(calls.includes('readPage'), `${config}: ${calls.join(', ')}`);
       else {
-        assert.deepEqual(calls.filter((c) => c === 'chrome.mjs' || c === 'budget.mjs'), [], calls.join(', '));
-        assert.ok(res.notes.includes('fresh scan: LinkedIn search "data intern" not read: chrome_in_schedule is not yes'), res.notes.join('\n'));
+        assert.deepEqual(calls.filter((c) => c === 'readPage' || c === 'budget.mjs'), [], calls.join(', '));
+        assert.ok(res.notes.includes('fresh scan: LinkedIn search "data intern" skipped: scheduled reads off; run my browser queue'), res.notes.join('\n'));
       }
     } finally {
       r.cleanup();

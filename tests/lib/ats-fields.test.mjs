@@ -65,3 +65,10 @@ test('new Greenhouse boards: "Attach" upload boxes take their slot from the inpu
   assert.equal(mapField({ id: 'resume', name: '', label: 'Attach', type: 'text' }, { ats }).key, null);
   assert.equal(mapField({ id: 'other_file', name: '', label: 'Attach', type: 'file' }, { ats }).key, null);
 });
+
+// Moved from tests/scripts/chrome-submit.test.mjs (deleted with chrome.mjs); its subject, mapField, stays.
+test('M4 mapField gives a type=password field the sensitive key whatever its label', async () => {
+  const { mapField, SENSITIVE_KEY } = await import('../../lib/ats-fields.mjs');
+  assert.equal(mapField({ label: 'Choose one', name: 'x', type: 'password' }, { ats: 'workday' }).key, SENSITIVE_KEY);
+  assert.equal(mapField({ label: 'Verify New Password', name: 'x', type: 'text' }, { ats: 'workday' }).key, SENSITIVE_KEY);
+});

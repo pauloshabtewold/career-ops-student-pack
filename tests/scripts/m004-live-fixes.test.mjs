@@ -13,7 +13,6 @@ import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { listBatches, readBatch, writeBatches } from '../../lib/batch-file.mjs';
-import { sendEmail } from '../../lib/gmail-chrome.mjs';
 import { contactRecords } from '../../lib/outreach-state.mjs';
 import { resolvePaths } from '../../lib/paths.mjs';
 import { appendTsv, serializeTsv } from '../../lib/tsv.mjs';
@@ -312,46 +311,6 @@ test('row 7 batch.mjs approve success and its exit-5 could-not-read reply end wi
 
 // Round 5
 
-test('row 5b (fix 10) a Subject line never enters an email: a leading one is taken off, any other is a rail flag, and the stored and sent email starts with the code greeting', async () => {
-  const subject = await roundFor(GLOBEX_ONLY, 'Hiring team', 'The role stands out.\nSubject: Following up on the application.');
-  assert.equal(subject.items.length, 0);
-  assert.match(subject.flags, /Subject line/);
-  const leading = await roundFor(GLOBEX_ONLY, 'Hiring team', 'Subject: Following up on the application\n\nThe role stands out.');
-  assert.equal(leading.items.length, 1, leading.flags);
-  assert.ok(!/subject:/i.test(leading.items[0].message), leading.items[0].message);
-  const r = liveRoot();
-  try {
-    const prompts = [];
-    const texts = {};
-    const said = [];
-    const headless = async (opts) => {
-      if (opts.step !== 'outreach-verify') prompts.push(String(opts.prompt));
-      return headlessFor(texts)(opts);
-    };
-    const paths = resolvePaths({ root: r.root, dataDir: r.data });
-    const res = await outreachDrafts({ paths, today: DAY, replies: [], deps: { headless, state: { due: [], followups: STATE.followups }, t6On: false }, say: (s) => said.push(String(s)) });
-    assert.deepEqual(res.flagged, [], said.join('\n'));
-    const [id] = res.ids;
-    const item = readBatch(r.data, id).items[0];
-    assert.ok(item.message.startsWith('Hello Globex Example hiring team,'), item.message);
-    assert.ok(!/^subject:/im.test(item.message), item.message);
-    assert.equal(item.subject, `Following up on my application to ${GLOBEX}`);
-    assert.match(prompts[0], /Write the body only\. Code adds the greeting with their name, any sentence about an application and its date, the closing thanks and the sign-off/, 'code writes the frame');
-
-    const passAll = () => ({ code: 0, stdout: 'ok', stderr: '' });
-    const sent = await sendEmail({ paths, port: 9, email: { batchId: id, item: 1, target: GLOBEX_APP, company: GLOBEX, followup: { target: GLOBEX_APP, company: GLOBEX } }, date: DAY, runner: passAll, browser: async () => 'sent' });
-    assert.equal(sent.code, 0, JSON.stringify(sent));
-    const threads = r.file('data/threads');
-    const archived = readdirSync(threads).map((f) => readFileSync(join(threads, f), 'utf8')).join('\n');
-    const body = archived.slice(archived.indexOf(`Subject: ${item.subject}`) + `Subject: ${item.subject}`.length);
-    assert.ok(body.includes('Hello Globex Example hiring team,'), archived);
-    assert.ok(!/^subject:/im.test(body), `the sent body has no Subject line: ${archived}`);
-  } finally {
-    r.cleanup();
-  }
-});
-
-// Fix 10: a connect note is "Hi {first_name}, " and the model body on one line.
 const LONG_LINE = 'Your thoughtful posts about developer tooling, testing culture, reliable deployment pipelines, observability dashboards, incident reviews and career growth for early engineers are consistently excellent reads.';
 const SHORT_LINE = 'Your posts on developer tooling are a great read.';
 const LONG_NOTE = LONG_LINE;

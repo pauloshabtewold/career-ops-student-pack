@@ -360,3 +360,57 @@ test('P1X-B1 a browser slot that turns busy after the first passing render keeps
   assert.equal(readFileSync(join(ctx.outDir, 'cv.md'), 'utf8'), plan.resumeText, 'cv.md matches the kept resume');
   assert.ok(plan.resumeChecks.notes.some((n2) => /page fill 0\.85/.test(n2)));
 });
+
+// Moved from tests/scripts/m007-fix8-pack.test.mjs (deleted with chrome.mjs); its subject, the null-submit read kept out
+// of the batch (fill-plan.mjs formRead, lib/kept-out.mjs planFinishReason), stays. Literal reads, no browser.
+test('M-007-fix8-N7-2-plan fill-plan keeps a null-submit read out of the batch and names it on finish these yourself with a true, guided reason', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'pack-m007-fix8-'));
+  const dataDir = join(root, 'data');
+  mkdirSync(dataDir);
+  mkdirSync(join(root, 'config'));
+  writeFileSync(join(root, 'config', 'student.yml'), 'timezone: America/Chicago\nonboarding:\n  complete: true\n');
+  writeFileSync(join(root, 'config', 'profile.yml'), 'candidate:\n  full_name: "Jordan Testwell"\n  email: "jordan.testwell@example.com"\n');
+  writeFileSync(join(root, 'cv.md'), '# Jordan Testwell\n\njordan.testwell@example.com\n\n## Experience\n- Software Intern, Example Robotics: built a Python tool\n\n## Skills\nPython, SQL\n');
+  const GH = 'https://boards.greenhouse.io/examplerobotics/jobs/7801';
+  const GH2 = 'https://boards.greenhouse.io/examplerobotics/jobs/7802';
+  const READ_FIELDS = [{ selector: '#email', id: 'email', name: 'email', type: 'email', label: 'Email' }];
+  const UPLOAD_REASON = 'the resume upload sits outside the form; attach your resume and cover letter and submit it yourself';
+  const NO_SUBMIT_REASON = 'no safe submit button found in the form read';
+  const guided = (line) => ['Next:', 'Type:', 'Why:'].every((w) => line.includes(w));
+  const jobText = `Example Robotics hires a Software Engineering Intern. Requirements: Python, SQL, testing. ${Array.from({ length: 90 }, (_, i) => `robotics${i}`).join(' ')}`;
+  try {
+    const calls = [];
+    const lines = [];
+    const reads = {
+      [GH]: { fields: READ_FIELDS, form: '#application_form', submit: null, uploadOutside: true },
+      [GH2]: { fields: READ_FIELDS, form: '#app', submit: null },
+    };
+    const deps = {
+      headless: async (opts) => (opts.step === 'tailor-resume' ? { text: echoReply(opts.prompt), usage: null, model: 'sonnet' } : opts.step === 'review' ? { text: 'VERDICT: CLEAN', usage: null, model: 'sonnet' } : { text: '' }),
+      writeCover: async () => {
+        calls.push('writeCover');
+        return join(dataDir, 'letter.txt');
+      },
+      buildResume: async () => {
+        calls.push('buildResume');
+        return { code: 1 };
+      },
+      atsCheck: async () => ({ ok: true, problems: [] }),
+      fieldsFor: (r) => reads[r.url],
+    };
+    const rows = [GH, GH2].map((url) => ({ url, company: 'Example Robotics', title: 'Software Engineering Intern', score: 41, triage: 3.8, jobText }));
+    const made = await fillPlans({ paths: { root, dataDir, packRoot: PACK_ROOT }, rows, today: '2026-11-23', deps, say: (l) => lines.push(l) });
+    const text = lines.join('\n');
+    assert.equal(made.ready, 0, text);
+    assert.deepEqual(made.ids, [], 'no batch: the student is never asked to approve an item that cannot be submitted');
+    const upload = lines.find((l) => l.includes(GH) && l.includes('finish these yourself'));
+    assert.ok(upload && upload.includes(UPLOAD_REASON), text);
+    assert.ok(guided(upload), `guided next step on the line: ${upload}`);
+    const other = lines.find((l) => l.includes(GH2) && l.includes('finish these yourself'));
+    assert.ok(other && other.includes(NO_SUBMIT_REASON), text);
+    assert.ok(guided(other), other);
+    assert.deepEqual(calls, [], 'no resume render or letter for an item that is never submitted');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

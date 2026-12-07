@@ -1,5 +1,6 @@
-// scripts/alert-mail.mjs: the daily zero-model alert read. The Gmail read is a stand-in that returns the synthetic
-// alert fixtures (tests/fixtures/alerts); the inbox step is the real scripts/inbox.mjs with the employer lookup stubbed,
+// scripts/alert-mail.mjs: the daily zero-model alert read through the open Gmail read gate (chrome_in_schedule yes and a
+// gmail pass in the read-probe record). The Gmail read is a stand-in read runner that returns the synthetic alert
+// fixtures (tests/fixtures/alerts); the inbox step is the real scripts/inbox.mjs with the employer lookup stubbed,
 // so the rows staged are the ones a real run stages. No network, no browser, no agent.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -15,6 +16,9 @@ const fixture = (n) => JSON.parse(readFileSync(join(FIX, `${n}.json`), 'utf8'));
 const ALERTS = ['linkedin', 'indeed', 'handshake', 'glassdoor'].map(fixture);
 const TODAY = '2026-12-03';
 const NOW = new Date(`${TODAY}T15:00:00Z`);
+// The Gmail read gate open: the config turns scheduled reads on and the read probe passed for Gmail.
+const OPEN = { config: { chrome_in_schedule: 'yes' }, probe: { result: 'pass', tasks: { gmail: { result: 'pass' } } } };
+const found = (messages) => ({ ok: true, messages, threads: messages.length });
 
 test('P6 normal: the search names every alert sender and leaves out LinkedIn message and invitation senders; messages with no parsed job are dropped and the rest get the read time', () => {
   assert.equal(alertQuery(2), 'newer_than:2d from:(linkedin.com OR indeed.com OR indeedemail.com OR joinhandshake.com OR glassdoor.com) -from:(invitations@linkedin.com OR messages-noreply@linkedin.com OR messaging-digest-noreply@linkedin.com OR notifications-noreply@linkedin.com OR hit-reply@linkedin.com OR inmail-hit-reply@linkedin.com OR editors-noreply@linkedin.com OR news@linkedin.com OR security-noreply@linkedin.com)');
@@ -29,7 +33,7 @@ test('P6 normal: alert mail from all four senders reaches pipeline staging throu
   try {
     const paths = resolvePaths({ root: r.root, dataDir: r.data });
     const lines = [];
-    const deps = { chromeState: async () => ({ port: 9 }), read: async () => ALERTS, now: () => NOW, say: (l) => lines.push(l), inboxDeps: { findAtEmployer: async () => ({ url: null }), now: () => NOW.getTime() } };
+    const deps = { ...OPEN, read: async () => found(ALERTS), now: () => NOW, say: (l) => lines.push(l), inboxDeps: { findAtEmployer: async () => ({ url: null }), now: () => NOW.getTime() } };
     const res = await alertMail({ paths, today: TODAY, deps });
     assert.deepEqual({ read: res.read, alerts: res.alerts, jobs: res.jobs }, { read: 4, alerts: 4, jobs: 9 });
     const staged = r.read('data/pipeline.staging.md').trim().split('\n');
@@ -46,15 +50,17 @@ test('P6 normal: alert mail from all four senders reaches pipeline staging throu
   }
 });
 
-test('P6 error: no automation Chrome or a failed read is one line and no staging', async () => {
+test('P6 error: a closed read gate or a failed read is one line and no staging', async () => {
   const r = makeRoot();
   try {
     const paths = resolvePaths({ root: r.root, dataDir: r.data });
     const lines = [];
-    const off = await alertMail({ paths, today: TODAY, deps: { chromeState: async () => null, say: (l) => lines.push(l) } });
-    assert.equal(off.skipped, 'chrome');
-    const bad = await alertMail({ paths, today: TODAY, deps: { chromeState: async () => ({ port: 9 }), read: async () => { throw new Error('cdp: page script failed'); }, say: (l) => lines.push(l) } });
-    assert.equal(bad.skipped, 'read');
+    let reads = 0;
+    const off = await alertMail({ paths, today: TODAY, deps: { config: { chrome_in_schedule: 'yes' }, probe: null, read: async () => (reads++, found(ALERTS)), say: (l) => lines.push(l) } });
+    assert.equal(off.skipped, 'scheduled-reads-off');
+    assert.equal(reads, 0, 'no read with the gate closed');
+    const bad = await alertMail({ paths, today: TODAY, deps: { ...OPEN, read: async () => ({ ok: false, reason: 'timeout' }), say: (l) => lines.push(l) } });
+    assert.equal(bad.skipped, 'timeout');
     assert.equal(lines.length, 2, lines.join('\n'));
     assert.equal(r.exists('data/pipeline.staging.md'), false);
   } finally {
@@ -63,13 +69,13 @@ test('P6 error: no automation Chrome or a failed read is one line and no staging
 });
 
 // A stand-in for Gmail's search: applies the query's from:(...) domains and -from:(...) addresses, newest first, at
-// most cap threads, which is what listThreadIds returns from the real result page.
+// most cap threads, in the read runner's { ok, messages } shape.
 function mailbox(threads) {
   const addr = (m) => (/<([^>]+)>/.exec(m.from)?.[1] ?? m.from).toLowerCase();
   return async ({ query, cap }) => {
     const want = /(?:^|\s)from:\(([^)]*)\)/.exec(query)[1].split(' OR ');
     const not = (/-from:\(([^)]*)\)/.exec(query)?.[1] ?? '').split(' OR ').filter(Boolean);
-    return threads.filter((m) => want.some((d) => addr(m).endsWith(`@${d}`) || addr(m).endsWith(`.${d}`)) && !not.includes(addr(m))).slice(0, cap);
+    return found(threads.filter((m) => want.some((d) => addr(m).endsWith(`@${d}`) || addr(m).endsWith(`.${d}`)) && !not.includes(addr(m))).slice(0, cap));
   };
 }
 
@@ -81,7 +87,7 @@ test('P6 error: twenty LinkedIn invitations and messages newer than the alert do
   try {
     const paths = resolvePaths({ root: r.root, dataDir: r.data });
     const lines = [];
-    const deps = { chromeState: async () => ({ port: 9 }), read: mailbox([...flood, ALERTS[0]]), now: () => NOW, say: (l) => lines.push(l), inboxDeps: { findAtEmployer: async () => ({ url: null }), now: () => NOW.getTime() } };
+    const deps = { ...OPEN, read: mailbox([...flood, ALERTS[0]]), now: () => NOW, say: (l) => lines.push(l), inboxDeps: { findAtEmployer: async () => ({ url: null }), now: () => NOW.getTime() } };
     const res = await alertMail({ paths, today: TODAY, dryRun: true, deps });
     assert.equal(res.alerts, 1, lines.join('\n'));
     // A cap that is reached says so, so a loss the exclusions miss still shows.
@@ -89,7 +95,7 @@ test('P6 error: twenty LinkedIn invitations and messages newer than the alert do
     const capped = await alertMail({ paths, today: TODAY, dryRun: true, cap: 50, deps: { ...deps, read: mailbox(many) } });
     assert.equal(capped.read, 50);
     assert.ok(lines.some((l) => /read cap of 50 reached/.test(l)), lines.join('\n'));
-    const mixed = await alertMail({ paths, today: TODAY, dryRun: true, deps: { ...deps, read: async () => [...ALERTS, { id: 'x', from: 'jobs-noreply@linkedin.com', subject: 'x', text: 'no jobs here', links: [] }] } });
+    const mixed = await alertMail({ paths, today: TODAY, dryRun: true, deps: { ...deps, read: async () => found([...ALERTS, { id: 'x', from: 'jobs-noreply@linkedin.com', subject: 'x', text: 'no jobs here', links: [] }]) } });
     assert.equal(mixed.dropped, 1);
     assert.ok(lines.some((l) => /1 without a parsed job/.test(l)), lines.join('\n'));
   } finally {

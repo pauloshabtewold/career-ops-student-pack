@@ -11,7 +11,6 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { writeBatches, listBatches, readBatch } from '../../lib/batch-file.mjs';
 import { loadStudentConfig } from '../../lib/config.mjs';
-import { sendEmail } from '../../lib/gmail-chrome.mjs';
 import { resolvePaths } from '../../lib/paths.mjs';
 import { runResult } from '../../lib/run.mjs';
 import { appendTsv, serializeTsv } from '../../lib/tsv.mjs';
@@ -194,96 +193,6 @@ test('S3 gmail.send --followup needs a logged submit in the 7 to 10 day window a
   });
 });
 
-// S4: an outreach batch with one email item, written into a pack and approved.
-function emailBatch(p, today, item = {}) {
-  const [id] = writeBatches(p.dataDir, {
-    date: today,
-    kind: 'outreach',
-    items: [{ company: GLOBEX, role: `${C} (warm-opener, email to ${EMAIL[C]})`, score: null, preview: CLEAN, link: '', message: CLEAN, action: 'warm-opener', channel: 'email', target: C, to: EMAIL[C], subject: 'Hello', ...item }],
-  });
-  approve(p, '1', { id, today });
-  return id;
-}
-
-test('S4 an approved item is spent only on its own target, address and text', async () => {
-  const today = realToday();
-  const p = await makePack();
-  try {
-    const id = emailBatch(p, today);
-    const other = run(p, ['check', 'gmail.send', '--target', 'Someone Else', '--company', 'Initech Example', '--email', 'else@example.com', '--batch-id', id, '--item', '1'], { today });
-    assert.equal(other.code, 3, `budget refuses another target: ${out(other)}`);
-    assert.match(out(other), /approved for/);
-    assert.equal(run(p, ['check', 'gmail.send', '--target', C, '--company', GLOBEX, '--email', EMAIL[C], '--batch-id', id, '--item', '1'], { today }).code, 0, 'the item target passes');
-
-    let opened = 0;
-    const browser = async () => {
-      opened += 1;
-      return 'sent';
-    };
-    const paths = resolvePaths({ root: p.root, dataDir: p.dataDir });
-    const base = { batchId: id, item: 1, target: C, company: GLOBEX };
-    for (const [why, email] of [
-      ['another target', { ...base, target: 'Someone Else' }],
-      ['another address', { ...base, to: 'else@example.com' }],
-      ['another text', { ...base, body: 'A different message.' }],
-    ]) {
-      const res = await sendEmail({ paths, port: 9, email, date: today, runner: runResult, browser });
-      assert.equal(res.code, 3, `${why}: ${JSON.stringify(res)}`);
-    }
-    assert.equal(opened, 0, 'nothing was opened for a mismatch');
-
-    const sent = await sendEmail({ paths, port: 9, email: base, date: today, runner: runResult, browser });
-    assert.equal(sent.code, 0, JSON.stringify(sent));
-    assert.equal(opened, 1, 'the matching item opened the browser once');
-    const logged = (await readLog(p)).find((r) => r.action === 'gmail.send');
-    assert.match(logged.detail, new RegExp(`email=${EMAIL[C]}`), 'the address comes from the item');
-    assert.equal(logged.approval, '', 'no approval words are made up');
-  } finally {
-    p.cleanup();
-  }
-});
-
-// S5
-test('S5 sendEmail logs gmail.pending before the click, reports a failed send log as code 1, and an unconfirmed click as code 5', async () => {
-  const today = realToday();
-  const p = await makePack();
-  try {
-    const paths = resolvePaths({ root: p.root, dataDir: p.dataDir });
-    const id = emailBatch(p, today);
-    const email = { batchId: id, item: 1, target: C, company: GLOBEX };
-    const failSendLog = (cmd, args, opts) => (args[1] === 'log' && args[2] === 'gmail.send' ? { code: 1, stdout: '', stderr: 'lock timeout' } : runResult(cmd, args, opts));
-    let pendingBeforeClick = false;
-    const browser = async () => {
-      pendingBeforeClick = (await readLog(p)).some((r) => r.action === 'gmail.pending');
-      return 'sent';
-    };
-    const res = await sendEmail({ paths, port: 9, email, date: today, runner: failSendLog, browser });
-    assert.equal(pendingBeforeClick, true, 'the item was spent before the click');
-    assert.equal(res.code, 1, JSON.stringify(res));
-    assert.equal(res.sent, true);
-    assert.match(res.reason, /sent but not logged/);
-    const again = run(p, ['check', 'gmail.send', '--target', C, '--company', GLOBEX, '--email', EMAIL[C], '--batch-id', id, '--item', '1'], { today });
-    assert.equal(again.code, 3, `the pending row spent the item: ${out(again)}`);
-  } finally {
-    p.cleanup();
-  }
-
-  const q = await makePack();
-  try {
-    const paths = resolvePaths({ root: q.root, dataDir: q.dataDir });
-    const id = emailBatch(q, today);
-    const res = await sendEmail({ paths, port: 9, email: { batchId: id, item: 1, target: C, company: GLOBEX }, date: today, runner: runResult, browser: async () => 'unconfirmed' });
-    assert.equal(res.code, 5, JSON.stringify(res));
-    assert.equal(res.sent, false);
-    const rows = await readLog(q);
-    assert.ok(rows.some((r) => r.action === 'gmail.pending'), 'the item stays spent');
-    assert.ok(!rows.some((r) => r.action === 'gmail.send'), 'an unconfirmed click is not logged as sent');
-  } finally {
-    q.cleanup();
-  }
-});
-
-// S6
 test('S6 limits.connect_per_day 0 is a valid lowering: status and apply.submit still run and connects are refused', async () => {
   const p = await makePack({ config: 'limits:\n  connect_per_day: 0\n' });
   try {
@@ -397,109 +306,6 @@ test('2b --followup-to adds the follow-up to today\'s batch with that address, a
   }
 });
 
-// Fix round 2c: the budget check runs before the batch item is read, even when the batch file is missing.
-test('2c sendEmail runs budget check gmail.send first with the caller fields when the batch file is missing', async () => {
-  const p = await makePack();
-  try {
-    const paths = resolvePaths({ root: p.root, dataDir: p.dataDir });
-    const email = { batchId: 'hb9', item: 4, target: C, company: GLOBEX, to: EMAIL[C], subject: 'Hello', body: CLEAN };
-    let opened = 0;
-    const browser = async () => {
-      opened += 1;
-      return 'sent';
-    };
-    const calls = [];
-    const refuseAll = (cmd, args) => {
-      calls.push(args.slice(1));
-      return { code: 3, stdout: 'refused: synthetic', stderr: '' };
-    };
-    const refused = await sendEmail({ paths, port: 9, email, date: DAY, runner: refuseAll, browser });
-    assert.equal(refused.code, 3, JSON.stringify(refused));
-    assert.equal(calls.length, 1);
-    const [first] = calls;
-    assert.deepEqual(first.slice(0, 2), ['check', 'gmail.send']);
-    assert.equal(first[first.indexOf('--batch-id') + 1], 'hb9');
-    assert.equal(first[first.indexOf('--item') + 1], '4');
-    assert.equal(first[first.indexOf('--email') + 1], EMAIL[C], 'the caller address is used when the batch cannot be read');
-    assert.equal(opened, 0, 'a refused check opens nothing');
-
-    const passAll = (cmd, args) => {
-      calls.push(args.slice(1));
-      return { code: 0, stdout: 'ok', stderr: '' };
-    };
-    calls.length = 0;
-    const missing = await sendEmail({ paths, port: 9, email, date: DAY, runner: passAll, browser });
-    assert.equal(missing.code, 3, `a passing check with no batch file is still refused: ${JSON.stringify(missing)}`);
-    assert.match(missing.reason, /no such batch item/);
-    assert.deepEqual(calls.map((c) => c.slice(0, 2).join(' ')), ['check gmail.send'], 'no pending row before the item binding');
-    assert.equal(opened, 0);
-  } finally {
-    p.cleanup();
-  }
-});
-
-// Round 3 R1: an unconfirmed gmail.pending counts as the email it may have sent.
-test('R1 an unconfirmed pending first email holds the contact: no second opener is due and a second first message exits 3', async () => {
-  const today = realToday();
-  const nowMs = at(today, 12).getTime();
-  const p = await makePack({ rows: [liRow({ ts: ago(9, 12, today), action: 'linkedin.connect', target: C, company: GLOBEX }), liRow({ ts: ago(8, 12, today), action: 'linkedin.accept', target: C, company: GLOBEX })] });
-  try {
-    const paths = resolvePaths({ root: p.root, dataDir: p.dataDir });
-    assert.ok((await outreachState(p.dataDir, nowMs)).due.some((d) => d.name === C && d.action === 'warm-opener'), 'an opener is due before any send');
-    const id = emailBatch(p, today);
-    const res = await sendEmail({ paths, port: 9, email: { batchId: id, item: 1, target: C, company: GLOBEX }, date: today, runner: runResult, browser: async () => 'unconfirmed' });
-    assert.equal(res.code, 5, JSON.stringify(res));
-    const st = await outreachState(p.dataDir, nowMs);
-    assert.ok(!st.due.some((d) => d.name === C && d.action === 'warm-opener'), `no second opener: ${JSON.stringify(st.due)}`);
-    const [id2] = writeBatches(p.dataDir, { date: today, kind: 'outreach', items: [{ company: GLOBEX, role: C, preview: 'Hi again', link: '', message: 'Hi again', action: 'warm-opener', channel: 'email', target: C, to: EMAIL[C], subject: 'Hello' }] });
-    approve(p, '1', { id: id2, today });
-    const again = run(p, ['check', 'gmail.send', '--target', C, '--company', GLOBEX, '--email', EMAIL[C], '--batch-id', id2, '--item', '1'], { today });
-    assert.equal(again.code, 3, `second first message to the same person: ${out(again)}`);
-    assert.match(out(again), /already has a first message/);
-    approve(p, '1', { id: OB, today });
-    const other = run(p, ['check', 'linkedin.connect', '--target', 'Contact Zeta', '--company', GLOBEX, '--pending', '5', '--batch-id', OB, '--item', '1'], { today });
-    assert.equal(other.code, 3, `a new contact at the same company: ${out(other)}`);
-    assert.match(out(other), /already has an active contact/);
-  } finally {
-    p.cleanup();
-  }
-});
-
-test('R1 a confirmed send logs cleanly over its own pending row', async () => {
-  const today = realToday();
-  const p = await makePack();
-  try {
-    const id = emailBatch(p, today);
-    const res = await sendEmail({ paths: resolvePaths({ root: p.root, dataDir: p.dataDir }), port: 9, email: { batchId: id, item: 1, target: C, company: GLOBEX }, date: today, runner: runResult, browser: async () => 'sent' });
-    assert.equal(res.code, 0, JSON.stringify(res));
-    assert.deepEqual((await readLog(p)).filter((r) => r.action.startsWith('gmail.')).map((r) => r.action), ['gmail.pending', 'gmail.send']);
-  } finally {
-    p.cleanup();
-  }
-});
-
-// Round 3 R2: one linkedin.reply row per distinct reply.
-test('R2 readReply logs a reply once however often it is read, and a new reply adds a row', async () => {
-  const { readReply } = await import('../../lib/gmail-chrome.mjs');
-  const p = await makePack({ rows: [row({ ts: ago(7), action: 'gmail.send', target: C, company: GLOBEX, detail: `email=${EMAIL[C]};batch=X;item=1` })] });
-  try {
-    const paths = resolvePaths({ root: p.root, dataDir: p.dataDir });
-    const read = (text, url = 'https://mail.example.com/x') => readReply({ dataDir: p.dataDir, paths, port: 9, url, contact: { name: C, company: GLOBEX }, date: DAY, runner: runResult, browser: async () => ({ text, hrefs: [] }) });
-    await read('Happy to chat. I work on the data team.');
-    await read('Happy to chat. I work on the data team.');
-    const replies = async () => (await readLog(p)).filter((r) => r.action === 'linkedin.reply').length;
-    assert.equal(await replies(), 1, 'the same reply read twice is one row');
-    await read('One more thing: we post roles on Mondays.');
-    assert.equal(await replies(), 2, 'a different reply adds a row');
-    await read('Any text', 'https://mail.google.com/mail/u/0/#inbox/FMfcgzSample0002');
-    await read('Any text, read again later', 'https://mail.google.com/mail/u/0/#inbox/FMfcgzSample0002');
-    assert.equal(await replies(), 3, 'a Gmail message id keys the reply');
-  } finally {
-    p.cleanup();
-  }
-});
-
-// Round 3 R3: application follow-ups are batched under every outreach switch value.
 test('R3 with outreach at drafts or off the application follow-up is still batched and --followup-to still adds one', async () => {
   const { addFollowupTo } = await import('../../scripts/outreach-drafts.mjs');
   for (const mode of ['drafts', 'off']) {
@@ -520,39 +326,5 @@ test('R3 with outreach at drafts or off the application follow-up is still batch
     } finally {
       r.cleanup();
     }
-  }
-});
-
-// Round 3b R2b: one reply key however and whenever the reply is read.
-test('R2b the same reply read under inbox, search and label urls on two days logs once; two replies under one search url log twice', async () => {
-  const { readReply, replyKey } = await import('../../lib/gmail-chrome.mjs');
-  const p = await makePack({ rows: [row({ ts: ago(7), action: 'gmail.send', target: C, company: GLOBEX, detail: `email=${EMAIL[C]};batch=X;item=1` })] });
-  try {
-    const paths = resolvePaths({ root: p.root, dataDir: p.dataDir });
-    const read = (url, text, date, page = {}) => readReply({ dataDir: p.dataDir, paths, port: 9, url, contact: { name: C, company: GLOBEX }, date, runner: runResult, browser: async () => ({ text, hrefs: [], ...page }) });
-    const replies = async () => (await readLog(p)).filter((r) => r.action === 'linkedin.reply').length;
-    const G = 'https://mail.google.com/mail/u/0/';
-    const ID = '18c2f0a9b3d4e5f6';
-    const TEXT = 'Happy to chat. I work on the data team.';
-    for (const date of [DAY, shiftDate(DAY, 1)]) {
-      await read(`${G}#inbox/${ID}`, TEXT, date);
-      await read(`${G}#search/from%3Agamma/${ID}`, TEXT, date);
-      await read(`${G}#label/Recruiting/${ID}`, TEXT, date);
-    }
-    assert.equal(await replies(), 1, 'one reply, one row');
-
-    const searchUrl = `${G}#search/deadbeefdeadbeefdeadbeef`;
-    assert.equal(replyKey({ url: searchUrl, text: 'a' }).startsWith('h-'), true, 'a search query is never taken as a message id');
-    await read(searchUrl, 'First distinct reply about the team.', DAY, { from: EMAIL[C] });
-    await read(searchUrl, 'Second distinct reply about the schedule.', DAY, { from: EMAIL[C] });
-    assert.equal(await replies(), 3, 'two different replies under one search url log twice');
-    await read(searchUrl, '  first distinct REPLY about the team. ', shiftDate(DAY, 2), { from: EMAIL[C] });
-    assert.equal(await replies(), 3, 'the text hash has no read date and ignores spacing and case');
-
-    await read(`${G}#search/anything`, 'Text that differs from the page id read.', DAY, { id: 'FMfcgzPageId0001' });
-    await read(`${G}#inbox/FMfcgzPageId0001`, 'Text that differs again.', shiftDate(DAY, 3));
-    assert.equal(await replies(), 4, 'a message id from the page keys the reply like one from the url');
-  } finally {
-    p.cleanup();
   }
 });

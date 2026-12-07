@@ -65,7 +65,7 @@ test('M-003-S4 AGENTS.student.md has a Tools by agent table and a rule against G
   const rules = read('AGENTS.student.md');
   const tools = section(rules, 'Tools by agent');
   assert.match(tools, /\|[^\n]*Claude Code[^\n]*\|[^\n]*Codex[^\n]*\|/);
-  for (const cell of ['Bash', 'shell', 'Edit', 'apply_patch', 'mcp__codex_apps__gmail_search_emails', 'mcp__codex_apps__gmail_read_email', 'Claude in Chrome', 'ChatGPT in-app browser']) {
+  for (const cell of ['Bash', 'shell', 'Edit', 'apply_patch', 'mcp__codex_apps__gmail_search_emails', 'mcp__codex_apps__gmail_read_email', 'Claude in Chrome', 'Codex Chrome plugin']) {
     assert.ok(tools.includes(cell), `${cell} in the table`);
   }
   assert.match(rules, /never call[^\n]*(send|reply)[^\n]*forward[^\n]*delete[^\n]*trash[^\n]*archive[^\n]*draft/i);

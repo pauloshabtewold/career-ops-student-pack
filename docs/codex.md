@@ -59,7 +59,7 @@ With `mailbox.schedule` on and `agent: codex`, the schedule runs the unattended 
 
 ## Browser steps
 
-Codex drives the same automation Chrome as Claude Code through `node student/scripts/chrome.mjs` in its shell: `open`, `read <url>`, `fill --plan <file>` and `submit --batch-id <id> --item <n>`. The profile, the one-time sign-ins and the batch approval rules are the same for both agents ([chrome.md](chrome.md)). Claude Code may also use Claude in Chrome. The ChatGPT in-app browser (macOS only) is a fallback when the automation Chrome cannot start; where neither works, Codex stops and tells you to do the step by hand or in Claude Code.
+Browser steps run in your own Chrome. Claude Code uses Claude in Chrome (`claude --chrome`); the Codex app's Chrome plugin is the Codex counterpart and is not verified with the pack yet. Both work the same list from `node student/scripts/browser-queue.mjs list`, with the same sign-ins and batch approval rules ([browser.md](browser.md)). Where the browser does not work, Codex stops and tells you to do the step by hand or in Claude Code.
 
 ## Needs a real account
 

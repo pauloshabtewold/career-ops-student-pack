@@ -60,7 +60,7 @@ import { MEASURED } from '../lib/usage-cost.mjs';
 import { UNMEASURED, read as readLedger, tokensOf } from '../lib/usage-ledger.mjs';
 import { parseCv, renderHtml } from '../scripts/build-resume.mjs';
 import { sourceWords } from '../scripts/check-resume.mjs';
-import { cappedText, READ_CAP_CHARS } from '../scripts/chrome.mjs';
+import { cappedText, READ_CAP_CHARS } from '../lib/page-text.mjs';
 import { COVER_RULES, PARAGRAPH_WORDS, capWords, paragraphPrompt } from '../scripts/cover.mjs';
 import { buildPrompt, dedupeRows, filterVerdicts, mergeRecheck, recheckUrls } from '../scripts/daily-triage.mjs';
 import { REUSE_THRESHOLD, jaccard, reviewWith, tailoringPrompt } from '../scripts/fill-plan.mjs';
@@ -763,7 +763,7 @@ async function guidedMetrics(ctx) {
   return { metrics: states.length ? { PATTERN_PASS: passing / states.length, JUDGE_NOT_WORSE_MIN: j.JUDGE_NOT_WORSE_MIN } : {}, tokens: { before, after: 0 }, calls: states.length, judged: j?.pairs ?? [], ref: { PATTERN_PASS: 1, JUDGE_NOT_WORSE_MIN: 1 } };
 }
 
-// T17: the shipped capped read (chrome.mjs cappedText) on fixture application pages; FIELD_READ is the share of the
+// T17: the shipped capped read (lib/page-text.mjs cappedText) on fixture application pages; FIELD_READ is the share of the
 // labels a full read finds that the capped read still holds. Tokens are the characters an agent reads, over 4.
 function pageMetrics(root, cap) {
   const pages = leverFixture(root, 'pages.json', 'pages');
@@ -1688,7 +1688,7 @@ export const FEATURE_ROWS = Object.freeze([
   { id: 'M3', step: 'autopilot', noAi: 'the autopilot only runs the steps below; their tokens are counted in their own rows', levers: [] },
   { id: 'M4', step: 'batches', noAi: 'batches and approvals are files and budget.mjs rows', levers: [] },
   { id: 'M5', step: 'known fields', noAi: 'known fields are filled from the answer bank and the ATS maps by code (T3 adds learned maps)', levers: ['T3'] },
-  { id: 'M6', step: 'chrome', session: true, noAi: 'chrome.mjs drives the browser by code; an agent page read is paid by the session (T17 caps it)', levers: ['T17'] },
+  { id: 'M6', step: 'chrome', session: true, noAi: 'Claude in Chrome works the page in a session; an agent page read is paid by the session (T17 caps it)', levers: ['T17'] },
   { id: 'M7', step: 'outreach drafts', baseline: 'outreach', levers: ['T5', 'T10'] },
   { id: 'M8', step: 'cover paragraph (before = P0 whole-letter prompt)', baseline: 'cover', levers: ['T10', 'T11'] },
   { id: 'M9', step: 'ATS check', noAi: 'template render and text checks run by code', levers: [] },
@@ -1703,7 +1703,7 @@ export const FEATURE_ROWS = Object.freeze([
   { id: 'U4', step: 'reply drafts', baseline: 'reply', levers: ['T6', 'T10'] },
   { id: 'U4', step: 'reply sort', noAi: 'thanks and no replies are sorted by code when T6 is on', levers: ['T6'] },
   { id: 'U5', step: 'digest', noAi: 'the digest is built by code; T9 would add one AI line and stays off until its verdict', levers: ['T9'] },
-  { id: 'U8', step: 'codex browser', session: true, noAi: 'Codex runs chrome.mjs; its page reads are paid by the session', levers: ['T17'] },
+  { id: 'U8', step: 'codex browser', session: true, noAi: 'the Codex Chrome plugin works the page in a session; its page reads are paid by the session', levers: ['T17'] },
   { id: 'G2', step: 'hygiene', noAi: 'budget.mjs hygiene rules', levers: [] },
   { id: 'G3', step: 'outcome classify', baseline: 'classify', levers: ['T7'] },
   { id: 'G3', step: 'gmail read', noAi: 'reading mail is code', levers: [] },

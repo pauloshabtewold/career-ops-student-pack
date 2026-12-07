@@ -27,7 +27,6 @@ import { approvedMail, mailProblem, mailSent, mailSteps, pageProblem } from '../
 import { archiveMessage } from '../lib/thread-archive.mjs';
 import { append as appendLedger, zeroRow } from '../lib/usage-ledger.mjs';
 import { approvedItem } from './budget.mjs';
-import { emailOf } from './gmail.mjs';
 
 const EXIT = Object.freeze({ ok: 0, logFailed: 1, refused: 3, wait: 4, unconfirmed: 5 });
 const SCRIPT = 'node student/scripts/mail-send.mjs';
@@ -40,6 +39,14 @@ export async function approvedEmails(paths, batchId) {
     const b = readBatch(paths.dataDir, id);
     return (b?.items ?? []).map((item, i) => ({ id, n: i + 1, item })).filter((q) => q.item?.channel === 'email' && approvedItem(rows, q.id, q.n));
   });
+}
+
+// The email one approved item spends: the item's own target and company; an application follow-up names its application,
+// and a contact's one follow-up is a nudge.
+export function emailOf(batchId, item, listed) {
+  const base = { batchId, item, target: listed?.target ?? '', company: listed?.company ?? '' };
+  if (listed?.action === 'application-follow-up') return { ...base, followup: { target: base.target, company: base.company } };
+  return listed?.action === 'follow-up' ? { ...base, nudge: true } : base;
 }
 
 // The budget.mjs actions one email spends, each with its flags: gmail.send keyed by the contact (the address in

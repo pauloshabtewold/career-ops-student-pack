@@ -1,17 +1,15 @@
-// M-007 fix round 1, M-1 and S-3: chrome.mjs read-form reads a posting's form (read-only) into data/form-fields as
-// { ats, url, fields }, fill-plan reads that folder by default through readFields (a list or { fields }), and the
-// autopilot reads the ranked rows' forms before fill-plan when the automation Chrome is up. The browser is a fake CDP
-// client whose Runtime.evaluate answers the page scripts; resume, letter and model steps are injected fakes. Fake data only.
+// M-007 fix round 1, M-1 and S-3: a form read saved in data/form-fields as { ats, url, fields } gives a fill plan, fill-plan
+// reads that folder by default through readFields (a list or { fields }), and the autopilot reads no form while the form
+// read gate is closed. Resume, letter and model steps are injected fakes. Fake data only.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
-import { FIELDS_DIR, formFieldsFile, readFields } from '../../lib/ats-fields.mjs';
+import { basename, dirname, join } from 'node:path';
+import { FIELDS_DIR, atsOf, formFieldsFile, readFields } from '../../lib/ats-fields.mjs';
 import { readBatch } from '../../lib/batch-file.mjs';
 import { save as saveJd } from '../../lib/jd-store.mjs';
-import { readForm, saveFormFields } from '../../scripts/chrome.mjs';
 import { fillPlans } from '../../scripts/fill-plan.mjs';
 import { autopilot } from '../../scripts/autopilot.mjs';
 import { PACK_ROOT } from '../helpers/script-harness.mjs';
@@ -21,6 +19,14 @@ import { fakeAgentBin, fakeAgentPath } from '../helpers/fake-agent-bin.mjs';
 // Every row with job text is tailored and reviewed: the tailoring call gets the identity echo, the review a clean
 // verdict, and every other step goes to the test's own stub.
 const tailorAware = (base = async () => ({ text: '' })) => async (opts) => (opts.step === 'tailor-resume' ? { text: echoReply(opts.prompt), usage: null, model: 'sonnet' } : opts.step === 'review' ? { text: 'VERDICT: CLEAN', usage: null, model: 'sonnet' } : base(opts));
+
+// A saved form read as the session form read writes it: { ats, url, fields } under data/form-fields.
+function saveFormFields(dataDir, url, fields) {
+  const file = formFieldsFile(join(dataDir, FIELDS_DIR), url);
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, `${JSON.stringify({ ats: atsOf(url), url, fields }, null, 2)}\n`);
+  return file;
+}
 
 const TODAY = '2026-11-03';
 const URL = 'https://boards.greenhouse.io/examplerobotics/jobs/7001';
@@ -33,27 +39,6 @@ const PAGE_FIELDS = [
   { selector: '#resume', id: 'resume', name: 'resume', type: 'file', label: 'Resume/CV', required: true, autocomplete: '' },
   { selector: '#cover_letter', id: 'cover_letter', name: 'cover_letter', type: 'file', label: 'Cover Letter', required: false, autocomplete: '' },
 ];
-
-// A fake CDP client: page scripts are told apart by what they read. clicks counts any click or value set.
-function fakeClient({ captcha = null, fields = PAGE_FIELDS } = {}) {
-  const calls = [];
-  const send = async (method, params = {}) => {
-    calls.push(method);
-    if (method === 'Target.createTarget') return { targetId: 'T1' };
-    if (method === 'Target.attachToTarget') return { sessionId: 'S1' };
-    if (method === 'Runtime.evaluate') {
-      const expr = String(params.expression ?? '');
-      if (/recaptcha/i.test(expr)) return { result: { value: captcha } };
-      if (expr.includes("querySelectorAll('input, select, textarea')")) return { result: { value: fields } };
-      if (expr.includes('application/ld+json')) return { result: { value: { ld: [], main: '' } } };
-      calls.push(`unexpected script: ${expr.slice(0, 40)}`);
-      return { result: { value: null } };
-    }
-    return {};
-  };
-  const waitFor = () => Object.assign(Promise.resolve({}), { cancel: () => {} });
-  return { send, waitFor, close: () => {}, opened: Promise.resolve(), calls };
-}
 
 function scratch() {
   const root = mkdtempSync(join(tmpdir(), 'pack-m007-forms-'));
@@ -84,25 +69,10 @@ const deps = (dataDir, extra = {}) => ({
   ...extra,
 });
 
-test('M-1 readForm returns the page fields with selectors and runs only read scripts (no click, no typing)', async () => {
-  const client = fakeClient();
-  const res = await readForm(client, URL);
-  assert.deepEqual(res, { fields: PAGE_FIELDS });
-  assert.ok(!client.calls.some((c) => /unexpected|Input\.|DOM\.setFileInputFiles/.test(c)), client.calls.join('\n'));
-  assert.ok(client.calls.includes('Target.closeTarget'), 'the read tab is closed again');
-});
-
-test('M-1 readForm stops at a visible CAPTCHA and at a password field before anything is kept', async () => {
-  assert.deepEqual(await readForm(fakeClient({ captcha: 'captcha widget' }), URL), { stop: 'captcha', detail: 'captcha widget' });
-  const signIn = [{ selector: '#user', id: 'user', name: 'user', type: 'email', label: 'Email' }, { selector: '#pw', id: 'pw', name: 'pw', type: 'password', label: 'Password' }];
-  assert.deepEqual(await readForm(fakeClient({ fields: signIn }), URL), { stop: 'password' });
-});
-
 test('M-1 a read form saved as { ats, url, fields } gives a fill plan with selectors, a cover letter and a resume upload', async () => {
   const r = scratch();
   try {
-    const { fields } = await readForm(fakeClient(), URL);
-    const file = saveFormFields(r.dataDir, URL, fields);
+    const file = saveFormFields(r.dataDir, URL, PAGE_FIELDS);
     assert.equal(file, formFieldsFile(join(r.dataDir, FIELDS_DIR), URL));
     const saved = JSON.parse(readFileSync(file, 'utf8'));
     assert.equal(saved.ats, 'greenhouse');
@@ -165,30 +135,7 @@ test('S-3 fill-plan main reads data/form-fields by default and accepts the { ats
   }
 });
 
-test('M-1 the autopilot reads each ranked row\'s form with chrome.mjs read-form before fill-plan when Chrome is up', async () => {
-  const r = scratch();
-  writeFileSync(join(r.root, 'config', 'student.yml'), 'timezone: America/Chicago\nchrome_in_schedule: yes\ndaily_target: 5\nscore_floor: 3.0\n');
-  const done = 'https://boards.greenhouse.io/examplerobotics/jobs/7002';
-  saveFormFields(r.dataDir, done, PAGE_FIELDS);
-  const ranked = [{ url: URL, company: 'Example Robotics', title: 'Intern', score: 47, triage: 4.5 }, { url: done, company: 'Example Labs', title: 'Intern', score: 46, triage: 4.4 }];
-  const order = [];
-  const runner = (cmd, args) => {
-    const script = basename(String(args[0]));
-    order.push(script === 'chrome.mjs' ? `chrome.mjs ${args[1]} ${args[3] ?? ''}`.trim() : script);
-    if (script === 'rank-queue.mjs') return JSON.stringify(ranked);
-    return '';
-  };
-  try {
-    await autopilot({ paths: r.paths, today: TODAY, deps: { runner, chromeOpen: () => true, out: () => {} } });
-    const reads = order.filter((o) => o.startsWith('chrome.mjs read-form'));
-    assert.deepEqual(reads, [`chrome.mjs read-form ${URL}`], 'only the row with no saved form is read');
-    assert.ok(order.indexOf(reads[0]) < order.indexOf('fill-plan.mjs'), order.join('\n'));
-  } finally {
-    r.cleanup();
-  }
-});
-
-test('M-1 the autopilot reads no form when the automation Chrome is not up', async () => {
+test('M-1 the autopilot reads no form while the form read gate is closed and queues it for the browser queue', async () => {
   const r = scratch();
   writeFileSync(join(r.root, 'config', 'student.yml'), 'timezone: America/Chicago\nchrome_in_schedule: yes\ndaily_target: 5\nscore_floor: 3.0\n');
   const order = [];
@@ -197,8 +144,10 @@ test('M-1 the autopilot reads no form when the automation Chrome is not up', asy
     return basename(String(args[0])) === 'rank-queue.mjs' ? JSON.stringify([{ url: URL, company: 'Example Robotics', title: 'Intern', score: 47, triage: 4.5 }]) : '';
   };
   try {
-    await autopilot({ paths: r.paths, today: TODAY, deps: { runner, chromeOpen: () => false, out: () => {} } });
-    assert.ok(!order.some((o) => o.includes('read-form')), order.join('\n'));
+    let reads = 0;
+    await autopilot({ paths: r.paths, today: TODAY, deps: { runner, probe: null, readForm: async () => (reads++, { ok: false, reason: 'error' }), out: () => {} } });
+    assert.equal(reads, 0, 'no form read with the gate closed');
+    assert.deepEqual(JSON.parse(readFileSync(join(r.dataDir, 'forms-to-read.json'), 'utf8')).map((x) => x.url), [URL]);
   } finally {
     r.cleanup();
   }

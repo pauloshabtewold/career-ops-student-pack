@@ -27,7 +27,7 @@ The session process is step 5 of `modes/apply-loop.md` (5.1 to 5.5). The code fi
 6. Ignore the Simplify extension panel.
 7. Then read every field back with the script `node student/scripts/session-fill.mjs read-script --batch-id <batch-id> --item <n>` prints, run once with javascript_tool, and compare it with the plan: after the resume upload, Lever re-parses the resume and can overwrite fields. Check URL fields with booleans such as `endsWith`, because the tool blocks output that contains URLs.
 8. Save a screenshot, run `node student/scripts/apply-gate.mjs record --batch-id <batch-id> --item <n> --read <file> --shot <png>`, stop before Submit and show the student the table it prints.
-9. Never use the automation profile, chrome.mjs, lib/cdp.mjs or Playwright for a real application.
+9. Never use Playwright or a separate browser profile for a real application.
 
 For an item already approved in a batch the student still clicks unless they say 'submit it' in this session.
 

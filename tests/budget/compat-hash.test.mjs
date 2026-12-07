@@ -92,8 +92,11 @@ test('M-002-S21 compat-hash --write rewrites only budgetSha256, keeping key orde
 // LinkedIn sends made by an agent in the student's own Chrome (owner decision 2026-12-07: no automation Chrome) added
 // the linkedin.pending row and its pairing check (was 6108c10bfffb6201...). The same send gate for approved emails
 // (scripts/mail-send.mjs) added the gmail.send / apply.followup pairing after gmail.pending (was c1589598b97e88e1...).
+// The automation Chrome retirement (owner decision 2026-12-07) changed comments only: they name apply-gate.mjs,
+// applied.mjs and mail-send.mjs as the loggers of the pre-click rows instead of the deleted chrome.mjs and
+// gmail-chrome.mjs (was cd20af7942f894ad...).
 test('M-001-S13-vuak keep: scripts/budget.mjs and compat.json budgetSha256 stay byte-identical', () => {
-  const PINNED = 'cd20af7942f894ad6b5ed010530f954ab1dafe5ff43c910a407bb2a64bc3593c';
+  const PINNED = 'afd0197d5c18eae843c07a6945b6198d7b99ca78b07be1c05da1b95c5e840adc';
   assert.equal(sha(join(PACK_ROOT, 'scripts', 'budget.mjs')), PINNED);
   assert.equal(JSON.parse(readFileSync(join(PACK_ROOT, 'compat.json'), 'utf8')).budgetSha256, PINNED);
 });

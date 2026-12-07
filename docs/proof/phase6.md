@@ -1,5 +1,7 @@
 # Phase 6 proof: job finding
 
+The automation Chrome was retired on 2026-12-07: `scripts/chrome.mjs`, `lib/cdp.mjs`, `lib/gmail-chrome.mjs`, `scripts/gmail.mjs` and `tools/schedule-probe.mjs` are gone, and browser work runs in the student's own Chrome through Claude in Chrome (`docs/browser.md`). This record is kept as it was run.
+
 Run on 2026-12-03 in a cloud container (Linux, no Chrome, no Gmail sign-in). Every run used a temp root and the
 synthetic fixtures in `tests/fixtures/alerts/` and `tests/fixtures/lookalike/`; no real student data.
 

@@ -1,14 +1,12 @@
-// M-007 fix round 2, N2-1: the job text reaches fill-plan. Daily triage keeps the text it fetched in data/jds, chrome.mjs
-// read-form saves the page's job text (JSON-LD JobPosting first, else the visible main text), fill-plan's CLI plans with
-// the saved text (else upstream fetch-jd through the triage fetch gate), and saved text is never replaced by ''. Fake
-// runner, fake CDP client, injected resume, letter and model fakes; no network or model call. Fake data only.
+// M-007 fix round 2, N2-1: the job text reaches fill-plan. Daily triage keeps the text it fetched in data/jds, and
+// fill-plan plans with it or fetches it (fetch-jd, short links, moved postings). Fake runner, injected resume, letter and
+// model fakes; no network or model call. Fake data only.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { JD_DIR, jdFileName, load as loadJd, save as saveJd } from '../../lib/jd-store.mjs';
-import { MIN_PAGE_JOB_WORDS, pageJobText, readForm } from '../../scripts/chrome.mjs';
 import { dailyTriage, fetchPosting } from '../../scripts/daily-triage.mjs';
 import { defaultExpand, fillPlans, jobTextFor } from '../../scripts/fill-plan.mjs';
 import { expandShortLink, samePostingRedirect } from '../../lib/shared/short-links.mjs';
@@ -66,33 +64,6 @@ test('M-007-fix2-N2-1b daily triage keeps the text it fetched in data/jds under 
   }
 });
 
-// M-007-fix2-N2-1c
-test('M-007-fix2-N2-1c pageJobText takes the one JSON-LD JobPosting description, else the main text, else nothing', () => {
-  const ld = JSON.stringify({ '@context': 'https://schema.org', '@type': 'JobPosting', title: 'Software Engineering Intern', description: `<p>${POSTING}</p>` });
-  assert.match(pageJobText({ ld: [ld], main: 'Apply now' }), /^Software Engineering Intern\n\nExample Robotics hires/);
-  assert.equal(pageJobText({ ld: [ld, ld], main: '' }), '', 'a page naming several postings gives nothing');
-  assert.ok(pageJobText({ ld: ['{ not json'], main: POSTING }).includes('Requirements'), 'the visible main text is the fallback');
-  assert.equal(pageJobText({ ld: [], main: words(MIN_PAGE_JOB_WORDS - 1) }), '', 'a short page shell is not a posting');
-});
-
-// M-007-fix2-N2-1d
-test('M-007-fix2-N2-1d readForm returns the page job text next to the fields', async () => {
-  const fields = [{ selector: '#email', id: 'email', name: 'email', type: 'email', label: 'Email' }];
-  const send = async (method, params = {}) => {
-    if (method === 'Target.createTarget') return { targetId: 'T1' };
-    if (method === 'Target.attachToTarget') return { sessionId: 'S1' };
-    if (method !== 'Runtime.evaluate') return {};
-    const expr = String(params.expression);
-    if (expr.includes("querySelectorAll('input, select, textarea')")) return { result: { value: fields } };
-    if (expr.includes('application/ld+json')) return { result: { value: { ld: [], main: POSTING } } };
-    return { result: { value: null } };
-  };
-  const res = await readForm({ send, waitFor: () => Object.assign(Promise.resolve({}), { cancel: () => {} }), close: () => {}, opened: Promise.resolve() }, URL);
-  assert.equal(res.fields.length, 1);
-  assert.match(res.jobText, /Requirements: Python/);
-});
-
-// M-007-fix2-N2-1e
 test('M-007-fix2-N2-1e fill-plan plans a triage 4.5 row with its saved job text: tailored resume and a letter written from the posting', async () => {
   const r = scratch();
   try {

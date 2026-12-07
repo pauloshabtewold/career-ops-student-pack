@@ -256,7 +256,7 @@ function submitCheck({ paths, flags, found, tableHash, say }) {
   }
   const plan = found.plan;
   // The full submit check first (caps, per-company and first-week limits, a posting scheduled for later, the other
-  // track), as chrome.mjs submit ran it; then the pending log, which re-checks the approval under the lock and spends it.
+  // track); then the pending log, which re-checks the approval under the lock and spends it.
   const s = Number(plan.score ?? found.lineScore);
   const score = Number.isFinite(s) && s > 0 ? ['--score', String(s)] : [];
   const budget = (args) => spawnSync(process.execPath, args, { cwd: paths.root, encoding: 'utf8' });

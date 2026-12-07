@@ -64,9 +64,10 @@ test('schedule parity: hourly pack names equal the hourly entry children and the
     await freshRun({ root: r.root, packRoot: PACK_ROOT, passThrough: [], dataDir: r.data, runner: (cmd, args) => (children.push(basename(String(args[0]))), ''), out: () => {}, sweep: () => (sweeps++, null) });
     assert.deepEqual(children, ['fresh-scan.mjs', 'autopilot.mjs']);
     // autopilot.mjs --hourly is the wrapper of the hourly job; its steps are the names its lines start with when every
-    // condition holds (Chrome up, the LinkedIn acknowledgement given, inside the LinkedIn window, no daily run).
+    // condition holds (the read gate open with a passing preflight, the LinkedIn acknowledgement given, inside the
+    // LinkedIn window).
     const paths = resolvePaths({ root: r.root, dataDir: r.data });
-    const res = await hourly({ paths, today: '2026-12-03', deps: { runner: () => '', nowFn: () => zonedInstant('2026-12-03', 'America/Chicago', 12, 0), chromeState: async () => ({ port: 9 }), dailyRunActive: () => null, out: () => {} } });
+    const res = await hourly({ paths, today: '2026-12-03', deps: { runner: () => '', nowFn: () => zonedInstant('2026-12-03', 'America/Chicago', 12, 0), probe: { result: 'pass' }, preflight: async () => ({ ok: true, at: new Date().toISOString() }), out: () => {} } });
     const reported = new Set(res.lines.map((l) => /^([a-z ]+): /.exec(l)?.[1]).filter(Boolean));
     const real = new Set([...children.filter((c) => c !== 'autopilot.mjs'), ...reported]);
     assert.deepEqual(sorted(stepsFor('pack', 'hourly')), sorted(real), res.lines.join('\n'));

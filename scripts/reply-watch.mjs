@@ -7,42 +7,41 @@
 // data/contacts.tsv as a referred row, an interview to data/outreach/credits.tsv with its source. A call gets proposed
 // times and a prep brief, a referral a handoff kit and a thank-you, a closed posting or rejection a short thanks. Replies
 // mirror the contact's tone. Every draft goes into a batch for the student's approval; nothing is sent here.
-// `linkedin` reads the LinkedIn messaging page and the accepted-invitations page in the automation Chrome, after the risk
-// acknowledgement, under the guard and its own hourly limit (linkedin.inbox_read); conversations where the contact wrote
-// last go through the same poll, and accepted invitations are recorded in data/contacts.tsv.
-// `gmail` reads the newest message of each recent Gmail conversation with an address an outreach email went to in the
-// last 30 days (and delivery-failure mail) in the automation Chrome, then runs the same poll. The hourly scheduled job
+// `linkedin` reads the LinkedIn messaging page and the accepted-invitations page through the read runner
+// (lib/read-runner.mjs readPage, Claude in Chrome in the student's own Chrome), after the risk acknowledgement, under the
+// guard and its own hourly limit (linkedin.inbox_read); lib/linkedin-read.mjs finishMessages hands conversations where
+// the contact wrote last to the same poll, and finishAccepted records accepted invitations in data/contacts.tsv.
+// `gmail` reads the newest messages of recent Gmail conversations with an address an outreach email went to in the last
+// 30 days (and delivery-failure mail) through readGmail, then runs the same poll. Both run only while the read gate is
+// open (readGateOpen; gmail also needs the probe's gmail task); with it closed they exit 7 and the browser queue lists
+// the read. The hourly scheduled job
 // (scripts/autopilot.mjs --hourly) runs `gmail`, then `linkedin`, so replies and bounces are seen within the hour.
 // Usage: reply-watch.mjs poll --input FILE.json [--dry-run] | linkedin | gmail   [--root R] [--data-dir D] [--today YYYY-MM-DD]
 //   FILE.json: [{ id?, ts, from, subject, text, channel? }]
-// Exit codes: 0 ok, 2 usage, 3 refused (linkedin: not acknowledged, guard, budget), 4 wait (hourly limit), 5 Gmail
-// asks for a sign-in, 7 no Chrome.
+// Exit codes: 0 ok, 2 usage, 3 refused (linkedin: not acknowledged, guard, budget), 4 wait (hourly limit), 7 not read
+// (scheduled reads off, or the read runner skipped the page; the browser queue lists the read).
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { appendAction, detailValue, readActionLog } from '../lib/action-log.mjs';
 import { UsageError, isMain, parseArgs, runCli } from '../lib/args.mjs';
 import { writeBatches } from '../lib/batch-file.mjs';
-import { withBrowser } from '../lib/cdp.mjs';
 import { createClock } from '../lib/clock.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
-import { SignInNeeded, listThreadIds, readThread, threadUrl } from '../lib/gmail-chrome.mjs';
 import { runHeadless } from '../lib/headless.mjs';
 import { readStyles } from '../lib/outreach-lessons.mjs';
 import { ping } from '../lib/outreach-ping.mjs';
 import { lower } from '../lib/outreach-state.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
-import { runText } from '../lib/run.mjs';
+import { readGmail, readPage, readProbeRecord } from '../lib/read-runner.mjs';
+import { readGateOpen } from '../lib/shared/read-runner-core.mjs';
 import { appendTsv, readTsv } from '../lib/tsv.mjs';
-import { append as appendLedger, zeroRow } from '../lib/usage-ledger.mjs';
 import { domainOf, patternOf } from '../lib/shared/email-address.mjs';
 import { emailNotBefore, jobIdOf, proposeTimes } from '../lib/shared/outreach-plan.mjs';
 import { assembleEmail, assembleLinkedIn, contactNameProblem, draftPrompt, parseDrafts, signature, toneOf } from '../lib/shared/outreach-text.mjs';
-import { bouncedAddress, handoffKit, inboxMessages, interviewSource, linkedinNotification, newMessages, parseAcceptedConnections, parseLinkedInInbox, prepBrief, reactionTo, replyEvent } from '../lib/shared/reply-watch.mjs';
+import { bouncedAddress, handoffKit, interviewSource, linkedinNotification, newMessages, prepBrief, reactionTo, replyEvent } from '../lib/shared/reply-watch.mjs';
 import { evaluate } from './budget.mjs';
 import { BOUNCES_FILE, splitName } from './email-address.mjs';
-import { liveState } from './chrome.mjs';
-import { linkedinGate, observeLinkedIn } from './linkedin-guard.mjs';
-import { splitFrame } from '../lib/shared/linkedin-guard.mjs';
+import { linkedinGate, pauseForSignIn } from './linkedin-guard.mjs';
 import { FOUND_FILE, appliedPostings, draftProblems, notAfterOf, readTemplates, recordStop, studentFacts } from './outreach-day.mjs';
 
 export const SEEN_FILE = join('outreach', 'reply-seen.json');
@@ -254,6 +253,9 @@ async function cmdPoll({ paths, config, flags, now, today, deps, say }) {
   return 0;
 }
 
+export const READS_OFF_REFUSAL = 'scheduled reads off; the browser queue lists this read';
+const gateOpen = (paths, config, deps, task) => readGateOpen(config, deps.probe !== undefined ? deps.probe : readProbeRecord(paths), task);
+
 // The LinkedIn messaging page and the connections page (accepted invitations), each one read under the hourly limit.
 async function cmdLinkedin({ paths, config, now, today, deps, say }) {
   const gate = await linkedinGate(paths, config);
@@ -261,10 +263,12 @@ async function cmdLinkedin({ paths, config, now, today, deps, say }) {
     say(`reply-watch: ${gate.reason}; LinkedIn notification emails in Gmail stay the backup (poll --input)`);
     return 3;
   }
-  const runner = deps.runner ?? runText;
-  const dir = join(paths.dataDir, 'outreach');
-  mkdirSync(dir, { recursive: true });
-  for (const [name, url] of [['messages', MESSAGING_URL], ['accepted', ACCEPTED_URL]]) {
+  if (!gateOpen(paths, config, deps, 'page')) {
+    say(`reply-watch: ${READS_OFF_REFUSAL}`);
+    return 7;
+  }
+  const { finishAccepted, finishMessages } = await import('../lib/linkedin-read.mjs');
+  for (const [name, id, url] of [['messages', 'linkedin-messages', MESSAGING_URL], ['accepted', 'linkedin-accepted', ACCEPTED_URL]]) {
     const history = await readActionLog(join(paths.dataDir, 'action-log.tsv'));
     const verdict = evaluate({ action: INBOX_ACTION, args: { target: name }, history, config, session: 'reply-watch', now });
     if (verdict.status === 'wait') {
@@ -276,30 +280,20 @@ async function cmdLinkedin({ paths, config, now, today, deps, say }) {
       return 3;
     }
     await appendAction(join(paths.dataDir, 'action-log.tsv'), { ts: now.toISOString(), date: today, session: 'reply-watch', action: INBOX_ACTION, target: name, company: '', approval: '', detail: '' });
-    let text;
-    try {
-      text = String(runner(process.execPath, [join(paths.packRoot, 'scripts', 'chrome.mjs'), 'read', url, '--frame', '--root', paths.root, '--data-dir', paths.dataDir], { cwd: paths.root, timeout: 120000 }) ?? '');
-    } catch (err) {
-      say(`reply-watch: LinkedIn page not read (${String(err?.stdout ?? err?.message ?? err).split('\n')[0]})`);
+    const res = await (deps.readPage ?? readPage)({ paths, id, kind: 'replies', url, today, say: () => {} });
+    if (!res?.ok) {
+      if (res?.reason === 'sign-in') await pauseForSignIn({ paths, config, url, now, today, deps });
+      say(`reply-watch: LinkedIn page not read (skipped: ${res?.reason ?? 'error'}; the browser queue lists it)`);
       return 7;
     }
-    const page = splitFrame(text, url);
-    text = page.text;
-    const seen = await observeLinkedIn({ paths, config, page, now, today, deps });
-    if (seen.mode !== 'run') {
-      say(`reply-watch: LinkedIn showed a ${seen.verdict.state} page; LinkedIn jobs are ${seen.mode}`);
+    const done = name === 'messages'
+      ? await finishMessages({ paths, config, output: res.output, now, today, deps, say })
+      : await finishAccepted({ paths, config, output: res.output, now, today, deps });
+    if (done.mode !== 'run') {
+      say(`reply-watch: LinkedIn showed a ${done.state} page; LinkedIn jobs are ${done.mode}`);
       return 3;
     }
-    const file = join(dir, `linkedin-${name}-${today}.txt`);
-    writeFileSync(file, text);
-    if (name === 'messages') {
-      const threads = parseLinkedInInbox(text);
-      writeFileSync(join(dir, `linkedin-threads-${today}.json`), `${JSON.stringify(threads, null, 2)}\n`);
-      say(`reply-watch: ${threads.length} LinkedIn conversation(s) read`);
-      await poll({ paths, config, today, now, messages: inboxMessages(threads, now.toISOString()), deps, say });
-    } else {
-      say(`reply-watch: ${await recordAccepted(paths, parseAcceptedConnections(text), today)} accepted invitation(s) recorded`);
-    }
+    say(name === 'messages' ? `reply-watch: ${done.read} LinkedIn conversation(s) read` : `reply-watch: ${done.recorded} accepted invitation(s) recorded`);
   }
   return 0;
 }
@@ -316,23 +310,17 @@ export function replyQuery(actionRows, nowMs) {
   return addrs.length ? `newer_than:3d from:(${[...addrs, 'mailer-daemon', 'postmaster'].join(' OR ')})` : '';
 }
 
-// The newest message of each conversation the search shows (at most cap), as poll messages. The id is Gmail's message
-// id, else the thread id and message count, so the same message has the same key on every run.
-export async function readReplyMail({ port, query, cap = REPLY_MAIL_CAP, now = new Date(), browser = withBrowser }) {
-  return browser(port, async (client) => {
-    const out = [];
-    for (const id of await listThreadIds(client, query, cap)) {
-      const msg = await readThread(client, threadUrl(id)).catch(() => null);
-      if (!msg?.text) continue;
-      const when = Date.parse(String(msg.date ?? ''));
-      out.push({ id: msg.id || `t-${id}-${msg.count ?? 0}`, ts: Number.isNaN(when) ? now.toISOString() : new Date(when).toISOString(), from: String(msg.from ?? ''), subject: '', text: String(msg.text), channel: 'email' });
-    }
-    return out;
+// readGmail messages as poll messages: the Gmail message id is the key, so the same message has the same key on every
+// run; a message with no text is dropped.
+export function replyMessages(messages, now = new Date()) {
+  return messages.filter((m) => m?.text).map((m) => {
+    const when = Date.parse(String(m.date ?? ''));
+    return { id: String(m.id), ts: Number.isNaN(when) ? now.toISOString() : new Date(when).toISOString(), from: String(m.from ?? ''), subject: '', text: String(m.text), channel: 'email' };
   });
 }
 
-// Replies and bounces by email, read in the automation Chrome with no model call, then the same poll (one drafting call
-// per new reply from an outreach contact; drafts go into a batch, nothing is sent here).
+// Replies and bounces by email, read through readGmail, then the same poll (one drafting call per new reply from an
+// outreach contact; drafts go into a batch, nothing is sent here).
 async function cmdGmail({ paths, config, now, today, deps, say }) {
   const actionRows = await readActionLog(join(paths.dataDir, 'action-log.tsv'));
   const query = replyQuery(actionRows, now.getTime());
@@ -340,23 +328,17 @@ async function cmdGmail({ paths, config, now, today, deps, say }) {
     say('reply-watch: no outreach email went out in the last 30 days; no Gmail read');
     return 0;
   }
-  const live = await (deps.chromeState ?? (() => liveState(paths.dataDir)))();
-  if (!live?.port) {
-    say('reply-watch: the automation Chrome is not running; Gmail replies are read on the next run');
+  if (!gateOpen(paths, config, deps, 'gmail')) {
+    say(`reply-watch: ${READS_OFF_REFUSAL}`);
     return 7;
   }
-  let messages;
-  try {
-    messages = await (deps.readReplyMail ?? readReplyMail)({ port: live.port, query, now, ...(deps.browser ? { browser: deps.browser } : {}) });
-  } catch (err) {
-    if (err instanceof SignInNeeded) {
-      say(`reply-watch: ${err.message}`);
-      return 5;
-    }
-    throw err;
+  const res = await (deps.readGmail ?? readGmail)({ paths, id: 'replies-gmail', kind: 'replies', query, cap: REPLY_MAIL_CAP, today, say: () => {} });
+  if (!res?.ok) {
+    say(`reply-watch: Gmail replies not read (skipped: ${res?.reason ?? 'error'}; the browser queue lists it)`);
+    return 7;
   }
-  await appendLedger(paths.dataDir, zeroRow({ date: today, step: 'gmail-read', feature: 'P4', rows: messages.length }));
-  say(`reply-watch: ${messages.length} Gmail conversation(s) read`);
+  const messages = replyMessages(res.messages ?? [], now);
+  say(`reply-watch: ${messages.length} Gmail message(s) read`);
   await poll({ paths, config, today, now, messages, deps, say });
   return 0;
 }

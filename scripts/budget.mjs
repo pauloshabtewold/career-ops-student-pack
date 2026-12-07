@@ -58,7 +58,8 @@ export const CEILINGS = deepFreeze({
   invite_withdraw_days: down(21, 'days', 'invite'),
   rounds_per_day: down(1, 'count', 'day'),
   linkedin_fresh_search_per_hour: down(1, 'count', 'hour'),
-  // Automated LinkedIn reads in the automation Chrome, each under its own hourly limit (phase 4 outreach).
+  // LinkedIn reads (scheduled through the read runner, or begun from the browser queue), each under its own hourly limit
+  // (phase 4 outreach).
   linkedin_contact_search_per_hour: down(3, 'count', 'hour'),
   linkedin_inbox_read_per_hour: down(2, 'count', 'hour'),
   // Email
@@ -120,8 +121,9 @@ const CHECKABLE = [
 ];
 // Events recorded as they happen; they are not budgeted and carry no gap.
 // linkedin.reply and linkedin.declined record what a contact did, so hygiene rules can stop after a no or a silence.
-// apply.pending is logged by chrome.mjs right before a submit click, and gmail.pending by lib/gmail-chrome.mjs right
-// before a Send click, so an item stays used even when the send log after the click fails.
+// apply.pending is logged by apply-gate.mjs record --submit right before a session's submit click (or by applied.mjs after
+// a click the student made), and gmail.pending by scripts/mail-send.mjs pending right before a Send click, so an item
+// stays used even when the send log after the click fails.
 // linkedin.pending --kind <send kind> is logged by scripts/linkedin-send.mjs right before the agent clicks Connect or Send
 // in the student's own Chrome: the same compare-and-set, and it counts as that send until the send is logged.
 const OBSERVED = ['apply.form_ok', 'linkedin.accept', 'linkedin.reply', 'linkedin.declined', 'apply.track-confirm', 'apply.policy', 'batch.approve', 'apply.pending', 'gmail.pending', 'linkedin.pending'];
@@ -231,8 +233,8 @@ function priorRefusal({ action, group, rows, session, isToday, refuse }) {
   return refuse(`${action} already refused in this period: ${why}`, { repeat: true, period: detailValue(prior.detail, 'period') ?? 'day' });
 }
 
-// A log of apply.easy_apply records a click that already happened: chrome.mjs checked the window before the click, so a
-// click at 21:59 whose log lands at 22:00 is still logged rather than refused.
+// A log of apply.easy_apply records a click that already happened (applied.mjs logs it after the click), so a click at
+// 21:59 whose log lands at 22:00 is still logged rather than refused.
 function windowRefusal({ action, args, group, local, refuse }) {
   if (group !== 'linkedin' || (action === 'apply.easy_apply' && args.recheck)) return null;
   const mins = local.hour * 60 + local.minute;
@@ -458,9 +460,10 @@ function freshSearchRule({ action, L, rows, nowMs, config, local }) {
   return result('wait', `fresh search: ${Math.max(thisHour.length, spaced.length)} of ${limit} this hour; earliest ${earliest}`, { earliest });
 }
 
-// Easy Apply keeps its own daily cap on top of every submit rule. It also counts inside submit_per_day: chrome.mjs logs
-// an apply.pending row before every click, Easy Apply included, and submitRows counts a pending row that has no
-// apply.submit. A --score is recorded with the submit; chrome.mjs submit always passes the fill plan's score.
+// Easy Apply keeps its own daily cap on top of every submit rule. It also counts inside submit_per_day: every submit,
+// Easy Apply included, has an apply.pending row (apply-gate.mjs record --submit, or applied.mjs), and submitRows counts a
+// pending row that has no apply.submit. A --score is recorded with the submit; apply-gate.mjs passes the fill plan's
+// score to its apply.submit check.
 function easyApplyRule(ctx) {
   const { action, args, L, count, isToday, cap } = ctx;
   const scored = typeof args.score === 'number' ? ctx : { ...ctx, args: { ...args, recheck: true } };
@@ -902,7 +905,7 @@ function logPending(env) {
   return logPendingRow(env, 'apply.pending', check, [flags.track && `track=${flags.track}`, `batch=${flags.batchId}`, `item=${flags.item}`]);
 }
 
-// gmail.pending, logged by lib/gmail-chrome.mjs before the Send click: gmail.send must still pass.
+// gmail.pending, logged by scripts/mail-send.mjs pending before the Send click: gmail.send must still pass.
 function logGmailPending(env) {
   const { flags, paths, config, session, clock } = env;
   const check = async (rows) => {
@@ -970,8 +973,8 @@ async function logBatchApprove({ flags, config, write, mkRow }) {
   return 0;
 }
 
-// The student's OK on a form finished in a session (chrome.mjs ok), bound to its commit hash, for an item of an
-// approval no send has spent yet; it spends nothing.
+// The student's OK on a form finished in a session, bound to its commit hash, for an item of an approval no send has spent
+// yet; it spends nothing. Its only logger was the retired chrome.mjs ok; the action stays so older logs still read.
 async function logFormOk({ flags, history, write, mkRow }) {
   const commit = String(flags.commit ?? '').replace(/[;=\s]/g, '');
   if (!flags.batchId || !Number.isInteger(flags.item) || !commit || !String(flags.approval ?? '').trim()) {
