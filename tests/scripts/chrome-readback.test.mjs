@@ -18,7 +18,7 @@ const PAGE = {
   '#first_name': { type: 'text', value: 'Jordan', text: null, checked: false, files: [] },
   '#source': { type: 'select', value: 'board', text: 'Job board (LinkedIn, Indeed)', checked: false, files: [] },
   '#why': { type: 'textarea', value: 'Globex builds route planning', text: null, checked: false, files: [] },
-  '#resume': { type: 'file', value: '', text: null, checked: false, files: ['Jordan-Testwell-Resume.pdf'] },
+  '#resume': { type: 'file', value: '', text: null, checked: false, files: ['Jordan_Testwell_resume.pdf'] },
 };
 const client = { send: async (_m, { expression }) => ({ result: { value: PAGE[/querySelector\("([^"]+)"\)/.exec(expression)?.[1]] ?? null } }) };
 
@@ -27,12 +27,12 @@ test('P3-RB1 readBackRow: option chosen, text kept or cut short, file attached, 
   assert.equal(readBackRow({ label: 'Source', value: 'Referral' }, PAGE['#source']).ok, false);
   const cut = readBackRow({ label: 'Why us', value: 'Globex builds route planning software used by delivery fleets' }, PAGE['#why']);
   assert.deepEqual([cut.ok, cut.note], [false, 'text cut short by the page']);
-  assert.equal(readBackRow({ label: 'Resume', upload: true, path: '/x/packages/2026-12-03-a/Jordan-Testwell-Resume.pdf' }, PAGE['#resume']).ok, true);
+  assert.equal(readBackRow({ label: 'Resume', upload: true, path: '/x/packages/2026-12-03-a/Jordan_Testwell_resume.pdf' }, PAGE['#resume']).ok, true);
   assert.equal(readBackRow({ label: 'Phone', value: '555-0100' }, null).note, 'field not found after the fill');
 });
 
 test('P3-RB2 readBack reads every filled field and upload; one mismatch makes the whole read-back fail', async () => {
-  const good = await readBack(client, 's1', [{ label: 'First name', selector: '#first_name', value: 'Jordan' }, { label: 'Source', selector: '#source', value: 'Job board (LinkedIn, Indeed)' }], [{ selector: '#resume', path: '/p/Jordan-Testwell-Resume.pdf' }]);
+  const good = await readBack(client, 's1', [{ label: 'First name', selector: '#first_name', value: 'Jordan' }, { label: 'Source', selector: '#source', value: 'Job board (LinkedIn, Indeed)' }], [{ selector: '#resume', path: '/p/Jordan_Testwell_resume.pdf' }]);
   assert.equal(good.ok, true);
   assert.equal(good.rows.length, 3);
   assert.ok(good.rows.every((r) => !('value' in r)), 'rows carry no values, only labels and notes');

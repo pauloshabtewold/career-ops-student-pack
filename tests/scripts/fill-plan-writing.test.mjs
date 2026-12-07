@@ -1,7 +1,7 @@
 // scripts/fill-plan.mjs phase 3 writing and filling: the one tailoring call also writes the cover letter, the why-us
 // answer and the talk notes the form needs; a failing answer gets the one shared repair call; a why-us with no personal
 // tie and a trap question are never answered; a reworded question waits for one confirmation; the exact package is saved
-// (Firstname-Lastname-Resume.pdf, the letter, the answers, the ids line) and is what the plan uploads; the first
+// (Firstname_Lastname_resume.pdf, the letter, the answers, the ids line) and is what the plan uploads; the first
 // applications are shown in full; account sites are listed for one sitting. Model, render and ATS steps are fakes
 // (tests/helpers/tailor-stubs.mjs); the real cover.mjs writeCover checks the letter. Fake data only.
 //
@@ -104,8 +104,8 @@ test('P3-W1 one tailoring call writes the letter, the why-us answer within its l
   const letter = readFileSync(plan.cover, 'utf8').trim();
   assert.equal(letter.split('\n\n').length, 3);
   assert.ok(wordCount(letter) >= 200 && wordCount(letter) <= 250);
-  assert.equal(basename(plan.resume), 'Jordan-Testwell-Resume.pdf');
-  assert.deepEqual(plan.uploads.map((u) => basename(u.path)).sort(), ['Jordan-Testwell-Cover-Letter.txt', 'Jordan-Testwell-Resume.pdf']);
+  assert.equal(basename(plan.resume), 'Jordan_Testwell_resume.pdf');
+  assert.deepEqual(plan.uploads.map((u) => basename(u.path)).sort(), ['Jordan_Testwell_cover_letter.txt', 'Jordan_Testwell_resume.pdf']);
   assert.ok(Object.keys(plan.talk).length >= 1, 'a talk note per bullet');
   const manifest = JSON.parse(readFileSync(plan.package, 'utf8'));
   assert.match(manifest.letterId, /^l[0-9a-f]{10}$/);
