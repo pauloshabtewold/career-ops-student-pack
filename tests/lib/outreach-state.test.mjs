@@ -7,7 +7,8 @@
 // company names (the company key is added too); a reply from a contact is logged as linkedin.reply.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { contactRecords, inviteAccepted, closedStage, stageOf, nextAction } from '../../lib/outreach-state.mjs';
+import { contactRecords, inviteAccepted, closedStage, stageOf, nextAction, referralBar, REFERRAL_AFTER_EXCHANGES } from '../../lib/outreach-state.mjs';
+import { OUTREACH_STYLES } from '../../lib/shared/outreach-text.mjs';
 import { companyKey } from '../../lib/company-key.mjs';
 import { DAY, at, shiftDate, liRow, row, makePack } from '../helpers/budget-harness.mjs';
 import { A, B, C, ACME, GLOBEX, contact, writeContacts, due, linesFor, openerLines, asList, kindOf, out } from '../helpers/outreach-harness.mjs';
@@ -123,4 +124,25 @@ test('M-004-S23-osdr contacts.tsv rows connect then accepted make A connected wi
   const text = await duePack([...rows, contact(d(1), ACME, B, 'accepted')], [li(25, 'linkedin.connect', A)]);
   assert.equal(openerLines(text, A, ACME).length, 1, `A has a warm opener due:\n${text}`);
   assert.deepEqual(openerLines(text, B, ACME), [], `B is held at Acme:\n${text}`);
+});
+
+// M-002-S4: a conversation style may raise the referral bar but never lower it.
+test('M-002-S4-gprg a long-rapport contact gets a reply at 2 and 3 replies and a referral ask at 4; an unstyled contact asks at 2', () => {
+  assert.equal(referralBar(), REFERRAL_AFTER_EXCHANGES);
+  assert.equal(referralBar(1), 2, 'a bar below two never lowers it');
+  assert.equal(referralBar('x'), 2);
+  assert.equal(referralBar(4), 4);
+  // Exchanges alternate: a message, then their reply, n times; the last reply is unanswered.
+  const talked = (n) => ({ name: A, company: ACME, sheetStage: 'accepted', sheetDate: d(30), sheetAccepted: true, connects: 1, lastConnect: Number(ago(30)), accepts: [], withdrawn: false, declined: false, nudges: [],
+    messages: Array.from({ length: n }, (_, i) => Number(ago(20 - 2 * i))), replies: Array.from({ length: n }, (_, i) => Number(ago(19 - 2 * i))) });
+  const open = new Set([ACME]);
+  const bar = OUTREACH_STYLES['long-rapport'].referralAfter;
+  assert.equal(bar, 4);
+  assert.equal(nextAction(talked(2), { nowMs: NOW, openPostings: open, referralAfter: bar }).action, 'reply');
+  assert.equal(nextAction(talked(3), { nowMs: NOW, openPostings: open, referralAfter: bar }).action, 'reply');
+  assert.equal(nextAction(talked(4), { nowMs: NOW, openPostings: open, referralAfter: bar }).action, 'referral-ask');
+  assert.equal(nextAction(talked(2), { nowMs: NOW, openPostings: open }).action, 'referral-ask', 'unstyled keeps the bar of two');
+  assert.equal(nextAction(talked(2), { nowMs: NOW, openPostings: open, referralAfter: 1 }).action, 'referral-ask');
+  assert.equal(stageOf(talked(3), NOW, { referralAfter: bar }), 'chatting');
+  assert.equal(stageOf(talked(3), NOW), 'rapport');
 });

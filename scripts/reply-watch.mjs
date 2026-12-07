@@ -27,6 +27,7 @@ import { createClock } from '../lib/clock.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { SignInNeeded, listThreadIds, readThread, threadUrl } from '../lib/gmail-chrome.mjs';
 import { runHeadless } from '../lib/headless.mjs';
+import { readStyles } from '../lib/outreach-lessons.mjs';
 import { ping } from '../lib/outreach-ping.mjs';
 import { lower } from '../lib/outreach-state.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
@@ -102,8 +103,11 @@ async function logObserved({ paths, actionRows, now, today }, action, who, key =
 const DRAFT_KIND = { thanks: 'thanks', 'invite-reply': 'invite-reply', reply: 'reply' };
 
 // One drafting call for one reply, in the contact's tone, checked like every outreach draft; held when it still fails.
+// A LinkedIn reply keeps the contact's stored conversation style; reply-watch only reads the styles ledger, since a style
+// starts at a first opener and this is never one.
 async function draftReply({ who, kind, posting, ctx }) {
-  const item = { id: '1', channel: who.channel, kind: who.channel === 'linkedin' && kind === 'invite-reply' ? 'reply' : kind, contact: { name: who.name, headline: who.headline }, replyText: who.text };
+  const style = who.channel === 'linkedin' ? (ctx.styles?.get(`${lower(who.name)}|${lower(who.company)}`)?.style ?? '') : '';
+  const item = { id: '1', channel: who.channel, kind: who.channel === 'linkedin' && kind === 'invite-reply' ? 'reply' : kind, contact: { name: who.name, headline: who.headline }, replyText: who.text, ...(style ? { style } : {}) };
   const job = { ...item, company: who.company, title: posting.title, jobId: posting.jobId };
   const prompt = draftPrompt({ items: [item], facts: ctx.facts, posting: { company: who.company, title: posting.title, jobId: posting.jobId }, student: ctx.student, tone: toneOf(who.text), templates: ctx.templates, tag: Math.random().toString(16).slice(2, 10) });
   let flags = [];
@@ -146,7 +150,7 @@ export async function poll({ paths, config, today, now, input, messages: given =
   const { cv, digest, candidate, facts } = studentFacts({ ...paths, configDir: paths.configDir ?? join(paths.root, 'config') });
   const studentName = String(candidate.full_name ?? '').trim() || (/^#\s+([^:\n]+)/m.exec(cv)?.[1].trim() ?? '');
   const sign = signature({ name: studentName, school: config.outreach?.school ?? '', linkedin: config.outreach?.linkedin_url ?? '' });
-  const ctx = { facts, sources: [cv, digest, ...Object.values(candidate).map(String)].join('\n'), sign, student: { name: studentName, school: config.outreach?.school ?? '' }, templates: deps.templates ?? readTemplates(paths.dataDir), agent: config.agent ?? 'claude', dataDir: paths.dataDir, today, source: deps.source ?? 'scheduled', root: paths.root, headless: deps.headless ?? runHeadless };
+  const ctx = { facts, sources: [cv, digest, ...Object.values(candidate).map(String)].join('\n'), sign, student: { name: studentName, school: config.outreach?.school ?? '' }, templates: deps.templates ?? readTemplates(paths.dataDir), styles: deps.styles ?? readStyles(paths.dataDir), agent: config.agent ?? 'claude', dataDir: paths.dataDir, today, source: deps.source ?? 'scheduled', root: paths.root, headless: deps.headless ?? runHeadless };
   const applied = appliedPostings(paths.dataDir, actionRows);
   const items = [];
   const notes = [];
@@ -218,7 +222,7 @@ export async function poll({ paths, config, today, now, input, messages: given =
     const text = who.channel === 'email' ? assembleEmail({ first: first(who.name), body: res.draft.body, sign }) : assembleLinkedIn({ first: first(who.name), body: res.draft.body });
     const kind = res.job.kind;
     const notBefore = who.channel === 'email' ? emailNotBefore({ nowMs: now.getTime(), timeZone: config.timezone || 'UTC', kind }) : now.toISOString();
-    items.push({ company: who.company, role: `${who.name} (${event} ${kind}${who.channel === 'email' ? `, email to ${who.email}` : ''})`, score: null, preview: [text, ...extra].join('\n\n'), link: '', message: text, action: kind === 'reply' ? 'reply' : kind, channel: who.channel, target: who.name, not_before: notBefore, ...(who.channel === 'email' ? { to: who.email, subject: res.draft.subject, ...(kind === 'reply' || kind === 'thanks' || kind === 'invite-reply' ? {} : { not_after: notAfterOf(notBefore) }) } : {}) });
+    items.push({ company: who.company, role: `${who.name} (${event} ${kind}${who.channel === 'email' ? `, email to ${who.email}` : ''})`, score: null, preview: [text, ...extra].join('\n\n'), link: '', message: text, action: kind === 'reply' ? 'reply' : kind, channel: who.channel, target: who.name, not_before: notBefore, ...(res.job.style ? { style: res.job.style } : {}), ...(who.channel === 'email' ? { to: who.email, subject: res.draft.subject, ...(kind === 'reply' || kind === 'thanks' || kind === 'invite-reply' ? {} : { not_after: notAfterOf(notBefore) }) } : {}) });
   }
   if (!dryRun) writeSeen(paths.dataDir, seen);
   for (const n of notes) say(`reply-watch: ${n}`);
