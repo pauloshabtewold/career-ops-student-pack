@@ -416,3 +416,12 @@ test('r4 when the page wording cannot be read before the click, submit refuses (
     rmSync(d, { recursive: true, force: true });
   }
 });
+
+test('a confirmation page that also offers a sign-in counts as confirmed; a new password box or sign-in alone does not', () => {
+  const page = (innerText, passwords = 0) => ({ body: { innerText }, querySelector: () => null, querySelectorAll: (sel) => (sel === 'input[type=password]' ? Array.from({ length: passwords }) : []) });
+  const outcome = (document) => runInNewContext(outcomeCheck({ confirm: 0, signin: 0, password: 0 }), { document, CSS: { escape: String }, getComputedStyle: () => ({}) });
+  assert.equal(outcome(page('Thank you for applying. Sign in to keep tabs on your application.')).state, 'confirmed');
+  assert.equal(outcome(page('Thank you for applying. Sign in to continue.', 1)).state, 'unconfirmed', 'a new password box is a wall');
+  assert.equal(outcome(page('Sign in to continue.')).state, 'unconfirmed');
+  assert.equal(outcome(page('Nothing here yet.')).state, 'waiting');
+});

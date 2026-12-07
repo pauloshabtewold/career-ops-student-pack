@@ -205,6 +205,9 @@ const readPlan = (file) => {
 // plan whose read recorded its form but saved no submit, or whose read is too old to name its form, is never ready: it
 // is the student's to finish.
 export function planWait(plan) {
+  // A form finished in a session goes out only from a session, after the student's OK on the filled form; a refill here
+  // would also wipe what was picked by hand.
+  if (plan?.session?.changed) return 'waits for you: it was finished in a session; it goes out after your OK on the filled form (chrome.mjs commit, ok, submit)';
   if (!Array.isArray(plan?.fields) || !plan.fields.length) return 'waits for a fill in a session (no form was read for it)';
   const finish = planFinishReason(plan);
   if (finish) return `not submitted: finish these yourself: ${finish}`;
@@ -297,6 +300,12 @@ async function submitApproved({ paths, today, child, tally, shouldStop = () => n
       continue;
     }
     if (it.plan && existsSync(it.plan)) {
+      // A form finished in a session is never replanned or refilled here: a replan would write a fresh plan without it.
+      const sessionHold = readPlan(it.plan)?.session?.changed ? planWait(readPlan(it.plan)) : null;
+      if (sessionHold) {
+        wait(`${name} ${sessionHold}`);
+        continue;
+      }
       const unread = replanUnread({ paths, child, it });
       if (typeof unread === 'string') {
         wait(`${name} ${unread}`);

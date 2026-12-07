@@ -5,6 +5,13 @@
 // never touched. Claude Code, Codex and a scheduled run all reach the same browser through this one CLI.
 // Usage: chrome.mjs open [--headless] | status [--json] | read <url> [--links] [--people] [--frame] | read-form --url URL | close
 //        chrome.mjs fill --plan FILE | submit --batch-id ID --item N [--kind apply|easy-apply]   [--root R] [--data-dir D]
+//        chrome.mjs commit --batch-id ID --item N | ok --batch-id ID --item N "<the student's words>"
+// commit is for a form finished in a session (answers picked, a renamed resume or a letter attached by hand): it re-reads
+// the item's open tab without typing anything, writes every live value into the plan (source session), refreshes the
+// read-back, the tab sentinel, the submit read and a screenshot, and marks the plan session-changed with a commit hash.
+// The autopilot never refills or submits a session-changed plan (planWait). ok logs apply.form_ok, the student's OK on
+// that filled form, bound to the commit hash; submit of a session-changed plan needs that row and re-reads the live form
+// before the click, so a form changed after the OK is never sent.
 // read --frame starts the output with URL: and TITLE: lines; read --people adds profile (/in/) links to --links.
 // read --links lists only the page's LinkedIn job and company links (jobs/view and company hrefs), up to 200.
 // read-form reads the posting's application form (labels, names, types and selectors, never values) into
@@ -28,10 +35,11 @@
 // be logged), 6 CAPTCHA or bot check
 // (finish it yourself), 7 automation Chrome not running or its profile held by a Chrome this CLI did not record.
 import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { readActionLog } from '../lib/action-log.mjs';
+import { detailValue, readActionLog } from '../lib/action-log.mjs';
 import { UsageError, isMain, parseArgs, runCli } from '../lib/args.mjs';
 import { EMPTY_READ_TRIES, FIELDS_DIR, SENSITIVE_KEY, atsOf, clearEmptyReads, formFieldsFile, formUrl, recordEmptyRead } from '../lib/ats-fields.mjs';
 import { addFinishYourself, readBatch } from '../lib/batch-file.mjs';
@@ -453,8 +461,11 @@ export const outcomeCheck = (before) => `(() => {
   const before = ${JSON.stringify(signsOf(before))};
   if (!before) return { state: 'unconfirmed', detail: 'the page wording before the click could not be read' };
   ${SIGNS}
-  if (signs.password > before.password || signs.signin > before.signin) return { state: 'unconfirmed', detail: 'the submit led to a sign-in or create-account page' };
+  // A new password box is a sign-in or account wall whatever else the page says. New confirmation wording beats new
+  // sign-in wording: Greenhouse's confirmation page adds "Sign in to keep tabs on your application".
+  if (signs.password > before.password) return { state: 'unconfirmed', detail: 'the submit led to a sign-in or create-account page' };
   if (signs.confirm > before.confirm) return { state: 'confirmed', detail: 'confirmation text' };
+  if (signs.signin > before.signin) return { state: 'unconfirmed', detail: 'the submit led to a sign-in or create-account page' };
   return { state: 'waiting' }; })()`;
 
 const siteOf = (url) => {
@@ -774,6 +785,233 @@ async function cmdFill({ dataDir, flags, deps, say }) {
   return res.code;
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// session commit and the student's OK on the filled form (port of the personal chrome.mjs commit and ok)
+
+const hasValue = (v) => v !== undefined && v !== null && v !== '';
+export const SESSION_SOURCE = 'session';
+const typeOf = (f) => String(f?.type ?? '').toLowerCase().replace(/^select-(one|multiple)$/, 'select');
+
+// What a session-changed plan reads back: every field with a value (file fields included), the uploads no field already
+// names, and the files a session attached by hand (only their names are known).
+export async function sessionReadBack(client, sessionId, plan) {
+  const fields = (plan.fields ?? []).filter((f) => f.selector && hasValue(f.value));
+  const uploads = (plan.uploads ?? []).filter((u) => u.selector && u.path && !fields.some((f) => f.selector === u.selector));
+  const back = await readBack(client, sessionId, fields, uploads);
+  const rows = [...back.rows];
+  for (const up of plan.sessionUploads ?? []) {
+    rows.push(readBackRow({ label: `upload ${up.name}`, selector: up.selector, upload: true, path: up.name }, await readField(client, sessionId, up.selector)));
+  }
+  return { ok: rows.every((r) => r.ok), rows };
+}
+
+// The hash the student's OK is bound to: the values the plan will submit, the files, the tab address and the submit read.
+export function commitHash(plan) {
+  const pairs = (list, a, b) => (list ?? []).filter((x) => x?.selector && hasValue(x[b])).map((x) => [x[a], String(x[b])]).sort((x, y) => (x[0] + x[1]).localeCompare(y[0] + y[1]));
+  const pick = {
+    fields: pairs(plan.fields, 'selector', 'value'),
+    uploads: pairs(plan.uploads, 'selector', 'path'),
+    session: pairs(plan.sessionUploads, 'selector', 'name'),
+    url: plan.tab?.url ?? null,
+    tab: plan.tab?.targetId ?? null,
+    submit: [plan.formSelector ?? null, plan.submitSelector ?? null, plan.submitText ?? null, plan.submitSignature ?? null],
+  };
+  return createHash('sha256').update(JSON.stringify(pick)).digest('hex').slice(0, 16);
+}
+
+// One live field as a plan answer: the text, the picked option or radio choice, Yes for a ticked box; null when the field
+// holds no answer.
+export function liveAnswer(got) {
+  if (!got || typeof got !== 'object') return null;
+  if (got.type === 'checkbox') return got.checked ? 'Yes' : null;
+  if (got.type === 'radio') return got.checked ? (squash(got.text) || squash(got.value) || null) : null;
+  if (got.type === 'select' || got.type === 'select-one') return hasValue(got.value) ? (squash(got.text) || squash(got.value)) : null;
+  return hasValue(squash(got.value)) ? String(got.value) : null;
+}
+
+// Merges the live form into the plan; the page is the truth, since the student or the session finished the form there.
+// live is [{ field (read-form field: selector, label, name, type, required), got (cdp readField) }]. A plan value the page
+// still holds stays as written; a different or new answer is written with source session; an answer cleared on the page
+// is cleared in the plan. A file the session attached that the plan does not name goes to sessionUploads (its path is
+// unknown, so fill never sets it again). Password and card, bank or government id fields are never stored. Returns
+// { plan, changed: [labels], empty: [labels of required fields with no answer] }.
+export function mergeLive(plan, live) {
+  const fields = (plan.fields ?? []).map((f) => ({ ...f }));
+  let uploads = (plan.uploads ?? []).map((u) => ({ ...u }));
+  const sessionUploads = [];
+  const changed = [];
+  const empty = [];
+  const radioNames = new Set();
+  const nameOf = (sel) => live.find((l) => l.field.selector === sel)?.field.name;
+  for (const { field: r, got } of live) {
+    const label = r.label || r.name || r.selector;
+    const type = typeOf(r);
+    if (!r.selector || type === 'password' || isSensitive({ label: r.label, name: r.name, autocomplete: r.autocomplete })) continue;
+    if (type === 'radio') {
+      if (r.name && radioNames.has(r.name)) continue;
+      if (r.name) radioNames.add(r.name);
+    }
+    if (type === 'file') {
+      const name = got?.files?.[0] ?? null;
+      const planned = fields.find((f) => f.selector === r.selector && typeOf(f) === 'file' && hasValue(f.value))?.value ?? uploads.find((u) => u.selector === r.selector)?.path ?? (plan.sessionUploads ?? []).find((u) => u.selector === r.selector)?.name;
+      if (!name) {
+        if (r.required) empty.push(label);
+        else if (planned) {
+          // A planned file taken off the form on purpose is taken off the plan too.
+          uploads = uploads.filter((u) => u.selector !== r.selector);
+          for (const f of fields) if (f.selector === r.selector && typeOf(f) === 'file') Object.assign(f, { value: '', source: SESSION_SOURCE });
+          changed.push(label);
+        }
+        continue;
+      }
+      if (planned && baseName(planned) === name) {
+        const kept = (plan.sessionUploads ?? []).find((u) => u.selector === r.selector && u.name === name);
+        if (kept) sessionUploads.push(kept);
+        continue;
+      }
+      uploads = uploads.filter((u) => u.selector !== r.selector);
+      for (const f of fields) if (f.selector === r.selector && typeOf(f) === 'file') Object.assign(f, { value: '', source: SESSION_SOURCE });
+      sessionUploads.push({ selector: r.selector, label, name });
+      changed.push(label);
+      continue;
+    }
+    const answer = liveAnswer(got);
+    // A required box the batch line lists as a consent is ticked by submit, so it is not an empty field here.
+    const consent = (plan.consents ?? []).some((c) => c?.selector === r.selector);
+    if (answer === null && r.required && !consent) empty.push(label);
+    const at = fields.findIndex((f) => f.selector === r.selector || (type === 'radio' && r.name && typeOf(f) === 'radio' && nameOf(f.selector) === r.name));
+    if (at !== -1) {
+      const f = fields[at];
+      if (hasValue(f.value) && readBackRow(f, got).ok) continue;
+      if (!hasValue(f.value) && answer === null) continue;
+      fields[at] = { ...f, value: typeOf(f) === 'checkbox' ? (got?.checked ? 'Yes' : 'No') : (answer ?? ''), source: SESSION_SOURCE };
+      changed.push(label);
+    } else if (answer !== null) {
+      fields.push({ selector: r.selector, label: r.label, name: r.name, type, value: answer, required: Boolean(r.required), source: SESSION_SOURCE });
+      changed.push(label);
+    }
+  }
+  return { plan: { ...plan, fields, uploads, sessionUploads }, changed, empty };
+}
+
+// The submit read of the live form, in the plan keys fill-plan writes; keys of an older read are dropped.
+export function withSubmitRead(plan, read) {
+  const out = { ...plan };
+  for (const k of ['formSelector', 'submitSelector', 'submitText', 'submitSignature', 'uploadOutside']) delete out[k];
+  if (!read || read.form === undefined) return out;
+  return {
+    ...out,
+    formSelector: read.form ?? null,
+    submitSelector: read.submit ?? null,
+    ...(typeof read.submitText === 'string' ? { submitText: read.submitText } : {}),
+    ...(read.submit && read.submitSignature ? { submitSignature: read.submitSignature } : {}),
+    ...(read.uploadOutside ? { uploadOutside: true } : {}),
+  };
+}
+
+// Re-reads the item's open tab (by the id fill recorded, else the tab showing its form) without typing, ticking or
+// clicking anything, and returns the committed plan: { code, plan, changed, problems }.
+export async function commitPlan(client, plan, { shotFile = null, now = () => new Date() } = {}) {
+  const page = (await attachById(client, plan.tab?.targetId)) ?? (await attachTo(client, formUrl(plan.url)));
+  if (!page) return { code: EXIT.refused, problems: [`no open tab holds the form for ${plan.link ?? plan.url}; open it and finish it there, then commit`] };
+  const { sessionId } = page;
+  const captcha = await detectCaptcha(client, sessionId);
+  if (captcha) return { code: EXIT.captcha, problems: [`${siteOf(plan.url)} shows a ${captcha}; solve it in the tab, then commit`] };
+  const read = await readApplicationForm(client, sessionId);
+  const live = [];
+  for (const field of read.fields.filter((f) => f?.selector)) live.push({ field, got: await readField(client, sessionId, field.selector) });
+  const merged = mergeLive(plan, live);
+  if (merged.empty.length) return { code: EXIT.needsUser, problems: [`blocked-on-user: required field(s) still empty in the tab: ${merged.empty.join(', ')}; finish them, then commit`] };
+  const textField = merged.plan.fields.find((f) => f.selector && !f.slot && TEXT_TYPES.has(typeOf(f)) && hasValue(f.value));
+  const tab = { targetId: page.targetId, url: await pageUrl(client, sessionId), sentinel: textField ? { selector: textField.selector, value: String(textField.value) } : null };
+  let next = withSubmitRead({ ...merged.plan, tab }, read);
+  const back = await sessionReadBack(client, sessionId, next);
+  const problems = [];
+  let shot = null;
+  if (shotFile) {
+    try {
+      writeFileSync(shotFile, await screenshot(client, sessionId), { mode: 0o600 });
+      shot = shotFile;
+    } catch {
+      problems.push('the filled-form screenshot could not be taken');
+    }
+  }
+  next = { ...next, readBack: back, ...(shot ? { shot } : {}) };
+  const at = now().toISOString();
+  const fieldsBefore = Array.isArray(plan.session?.fields) ? plan.session.fields : [];
+  next.session = { ...(plan.session ?? {}), changed: true, at: plan.session?.at ?? at, fields: [...new Set([...fieldsBefore, ...merged.changed])], commit: { hash: commitHash(next), at } };
+  return { code: back.ok ? EXIT.ok : EXIT.refused, plan: next, changed: merged.changed, problems };
+}
+
+async function cmdCommit({ dataDir, flags, deps, say }) {
+  if (!flags.batchId || !Number.isInteger(flags.item)) throw new UsageError('commit needs --batch-id ID --item N');
+  const found = resolveSubmitPlan(dataDir, flags.batchId, flags.item);
+  if (found.problem || found.unverified) {
+    say(`chrome: ${found.problem ?? `batch ${flags.batchId} has no batch file, so item ${flags.item} cannot be matched to its line`}; nothing was committed`);
+    return found.refused || found.unverified ? EXIT.refused : EXIT.usage;
+  }
+  const { plan } = found;
+  const live = await liveState(dataDir, deps);
+  if (!live) {
+    say('chrome: automation Chrome is not running; run node student/scripts/chrome.mjs open');
+    return EXIT.notRunning;
+  }
+  const shotFile = plan.planFile.replace(/\.json$/, '-filled.png');
+  const res = await withBrowser(live.port, (client) => commitPlan(client, plan, { shotFile }), deps);
+  for (const p of res.problems) say(`chrome: ${p}`);
+  if (!res.plan) return res.code;
+  for (const r of res.plan.readBack.rows) say(`chrome: read-back: ${r.label}: ${r.ok ? 'ok' : 'MISMATCH'} (${r.note})`);
+  if (res.code !== EXIT.ok) {
+    say(`chrome: the read-back of item ${flags.item} did not match, so the plan was not changed; fix the fields in the tab, then commit again`);
+    return res.code;
+  }
+  // The plan before the commit stays beside it, so a wrong commit can be undone by hand.
+  copyFileSync(plan.planFile, `${plan.planFile}.bak-commit`);
+  const { planFile, ...stored } = res.plan;
+  writeAtomic(planFile, `${JSON.stringify(stored, null, 2)}\n`);
+  say(`chrome: committed item ${flags.item} of ${flags.batchId}: ${res.changed.length} field(s) from the session${res.changed.length ? ` (${res.changed.join(', ')})` : ''}; commit ${res.plan.session.commit.hash}`);
+  say(`chrome: waits for the student's OK on the filled form${res.plan.shot ? ` (screenshot ${res.plan.shot})` : ''}; after it: node student/scripts/chrome.mjs ok --batch-id ${flags.batchId} --item ${flags.item} "<their words>", then submit`);
+  return EXIT.ok;
+}
+
+// Words that hold the form back instead of approving it.
+const NOT_OK = /\b(no|not|don'?t|do not|wait|hold|stop|cancel|later)\b/i;
+
+// The apply.form_ok row for this item and commit, or undefined.
+export const formOkRow = (rows, batchId, item, hash) => rows.find((r) => r.action === 'apply.form_ok' && detailValue(r.detail, 'batch') === batchId && Number(detailValue(r.detail, 'item')) === item && detailValue(r.detail, 'commit') === hash);
+
+async function cmdOk({ dataDir, paths, flags, positionals, deps, say }) {
+  const words = positionals.join(' ').trim();
+  if (!flags.batchId || !Number.isInteger(flags.item) || !words) throw new UsageError('ok needs --batch-id ID --item N "<the student\'s words>"');
+  if (NOT_OK.test(words)) {
+    say(`chrome: "${words}" does not read as an OK; nothing was logged`);
+    return EXIT.refused;
+  }
+  const unapproved = await approvalProblem(dataDir, flags.batchId, flags.item);
+  const found = unapproved ? { problem: unapproved, refused: true } : resolveSubmitPlan(dataDir, flags.batchId, flags.item);
+  if (found.problem || found.unverified) {
+    say(`chrome: ${found.problem ?? `batch ${flags.batchId} has no batch file`}; nothing was logged`);
+    return found.refused || found.unverified ? EXIT.refused : EXIT.usage;
+  }
+  const { plan } = found;
+  const hash = plan.session?.commit?.hash;
+  if (!plan.session?.changed || !hash) {
+    say(`chrome: item ${flags.item} of ${flags.batchId} has no committed session fill; run chrome.mjs commit --batch-id ${flags.batchId} --item ${flags.item} first; nothing was logged`);
+    return EXIT.refused;
+  }
+  if (commitHash(plan) !== hash || !plan.readBack?.ok) {
+    say(`chrome: the plan for item ${flags.item} changed after its commit; commit it again and look at the new screenshot; nothing was logged`);
+    return EXIT.refused;
+  }
+  const res = budgetCall(paths, 'log', 'apply.form_ok', plan, ['--target', plan.url, '--approval', words, '--commit', hash], deps.runner);
+  if (res.code !== 0) {
+    say(`chrome: budget.mjs could not log the OK (${childLine(res)}); nothing was logged`);
+    return EXIT.refused;
+  }
+  say(`chrome: logged the OK on the filled form of item ${flags.item} of ${flags.batchId} (commit ${hash}); submit it with node student/scripts/chrome.mjs submit --batch-id ${flags.batchId} --item ${flags.item}`);
+  return EXIT.ok;
+}
+
 // The budget check runs as a child process with the same --batch-id and --item that the log records after the click.
 export function budgetCall(paths, verb, action, plan, extra = [], runner = runResult) {
   const args = [join(paths.packRoot, 'scripts', 'budget.mjs'), verb, action, '--company', plan.company, '--batch-id', plan.batchId, '--item', String(plan.item), '--root', paths.root, '--data-dir', paths.dataDir, ...extra];
@@ -904,6 +1142,16 @@ export async function clickSubmit(client, { plan, paths, item, runner, wait = sl
   const s = plan.tab.sentinel;
   if (s && (await readValue(client, page.sessionId, s.selector)) !== s.value) return { state: 'not-filled', detail: s.selector };
   if (await detectCaptcha(client, page.sessionId)) return { state: 'captcha' };
+  // A session-changed form is read back live, field by field, so nothing changed after the student's OK goes out.
+  if (plan.session?.changed) {
+    const back = await sessionReadBack(client, page.sessionId, plan);
+    if (!back.ok) return { state: 'changed-since-commit', detail: back.rows.filter((r) => !r.ok).map((r) => `${r.label} (${r.note})`).join('; ') };
+    // The whole form is merged again, so an answer added after the OK (a box typed into, a file attached) refuses too.
+    const live = [];
+    for (const field of ((await readApplicationForm(client, page.sessionId)).fields).filter((f) => f?.selector)) live.push({ field, got: await readField(client, page.sessionId, field.selector) });
+    const drift = mergeLive(plan, live);
+    if (drift.changed.length || drift.empty.length) return { state: 'changed-since-commit', detail: [...drift.changed.map((l) => `${l} (changed in the tab)`), ...drift.empty.map((l) => `${l} (empty)`)].join('; ') };
+  }
   // A plan clicks only the button its form read found (formSelector, null for a whole-page read, which saves no submit),
   // only inside that form; a plan with no formSelector key was refused above as a stale read. Every button must also be
   // a real submit of a form holding a filled field.
@@ -987,6 +1235,18 @@ async function cmdSubmit({ dataDir, paths, flags, deps, say }) {
     say(`chrome: item ${flags.item} of ${flags.batchId}: the read-back of the filled form did not match the plan: ${bad}; fix those fields and fill again; nothing was clicked`);
     return EXIT.refused;
   }
+  // A form finished in a session goes out only after its commit and the student's OK on that commit (apply.form_ok).
+  if (plan.session?.changed) {
+    const hash = plan.session.commit?.hash;
+    if (!hash || commitHash(plan) !== hash) {
+      say(`chrome: item ${flags.item} of ${flags.batchId} was changed in a session after its last commit; run node student/scripts/chrome.mjs commit --batch-id ${flags.batchId} --item ${flags.item}, show the new screenshot, then log the OK; nothing was clicked`);
+      return EXIT.refused;
+    }
+    if (!formOkRow(await readActionLog(join(dataDir, 'action-log.tsv')), flags.batchId, flags.item, hash)) {
+      say(`chrome: blocked-on-user: item ${flags.item} of ${flags.batchId} waits for the student's OK on the filled form${plan.shot ? ` (screenshot ${plan.shot})` : ''}; after it: node student/scripts/chrome.mjs ok --batch-id ${flags.batchId} --item ${flags.item} "<their words>"; nothing was clicked`);
+      return EXIT.needsUser;
+    }
+  }
   if (unfilled(plan)) {
     say(`chrome: item ${flags.item} of ${flags.batchId} has text fields but no fill typed one (no fill sentinel); ${REFILL(plan)}; nothing was clicked`);
     return EXIT.refused;
@@ -1024,7 +1284,11 @@ function finishRefused(addFinish, dataDir, flags, entry) {
   }
 }
 
-const REFILL = (plan) => `fill it again with node student/scripts/chrome.mjs fill --plan ${plan.planFile}, then submit`;
+// A session-finished plan is never refilled (that would lose the files attached by hand): it is finished in the tab again
+// and committed again.
+const REFILL = (plan) => (plan.session?.changed
+  ? `open ${plan.link ?? plan.url} in the automation Chrome, finish it there, then run node student/scripts/chrome.mjs commit --batch-id ${plan.batchId} --item ${plan.item} and get a new OK`
+  : `fill it again with node student/scripts/chrome.mjs fill --plan ${plan.planFile}, then submit`);
 
 // A plan with a text field to type whose last fill typed none (its tab has no sentinel): submitting would click on a
 // blank or half-filled form, the same rule the autopilot's fill hold applies.
@@ -1036,6 +1300,7 @@ export function afterClick({ clicked, plan, paths, flags, action, dataDir, deps 
     'no-tab': () => `the tab filled for item ${flags.item} is gone; ${REFILL(plan)}`,
     'tab-moved': () => `the tab filled for item ${flags.item} now shows ${clicked.detail ?? 'another page'}; ${REFILL(plan)}`,
     'not-filled': () => `the tab for item ${flags.item} no longer holds its filled ${clicked.detail}; ${REFILL(plan)}`,
+    'changed-since-commit': () => `the form in the tab for item ${flags.item} no longer matches the commit the OK was for: ${clicked.detail}; commit it again and get a new OK`,
     'no-signs': () => `the page wording for item ${flags.item} could not be read before the click, so a submit could never be confirmed`,
     'pending-failed': () => `budget.mjs refused or could not record the pending submit (${childLine(clicked.res)})`,
   };
@@ -1090,7 +1355,7 @@ export function afterClick({ clicked, plan, paths, flags, action, dataDir, deps 
   return EXIT.ok;
 }
 
-export const HANDLERS = { open: cmdOpen, status: cmdStatus, read: cmdRead, 'read-form': cmdReadForm, close: cmdClose, fill: cmdFill, submit: cmdSubmit };
+export const HANDLERS = { open: cmdOpen, status: cmdStatus, read: cmdRead, 'read-form': cmdReadForm, close: cmdClose, fill: cmdFill, submit: cmdSubmit, commit: cmdCommit, ok: cmdOk };
 export const COMMANDS = Object.keys(HANDLERS);
 export const FLAGS = { headless: 'boolean', plan: 'string', 'batch-id': 'string', item: 'int', kind: 'string', links: 'boolean', url: 'string', frame: 'boolean', people: 'boolean' };
 

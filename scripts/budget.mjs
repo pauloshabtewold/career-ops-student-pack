@@ -122,7 +122,7 @@ const CHECKABLE = [
 // linkedin.reply and linkedin.declined record what a contact did, so hygiene rules can stop after a no or a silence.
 // apply.pending is logged by chrome.mjs right before a submit click, and gmail.pending by lib/gmail-chrome.mjs right
 // before a Send click, so an item stays used even when the send log after the click fails.
-const OBSERVED = ['linkedin.accept', 'linkedin.reply', 'linkedin.declined', 'apply.track-confirm', 'apply.policy', 'batch.approve', 'apply.pending', 'gmail.pending'];
+const OBSERVED = ['apply.form_ok', 'linkedin.accept', 'linkedin.reply', 'linkedin.declined', 'apply.track-confirm', 'apply.policy', 'batch.approve', 'apply.pending', 'gmail.pending'];
 const PENDING = ['apply.pending', 'gmail.pending'];
 // Send kinds whose check needs a logged, unused approved batch item. A follow-up is checked as apply.followup and as its
 // channel (gmail.send with --followup) with the same batch item; both checks run before either is logged.
@@ -615,7 +615,7 @@ export const sameTrack = (track) => {
 // --batch is the integer fill-session size; --batch-id names an approval batch and --item its numbered line.
 // --email is the address of a gmail.send whose --target is the contact's name; --nudge marks that email as the contact's
 // follow-up; --followup marks it as an application's follow-up, with the application as --target.
-const FLAGS = { reply: 'string', target: 'string', company: 'string', approval: 'string', track: 'string', length: 'int', batch: 'int', score: 'string', search: 'string', pending: 'int', tier: 'string', 'batch-id': 'string', item: 'int', items: 'string', email: 'string', nudge: 'boolean', followup: 'boolean' };
+const FLAGS = { reply: 'string', target: 'string', company: 'string', approval: 'string', track: 'string', length: 'int', batch: 'int', score: 'string', search: 'string', pending: 'int', tier: 'string', 'batch-id': 'string', item: 'int', items: 'string', email: 'string', nudge: 'boolean', followup: 'boolean', commit: 'string' };
 const COMMANDS = ['check', 'log', 'session-start', 'status', 'warning', 'due-withdrawals'];
 // Outreach sends name the person and the company, so the hygiene rules never run on half a key. An application
 // follow-up email (gmail.send --followup) names the application and needs no company.
@@ -777,6 +777,7 @@ async function cmdCheckLog(env) {
   const now = clock.now();
 
   if (command === 'log' && action === 'batch.approve') return logBatchApprove(env);
+  if (command === 'log' && action === 'apply.form_ok') return logFormOk({ ...env, history: all });
   if (command === 'log' && action === 'apply.pending') return logPending(env);
   if (command === 'log' && action === 'gmail.pending') return logGmailPending(env);
   if (command === 'log' && action === 'linkedin.fresh_search') return logFreshSearch(env);
@@ -899,6 +900,22 @@ async function logBatchApprove({ flags, config, write, mkRow }) {
   const detail = `batch=${flags.batchId};items=${items.join(',')}`;
   await write([mkRow('batch.approve', { approval: flags.approval, detail })]);
   console.log(`logged batch.approve ${flags.batchId}: items ${items.join(',')}`);
+  return 0;
+}
+
+// The student's OK on a form finished in a session (chrome.mjs ok), bound to its commit hash, for an item of an
+// approval no send has spent yet; it spends nothing.
+async function logFormOk({ flags, history, write, mkRow }) {
+  const commit = String(flags.commit ?? '').replace(/[;=\s]/g, '');
+  if (!flags.batchId || !Number.isInteger(flags.item) || !commit || !String(flags.approval ?? '').trim()) {
+    throw new UsageError('apply.form_ok needs --batch-id, --item, --commit and --approval with the student\'s words');
+  }
+  if (!approvedItem(history, flags.batchId, flags.item)) {
+    console.log(`refused: item ${flags.item} of batch ${flags.batchId} has no unspent approval`);
+    return EXIT.refused;
+  }
+  await write([mkRow('apply.form_ok', { target: flags.target ?? '', company: flags.company ?? '', approval: flags.approval, detail: `batch=${flags.batchId};item=${flags.item};commit=${commit}` })]);
+  console.log(`logged apply.form_ok ${flags.batchId}: item ${flags.item}, commit ${commit}`);
   return 0;
 }
 
