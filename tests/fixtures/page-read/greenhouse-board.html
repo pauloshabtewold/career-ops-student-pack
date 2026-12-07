@@ -6,7 +6,7 @@
 <!-- Synthetic fixture modelled on job-boards.greenhouse.io markup after the user filled part of the form: react-select
      comboboxes (an input with role=combobox labelled by aria-labelledby or label[for], a chosen .select__single-value
      chip, a hidden RequiredInput proxy beside each), one open menu in a body-level portal reached through
-     aria-controls, an upload widget that shows the attached name, a radio group, a consent checkbox, a password and an
+     aria-controls, an upload widget that shows the attached name, a LinkedIn box holding a link, an empty url box, a radio group, a consent checkbox, a password and an
      SSN box, and a submit button with no id. A recorder counts every event and DOM change so a test can prove the read
      only reads. No real person's or company's data. -->
 <style>
@@ -45,6 +45,8 @@
   <div class="field"><label for="ssn">Social Security Number</label> <input id="ssn" name="ssn" type="text" value="000-00-0000"></div>
   <div class="field"><label for="pw">Create a password</label> <input id="pw" name="pw" type="password" value="fixture-only"></div>
   <div class="field"><label><input type="checkbox" id="consent" name="consent" value="1" checked> I agree to the privacy notice</label></div>
+  <div class="field"><label for="linkedin">LinkedIn Profile (see https://www.linkedin.com/help)</label> <input id="linkedin" name="linkedin" type="text" value="https://www.linkedin.com/in/jordan-testwell"></div>
+  <div class="field"><label for="portfolio">Portfolio</label> <input id="portfolio" name="portfolio" type="url" value=""></div>
   <div class="field"><label for="why">Why Example Robotics?</label> <textarea id="why" name="why" maxlength="500"></textarea></div>
   <div class="field"><button type="button">Remove</button> <button type="submit">Submit application</button></div>
 </form>

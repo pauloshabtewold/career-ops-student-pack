@@ -18,13 +18,13 @@ test('change updates the plan field, marks the session and drops the commit; --s
   const r = sessionRoot();
   try {
     const label = 'Do you have relatives employed at Example Robotics?';
-    assert.equal(await r.run(['change', ...ITEM, '--label', label, '--value', 'Yes', '--save', 'rule', '--category', 'relatives', '--yes']), 0, r.lines.join('\n'));
+    assert.equal(await r.run(['change', ...ITEM, '--label', label, '--value', 'No', '--save', 'rule', '--category', 'relatives', '--yes']), 0, r.lines.join('\n'));
     const plan = r.read();
     const field = plan.fields.find((f) => f.label === label);
-    assert.deepEqual([field.value, field.source], ['Yes', 'user']);
+    assert.deepEqual([field.value, field.source], ['No', 'user']);
     assert.ok(plan.session.changed && plan.session.fields.includes(label));
     assert.equal(plan.session.commit, undefined);
-    assert.match(profileOf(r), /relatives: ["']?Yes["']?\n/);
+    assert.match(profileOf(r), /relatives: ["']?No["']?\n/);
   } finally {
     r.cleanup();
   }

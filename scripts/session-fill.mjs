@@ -19,12 +19,14 @@
 //   the why-us and open answers through fill-plan's drafting and checks.
 //        session-fill.mjs read-script | import-read --read FILE (--url URL | --batch-id ID --item N)
 //        session-fill.mjs page-script <batchId> <item> | change <batchId> <item> --label Q --value V [--save exact | --save rule --category C --yes]
-//   page-script prints the code-first in-page fill of the plan's values (text, textarea, select, radio, checkbox; never
-//   a click, a file or a picker); change applies a new answer the user gave to the plan, and with --save to the saved
+//   page-script prints the code-first in-page fill of the plan's values (text, textarea, select, radio, checkbox; the
+//   only click is on a checkbox or radio input whose state must change, never a file or a picker); change applies a new answer the user gave to the plan, and with --save to the saved
 //   answer or rule.
 //   read-script prints the page script the session runs in the user's Chrome to read the open form (read only);
 //   import-read saves its JSON output as the posting's form read, which fill-plan (and fill-plan --replan for an
 //   approved item) builds the plan's fields from.
+//   answer, save, rule and change also take --input FILE: a JSON object with label, question, value and field, read in
+//   place of those flags (rule takes its value from it), so text from a page never has to go into a shell command.
 // The first session write of a plan keeps a copy as <item>.json.bak-session, never overwritten afterwards.
 // Exit 0 done (including a no-op), 1 no batch or plan file (or no config/profile.yml), 2 usage or a refused save or rule
 // (nothing written), 3 refused answer or a missing resume file (plan unchanged), 4 held (cover letter or draft not
@@ -122,10 +124,12 @@ function flagOf(field, eeo) {
 }
 
 // One leftover line's data: what the session must still answer, with no value.
-function leftoverOf(field, rules) {
+function leftoverOf(field, rules, company) {
   const eeo = eeoOf(field);
   const options = (Array.isArray(field.options) ? field.options : []).map((o) => flat(typeof o === 'object' && o ? (o.text ?? o.label ?? o.value) : o, OPTION_CHARS));
-  const rule = ruleCategoryOf(field.label, { type: field.type, eeo, options: field.options });
+  const match = ruleCategoryOf(field.label, { type: field.type, eeo, options: field.options, company });
+  // A company-tied question about another organization, or not said to be about this company, has no rule.
+  const rule = match && (!match.about || match.about === 'this') ? match : null;
   return {
     label: flat(field.label || field.selector), selector: field.selector ?? null, kind: field.type ?? 'text', required: Boolean(field.required), optionCount: options.length, options: options.slice(0, OPTIONS_SHOWN),
     flag: flagOf(field, eeo), rule: rule?.category ?? null, ruleSaved: Boolean(rule && rules[rule.category]),
@@ -134,9 +138,9 @@ function leftoverOf(field, rules) {
 
 export function leftoversOf(plan, rules = {}) {
   const fields = (plan.fields ?? []).filter((f) => !f.slot && f.key !== SENSITIVE_KEY && empty(f.value) && (f.label || f.selector));
-  const rows = fields.map((f) => leftoverOf(f, rules));
+  const rows = fields.map((f) => leftoverOf(f, rules, plan.company));
   const labels = new Set(fields.map((f) => f.label));
-  for (const label of plan.unknown ?? []) if (!labels.has(label)) rows.push(leftoverOf({ label }, rules));
+  for (const label of plan.unknown ?? []) if (!labels.has(label)) rows.push(leftoverOf({ label }, rules, plan.company));
   const slot = coverSlot(plan);
   const cover = slot && !slotHoldsLetter(plan, slot) ? { label: flat(slot.label || slot.selector), kind: slot.slot === 'cover' ? 'file upload' : 'text box', required: Boolean(slot.required) } : null;
   return { rows, cover };
@@ -180,21 +184,25 @@ function leftovers({ paths, flags, say }) {
 const pathValue = (doc, key) => String(key).split('.').reduce((v, k) => (v && typeof v === 'object' ? v[k] : undefined), doc);
 
 // The lookups the grounding check reads: saved answers, profile fields, cv.md, the rule answer and the sensitive test.
-function lookupFor({ paths, plan, answers }) {
+// config is the student's config, so the referral comes from contacts.tsv the way fill-plan reads it.
+function lookupFor({ paths, plan, answers, config }) {
   const profile = readProfileDoc(paths);
   const cv = readCv(paths);
   const rules = readRules(answers);
-  const referral = referralFor(paths.dataDir, plan.company, {});
+  const referral = referralFor(paths.dataDir, plan.company, config ?? {});
   return {
     saved: (key) => (key.startsWith('questions.') ? matchQuestion(answers, key.slice(10)) : key.startsWith('eeo.') ? valueAt(answers, key) : pathValue(answers, key)),
     profile: (key) => pathValue(profile, key),
     cvText: cv,
-    ruleValue: (field) => ruleAnswer(field, rules, { referral, cvNamesCompany: namesCompany(cv, plan.company), eeo: eeoOf(field) })?.value ?? null,
+    ruleValue: (field) => ruleAnswer(field, rules, { referral, cvNamesCompany: namesCompany(cv, plan.company), eeo: eeoOf(field), company: plan.company })?.value ?? null,
     sensitive: (field) => isSensitive({ label: field.label, name: field.name, type: field.type, autocomplete: field.autocomplete }),
   };
 }
 
-export function answerItem({ paths, flags, now = () => new Date().toISOString(), say }) {
+// The grounding check of one answer for one plan field, writing nothing.
+const checkAnswer = ({ paths, config }, plan, field, value, source) => checkSessionAnswer({ field, value, source, lookup: lookupFor({ paths, plan, answers: readProfileAnswers(paths.root) ?? {}, config }), eeo: eeoOf(field) });
+
+export function answerItem({ paths, flags, config, now = () => new Date().toISOString(), say }) {
   for (const k of ['batchId', 'field', 'value', 'source']) if (flags[k] === undefined) throw new UsageError(`answer needs --batch-id, --item, --field, --value and --source (missing --${k.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)})`);
   if (!Number.isInteger(flags.item)) throw new UsageError('answer needs --item N');
   const got = loadItem(paths, flags.batchId, flags.item);
@@ -210,8 +218,7 @@ export function answerItem({ paths, flags, now = () => new Date().toISOString(),
     return EXIT.usage;
   }
   const field = index >= 0 ? plan.fields[index] : { selector: flags.field, label: flat(flags.label), type: flags.kind ?? 'text' };
-  const answers = readProfileAnswers(paths.root) ?? {};
-  const res = checkSessionAnswer({ field, value: flags.value, source: flags.source, lookup: lookupFor({ paths, plan, answers }), eeo: eeoOf(field) });
+  const res = checkAnswer({ paths, config }, plan, field, flags.value, flags.source);
   if (!res.ok) {
     say(`session-fill: item ${flags.item} (${flat(plan.company)}): ${res.reason}`);
     return EXIT.refused;
@@ -500,7 +507,8 @@ function pageScript({ paths, flags, positionals, say }) {
 
 // What the user texts about one answer: the plan field with that label takes the new value (source user, through answer's
 // checks, so plan.session is marked and an earlier commit dropped), and with --save exact or --save rule --category C
-// --yes the saved answer or rule changes too, with save's and rule's refusals. A refused save writes nothing.
+// --yes the saved answer or rule changes too, with save's and rule's refusals. The answer is checked against the field
+// first, so an answer the field refuses saves nothing; a refused save writes nothing either.
 function changeAnswer(ctx) {
   const { flags, positionals, say } = ctx;
   const { batchId, item } = itemOf(flags, positionals);
@@ -516,6 +524,11 @@ function changeAnswer(ctx) {
   const field = (got.plan.fields ?? []).find((f) => flat(f.label).toLowerCase() === want && f.selector);
   if (!field) {
     say(`session-fill: item ${item} has no field labelled ${JSON.stringify(flat(flags.label))}; nothing changed`);
+    return EXIT.refused;
+  }
+  const check = checkAnswer(ctx, got.plan, field, flags.value, 'user');
+  if (!check.ok) {
+    say(`session-fill: item ${item} (${flat(got.plan.company)}): ${check.reason}; nothing changed or saved`);
     return EXIT.refused;
   }
   if (flags.save === 'exact') {
@@ -560,16 +573,50 @@ function importRead({ paths, flags, say }) {
 }
 
 export const HANDLERS = { leftovers, answer: answerItem, save: saveAnswer, rule: saveRule, rules: listRules, letter, resume, draft, 'read-script': readScript, 'import-read': importRead, 'page-script': pageScript, change: changeAnswer };
-export const FLAGS = { 'batch-id': 'string', item: 'int', field: 'string', value: 'string', source: 'string', label: 'string', kind: 'string', question: 'string', url: 'string', yes: 'boolean', read: 'string', save: 'string', category: 'string' };
+export const FLAGS = { 'batch-id': 'string', item: 'int', field: 'string', value: 'string', source: 'string', label: 'string', kind: 'string', question: 'string', url: 'string', yes: 'boolean', read: 'string', save: 'string', category: 'string', input: 'string' };
+
+const INPUT_KEYS = ['label', 'question', 'value', 'field'];
+const INPUT_COMMANDS = ['answer', 'save', 'rule', 'change'];
+
+// --input FILE: the JSON object's label, question, value and field stand in for those flags (rule's value is its second
+// positional). A key given both ways is refused, so it is clear which text was used.
+export function withInput(command, flags, positionals) {
+  if (flags.input === undefined) return { flags, positionals };
+  if (!INPUT_COMMANDS.includes(command)) throw new UsageError(`--input is for ${INPUT_COMMANDS.join(', ')}`);
+  let doc;
+  try {
+    doc = JSON.parse(readFileSync(flags.input, 'utf8'));
+  } catch (err) {
+    throw new UsageError(`--input ${flags.input} is not a JSON file (${err.code ?? err.name})`);
+  }
+  if (!doc || typeof doc !== 'object' || Array.isArray(doc)) throw new UsageError('--input must hold a JSON object with label, question, value or field');
+  const next = { ...flags };
+  for (const key of INPUT_KEYS) {
+    if (doc[key] === undefined || doc[key] === null) continue;
+    if (!['string', 'number', 'boolean'].includes(typeof doc[key])) throw new UsageError(`--input ${key} must be text`);
+    if (command === 'rule' && key === 'value') {
+      if (positionals.length !== 1) throw new UsageError('rule with --input takes only <category>; the value comes from the file');
+      positionals = [positionals[0], String(doc.value)];
+      continue;
+    }
+    if (next[key] !== undefined) throw new UsageError(`--${key} is given both as a flag and in --input`);
+    next[key] = String(doc[key]);
+  }
+  return { flags: next, positionals };
+}
 
 export async function main(argv = process.argv.slice(2), deps = {}) {
-  const { command, positionals, flags } = parseArgs(argv, { commands: Object.keys(HANDLERS), flags: FLAGS });
+  const parsed = parseArgs(argv, { commands: Object.keys(HANDLERS), flags: FLAGS });
+  const { command } = parsed;
+  const { flags, positionals } = withInput(command, parsed.flags, parsed.positionals);
   const say = deps.say ?? ((l) => console.log(l));
   const paths = resolvePaths({ root: flags.root, dataDir: flags.dataDir });
+  // The student's config, for the referral lookup the answer check shares with fill-plan.
+  const config = ['answer', 'change'].includes(command) ? ((await loadStudentConfig({ root: paths.root })) ?? {}) : {};
   if (['leftovers', 'letter', 'resume', 'draft'].includes(command) && !flags.batchId) throw new UsageError(`${command} needs --batch-id ID`);
   if (['letter', 'resume', 'draft'].includes(command) && !Number.isInteger(flags.item)) throw new UsageError(`${command} needs --item N`);
   try {
-    return await HANDLERS[command]({ paths, positionals, flags, say, deps, now: deps.now ?? (() => new Date().toISOString()) });
+    return await HANDLERS[command]({ paths, positionals, flags, config, say, deps, now: deps.now ?? (() => new Date().toISOString()) });
   } catch (err) {
     if (!(err instanceof ProfileParseError)) throw err;
     say(`session-fill: config/profile.yml does not parse: ${err.message}; fix it or move it aside`);

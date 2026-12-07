@@ -14,8 +14,9 @@ import { readRules, ruleProblems } from '../../lib/shared/answer-rules.mjs';
 
 const URL = 'https://job-boards.greenhouse.io/examplerobotics/jobs/7001';
 const CONTACTS_HEADER = 'name\tcompany\trole\tstage\tlinkedin\tnotes';
-const resolve = (fields, { answers = {}, referral = null, cvNamesCompany = false } = {}) =>
-  resolveFields({ url: URL, fields }, { answers, candidate: {}, comp: {}, rules: readRules(answers), referral, cvNamesCompany });
+// The posting is Example Robotics', as planRow passes it from the row.
+const resolve = (fields, { answers = {}, referral = null, cvNamesCompany = false, company = 'Example Robotics' } = {}) =>
+  resolveFields({ url: URL, fields }, { answers, candidate: {}, comp: {}, rules: readRules(answers), referral, cvNamesCompany, company });
 const byLabel = (res, label) => res.fields.find((f) => f.label === label);
 const withDir = (fn) => {
   const dir = mkdtempSync(join(tmpdir(), 'pack-fill-rules-'));

@@ -60,6 +60,29 @@ test('M-001-S10 error: untraced sources, sensitive and protected fields, a missi
   assert.ok(check({ label: 'Citizenship Status' }, 'x', 'saved:secret').reason.includes('refresh-fields --force'));
 });
 
+test('cv grounds only a whole word or phrase of 4 or more characters, never a yes/no answer and never a trap question', () => {
+  const cvLookup = { ...lookup, cvText: 'Software engineer with knowledge of Node and React, November 2025' };
+  const cv = (field, value) => checkSessionAnswer({ field, value, source: 'cv', lookup: cvLookup });
+  assert.match(cv({ label: 'Have you ever been convicted of a felony?' }, 'No').reason, /cv is never its source/);
+  assert.match(cv({ label: 'What is your current salary?' }, 'no').reason, /cv is never its source/);
+  assert.match(cv({ label: 'Are you authorized to work in the US?', options: ['Yes', 'No'] }, 'No').reason, /yes\/no answer is never grounded/);
+  assert.match(cv({ label: 'Framework' }, 'Rea').reason, /whole word or phrase of 4 or more/, 'too short');
+  assert.match(cv({ label: 'Month' }, 'Novem').reason, /whole word or phrase/, 'a substring is not a word');
+  assert.equal(cv({ label: 'Framework' }, 'React').ok, true);
+  assert.equal(cv({ label: 'Stack' }, 'Node and React').ok, true, 'a phrase');
+});
+
+test('a saved EEO answer is grounded for its own EEO question: saved:eeo.<item> matching the caller\'s key and value', () => {
+  const eeoLookup = { ...lookup, saved: (key) => ({ 'eeo.gender': 'Decline to self-identify', 'eeo.veteran': 'No' }[key] ?? null) };
+  const field = { label: 'Gender', options: ['Female', 'Male', 'Decline to self-identify'] };
+  const run = (value, source, eeo) => checkSessionAnswer({ field, value, source, lookup: eeoLookup, eeo });
+  assert.equal(run('Decline to self-identify', 'saved:eeo.gender', 'eeo.gender').ok, true);
+  assert.equal(run('Decline to self-identify', 'saved:eeo.gender', 'gender').ok, true, 'a bare EEO key names the same item');
+  assert.match(run('Decline to self-identify', 'saved:eeo.veteran', 'eeo.gender').reason, /protected question/);
+  assert.match(run('Female', 'saved:eeo.gender', 'eeo.gender').reason, /does not match saved:eeo\.gender/);
+  assert.match(run('Decline to self-identify', 'saved:eeo.gender', null).reason, /protected question/, 'no EEO key: only the user');
+});
+
 // M-001-S16
 test('M-001-S16 normal: markSession sets changed, at and the ordered label union, drops session.commit, holds no value and leaves the input unchanged', () => {
   const plan = { url: 'u', fields: [{ label: 'City', value: SECRET }], session: { changed: true, at: 't0', fields: ['City', 'School'], commit: { ok: true } } };

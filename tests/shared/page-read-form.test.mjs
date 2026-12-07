@@ -59,7 +59,7 @@ test('the page read returns the read format on a Greenhouse-style form and only 
   assert.equal(read.form, '#application-form');
   assert.ok(read.submit);
   const by = Object.fromEntries(read.fields.map((f) => [f.id || f.name, f]));
-  assert.deepEqual(Object.keys(by), ['first_name', 'email', 'start_term', 'question_1', 'question_2', 'resume', 'cover_letter', 'sponsorship', 'ssn', 'consent', 'why'], 'proxies and the password box are not listed');
+  assert.deepEqual(Object.keys(by), ['first_name', 'email', 'start_term', 'question_1', 'question_2', 'resume', 'cover_letter', 'sponsorship', 'ssn', 'consent', 'linkedin', 'portfolio', 'why'], 'proxies and the password box are not listed');
   assert.deepEqual([by.question_1.type, by.question_1.label, by.question_1.text, by.question_1.required], ['combobox', 'Are you legally authorized to work in the United States?*', 'Yes', true]);
   assert.deepEqual([by.question_2.label, by.question_2.options], ['How did you hear about this job?', ['LinkedIn', 'Indeed', 'Employee Referral']]);
   assert.deepEqual([by.start_term.text, by.start_term.options], ['Summer 2027', ['Summer 2027', 'Fall 2027']]);
@@ -67,6 +67,18 @@ test('the page read returns the read format on a Greenhouse-style form and only 
   assert.deepEqual([by.sponsorship.type, by.sponsorship.text, by.sponsorship.options], ['radio', 'No', ['Yes', 'No']]);
   assert.equal(by.ssn.value, '', 'an SSN box never carries its value');
   assert.equal(JSON.stringify(read).includes('fixture-only'), false, 'no password value');
+});
+
+test('the page read returns no URL: the hostname only, [link] in labels, and kind url with present for a link value', { skip: !CHROME && 'no Chrome binary found' }, async () => {
+  const { read } = await readFixture();
+  assert.equal('url' in read, false, 'no page address');
+  assert.equal(read.host, '', 'a file:// page has no hostname');
+  const json = JSON.stringify(read);
+  for (const bit of ['http', 'www.', 'linkedin.com/', 'file:', 'page-read/']) assert.equal(json.includes(bit), false, `no ${bit} in the read`);
+  const by = Object.fromEntries(read.fields.map((f) => [f.id || f.name, f]));
+  assert.deepEqual([by.linkedin.label, by.linkedin.value, by.linkedin.kind, by.linkedin.present], ['LinkedIn Profile (see [link])', '', 'url', true]);
+  assert.deepEqual([by.portfolio.value, by.portfolio.kind, by.portfolio.present], ['', 'url', false], 'an empty url box says only that it is empty');
+  assert.equal(by.first_name.value, 'Jordan', 'plain values are still read back');
 });
 
 test('formReadFromPage keeps the form shape, drops what the page held and refuses what is not a page read', () => {
@@ -85,13 +97,14 @@ test('formReadFromPage keeps the form shape, drops what the page held and refuse
   assert.equal(formReadFromPage({ fields: [{ selector: '#a' }], submit: '#go' }).read.submit, null, 'a submit with no label is not kept');
 });
 
-test('the code-first fill sets plain fields with events, skips pickers, files, passwords and read-only boxes, and never clicks', { skip: !CHROME && 'no Chrome binary found' }, async () => {
+test('the code-first fill sets plain fields, clicks only checkbox and radio inputs, skips pickers, files, passwords and read-only boxes, and never submits', { skip: !CHROME && 'no Chrome binary found' }, async () => {
   const plan = [
     { label: 'First Name', selector: '#first_name', type: 'text', value: 'Jordan' },
     { label: 'Why Example Robotics?', selector: '#why', type: 'textarea', value: 'Route planning.' },
     { label: 'Start term', selector: '#start_term', type: 'select-one', value: 'Fall 2027' },
     { label: 'Will you require sponsorship?', selector: '#sp_yes', type: 'radio', value: 'No' },
     { label: 'I acknowledge the privacy notice', selector: '#privacy', type: 'checkbox', value: 'accept' },
+    { label: 'I consent to the collection of my demographic data', selector: '#react_box', type: 'checkbox', value: 'Yes' },
     { label: 'Requisition', selector: '#locked', type: 'text', value: 'R-2' },
     { label: 'How did you hear about this job?', selector: '#question_2', type: 'combobox', value: 'LinkedIn' },
     { label: 'Resume', selector: '#resume', type: 'file', value: '/tmp/Jordan_Testwell_resume.pdf' },
@@ -99,13 +112,16 @@ test('the code-first fill sets plain fields with events, skips pickers, files, p
   ];
   const { out, state } = await inChrome(FILL_FIXTURE, async (run) => ({
     out: await run(pageFillScript(plan)),
-    state: await run('({ first: first_name.value, why: why.value, term: start_term.value, no: sp_no.checked, privacy: privacy.checked, locked: locked.value, q2: question_2.value, pw: pw.value, clicks: window.__clicks, submits: window.__submits })'),
+    state: await run('({ first: first_name.value, why: why.value, term: start_term.value, no: sp_no.checked, privacy: privacy.checked, locked: locked.value, q2: question_2.value, pw: pw.value, clicks: window.__clicks, clicked: window.__clicked, react: window.__reactBox, hash: location.hash, submits: window.__submits })'),
   }));
-  assert.deepEqual(out.filled, ['First Name', 'Why Example Robotics?', 'Start term', 'Will you require sponsorship?', 'I acknowledge the privacy notice']);
+  assert.deepEqual(out.filled, ['First Name', 'Why Example Robotics?', 'Start term', 'Will you require sponsorship?', 'I acknowledge the privacy notice', 'I consent to the collection of my demographic data']);
   assert.deepEqual(out.skipped.map((x) => x.label), ['Requisition', 'How did you hear about this job?', 'Resume', 'Password']);
   assert.equal(JSON.stringify(out).includes('Jordan'), false, 'no value in the output');
   assert.deepEqual([state.first, state.why, state.term, state.no, state.privacy], ['Jordan', 'Route planning.', 'f27', true, true]);
   assert.deepEqual([state.locked, state.q2, state.pw], ['R-1', '', ''], 'skipped fields are untouched');
-  assert.equal(state.clicks, 0, 'nothing was clicked');
+  assert.deepEqual(state.clicked, ['INPUT:radio', 'INPUT:checkbox', 'INPUT:checkbox'], 'only the radio and the two checkboxes were clicked');
+  assert.equal(state.clicks, 3);
+  assert.equal(state.react, true, 'a click-driven (React-style) checkbox state took the change');
+  assert.equal(state.hash, '', 'the link inside the consent label was not followed');
   assert.equal(state.submits, 0, 'the form was never submitted');
 });

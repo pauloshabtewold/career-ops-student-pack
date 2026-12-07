@@ -2,8 +2,8 @@
 <html lang="en">
 <head><meta charset="utf-8"><title>Apply - Example Robotics</title>
 <!-- Synthetic fixture for the code-first fill: plain fields, a react-select-like combobox, a file input, a password box
-     and a submit button. Recorders count clicks, submits and the input and change events each field received, so a test
-     can prove the fill only sets values. No real person's or company's data. -->
+     a checkbox whose state, like React's, follows only clicks, and a submit button. Recorders count clicks (and what was clicked), submits and the input and change events each field received, so a test
+     can prove the fill clicks only checkbox and radio inputs and never submits. No real person's or company's data. -->
 </head>
 <body>
 <form id="application-form">
@@ -15,6 +15,7 @@
     <label><input type="radio" id="sp_yes" name="sponsorship" value="yes"> Yes</label>
     <label><input type="radio" id="sp_no" name="sponsorship" value="no"> No</label></fieldset>
   <label><input type="checkbox" id="privacy" name="privacy" value="1"> I acknowledge the privacy notice</label>
+  <label><input type="checkbox" id="react_box" name="react_box" value="1"> I consent to the collection of my demographic data (<a href="#privacy-terms" id="terms_link">terms</a>)</label>
   <label for="locked">Requisition</label> <input id="locked" name="locked" type="text" readonly value="R-1">
   <label id="q2-label" for="question_2">How did you hear about this job?</label> <input id="question_2" type="text" role="combobox" aria-labelledby="q2-label">
   <label for="resume">Resume*</label> <input id="resume" name="resume" type="file">
@@ -23,9 +24,13 @@
 </form>
 <script>
   window.__clicks = 0;
+  window.__clicked = [];
+  window.__reactBox = false;
   window.__submits = 0;
   window.__changes = {};
-  document.addEventListener('click', () => { window.__clicks += 1; }, true);
+  document.addEventListener('click', (e) => { window.__clicks += 1; window.__clicked.push(e.target.tagName + ':' + (e.target.type || '')); }, true);
+  // Like React's onChange for a checkbox: the state follows click events only, never a dispatched change.
+  document.getElementById('react_box').addEventListener('click', (e) => { window.__reactBox = e.target.checked; });
   document.getElementById('application-form').addEventListener('submit', (e) => { e.preventDefault(); window.__submits += 1; });
   for (const type of ['input', 'change']) {
     document.addEventListener(type, (e) => { const k = (e.target.id || e.target.name) + ':' + type; window.__changes[k] = (window.__changes[k] || 0) + 1; }, true);

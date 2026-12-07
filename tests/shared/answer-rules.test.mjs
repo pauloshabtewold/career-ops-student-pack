@@ -15,8 +15,10 @@ const EEO = [
   ['eeo.veteran', /\bveteran\b/],
   ['eeo.disability', /\bdisabilit(y|ies)\b/],
 ];
-const cat = (label, opts = {}) => ruleCategoryOf(label, { eeo: eeoKey(label, EEO, { type: opts.type }), ...opts })?.category ?? null;
+const cat = (label, opts = {}) => ruleCategoryOf(label, { eeo: eeoKey(label, EEO, { type: opts.type }), company: 'Acme', ...opts })?.category ?? null;
 const RULES = { relatives: 'No', previously_employed: 'No', referral: 'No', privacy_ack: 'accept', heard_about: 'LinkedIn', demographic_consent: 'accept' };
+// The posting's company: relatives, previously_employed and referral answer only questions about it.
+const AT = { company: 'Acme' };
 
 // M-001-S3
 test('M-001-S3 normal: relatives, previously-employed, referral and privacy labels get their category; a who or name referral label has the name shape', () => {
@@ -24,9 +26,9 @@ test('M-001-S3 normal: relatives, previously-employed, referral and privacy labe
   assert.equal(cat('Are you related to anyone working at Acme?'), 'relatives');
   assert.equal(cat('Have you ever worked for Acme?'), 'previously_employed');
   assert.equal(cat('Are you a current or former employee of Acme?'), 'previously_employed');
-  assert.deepEqual(ruleCategoryOf('Were you referred by a current employee?'), { category: 'referral', shape: 'yes-no' });
-  assert.deepEqual(ruleCategoryOf('Who referred you?'), { category: 'referral', shape: 'name' });
-  assert.deepEqual(ruleCategoryOf('Referrer name'), { category: 'referral', shape: 'name' });
+  assert.deepEqual(ruleCategoryOf('Were you referred by a current employee?'), { category: 'referral', shape: 'yes-no', about: 'this' });
+  assert.deepEqual(ruleCategoryOf('Who referred you?'), { category: 'referral', shape: 'name', about: 'this' });
+  assert.deepEqual(ruleCategoryOf('Referrer name'), { category: 'referral', shape: 'name', about: 'this' });
   assert.equal(cat('I acknowledge that I have read the Candidate Privacy Notice', { type: 'checkbox' }), 'privacy_ack');
   assert.equal(cat('I consent to the processing of my personal data (GDPR)'), 'privacy_ack');
   assert.equal(Object.isFrozen(RULE_CATEGORIES), true);
@@ -35,32 +37,32 @@ test('M-001-S3 normal: relatives, previously-employed, referral and privacy labe
 
 // M-001-S4
 test('M-001-S4 normal: a saved rule answers its category, mapped to an option; a referral gives Yes or the name; privacy picks the affirmative option or Yes', () => {
-  assert.deepEqual(ruleAnswer({ label: 'Do you have relatives employed at Acme?', options: ['Yes', 'No'] }, RULES), { value: 'No', category: 'relatives' });
-  assert.deepEqual(ruleAnswer({ label: 'Have you ever worked for Acme?', type: 'text' }, RULES), { value: 'No', category: 'previously_employed' });
-  assert.deepEqual(ruleAnswer({ label: 'Were you referred by an employee?', options: ['Yes', 'No'] }, RULES, { referral: { name: 'Dana Lee' } }), { value: 'Yes', category: 'referral' });
-  assert.deepEqual(ruleAnswer({ label: 'Were you referred by an employee?', options: ['Yes', 'No'] }, RULES), { value: 'No', category: 'referral' });
-  assert.deepEqual(ruleAnswer({ label: 'Who referred you?' }, RULES, { referral: { name: 'Dana Lee' } }), { value: 'Dana Lee', category: 'referral' });
+  assert.deepEqual(ruleAnswer({ label: 'Do you have relatives employed at Acme?', options: ['Yes', 'No'] }, RULES, AT), { value: 'No', category: 'relatives' });
+  assert.deepEqual(ruleAnswer({ label: 'Have you ever worked for Acme?', type: 'text' }, RULES, AT), { value: 'No', category: 'previously_employed' });
+  assert.deepEqual(ruleAnswer({ label: 'Were you referred by an employee?', options: ['Yes', 'No'] }, RULES, { ...AT, referral: { name: 'Dana Lee' } }), { value: 'Yes', category: 'referral' });
+  assert.deepEqual(ruleAnswer({ label: 'Were you referred by an employee?', options: ['Yes', 'No'] }, RULES, AT), { value: 'No', category: 'referral' });
+  assert.deepEqual(ruleAnswer({ label: 'Who referred you?' }, RULES, { ...AT, referral: { name: 'Dana Lee' } }), { value: 'Dana Lee', category: 'referral' });
   assert.deepEqual(ruleAnswer({ label: 'I acknowledge the Candidate Privacy Notice', type: 'checkbox' }, RULES), { value: 'Yes', category: 'privacy_ack' });
   assert.deepEqual(ruleAnswer({ label: 'Candidate privacy notice', options: ['I acknowledge'] }, RULES), { value: 'I acknowledge', category: 'privacy_ack' });
   assert.deepEqual(ruleAnswer({ label: 'Data processing consent', options: ['Yes', 'No'] }, RULES), { value: 'Yes', category: 'privacy_ack' });
-  assert.equal(ruleAnswer({ label: 'Do you have relatives employed at Acme?' }, {}), null, 'no saved rule: no answer');
+  assert.equal(ruleAnswer({ label: 'Do you have relatives employed at Acme?' }, {}, AT), null, 'no saved rule: no answer');
   assert.equal(ruleAnswer({ label: 'Favorite color?' }, RULES), null);
 });
 
 // M-001-S7
 test('M-001-S7 edge: no referral leaves an optional name empty and a required one unknown; cv naming the company holds previously_employed; opt-ins never match', () => {
-  assert.deepEqual(ruleAnswer({ label: 'Referrer name' }, RULES, { referral: null }), { value: '', category: 'referral' });
-  const req = ruleAnswer({ label: 'Referrer name', required: true }, RULES, { referral: null });
+  assert.deepEqual(ruleAnswer({ label: 'Referrer name' }, RULES, { ...AT, referral: null }), { value: '', category: 'referral' });
+  const req = ruleAnswer({ label: 'Referrer name', required: true }, RULES, { ...AT, referral: null });
   assert.equal(req.unknown, true);
   assert.equal(req.category, 'referral');
-  const prev = ruleAnswer({ label: 'Have you ever worked for Acme?' }, RULES, { cvNamesCompany: true });
+  const prev = ruleAnswer({ label: 'Have you ever worked for Acme?' }, RULES, { ...AT, cvNamesCompany: true });
   assert.equal(prev.unknown, true);
   assert.equal(prev.category, 'previously_employed');
   for (const label of ['I agree to the privacy policy and to receive marketing emails', 'Send me SMS text messages about my application and the privacy notice', 'Join our talent community (privacy policy applies)', 'Keep my data for future opportunities under the privacy notice', 'Sign me up for job alerts and the newsletter']) {
     assert.equal(cat(label, { type: 'checkbox' }), null, label);
     assert.equal(ruleAnswer({ label, type: 'checkbox' }, RULES), null, label);
   }
-  const noOption = ruleAnswer({ label: 'Do you have relatives employed at Acme?', options: ['Prefer to discuss'] }, RULES);
+  const noOption = ruleAnswer({ label: 'Do you have relatives employed at Acme?', options: ['Prefer to discuss'] }, RULES, AT);
   assert.deepEqual(noOption, { unknown: true, category: 'relatives', reason: 'rule answer is not one of the options' });
 });
 
@@ -72,7 +74,7 @@ test('M-001-S9 error: EEO, protected and trap labels get no category; validateRu
   assert.equal(ruleCategoryOf('Race', { eeo: 'eeo.race' }), null);
   assert.equal(ruleCategoryOf(''), null);
   assert.equal(validateRule('relatives', 'no'), 'No');
-  assert.equal(validateRule('referral', 'Yes'), 'Yes');
+  assert.equal(validateRule('referral', 'No'), 'No');
   assert.equal(validateRule('privacy_ack', 'Accept'), 'accept');
   for (const [category, value, reason] of [['salary', 'x', 'unknown category'], ['relatives', '  ', 'empty answer'], ['relatives', 'maybe', 'answer must be yes or no'], ['privacy_ack', 'yes', 'the only answer is accept']]) {
     assert.throws(() => validateRule(category, value), (e) => e instanceof RuleError && e.category === category && e.reason === reason && e.message.includes(category) && !e.message.includes(value.trim() || '\0'));
@@ -104,7 +106,9 @@ test('M-001-S20 normal: how-did-you-hear and Source labels are heard_about; cons
   assert.equal(cat('Source'), 'heard_about');
   assert.equal(cat('Application source'), 'heard_about');
   assert.equal(cat('I consent to the processing of my demographic data for diversity reporting', { type: 'checkbox' }), 'demographic_consent');
-  assert.equal(cat('I agree to the collection of my voluntary self-identification information (gender, race, veteran status)', { options: ['I consent', 'I do not consent'] }), 'demographic_consent');
+  assert.equal(cat('I agree to the collection of my voluntary self-identification information', { options: ['I consent', 'I do not consent'] }), 'demographic_consent');
+  // A consent label that names the protected traits it covers reads as protected, so it is asked, never ruled.
+  assert.equal(cat('I agree to the collection of my voluntary self-identification information (gender, race, veteran status)', { options: ['I consent', 'I do not consent'] }), null);
 });
 
 // M-001-S21

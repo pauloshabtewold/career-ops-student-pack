@@ -149,7 +149,7 @@ export function resolveFields(form, ctx) {
       value = f.key ? answerFor(f.key, ctx, f) : matchQuestion(ctx.answers, f.label);
     }
     if (value === undefined && !guarded && f.label) {
-      const rule = ruleAnswer(f, ctx.rules ?? {}, { referral: ctx.referral ?? null, cvNamesCompany: Boolean(ctx.cvNamesCompany), eeo });
+      const rule = ruleAnswer(f, ctx.rules ?? {}, { referral: ctx.referral ?? null, cvNamesCompany: Boolean(ctx.cvNamesCompany), eeo, company: ctx.company ?? '' });
       if (rule?.unknown) notes.push(`rule ${rule.category} did not answer "${f.label}": ${rule.reason}`);
       else if (rule) {
         value = rule.value;
@@ -674,7 +674,7 @@ export async function planRow(row, ctx) {
   const jobText = guarded.text.slice(0, JD_CHARS);
   const overrides = readOverrides(root);
   const form = mapForm(ctx.form?.fields ?? [], { url: row.url, dataDir, learnedOn: isOn('T3', { overrides }) });
-  const rules = { rules: readRules(answers), referral: referralFor(dataDir, row.company, ctx.config), cvNamesCompany: namesCompany(cv, row.company) };
+  const rules = { rules: readRules(answers), referral: referralFor(dataDir, row.company, ctx.config), cvNamesCompany: namesCompany(cv, row.company), company: row.company ?? '' };
   const resolved = resolveFields({ url: row.url, fields: form.fields }, { answers, candidate, comp: ctx.comp ?? {}, intern: row.track ? /intern/i.test(row.track) : undefined, posted: postedRange(jobText), ...rules });
   const { blocked } = resolved;
   let { fields, unknown } = resolved;
