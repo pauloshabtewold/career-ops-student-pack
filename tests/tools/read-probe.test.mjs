@@ -26,7 +26,9 @@ function runner(seen, overrides = {}) {
       if (path === '/captcha') return { ok: false, reason: 'captcha' };
       const html = await (await fetch(url)).text();
       const marker = /career-ops-probe-ok-[0-9a-f]+/.exec(html)[0];
-      return { ok: true, output: `URL: ${url}\nTITLE: career-ops read probe\n${marker}\n\nLinks:\n[1] probe link 1 https://example.com/probe-1\n[2] probe link 2 https://example.com/probe-2\n[3] probe link 3 https://example.com/probe-3` };
+      // The links as the page holds them, query string included, so the probe's link check sees the real shape.
+      const links = [...html.matchAll(/<a href="([^"]+)">([^<]+)<\/a>/g)].map((m, i) => `[${i + 1}] ${m[2]} ${m[1]}`).join('\n');
+      return { ok: true, output: `URL: ${url}\nTITLE: career-ops read probe\n${marker}\n\nLinks:\n${links}` };
     },
     readForm: async () => ({ ok: true, fields: { fields: ['first_name', 'last_name', 'email', 'country', 'consent'].map((name) => ({ name })) } }),
     readGmail: async ({ hostOverride }) => (hostOverride
@@ -59,6 +61,24 @@ test('M-001-S8 a CAPTCHA page that comes back ok fails the probe naming the capt
   assert.equal(record().result, 'fail');
   assert.deepEqual(record().failed, ['captcha']);
   assert.equal(lines.at(-1), 'read-probe: fail (captcha)');
+});
+
+test('the ok case needs the links with their query string, and every runner call carries today for the ledger', async () => {
+  const { paths, lines, record } = setup();
+  const days = [];
+  const base = runner([]);
+  const spy = Object.fromEntries(Object.entries(base).map(([k, f]) => [k, async (a) => {
+    days.push(a.today);
+    return f(a);
+  }]));
+  assert.equal(await readProbe({ paths, say: (l) => lines.push(l), deps: { runner: spy }, env: {}, today: '2026-12-07' }), 0, lines.join('\n'));
+  assert.ok(days.length >= 4 && days.every((d) => d === '2026-12-07'), JSON.stringify(days));
+  const stripped = { ...base, readPage: async (a) => {
+    const res = await base.readPage(a);
+    return res.output ? { ...res, output: res.output.replace(/\?refId=probe/g, '') } : res;
+  } };
+  assert.equal(await readProbe({ paths, say: (l) => lines.push(l), deps: { runner: stripped }, env: {} }), 1);
+  assert.deepEqual(record().failed, ['ok']);
 });
 
 test('M-001-S16 the form and Gmail tasks write only their tasks entries; a failed live Gmail read fails tasks.gmail; a scheduled run is refused', async () => {

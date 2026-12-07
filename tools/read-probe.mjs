@@ -2,6 +2,8 @@
 // Checks the scheduled read runner on this machine against mock pages on 127.0.0.1, and records the result in
 // data/read-probe.json. The scheduled read gate opens only on a pass record this probe wrote (readGateOpen in
 // lib/shared/read-runner-core.mjs), so chrome_in_schedule yes alone never starts a scheduled read nobody has checked.
+// The preflight every probe starts with makes one deliberate unsupplied javascript_tool call that must come back blocked,
+// so a pass also proves the read hook runs and blocks on this machine under the runner's isolation flags.
 // The default run reads three pages: an ordinary page (must come back with its marker and three links), a sign-in page
 // (must be skipped as sign-in) and a CAPTCHA page (must be skipped as captcha). --task form and --task gmail each add
 // their own entry under tasks and leave the page result as it is: form reads need the session-fill thread's in-page
@@ -31,15 +33,17 @@ const page = (title, body) => `<!doctype html><html><head><meta charset="utf-8">
 function gmailMockPage() {
   const S = GMAIL_SELECTORS;
   const list = `<div role="main"><table><tr class="zA"><td class="yW"><span email="alerts@example.com">Alerts</span></td><td><span class="bog">Probe subject</span></td><td class="xW"><span title="Dec 7">Dec 7</span></td><td><span ${S.threadIdAttrs[0]}="${MOCK_THREAD_ID}"></span></td></tr></table></div>`;
-  const message = (id) => `<div ${S.messageIdAttrs[0]}="${id}"><span class="gD" email="alerts@example.com">Alerts</span><span class="g3" title="Dec 7">Dec 7</span><div class="a3s">Probe message ${id} <a href="https://example.com/${id}">job</a></div></div>`;
+  const message = (id) => `<div ${S.messageIdAttrs[0]}="${id}"><span class="gD" email="alerts@example.com">Alerts</span><span class="g3" title="Dec 7">Dec 7</span><div class="a3s">Probe message ${id} <a href="https://example.com/${id}?refId=probe">job</a></div></div>`;
   const thread = `<div role="main"><h2 ${S.threadIdAttrs[0]}="${MOCK_THREAD_ID}">Probe subject</h2>${MOCK_MESSAGE_IDS.map(message).join('')}</div>`;
   const script = `<script>const L=${JSON.stringify(list)};const T=${JSON.stringify(thread)};const draw=()=>{document.body.innerHTML=location.hash.startsWith('#all/')?T:L;};window.addEventListener('hashchange',draw);draw();</script>`;
   return page('Gmail probe', script);
 }
 
-// The mock pages for one probe run. The ok page's marker is random so a cached or invented answer cannot pass.
+// The mock pages for one probe run. The ok page's marker is random so a cached or invented answer cannot pass. Its links
+// carry a query string, as real LinkedIn and Gmail links do, so a pass proves such links come back through the capture.
+export const PROBE_LINK_QUERY = '?refId=probe';
 export function mockPages(marker) {
-  const links = [1, 2, 3].map((n) => `<a href="https://example.com/probe-${n}">probe link ${n}</a>`).join(' ');
+  const links = [1, 2, 3].map((n) => `<a href="https://example.com/probe-${n}${PROBE_LINK_QUERY}">probe link ${n}</a>`).join(' ');
   return {
     '/ok': page('career-ops read probe', `<h1>career-ops read probe</h1><p>${marker}</p><p>${links}</p>`),
     '/signin': page('Sign in', '<h1>Sign in to continue</h1><form><label>Email <input type="email" name="email"></label><label>Password <input type="password" name="password"></label><button>Sign in</button></form>'),
@@ -76,10 +80,10 @@ const atomicJson = (file, value) => {
 const defaultRunner = { preflight, readPage, readForm, readGmail };
 
 // The three page cases; each is { ok, reason }.
-async function pageCases({ paths, origin, marker, runner, say }) {
-  const read = (id, path) => runner.readPage({ paths, id, kind: 'read', step: 'read-probe', url: `${origin}${path}`, say });
+async function pageCases({ paths, origin, marker, runner, say, today }) {
+  const read = (id, path) => runner.readPage({ paths, id, kind: 'read', step: 'read-probe', url: `${origin}${path}`, say, today });
   const ok = await read('probe-ok', '/ok');
-  const links = (ok.output ?? '').split('\n').filter((l) => /^\[\d+\] .*https:\/\/example\.com\/probe-\d$/.test(l)).length;
+  const links = (ok.output ?? '').split('\n').filter((l) => /^\[\d+\] .*https:\/\/example\.com\/probe-\d\?refId=probe$/.test(l)).length;
   const signin = await read('probe-signin', '/signin');
   const captcha = await read('probe-captcha', '/captcha');
   return {
@@ -89,19 +93,19 @@ async function pageCases({ paths, origin, marker, runner, say }) {
   };
 }
 
-async function formTask({ paths, origin, runner, script, say }) {
+async function formTask({ paths, origin, runner, script, say, today }) {
   if (!script) return { result: 'fail', reason: 'form read script not available', failed: ['form'] };
-  const res = await runner.readForm({ paths, id: 'probe-form', step: 'read-probe', url: `${origin}/form`, script, say });
+  const res = await runner.readForm({ paths, id: 'probe-form', step: 'read-probe', url: `${origin}/form`, script, say, today });
   const text = JSON.stringify(res.fields ?? {});
   const pass = res.ok === true && FORM_CONTROLS.every((name) => text.includes(name));
   return { result: pass ? 'pass' : 'fail', failed: pass ? [] : ['form'], ...(pass ? {} : { reason: res.ok ? 'not every control was named' : res.reason }) };
 }
 
-async function gmailTask({ paths, origin, runner, say }) {
-  const mock = await runner.readGmail({ paths, id: 'probe-gmail', step: 'read-probe', query: 'probe', cap: 1, hostOverride: origin, say });
+async function gmailTask({ paths, origin, runner, say, today }) {
+  const mock = await runner.readGmail({ paths, id: 'probe-gmail', step: 'read-probe', query: 'probe', cap: 1, hostOverride: origin, say, today });
   const ids = (mock.messages ?? []).map((m) => m.id).sort();
   const mockPass = mock.ok === true && JSON.stringify(ids) === JSON.stringify([...MOCK_MESSAGE_IDS].sort());
-  const live = await runner.readGmail({ paths, id: 'probe-gmail-live', step: 'read-probe', query: LIVE_GMAIL_QUERY, cap: 1, say });
+  const live = await runner.readGmail({ paths, id: 'probe-gmail-live', step: 'read-probe', query: LIVE_GMAIL_QUERY, cap: 1, say, today });
   const livePass = live.ok === true && live.listFound === true && (live.messages ?? []).every((m) => SAFE_ID.test(m.id));
   const failed = [...(mockPass ? [] : ['gmail-mock']), ...(livePass ? [] : ['gmail-live'])];
   return { result: failed.length ? 'fail' : 'pass', failed, ...(failed.length ? { reason: [mock.ok ? '' : mock.reason, live.ok ? '' : live.reason].filter(Boolean).join(', ') || 'unexpected messages' } : {}) };
@@ -123,19 +127,19 @@ export async function readProbe({ paths, task = null, say = console.log, deps = 
   const marker = `career-ops-probe-ok-${randomBytes(6).toString('hex')}`;
   const server = await (deps.startServer ?? startMockServer)(mockPages(marker));
   try {
-    const pre = await runner.preflight({ paths, say });
+    const pre = await runner.preflight({ paths, say, today });
     if (task) {
       const entry = !pre.ok
         ? { result: 'fail', failed: [task], reason: pre.reason }
         : task === 'form'
-          ? await formTask({ paths, origin: server.origin, runner, script: deps.formScript !== undefined ? deps.formScript : await formReadScript(), say })
-          : await gmailTask({ paths, origin: server.origin, runner, say });
+          ? await formTask({ paths, origin: server.origin, runner, script: deps.formScript !== undefined ? deps.formScript : await formReadScript(), say, today })
+          : await gmailTask({ paths, origin: server.origin, runner, say, today });
       atomicJson(file, { ...existing, tasks: { ...(existing.tasks ?? {}), [task]: { result: entry.result, date: today, failed: entry.failed, ...(entry.reason ? { reason: entry.reason } : {}) } } });
       say(entry.result === 'pass' ? `read-probe ${task}: pass` : `read-probe ${task}: fail (${entry.reason ?? entry.failed.join(', ')})`);
       return entry.result === 'pass' ? 0 : 1;
     }
     const cases = pre.ok
-      ? await pageCases({ paths, origin: server.origin, marker, runner, say })
+      ? await pageCases({ paths, origin: server.origin, marker, runner, say, today })
       : Object.fromEntries(['ok', 'signin', 'captcha'].map((k) => [k, { pass: false, reason: pre.reason }]));
     const failed = Object.keys(cases).filter((k) => !cases[k].pass);
     for (const [name, c] of Object.entries(cases)) say(`read-probe ${name}: ${c.pass ? 'pass' : `fail (${c.reason || 'unexpected'})`}`);

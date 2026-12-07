@@ -36,6 +36,7 @@ import { replyQuery } from './reply-watch.mjs';
 export const EXIT = Object.freeze({ ok: 0, usage: 2, refused: 3, wait: 4 });
 export const TOKENS_FILE = join('browser-queue', 'tokens.json');
 export const FORMS_FILE = 'forms-to-read.json';
+const BEGIN_LOCK = join('browser-queue', 'begin');
 export const SCHEDULED_REFUSAL = 'browser-queue: never runs inside a scheduled run; a live session works the queue';
 const LINKEDIN_HOST = 'https://www.linkedin.com/';
 const SESSION = 'browser-queue';
@@ -45,7 +46,7 @@ export const fillGate = (batchId, item, tabUrl) => [
   `modes/run.md 'apply to N' or 'fill batch B': open a new tab in the Claude tab group straight to the plan's tab.url (${tabUrl || 'the ATS apply URL'}), never a short link;`,
   'the code-first fill (guided-filling thread) through javascript_tool, then Claude for the rest; upload plan.sent.resume with file_upload on the hidden file input;',
   'after the resume upload read every field back with javascript_tool and show the student the table and a screenshot; the student clicks Submit themselves;',
-  `or they say 'submit it' and the session runs apply-gate.mjs record --submit --words '<their words>' (submit thread; it refuses when the page differs from the table they were shown and otherwise runs the budget check and logs apply.pending) and clicks Submit only after it exits 0, then reads the confirmation page;`,
+  `or they say 'submit it' and the session reads the form again into a file and runs apply-gate.mjs record --batch-id ${batchId} --item ${item} --read FILE --submit --words '<their words>' (submit thread; it refuses when the page differs from the table they were shown and otherwise runs the budget check and logs apply.pending) and clicks Submit only after it exits 0, then reads the confirmation page;`,
   `a refusal or no confirmation stops the session and the student clicks; then the submitted command applied.mjs --batch-id ${batchId} --item ${item}`,
 ].join(' ');
 
@@ -194,17 +195,22 @@ async function cmdBegin({ paths, config, positionals, deps, say }) {
     return EXIT.refused;
   }
   const now = deps.now ?? new Date();
-  const item = (await collect({ paths, config, deps: { ...deps, now } })).find((i) => i.id === id);
-  if (!item) {
-    say(`browser-queue: ${id} is not in the queue`);
-    return EXIT.refused;
+  const lockFile = join(paths.dataDir, BEGIN_LOCK);
+  mkdirSync(dirname(lockFile), { recursive: true });
+  // The budget check and its log row happen in one locked section, so two begins at once cannot both pass the check.
+  const gate = await withLock(lockFile, async () => {
+    const found = (await collect({ paths, config, deps: { ...deps, now } })).find((i) => i.id === id);
+    if (!found) return { line: `browser-queue: ${id} is not in the queue`, code: EXIT.refused };
+    if (found.held) return { line: `browser-queue: ${id} held: ${found.reason}`, code: found.wait ? EXIT.wait : EXIT.refused };
+    const day = deps.today ?? createClock({ timezone: config.timezone }).localTime(now).date;
+    await appendAction(join(paths.dataDir, 'action-log.tsv'), { ts: now.toISOString(), date: day, session: SESSION, action, target: found.args?.target ?? id, company: found.args?.company ?? '', approval: '', detail: 'via=browser-queue' });
+    return { item: found };
+  });
+  if (!gate.item) {
+    say(gate.line);
+    return gate.code;
   }
-  if (item.held) {
-    say(`browser-queue: ${id} held: ${item.reason}`);
-    return item.wait ? EXIT.wait : EXIT.refused;
-  }
-  const today = deps.today ?? createClock({ timezone: config.timezone }).localTime(now).date;
-  await appendAction(join(paths.dataDir, 'action-log.tsv'), { ts: now.toISOString(), date: today, session: SESSION, action, target: item.args?.target ?? id, company: item.args?.company ?? '', approval: '', detail: 'via=browser-queue' });
+  const { item } = gate;
   const pick = id === 'linkedin-fresh' ? beginFresh({ paths, config, now }) : null;
   const url = pick?.url ?? item.url;
   const token = randomBytes(8).toString('hex');

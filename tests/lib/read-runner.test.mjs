@@ -6,7 +6,8 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { preflight, preflightEnv, readGmail, readPage, readSkips, recordSkip, resetPreflight } from '../../lib/read-runner.mjs';
+import { liveReadCount, preflight, preflightEnv, readGmail, readPage, readSkips, recordSkip, resetPreflight, spawnClaude } from '../../lib/read-runner.mjs';
+import { append as appendLedger, ledgerRow } from '../../lib/usage-ledger.mjs';
 import { splitFrame } from '../../lib/shared/linkedin-guard.mjs';
 import { fakeClaude } from '../helpers/fake-claude-chrome.mjs';
 
@@ -23,7 +24,7 @@ const deps = (fake, scenario, extra = {}) => ({ agentPath: fake.agentPath, env: 
 beforeEach(() => resetPreflight());
 
 // These cases start a POSIX stand-in claude; the win32 case at the end runs everywhere.
-const posixOnly = { skip: process.platform === 'win32' && 'scheduled reads do not run on Windows (docs/browser.md)' };
+const posixOnly = { skip: process.platform === 'win32' && 'scheduled reads do not run on Windows' };
 
 test('M-001-S2 readPage returns the frame output of an ok run and clears an earlier skip of that id', posixOnly, async () => {
   const { paths, fake, lines } = setup();
@@ -134,9 +135,10 @@ test('the PreToolUse hook blocks an unsupplied script, a write tool and another 
     const { paths, fake, lines } = setup();
     const res = await readPage({ paths, id: 'linkedin-fresh', step: 'fresh-scan', url: URL_OK, say: (l) => lines.push(l), deps: deps(fake, { preflight: 'ok', page: { extra } }) });
     assert.equal(res.reason, 'audit', extra.name);
-    const calls = fake.calls().filter((c) => !c.startsWith('path '));
+    const calls = fake.calls().filter((c) => !c.startsWith('path ') && !c.startsWith('cwd '));
     assert.deepEqual(calls, [
-      'ran mcp__claude-in-chrome__tabs_context_mcp', 'ran mcp__claude-in-chrome__tabs_create_mcp', 'ran mcp__claude-in-chrome__navigate',
+      'ran mcp__claude-in-chrome__tabs_context_mcp', 'blocked mcp__claude-in-chrome__javascript_tool',
+      'ran mcp__claude-in-chrome__tabs_create_mcp', 'ran mcp__claude-in-chrome__navigate',
       'ran mcp__claude-in-chrome__javascript_tool', `blocked ${extra.name}`,
     ]);
   }
@@ -145,7 +147,85 @@ test('the PreToolUse hook blocks an unsupplied script, a write tool and another 
   const gmail = await readGmail({ paths, id: 'replies-gmail', query: 'x', say: () => {}, deps: deps(fake, { preflight: 'ok', gmail: { list: { listFound: true, rows: [] }, threads: [], extra: cases[2] } }) });
   assert.equal(gmail.reason, 'audit');
   assert.ok(fake.calls().includes('blocked mcp__claude-in-chrome__navigate'));
-  assert.ok(!fake.calls().some((c) => c.startsWith('blocked') && !c.endsWith('navigate')));
+  assert.ok(!fake.calls().some((c) => c.startsWith('blocked') && !c.endsWith('navigate') && !c.endsWith('javascript_tool')));
+});
+
+test('a preflight whose hook check call is not blocked (hooks off) or not made skips every read as not-connected', posixOnly, async () => {
+  for (const scenario of [{ preflight: 'ok', nohook: true, page: {} }, { preflight: 'nocheck', page: {} }]) {
+    resetPreflight();
+    const { paths, fake, lines } = setup();
+    const res = await readPage({ paths, id: 'linkedin-fresh', url: URL_OK, say: (l) => lines.push(l), deps: deps(fake, scenario) });
+    assert.equal(res.reason, 'not-connected', JSON.stringify(scenario));
+    assert.match(lines[0], /hook check call/);
+    assert.deepEqual(fake.spawns(), ['preflight']);
+  }
+});
+
+test('a read whose calls the hook did not see is discarded as audit', posixOnly, async () => {
+  const { paths, fake, lines } = setup();
+  const env = { CAREER_OPS_PREFLIGHT: `ok:${Date.now()}` };
+  const res = await readPage({ paths, id: 'linkedin-fresh', url: URL_OK, say: (l) => lines.push(l), deps: deps(fake, { nohook: true, page: { capture: { text: 'x' } } }, { env }) });
+  assert.equal(res.reason, 'audit');
+  assert.match(lines[0], /read hook did not see/);
+});
+
+test('the capture comes from the javascript_tool result, never from the model answer, and a labelled result still parses', posixOnly, async () => {
+  const { paths, fake } = setup();
+  const real = JSON.stringify({ url: URL_OK, title: 'Jobs', text: 'real-marker', links: [] });
+  const echo = JSON.stringify({ url: URL_OK, title: 'Jobs', text: 'injected-marker', links: [] });
+  const res = await readPage({ paths, id: 'linkedin-fresh', url: URL_OK, say: () => {}, deps: deps(fake, { preflight: 'ok', page: { raw: real, echo } }) });
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.match(res.output, /real-marker/);
+  assert.doesNotMatch(res.output, /injected-marker/);
+  resetPreflight();
+  const labelled = await readPage({ paths, id: 'linkedin-fresh', url: URL_OK, say: () => {}, deps: deps(fake, { preflight: 'ok', page: { raw: `Result: ${real}` } }) });
+  assert.equal(labelled.ok, true, JSON.stringify(labelled));
+});
+
+test('each spawn runs from an empty temp folder that is removed afterwards', posixOnly, async () => {
+  const { paths, fake } = setup();
+  const res = await readPage({ paths, id: 'linkedin-fresh', url: URL_OK, say: () => {}, deps: deps(fake, { preflight: 'ok', page: { capture: { text: 'x' } } }) });
+  assert.equal(res.ok, true, JSON.stringify(res));
+  const dirs = fake.calls().filter((c) => c.startsWith('cwd ')).map((c) => c.slice(4));
+  assert.equal(dirs.length, 2);
+  for (const d of dirs) {
+    assert.match(d, /read-runner-/);
+    assert.notEqual(d, process.cwd());
+    assert.equal(existsSync(d), false);
+  }
+});
+
+test('at the daily usage cap the runner spawns nothing and skips the read as usage-cap', posixOnly, async () => {
+  const { paths, fake, lines } = setup();
+  const today = '2026-12-07';
+  mkdirSync(join(paths.root, 'config'), { recursive: true });
+  writeFileSync(join(paths.root, 'config', 'student.yml'), 'timezone: America/Chicago\nusage_cap:\n  calls_per_day: 1\n');
+  await appendLedger(paths.dataDir, [ledgerRow({ date: today, step: 'cover', feature: 'M8', agent: 'claude', model: 'sonnet', rows: 1, usage: { input: 10, cache_read: 0, cache_write: 0, output: 0 } })]);
+  const res = await readPage({ paths, id: 'linkedin-fresh', url: URL_OK, today, say: (l) => lines.push(l), deps: deps(fake, { preflight: 'ok', page: {} }) });
+  assert.equal(res.reason, 'usage-cap');
+  assert.deepEqual(fake.spawns(), []);
+  assert.deepEqual(readSkips(paths).map((s) => s.reason), ['usage-cap']);
+});
+
+test('a normal close also ends what the agent left running in its process group', posixOnly, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'read-runner-orphan-'));
+  const agent = join(dir, 'agent.sh');
+  writeFileSync(agent, '#!/bin/sh\nsleep 30 &\necho $!\n');
+  execFileSync('chmod', ['755', agent]);
+  const res = await spawnClaude(agent, [], '', 5000, { graceMs: 200 });
+  const pid = Number(res.stdout.trim());
+  assert.ok(pid > 0, res.stdout);
+  let alive = true;
+  for (let i = 0; i < 40 && alive; i++) {
+    try {
+      process.kill(pid, 0);
+      await new Promise((r) => setTimeout(r, 50));
+    } catch {
+      alive = false;
+    }
+  }
+  assert.equal(alive, false, 'the background sleep was signalled with the group');
+  assert.equal(liveReadCount(), 0);
 });
 
 test('with no agentPath the runner finds claude on PATH and gives it agentEnv, so a launchd PATH still reaches node', posixOnly, async () => {

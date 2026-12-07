@@ -33,7 +33,7 @@ Prepare stays as it is. Then:
 7. Save a screenshot, stop before Submit and show the student a table of the read-back values.
 8. Never use the automation profile, chrome.mjs, lib/cdp.mjs or Playwright for a real application.
 
-The student clicks Submit themselves. For an item already approved in a batch the student still clicks unless they say 'submit it' in this session. On 'submit it', run `node student/scripts/apply-gate.mjs record --submit --words '<their words>'` and click Submit only after it exits 0, then check the confirmation page. A refusal or no confirmation stops the session and the student clicks. After either path, run the submitted step: `node student/scripts/applied.mjs --batch-id B --item N`.
+The student clicks Submit themselves. For an item already approved in a batch the student still clicks unless they say 'submit it' in this session. On 'submit it', read the form again into a file and run `node student/scripts/apply-gate.mjs record --batch-id B --item N --read FILE --submit --words '<their words>'` and click Submit only after it exits 0, then check the confirmation page. A refusal or no confirmation stops the session and the student clicks. After either path, run the submitted step: `node student/scripts/applied.mjs --batch-id B --item N`.
 
 See `modes/run.md` for the other session phrases.
 

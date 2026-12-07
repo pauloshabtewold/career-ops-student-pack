@@ -2,8 +2,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  CHROME_PREFIX, WRITE_TOOL_SUFFIXES, auditStream, buildArgs, classifyBlock, hookDecision, hookSettings, parseResult, readGateOpen,
-  readPolicy,
+  CHROME_PREFIX, HOOK_CHECK_SCRIPT, WRITE_TOOL_SUFFIXES, auditStream, buildArgs, classifyBlock, hookCoverage, hookDecision, hookLogLine,
+  hookSettings, parseResult, preflightProblem, preflightPrompt, readGateOpen, readPolicy, scriptOutputs, toolValue,
 } from '../../lib/shared/read-runner-core.mjs';
 import {
   CAPTURE_SCRIPT, GMAIL_LIST_SCRIPT, GMAIL_THREAD_SCRIPT, LINK_CAP, TEXT_CAP, parseCapture, parseGmailList, parseGmailThread, readOutputFromCapture,
@@ -21,7 +21,10 @@ const URL_OK = 'https://www.linkedin.com/jobs/search/?keywords=x';
 
 test('M-001-S1 buildArgs denies every write tool and allows only the extension tools, read-only and unprompted', () => {
   const args = buildArgs();
-  assert.deepEqual(args.slice(0, 6), ['-p', '--chrome', '--tools', '', '--allowedTools', 'mcp__claude-in-chrome__*']);
+  assert.deepEqual(args.slice(0, 4), ['-p', '--chrome', '--tools', '']);
+  assert.equal(args[args.indexOf('--allowedTools') + 1], 'mcp__claude-in-chrome__*');
+  assert.equal(args[args.indexOf('--setting-sources') + 1], 'project', 'no user settings, so a user disableAllHooks or allow list never loads');
+  assert.ok(args.includes('--strict-mcp-config'), 'no user MCP server');
   const deny = args.indexOf('--disallowedTools');
   assert.deepEqual(args.slice(deny + 1, deny + 1 + WRITE_TOOL_SUFFIXES.length), WRITE_TOOL_SUFFIXES.map((s) => `${P}${s}`));
   for (const pair of [['--permission-mode', 'dontAsk'], ['--output-format', 'stream-json'], ['--model', 'sonnet']]) {
@@ -32,6 +35,74 @@ test('M-001-S1 buildArgs denies every write tool and allows only the extension t
   const withHook = buildArgs({ settings });
   assert.equal(withHook[withHook.indexOf('--settings') + 1], settings);
   assert.deepEqual(JSON.parse(settings).hooks.PreToolUse, [{ matcher: '*', hooks: [{ type: 'command', command: "'/usr/bin/node' '/x/read-hook.mjs'" }] }]);
+  assert.equal(JSON.parse(settings).disableAllHooks, false);
+});
+
+test('javascript_tool passes only when every script key holds a supplied script and no other key is sent, in the hook and the audit', () => {
+  const policy = readPolicy({ scripts: [CAPTURE_SCRIPT], host: HOST });
+  const ev = (input) => ({ hook_event_name: 'PreToolUse', tool_name: `${P}javascript_tool`, tool_input: input });
+  const rogue = 'document.querySelector("button[type=submit]").click()';
+  for (const ok of [{ text: CAPTURE_SCRIPT }, { action: 'javascript_exec', text: CAPTURE_SCRIPT, tabId: 1 }, { code: CAPTURE_SCRIPT, text: CAPTURE_SCRIPT }]) {
+    assert.equal(hookDecision(policy, ev(ok)), null, JSON.stringify(Object.keys(ok)));
+    assert.equal(auditStream(stream(init(), use(`${P}javascript_tool`, ok)), { scripts: [CAPTURE_SCRIPT], host: HOST }).unexpected, null);
+  }
+  const bad = [
+    [{ code: CAPTURE_SCRIPT, text: rogue, tabId: 1 }, /not supplied/],
+    [{ text: CAPTURE_SCRIPT, script: rogue }, /not supplied/],
+    [{ text: CAPTURE_SCRIPT, expression: rogue }, /not supplied/],
+    [{ text: CAPTURE_SCRIPT, code: 42 }, /not supplied/],
+    [{ text: CAPTURE_SCRIPT, source: rogue }, /input key source/],
+    [{ text: CAPTURE_SCRIPT, args: [rogue] }, /input key args/],
+    [{ tabId: 1 }, /not supplied/],
+    ['just a string', /not supplied/],
+  ];
+  for (const [input, why] of bad) {
+    assert.match(hookDecision(policy, ev(input)) ?? '', why, JSON.stringify(input));
+    assert.match(auditStream(stream(init(), use(`${P}javascript_tool`, input)), { scripts: [CAPTURE_SCRIPT], host: HOST }).unexpected ?? '', why, JSON.stringify(input));
+  }
+});
+
+test('a policy with no host (the preflight) blocks every navigate, javascript:, file:, chrome: and back included', () => {
+  const ev = (url) => ({ hook_event_name: 'PreToolUse', tool_name: `${P}navigate`, tool_input: { url } });
+  for (const url of ['javascript:document.forms[0].submit()', 'file:///etc/passwd', 'chrome://settings', 'back', 'forward', URL_OK, undefined]) {
+    assert.match(hookDecision(readPolicy(), ev(url)) ?? '', /no target host/, String(url));
+    assert.match(auditStream(stream(init(), use(`${P}navigate`, { url })), { host: null }).unexpected ?? '', /no target host/);
+  }
+});
+
+test('the preflight passes only when its hook check call came back blocked, the hook saw every call and the tools loaded', () => {
+  assert.ok(preflightPrompt().includes(HOOK_CHECK_SCRIPT));
+  const tool = (id, name, input = {}) => ({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name, input }] } });
+  const res = (id, isError, text = 'ok') => ({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, is_error: isError, content: [{ type: 'text', text }] }] } });
+  const tabs = `${P}tabs_context_mcp`;
+  const js = `${P}javascript_tool`;
+  const good = stream(init([tabs, js]), tool('a', tabs), res('a', false), tool('b', js, { text: HOOK_CHECK_SCRIPT }), res('b', true, 'blocked'), result({ status: 'ok' }));
+  const log = hookLogLine(tabs, null) + hookLogLine(js, 'not supplied');
+  assert.equal(preflightProblem(good, log), null);
+  const ran = stream(init([tabs, js]), tool('a', tabs), res('a', false), tool('b', js, { text: HOOK_CHECK_SCRIPT }), res('b', false), result({ status: 'ok' }));
+  assert.match(preflightProblem(ran, log), /not blocked/, 'a hook that never blocked (switched off, failed to start) fails the preflight');
+  assert.match(preflightProblem(good, hookLogLine(tabs, null)), /did not block/);
+  assert.match(preflightProblem(good, ''), /did not block|did not see/);
+  const noCheck = stream(init([tabs, js]), tool('a', tabs), res('a', false), result({ status: 'ok' }));
+  assert.match(preflightProblem(noCheck, hookLogLine(tabs, null)), /exactly once/);
+  assert.match(preflightProblem(stream(init(['mcp__other__x']), result({ status: 'ok' })), ''), /no Claude in Chrome tools/);
+  const extra = stream(init([tabs, js]), tool('a', tabs), res('a', false), tool('b', js, { text: HOOK_CHECK_SCRIPT }), res('b', true), tool('c', `${P}navigate`, { url: 'javascript:alert(1)' }), result({ status: 'ok' }));
+  assert.match(preflightProblem(extra, log + hookLogLine(`${P}navigate`, 'x')), /no target host/);
+});
+
+test('hookCoverage needs one hook line per call, and scriptOutputs takes each supplied script value from its tool_result', () => {
+  const calls = [{ name: `${P}navigate` }, { name: `${P}javascript_tool` }, { name: `${P}javascript_tool` }];
+  const line = (t) => hookLogLine(`${P}${t}`, null);
+  assert.equal(hookCoverage(calls, line('navigate') + line('javascript_tool') + line('javascript_tool')), null);
+  assert.match(hookCoverage(calls, line('navigate') + line('javascript_tool')), /did not see/);
+  assert.match(hookCoverage(calls, ''), /did not see/);
+  assert.equal(toolValue('"{\\"a\\":1}"'), '{"a":1}');
+  assert.equal(toolValue('{"a":1}'), '{"a":1}');
+  assert.equal(toolValue('Result: {"a":1} (done)'), '{"a":1}');
+  const tool = (id, input) => ({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name: `${P}javascript_tool`, input }] } });
+  const res = (id, text, isError = false) => ({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, is_error: isError, content: text }] } });
+  const audit = auditStream(stream(init(), tool('1', { text: GMAIL_LIST_SCRIPT }), res('1', '{"rows":[]}'), tool('2', { text: GMAIL_THREAD_SCRIPT }), res('2', 'x', true), tool('3', { text: GMAIL_THREAD_SCRIPT }), res('3', [{ type: 'text', text: '{"t":3}' }])), { scripts: [GMAIL_LIST_SCRIPT, GMAIL_THREAD_SCRIPT], host: 'mail.google.com' });
+  assert.deepEqual(scriptOutputs(audit, [GMAIL_LIST_SCRIPT, GMAIL_THREAD_SCRIPT]).map((o) => [o.script === GMAIL_LIST_SCRIPT ? 'list' : 'thread', o.value]), [['list', '{"rows":[]}'], ['thread', '{"t":3}']]);
 });
 
 test('hookDecision blocks before the call any write tool, unsupplied script or other host, and every call without a policy', () => {
@@ -127,6 +198,21 @@ test('M-001-S14 parseCapture rejects bad captures, re-applies the caps and keeps
   const output = readOutputFromCapture({ url: URL_OK, title: 'Jobs', text: 'body', links: [{ text: '', href: 'https://example.com/1' }] });
   assert.deepEqual(splitFrame(output, URL_OK), { url: URL_OK, title: 'Jobs', text: 'body\n\nLinks:\n[1] (no text) https://example.com/1' });
   assert.equal(parseCapture(JSON.stringify({ url: 'http://127.0.0.1:4000/ok' })).url, 'http://127.0.0.1:4000/ok');
+});
+
+test('the capture scripts return no URL; parseCapture rebuilds the page and link addresses from host and path', () => {
+  for (const script of [CAPTURE_SCRIPT, GMAIL_THREAD_SCRIPT]) {
+    assert.doesNotMatch(script, /location\.href|a\.href/, 'javascript_tool output that holds a URL can be blocked');
+  }
+  const c = parseCapture(JSON.stringify({ host: 'www.linkedin.com', path: '/jobs/search/', secure: true, title: 'Jobs', text: 'x', links: [{ text: 'Job', host: 'www.linkedin.com', path: '/jobs/view/1/?refId=abc' }, { text: 'bad', host: 'evil.example.com', path: '//x' }, { text: 'bad', host: 'a b', path: '/x' }] }));
+  assert.equal(c.url, 'https://www.linkedin.com/jobs/search/');
+  assert.deepEqual(c.links, [{ text: 'Job', href: 'https://www.linkedin.com/jobs/view/1/?refId=abc' }]);
+  assert.equal(parseCapture(JSON.stringify({ host: '127.0.0.1:4000', path: '/ok', secure: false })).url, 'http://127.0.0.1:4000/ok');
+  assert.throws(() => parseCapture(JSON.stringify({ host: 'example.com', path: '/ok', secure: false })), /not https/);
+  assert.throws(() => parseCapture(JSON.stringify({ host: 'example.com', path: 'ok', secure: true })), /no url/);
+  const thread = parseGmailThread(JSON.stringify({ host: 'mail.google.com', threadId: 't1', messages: [{ id: 'm1', links: [{ host: 'jobs.example.com', path: '/j/1?ref=mail' }, { host: 'x', path: 'nope' }] }] }));
+  assert.equal(thread.url, 'https://mail.google.com/');
+  assert.deepEqual(thread.messages[0].links, ['https://jobs.example.com/j/1?ref=mail']);
 });
 
 test('M-001-S14 the Gmail parsers keep only plain-token ids and https links', () => {

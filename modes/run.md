@@ -37,7 +37,7 @@ Use the guided-filling thread's learnRule for a texted answer or a rule change, 
 
 ## 'submit it'
 
-Run `node student/scripts/apply-gate.mjs record --submit --words '<their words>'` (submit thread). It refuses when the page differs from the table the student was shown, and otherwise runs the budget check and logs apply.pending. Only after it exits 0 does the session click Submit. Then read the confirmation page and run the 'submitted' step. A refusal or a missing confirmation stops the session and the student clicks.
+Read the form again into a file, then run `node student/scripts/apply-gate.mjs record --batch-id B --item N --read FILE --submit --words '<their words>'` (submit thread). It refuses when the page differs from the table the student was shown, and otherwise runs the budget check and logs apply.pending. Only after it exits 0 does the session click Submit. Then read the confirmation page and run the 'submitted' step. A refusal or a missing confirmation stops the session and the student clicks.
 
 ## 'submitted'
 
