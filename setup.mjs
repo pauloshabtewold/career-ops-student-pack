@@ -205,6 +205,8 @@ function claudeSettings({ root, packRoot, dryRun, lines }) {
   lines.push(`${verb}: .claude/settings.local.json: added ${missing.length} missing permission entries, kept everything else`);
 }
 
+// Still needed with browser work in the everyday Chrome: build-resume.mjs renders resume PDFs in Playwright's Chromium
+// and upstream check-liveness.mjs falls back to it when an ATS API cannot answer.
 function playwright({ root, dryRun, skip, runner, platform, lines }) {
   if (skip) {
     lines.push('skipped: playwright chromium install (--skip-playwright)');
