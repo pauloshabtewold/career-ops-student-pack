@@ -300,6 +300,12 @@ async function submitApproved({ paths, today, child, tally, shouldStop = () => n
       continue;
     }
     if (it.plan && existsSync(it.plan)) {
+      // A form finished in a session is never replanned or refilled here: a replan would write a fresh plan without it.
+      const sessionHold = readPlan(it.plan)?.session?.changed ? planWait(readPlan(it.plan)) : null;
+      if (sessionHold) {
+        wait(`${name} ${sessionHold}`);
+        continue;
+      }
       const unread = replanUnread({ paths, child, it });
       if (typeof unread === 'string') {
         wait(`${name} ${unread}`);

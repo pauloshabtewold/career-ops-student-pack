@@ -72,3 +72,17 @@ test('budget.mjs logs apply.form_ok only for an approved item, with its commit h
 test('autopilot never fills or submits a plan finished in a session', () => {
   assert.match(planWait({ session: { changed: true }, fields: [{ selector: '#a', value: 'x' }] }), /^waits for you: it was finished in a session/);
 });
+
+test('mergeLive at submit: a committed form reads as unchanged, an answer added after the OK or a removed file reads as changed', () => {
+  const plan = { fields: [{ selector: '#first', label: 'First', type: 'text', value: 'Jordan' }, { selector: '#notes', label: 'Notes', type: 'text', value: '' }], uploads: [{ selector: '#cover', path: '/x/cover.pdf' }], sessionUploads: [{ selector: '#resume', label: 'Resume', name: 'Jordan_Testwell_resume.pdf' }], consents: [{ selector: '#agree', label: 'I agree' }] };
+  const file = (selector, label, files, required = false) => ({ field: { selector, label, name: selector.slice(1), type: 'file', required }, got: { type: 'file', value: '', files } });
+  const box = { field: { selector: '#agree', label: 'I agree', name: 'agree', type: 'checkbox', required: true }, got: { type: 'checkbox', checked: false, files: [] } };
+  const same = [text('#first', 'First', 'Jordan'), text('#notes', 'Notes', ''), file('#cover', 'Cover', ['cover.pdf']), file('#resume', 'Resume', ['Jordan_Testwell_resume.pdf'], true), box];
+  const quiet = mergeLive(plan, same);
+  assert.deepEqual([quiet.changed, quiet.empty], [[], []]);
+  assert.deepEqual(quiet.plan.sessionUploads, plan.sessionUploads);
+  assert.deepEqual(mergeLive(plan, [...same.slice(0, 1), text('#notes', 'Notes', 'typed after the OK'), ...same.slice(2)]).changed, ['Notes']);
+  const removed = mergeLive(plan, [...same.slice(0, 2), file('#cover', 'Cover', []), ...same.slice(3)]);
+  assert.deepEqual(removed.changed, ['Cover']);
+  assert.deepEqual(removed.plan.uploads, []);
+});

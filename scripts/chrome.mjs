@@ -802,6 +802,7 @@ export function commitHash(plan) {
     uploads: pairs(plan.uploads, 'selector', 'path'),
     session: pairs(plan.sessionUploads, 'selector', 'name'),
     url: plan.tab?.url ?? null,
+    tab: plan.tab?.targetId ?? null,
     submit: [plan.formSelector ?? null, plan.submitSelector ?? null, plan.submitText ?? null, plan.submitSignature ?? null],
   };
   return createHash('sha256').update(JSON.stringify(pick)).digest('hex').slice(0, 16);
@@ -841,12 +842,22 @@ export function mergeLive(plan, live) {
     }
     if (type === 'file') {
       const name = got?.files?.[0] ?? null;
-      const planned = fields.find((f) => f.selector === r.selector && typeOf(f) === 'file' && hasValue(f.value))?.value ?? uploads.find((u) => u.selector === r.selector)?.path;
+      const planned = fields.find((f) => f.selector === r.selector && typeOf(f) === 'file' && hasValue(f.value))?.value ?? uploads.find((u) => u.selector === r.selector)?.path ?? (plan.sessionUploads ?? []).find((u) => u.selector === r.selector)?.name;
       if (!name) {
         if (r.required) empty.push(label);
+        else if (planned) {
+          // A planned file taken off the form on purpose is taken off the plan too.
+          uploads = uploads.filter((u) => u.selector !== r.selector);
+          for (const f of fields) if (f.selector === r.selector && typeOf(f) === 'file') Object.assign(f, { value: '', source: SESSION_SOURCE });
+          changed.push(label);
+        }
         continue;
       }
-      if (planned && baseName(planned) === name) continue;
+      if (planned && baseName(planned) === name) {
+        const kept = (plan.sessionUploads ?? []).find((u) => u.selector === r.selector && u.name === name);
+        if (kept) sessionUploads.push(kept);
+        continue;
+      }
       uploads = uploads.filter((u) => u.selector !== r.selector);
       for (const f of fields) if (f.selector === r.selector && typeOf(f) === 'file') Object.assign(f, { value: '', source: SESSION_SOURCE });
       sessionUploads.push({ selector: r.selector, label, name });
@@ -854,7 +865,9 @@ export function mergeLive(plan, live) {
       continue;
     }
     const answer = liveAnswer(got);
-    if (answer === null && r.required) empty.push(label);
+    // A required box the batch line lists as a consent is ticked by submit, so it is not an empty field here.
+    const consent = (plan.consents ?? []).some((c) => c?.selector === r.selector);
+    if (answer === null && r.required && !consent) empty.push(label);
     const at = fields.findIndex((f) => f.selector === r.selector || (type === 'radio' && r.name && typeOf(f) === 'radio' && nameOf(f.selector) === r.name));
     if (at !== -1) {
       const f = fields[at];
@@ -1122,6 +1135,11 @@ export async function clickSubmit(client, { plan, paths, item, runner, wait = sl
   if (plan.session?.changed) {
     const back = await sessionReadBack(client, page.sessionId, plan);
     if (!back.ok) return { state: 'changed-since-commit', detail: back.rows.filter((r) => !r.ok).map((r) => `${r.label} (${r.note})`).join('; ') };
+    // The whole form is merged again, so an answer added after the OK (a box typed into, a file attached) refuses too.
+    const live = [];
+    for (const field of ((await readApplicationForm(client, page.sessionId)).fields).filter((f) => f?.selector)) live.push({ field, got: await readField(client, page.sessionId, field.selector) });
+    const drift = mergeLive(plan, live);
+    if (drift.changed.length || drift.empty.length) return { state: 'changed-since-commit', detail: [...drift.changed.map((l) => `${l} (changed in the tab)`), ...drift.empty.map((l) => `${l} (empty)`)].join('; ') };
   }
   // A plan clicks only the button its form read found (formSelector, null for a whole-page read, which saves no submit),
   // only inside that form; a plan with no formSelector key was refused above as a stale read. Every button must also be
@@ -1255,7 +1273,11 @@ function finishRefused(addFinish, dataDir, flags, entry) {
   }
 }
 
-const REFILL = (plan) => `fill it again with node student/scripts/chrome.mjs fill --plan ${plan.planFile}, then submit`;
+// A session-finished plan is never refilled (that would lose the files attached by hand): it is finished in the tab again
+// and committed again.
+const REFILL = (plan) => (plan.session?.changed
+  ? `open ${plan.link ?? plan.url} in the automation Chrome, finish it there, then run node student/scripts/chrome.mjs commit --batch-id ${plan.batchId} --item ${plan.item} and get a new OK`
+  : `fill it again with node student/scripts/chrome.mjs fill --plan ${plan.planFile}, then submit`);
 
 // A plan with a text field to type whose last fill typed none (its tab has no sentinel): submitting would click on a
 // blank or half-filled form, the same rule the autopilot's fill hold applies.
