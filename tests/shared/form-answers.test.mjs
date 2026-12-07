@@ -96,10 +96,10 @@ test('needsAccount lists the sites that ask for an account first', () => {
   assert.equal(needsAccount('not a url'), false);
 });
 
-test('resumeFileName is Firstname-Lastname-Resume.pdf', () => {
-  assert.equal(resumeFileName('alex sample'), 'Alex-Sample-Resume.pdf');
-  assert.equal(resumeFileName('José María de la Cruz'), 'Jose-Cruz-Resume.pdf');
-  assert.equal(resumeFileName(''), 'Resume.pdf');
+test('resumeFileName is Firstname_Lastname_resume.pdf', () => {
+  assert.equal(resumeFileName('alex sample'), 'Alex_Sample_resume.pdf');
+  assert.equal(resumeFileName('José María de la Cruz'), 'Jose_Cruz_resume.pdf');
+  assert.equal(resumeFileName(''), 'resume.pdf');
   assert.equal(RESUME_MAX_BYTES, 5 * 1024 * 1024);
 });
 

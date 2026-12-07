@@ -740,7 +740,7 @@ export async function planRow(row, ctx) {
     }
     drafted = drafted.filter((d) => !flaggedLabels.has(d.label));
   }
-  // The exact package: the files uploaded are the saved ones, named Firstname-Lastname-Resume.pdf.
+  // The exact package: the files uploaded are the saved ones, named Firstname_Lastname_resume.pdf.
   const resumeName = resumeFileName(candidate?.full_name ?? '');
   const resumeField = fields.find((f) => f.slot === 'resume');
   const record = packageRecord({ url: row.url, company: row.company, role, date: today, bulletIds: resume.bulletIds ?? [], letter: letterText, answers: drafted, talk });

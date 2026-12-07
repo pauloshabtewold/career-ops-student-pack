@@ -116,8 +116,8 @@ test('M-1 a read form saved as { ats, url, fields } gives a fill plan with selec
     assert.deepEqual(typed.map((f) => [f.selector, f.value]), [['#first_name', 'Jordan'], ['#last_name', 'Testwell'], ['#email', 'jordan.testwell@example.com']]);
     assert.ok(plan.cover && existsSync(plan.cover), `a cover letter was written: ${plan.cover}`);
     assert.deepEqual(plan.uploads.map((u) => u.selector).sort(), ['#cover_letter', '#resume']);
-    // The upload is the saved package copy, named Firstname-Lastname-Resume.pdf.
-    assert.ok(plan.uploads.find((u) => u.selector === '#resume').path.split(/[\\/]/).pop() === 'Jordan-Testwell-Resume.pdf');
+    // The upload is the saved package copy, named Firstname_Lastname_resume.pdf.
+    assert.ok(plan.uploads.find((u) => u.selector === '#resume').path.split(/[\\/]/).pop() === 'Jordan_Testwell_resume.pdf');
   } finally {
     r.cleanup();
   }
