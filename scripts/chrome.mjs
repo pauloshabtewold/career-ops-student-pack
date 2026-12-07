@@ -505,6 +505,14 @@ const pageUrl = async (client, sessionId) => {
 const squash = (v) => String(v ?? '').replace(/\s+/g, ' ').trim();
 const baseName = (p) => String(p ?? '').split(/[\\/]/).pop();
 
+// A phone box that reformats the number as typed (Greenhouse shows 408-555-0123 as (408) 555-0123) kept it: both
+// texts hold only phone characters (no dot, so a moved decimal point is still a change) and the same 7 to 15
+// digits, and the field is a tel box or labelled as a phone.
+const PHONE_TEXT = /^[\d\s()+\-]+$/;
+const PHONE_FIELD = /phone|mobile|\btel\b/i;
+const phoneDigits = (v) => String(v ?? '').replace(/\D/g, '');
+export const samePhone = (a, b) => PHONE_TEXT.test(squash(a)) && PHONE_TEXT.test(squash(b)) && phoneDigits(a).length >= 7 && phoneDigits(a).length <= 15 && phoneDigits(a) === phoneDigits(b);
+
 // One read-back row: whether the page kept what the plan filled. Values are never part of the row, because EEO and
 // phone answers must not reach a log. A text the page cut short (a maxlength) or a select left on another option is a
 // mismatch, so the submit is refused until the student looks.
@@ -526,7 +534,7 @@ export function readBackRow(field, got) {
     const want = squash(field.value).toLowerCase();
     return { label, ok: squash(got.text).toLowerCase() === want || squash(got.value).toLowerCase() === want, note: 'option chosen' };
   }
-  const kept = squash(got.value) === squash(field.value);
+  const kept = squash(got.value) === squash(field.value) || ((got.type === 'tel' || PHONE_FIELD.test(label)) && samePhone(got.value, field.value));
   return { label, ok: kept, note: kept ? 'text kept' : squash(got.value).length < squash(field.value).length ? 'text cut short by the page' : 'text changed by the page' };
 }
 

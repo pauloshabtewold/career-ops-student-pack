@@ -86,3 +86,12 @@ test('P3-RB5 submit refuses a filled item with no read-back at all; a clean read
   const clean = await approved({ fields: [TEXT_FIELD], tab: SENTINEL, readBack: { ok: true, rows: [{ label: 'First Name', ok: true, note: 'text kept' }] } });
   assert.equal(clean.code, EXIT.notRunning, clean.text);
 });
+
+test('a phone box that reformats the number keeps it; a changed or cut-off number is a mismatch', () => {
+  assert.equal(readBackRow({ label: 'Phone', type: 'text', value: '408-555-0123' }, { type: 'tel', value: '(408) 555-0123' }).ok, true);
+  assert.equal(readBackRow({ label: 'Phone', type: 'text', value: '408-555-0123' }, { type: 'tel', value: '(408) 555-0124' }).ok, false);
+  assert.equal(readBackRow({ label: 'Phone', type: 'text', value: '408-555-0123' }, { type: 'tel', value: '408-555' }).ok, false);
+  assert.equal(readBackRow({ label: 'Why', type: 'text', value: 'call 4085550123' }, { type: 'text', value: '(408) 555-0123' }).ok, false);
+  assert.equal(readBackRow({ label: 'Salary', type: 'text', value: '1000000' }, { type: 'text', value: '10000.00' }).ok, false);
+  assert.equal(readBackRow({ label: 'Salary', type: 'text', value: '1000000' }, { type: 'text', value: '(100) 0000' }).ok, false);
+});
