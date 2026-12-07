@@ -8,7 +8,8 @@
 // already logged skips the two budget logs. A refused budget log still writes the tracker row, because the application
 // went out, and exits 1 with the refusal. A job with no batch item (--company/--role/--url) gets only the tracker row.
 // Usage (from the career-ops dir):
-//   node student/scripts/applied.mjs --batch-id ID --item N [--kind apply|easy-apply]
+//   node student/scripts/applied.mjs --batch-id ID --item N [--kind apply|easy-apply] [--url U]   (--url when the plan
+//   holds only a job-list short link)
 //   node student/scripts/applied.mjs --company C --role R --url U   (the URL keeps a tracked posting from a second row)
 // Exit 0 logged and tracked; 1 a budget log or the tracker row failed (the lines say why); 2 usage.
 import { existsSync, readFileSync } from 'node:fs';
@@ -17,17 +18,19 @@ import { UsageError, isMain, parseArgs, runCli } from '../lib/args.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { runResult } from '../lib/run.mjs';
 import { detailValue, readActionLog } from '../lib/action-log.mjs';
+import { markSent } from '../lib/shared/app-package.mjs';
 import { appliedLine, recordApplied } from '../lib/shared/applied-row.mjs';
 import { isShortLink } from '../lib/shared/short-links.mjs';
 
 const KINDS = { apply: 'apply.submit', 'easy-apply': 'apply.easy_apply' };
 const SENDS = Object.values(KINDS);
 
-// The employer's own posting URL for the tracker: the ATS page the form was filled on (plan.tab.url), else the batch
-// link, never a job-list short link when anything else is known.
+// The employer's own posting URL for the tracker: the plan's posting URL first, because merge-tracker.mjs reads two
+// different employer URLs as two postings and the form page (tab.url, with /apply or /application added) would turn a
+// row already tracked as Evaluated into a second row; then the batch link, then the form page. A job-list short link is
+// never used: with nothing else known this returns '' and the tracker row waits for --url.
 export function employerUrl(plan) {
-  const urls = [plan.tab?.url, plan.link, plan.url].filter((u) => /^https?:\/\//.test(String(u ?? '')));
-  return urls.find((u) => !isShortLink(u)) ?? urls[0] ?? '';
+  return [plan.url, plan.link, plan.tab?.url].find((u) => /^https?:\/\//.test(String(u ?? '')) && !isShortLink(u)) ?? '';
 }
 
 // apply.pending then the send row, as chrome.mjs submit logged them around its click. Lines say what happened; returns
@@ -87,7 +90,18 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     if (!existsSync(file)) throw new UsageError(`no fill plan at ${file}; pass --company, --role and --url instead`);
     const plan = JSON.parse(readFileSync(file, 'utf8'));
     const logged = await logSubmit({ plan, paths, batchId: flags.batchId, item: flags.item, kind, deps, say });
-    const res = await trackApplied({ plan: { ...plan, url: employerUrl(plan) }, paths, how: `submitted, batch ${flags.batchId} item ${flags.item}`, deps, say });
+    // The application went out, so its package counts as sent (sentCount stops the first-applications full view), as
+    // chrome.mjs submit marked it after its click. A re-run keeps the first sentAt.
+    if (plan.package && existsSync(plan.package)) {
+      try {
+        if (JSON.parse(readFileSync(plan.package, 'utf8')).status !== 'sent') markSent(plan.package);
+      } catch (err) {
+        say(`package: ${plan.package} not marked sent (${err.message})`);
+      }
+    }
+    const url = flags.url ?? employerUrl(plan);
+    if (!url) say('tracker: the plan holds only a job-list short link; run this again with --url <the ATS page the form was on>');
+    const res = await trackApplied({ plan: { ...plan, url }, paths, how: `submitted, batch ${flags.batchId} item ${flags.item}`, deps, say });
     return logged && res.state !== 'failed' ? 0 : 1;
   }
   if (!flags.company || !flags.role) throw new UsageError('applied needs --batch-id ID --item N, or --company C --role R --url U');

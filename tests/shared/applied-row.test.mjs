@@ -179,7 +179,14 @@ test('real upstream: student/scripts/applied.mjs logs the two budget rows for an
     const { writeBatches } = await import('../../lib/batch-file.mjs');
     const [id] = writeBatches(dataDir, { date: '2026-12-07', kind: 'apply', items: [{ company: 'Initech', role: 'SDET Intern', score: 4.1, preview: 'Fake.', link: short }, { company: 'Hooli', role: 'QA Intern', score: 4.0, preview: 'Fake.', link: 'https://jobs.lever.co/hooli/444/apply' }] });
     mkdirSync(join(dataDir, 'fill-plans', id), { recursive: true });
-    writeFileSync(join(dataDir, 'fill-plans', id, '1.json'), JSON.stringify({ batchId: id, item: 1, company: 'Initech', role: 'SDET Intern', url: short, link: short, tab: { url: ats }, score: 4.1 }));
+    const manifest = join(dataDir, 'packages', '2026-12-07-initech', 'manifest.json');
+    mkdirSync(join(manifest, '..'), { recursive: true });
+    writeFileSync(manifest, JSON.stringify({ company: 'Initech', status: 'planned' }));
+    writeFileSync(join(dataDir, 'fill-plans', id, '1.json'), JSON.stringify({ batchId: id, item: 1, company: 'Initech', role: 'SDET Intern', url: short, link: short, tab: { url: ats }, package: manifest, score: 4.1 }));
+    // Item 3 is the posting tracked as Evaluated in row 1; its form page adds /application to the posting URL.
+    writeFileSync(join(dataDir, 'fill-plans', id, '3.json'), JSON.stringify({ batchId: id, item: 3, company: 'Acme Robotics', role: 'Software Engineer Intern', url: 'https://boards.greenhouse.io/acme/jobs/111', tab: { url: 'https://boards.greenhouse.io/acme/jobs/111/application' }, score: 4.0 }));
+    // Item 4 has only the job-list short link, as a plan from prepare does before any fill.
+    writeFileSync(join(dataDir, 'fill-plans', id, '4.json'), JSON.stringify({ batchId: id, item: 4, company: 'Pied Piper', role: 'Data Intern', url: 'https://go.vansh.nyc/fake-piper', link: 'https://go.vansh.nyc/fake-piper', score: 4.0 }));
     writeFileSync(join(dataDir, 'fill-plans', id, '2.json'), JSON.stringify({ batchId: id, item: 2, company: 'Hooli', role: 'QA Intern', url: 'https://jobs.lever.co/hooli/444/apply', score: 4.0 }));
     const env = { ...process.env };
     delete env.CAREER_OPS_TRACKER;
@@ -198,6 +205,7 @@ test('real upstream: student/scripts/applied.mjs logs the two budget rows for an
     const log = readFileSync(join(dataDir, 'action-log.tsv'), 'utf8');
     assert.equal((log.match(new RegExp(`\\tapply\\.pending\\t${short.replace(/[.]/g, '\\.')}\\tInitech\\t`, 'g')) ?? []).length, 1, log);
     assert.equal((log.match(/\tapply\.submit\t/g) ?? []).length, 1, log);
+    assert.equal(JSON.parse(readFileSync(manifest, 'utf8')).status, 'sent', 'a submitted package counts toward sentCount');
     const again = cli(['--batch-id', id, '--item', '1']);
     assert.equal(again.code, 0, again.out);
     assert.match(again.out, /already logged as submitted; no new budget rows/);
@@ -209,13 +217,20 @@ test('real upstream: student/scripts/applied.mjs logs the two budget rows for an
     const noUrl = cli(['--company', 'Acme Robotics', '--role', 'Software Engineer Intern']);
     assert.equal(noUrl.code, 1, 'no URL: refused, so a tracked posting never gets a second row');
     assert.match(noUrl.out, /names no posting URL/);
-    const moved = cli(['--company', 'Acme Robotics', '--role', 'Software Engineer Intern', '--url', 'https://boards.greenhouse.io/acme/jobs/111']);
+    const moved = cli(['--batch-id', id, '--item', '3']);
     assert.match(moved.out, /tracker: #1 Acme Robotics \u2014 Software Engineer Intern set to Applied \(was Evaluated\)/);
+    const shortOnly = cli(['--batch-id', id, '--item', '4']);
+    assert.equal(shortOnly.code, 1, shortOnly.out);
+    assert.match(shortOnly.out, /holds only a job-list short link; run this again with --url/);
+    assert.match(shortOnly.out, /names no posting URL/);
+    const withUrl = cli(['--batch-id', id, '--item', '4', '--url', 'https://jobs.lever.co/piedpiper/555']);
+    assert.match(withUrl.out, /tracker: added #5 Pied Piper \u2014 Data Intern as Applied/);
     const text = readFileSync(join(dataDir, 'applications.md'), 'utf8');
     assert.match(text, /\| Initech \| SDET Intern \| N\/A \| Applied \|.*submitted, batch .* item 1, fit 4\.1 \| \[ashby\]/);
     assert.doesNotMatch(text, /go\.vansh\.nyc/, 'the tracker gets the employer URL');
     assert.equal(text.match(/Initech/g).length, 1);
+    assert.equal(text.match(/Acme Robotics/g).length, 1, 'the form page URL never makes a second Acme row');
     assert.equal(cli(['--item', '1']).code, 2);
-    if (process.env.PROOF_FILE) writeFileSync(process.env.PROOF_FILE, `${first.out}\n${again.out}\n${unapproved.out}\n${moved.out}\n${log}\n${text}`);
+    if (process.env.PROOF_FILE) writeFileSync(process.env.PROOF_FILE, `${first.out}\n${again.out}\n${unapproved.out}\n${moved.out}\n${shortOnly.out}\n${withUrl.out}\n${log}\n${text}`);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
