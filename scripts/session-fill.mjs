@@ -9,6 +9,10 @@
 //        session-fill.mjs answer --batch-id ID --item N --field SELECTOR --value V --source S [--label L] [--kind K]
 //        session-fill.mjs save --question Q --value V [--url URL]
 //        session-fill.mjs rule <category> <value> --yes [--question Q] | rules
+//        session-fill.mjs handle <category> (--value V | --how H) --yes
+//   handle saves how the user wants one kind of per-application question handled (why_us, salary, start_date,
+//   location_preference, relatives, previously_employed, referral, how_heard): a fixed answer code fills (source
+//   handling:<category>) or an instruction the session follows; save refuses a per-application question (exit 3).
 //        session-fill.mjs letter --batch-id ID --item N | resume --batch-id ID --item N | draft --batch-id ID --item N
 //   leftovers lists, per item, the fields with no value and the open questions (kind, required, options as quoted data,
 //   protected or trap flag, rule category and whether that rule is saved) and each cover slot with no letter; never a
@@ -18,14 +22,14 @@
 //   letter writes a missing cover letter through cover.mjs, resume names the upload First_Last_resume.pdf, draft writes
 //   the why-us and open answers through fill-plan's drafting and checks.
 //        session-fill.mjs read-script [--batch-id ID --item N] | import-read --read FILE (--url URL | --batch-id ID --item N)
-//        session-fill.mjs page-script <batchId> <item> | change <batchId> <item> --label Q --value V [--save exact | --save rule --category C --yes]
+//        session-fill.mjs page-script <batchId> <item> | change <batchId> <item> --label Q --value V [--save exact | --save rule --category C --yes | --save handle --category C --yes]
 //   page-script prints the code-first in-page fill of the plan's values (text, textarea, select, radio, checkbox; the
 //   only click is on a checkbox or radio input whose state must change, never a file or a picker); change applies a new answer the user gave to the plan, and with --save to the saved
 //   answer or rule.
 //   read-script prints the page script the session runs in the user's Chrome to read the open form (read only);
 //   import-read saves its JSON output as the posting's form read, which fill-plan (and fill-plan --replan for an
 //   approved item) builds the plan's fields from.
-//   answer, save, rule and change also take --input FILE: a JSON object with label, question, value and field, read in
+//   answer, save, rule, handle and change also take --input FILE: a JSON object with label, question, value, how and field, read in
 //   place of those flags (rule takes its value from it), so text from a page never has to go into a shell command.
 // The first session write of a plan keeps a copy as <item>.json.bak-session, never overwritten afterwards.
 // Exit 0 done (including a no-op), 1 no batch or plan file (or no config/profile.yml), 2 usage or a refused save or rule
@@ -40,10 +44,10 @@ import { readBatch } from '../lib/batch-file.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { runHeadless, usageCapStatus } from '../lib/headless.mjs';
 import { load as loadJd } from '../lib/jd-store.mjs';
-import { ProfileAnswerError, ProfileParseError, isSensitive, learn, learnRule, matchQuestion, mergeProfileAnswers, readProfileAnswers, valueAt } from '../lib/profile-answers.mjs';
+import { ProfileAnswerError, ProfileParseError, isSensitive, learn, learnHandling, learnRule, matchQuestion, mergeProfileAnswers, readProfileAnswers, valueAt } from '../lib/profile-answers.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { writeAtomic } from '../lib/tsv.mjs';
-import { RULE_CATEGORIES, readRules, ruleAnswer, ruleCategoryOf, ruleProblems } from '../lib/shared/answer-rules.mjs';
+import { HANDLING_CATEGORIES, RULE_CATEGORIES, handlingCategoryOf, perApplication, readHandling, readRules, ruleAnswer, ruleCategoryOf, ruleProblems } from '../lib/shared/answer-rules.mjs';
 import { commonPhrases } from '../lib/shared/application-writing.mjs';
 import { addMatches, eeoKey, isProtectedQuestion, questionKind, readLimit, resumeFileName } from '../lib/shared/form-answers.mjs';
 import { canReuseProtected } from '../lib/shared/protected-answer.mjs';
@@ -126,7 +130,7 @@ function flagOf(field, eeo) {
 }
 
 // One leftover line's data: what the session must still answer, with no value.
-function leftoverOf(field, rules, company) {
+function leftoverOf(field, rules, company, handling = {}) {
   const eeo = eeoOf(field);
   const options = (Array.isArray(field.options) ? field.options : []).map((o) => flat(typeof o === 'object' && o ? (o.text ?? o.label ?? o.value) : o, OPTION_CHARS));
   const match = ruleCategoryOf(field.label, { type: field.type, eeo, options: field.options, company });
@@ -135,12 +139,21 @@ function leftoverOf(field, rules, company) {
   return {
     label: flat(field.label || field.selector), selector: field.selector ?? null, kind: field.type ?? 'text', required: Boolean(field.required), optionCount: options.length, options: options.slice(0, OPTIONS_SHOWN),
     flag: flagOf(field, eeo), rule: rule?.category ?? null, ruleSaved: Boolean(rule && rules[rule.category]),
+    ...handlingOf(field, handling),
   };
 }
 
-export function leftoversOf(plan, rules = {}) {
+// The handling category of a leftover and whether one is saved ('value' a fixed answer, 'how' an instruction), never
+// the saved text.
+function handlingOf(field, handling) {
+  const category = field.label ? handlingCategoryOf(field.label, { type: field.kind ?? field.type }) : null;
+  const entry = category ? handling[category] : null;
+  return { handling: category, handlingSaved: entry ? (entry.how ? 'how' : 'value') : null };
+}
+
+export function leftoversOf(plan, rules = {}, handling = {}) {
   const fields = (plan.fields ?? []).filter((f) => !f.slot && f.key !== SENSITIVE_KEY && empty(f.value) && (f.label || f.selector));
-  const rows = fields.map((f) => leftoverOf(f, rules, plan.company));
+  const rows = fields.map((f) => leftoverOf(f, rules, plan.company, handling));
   const labels = new Set(fields.map((f) => f.label));
   for (const label of plan.unknown ?? []) if (!labels.has(label)) rows.push(leftoverOf({ label }, rules, plan.company));
   const slot = coverSlot(plan);
@@ -156,6 +169,7 @@ function leftovers({ paths, flags, say }) {
   }
   const answers = readProfileAnswers(paths.root) ?? {};
   const rules = readRules(answers);
+  const handling = readHandling(answers);
   const items = flags.item ? [flags.item] : batch.items.map((_, i) => i + 1);
   const out = [];
   for (const item of items) {
@@ -164,7 +178,7 @@ function leftovers({ paths, flags, say }) {
       say(`session-fill: no plan for item ${item} of ${flags.batchId}`);
       return EXIT.missing;
     }
-    out.push({ item, company: got.plan.company, role: got.plan.role, ...leftoversOf(got.plan, rules) });
+    out.push({ item, company: got.plan.company, role: got.plan.role, ...leftoversOf(got.plan, rules, handling) });
   }
   if (flags.json) {
     say(JSON.stringify(out));
@@ -175,12 +189,17 @@ function leftovers({ paths, flags, say }) {
     for (const r of it.rows) {
       const opts = r.optionCount ? `; ${r.optionCount} option(s): ${r.options.map((o) => JSON.stringify(o)).join(', ')}${r.optionCount > r.options.length ? ', ...' : ''}` : '';
       const rule = r.rule ? `; rule ${r.rule} ${r.ruleSaved ? 'saved' : 'not saved'}` : '';
-      say(`  ${JSON.stringify(r.label)}${r.selector ? ` [${r.selector}]` : ''}: ${r.kind}, ${r.required ? 'required' : 'optional'}${opts}${r.flag ? `; ${r.flag}` : ''}${rule}`);
+      const handled = r.handling ? `; handling ${r.handling} ${r.handlingSaved === 'how' ? 'saved (instruction)' : r.handlingSaved === 'value' ? 'saved' : 'not saved'}` : '';
+      say(`  ${JSON.stringify(r.label)}${r.selector ? ` [${r.selector}]` : ''}: ${r.kind}, ${r.required ? 'required' : 'optional'}${opts}${r.flag ? `; ${r.flag}` : ''}${rule}${handled}`);
     }
     if (it.cover) say(`  cover letter: ${JSON.stringify(it.cover.label)} (${it.cover.kind}, ${it.cover.required ? 'required' : 'optional'}): session-fill.mjs letter --batch-id ${flags.batchId} --item ${it.item}`);
   }
   return EXIT.ok;
 }
+
+// The fixed handling answer that grounds a session value: only for a field of that category, never salary (the session
+// cannot see whether the posting gives a pay range, so fill-plan alone applies salary handling), never an instruction.
+const handlingValueOf = (field, handling, category) => (category !== 'salary' && handlingCategoryOf(field.label, { type: field.type }) === category ? handling[category]?.value ?? null : null);
 
 // A dotted path into a map ("candidate.phone", "general_answers.us_citizen"), or undefined.
 const pathValue = (doc, key) => String(key).split('.').reduce((v, k) => (v && typeof v === 'object' ? v[k] : undefined), doc);
@@ -191,11 +210,13 @@ function lookupFor({ paths, plan, answers, config }) {
   const profile = readProfileDoc(paths);
   const cv = readCv(paths);
   const rules = readRules(answers);
+  const handling = readHandling(answers);
   const referral = referralFor(paths.dataDir, plan.company, config ?? {});
   return {
     saved: (key) => (key.startsWith('questions.') ? matchQuestion(answers, key.slice(10)) : key.startsWith('eeo.') ? valueAt(answers, key) : pathValue(answers, key)),
     profile: (key) => pathValue(profile, key),
     cvText: cv,
+    handlingValue: (field, category) => handlingValueOf(field, handling, category),
     ruleValue: (field) => ruleAnswer(field, rules, { referral, cvNamesCompany: namesCompany(cv, plan.company), eeo: eeoOf(field), company: plan.company })?.value ?? null,
     sensitive: (field) => isSensitive({ label: field.label, name: field.name, type: field.type, autocomplete: field.autocomplete }),
   };
@@ -255,6 +276,11 @@ function profileFile(paths, say) {
 
 function saveAnswer({ paths, flags, say }) {
   if (!flags.question || flags.value === undefined) throw new UsageError('save needs --question Q --value V');
+  const each = perApplication(flags.question, { value: flags.value });
+  if (each) {
+    say(`session-fill: not saved: ${JSON.stringify(flat(flags.question))} is answered for each application (${each.reason}); ask how they want this kind of question handled and save it with handle, else use the answer on this form only (source user)`);
+    return EXIT.refused;
+  }
   const file = profileFile(paths, say);
   if (!file) return EXIT.missing;
   let patch;
@@ -266,7 +292,7 @@ function saveAnswer({ paths, flags, say }) {
     return EXIT.usage;
   }
   writeAtomic(file, mergeProfileAnswers(readFileSync(file, 'utf8'), patch));
-  say(`session-fill: saved the answer for ${JSON.stringify(Object.keys(patch.questions)[0])}`);
+  say(`session-fill: saved the answer for ${JSON.stringify(patch.questions ? Object.keys(patch.questions)[0] : `eeo.${Object.keys(patch.eeo)[0]}`)}`);
   return EXIT.ok;
 }
 
@@ -292,6 +318,30 @@ function saveRule({ paths, positionals, flags, say, ruleField = {} }) {
   return EXIT.ok;
 }
 
+// Saves how the student wants one kind of per-application question handled (application_answers.handling): a fixed
+// answer they stated (--value) or an instruction the session follows (--how), only after they said yes (--yes).
+function saveHandling({ paths, positionals, flags, say }) {
+  if (positionals.length !== 1) throw new UsageError(`usage: session-fill.mjs handle <category> (--value V | --how H) --yes; categories: ${Object.keys(HANDLING_CATEGORIES).join(', ')}`);
+  const [category] = positionals;
+  if (!flags.yes) {
+    say('session-fill: ask the user how they want this kind of question handled and to confirm it, then pass --yes');
+    return EXIT.usage;
+  }
+  const file = profileFile(paths, say);
+  if (!file) return EXIT.missing;
+  let patch;
+  try {
+    patch = learnHandling(category, { value: flags.value, how: flags.how });
+  } catch (err) {
+    if (!(err instanceof ProfileAnswerError)) throw err;
+    say(`session-fill: handling not saved: ${err.message}`);
+    return EXIT.usage;
+  }
+  writeAtomic(file, mergeProfileAnswers(readFileSync(file, 'utf8'), patch));
+  say(`session-fill: saved handling ${category}`);
+  return EXIT.ok;
+}
+
 function listRules({ paths, say }) {
   const answers = readProfileAnswers(paths.root);
   if (answers === null) {
@@ -301,6 +351,11 @@ function listRules({ paths, say }) {
   const rules = readRules(answers);
   for (const category of Object.keys(RULE_CATEGORIES)) say(`${category}: ${rules[category] ?? '(not set)'}`);
   for (const line of ruleProblems(answers)) say(`session-fill: profile rule skipped: ${line}`);
+  const handling = readHandling(answers);
+  for (const category of Object.keys(HANDLING_CATEGORIES)) {
+    const entry = handling[category];
+    say(`handling ${category}: ${entry ? (entry.how ? `how: ${entry.how}` : entry.value) : '(not set)'}`);
+  }
   return EXIT.ok;
 }
 
@@ -518,9 +573,9 @@ function pageScript({ paths, flags, positionals, say }) {
 function changeAnswer(ctx) {
   const { flags, positionals, say } = ctx;
   const { batchId, item } = itemOf(flags, positionals);
-  if (!batchId || !Number.isInteger(item) || !flags.label || flags.value === undefined) throw new UsageError('change needs <batchId> <item> --label Q --value V [--save exact | --save rule --category C --yes]');
-  if (flags.save !== undefined && !['exact', 'rule'].includes(flags.save)) throw new UsageError('--save takes exact or rule');
-  if (flags.save === 'rule' && !flags.category) throw new UsageError('--save rule needs --category C');
+  if (!batchId || !Number.isInteger(item) || !flags.label || flags.value === undefined) throw new UsageError('change needs <batchId> <item> --label Q --value V [--save exact | --save rule --category C --yes | --save handle --category C --yes]');
+  if (flags.save !== undefined && !['exact', 'rule', 'handle'].includes(flags.save)) throw new UsageError('--save takes exact, rule or handle');
+  if ((flags.save === 'rule' || flags.save === 'handle') && !flags.category) throw new UsageError(`--save ${flags.save} needs --category C`);
   const got = loadItem(ctx.paths, batchId, item);
   if (!got) {
     say(`session-fill: no plan for item ${item} of ${batchId}`);
@@ -547,6 +602,16 @@ function changeAnswer(ctx) {
     const accept = RULE_CATEGORIES[flags.category]?.answer === 'accept' && AGREES.test(flat(flags.value));
     const ruleField = { type: field.kind ?? field.type, options: field.options };
     const code = saveRule({ ...ctx, ruleField, positionals: [flags.category, accept ? 'accept' : flags.value], flags: { ...flags, question: field.label } });
+    if (code !== EXIT.ok) return code;
+  }
+  if (flags.save === 'handle') {
+    // The new answer becomes the category's fixed handling answer, only for a question of that category.
+    const category = handlingCategoryOf(field.label, { type: field.kind ?? field.type });
+    if (category !== flags.category) {
+      say(`session-fill: ${JSON.stringify(flat(field.label))} is not a ${flags.category} question${category ? ` (it reads as ${category})` : ''}; nothing changed or saved`);
+      return EXIT.refused;
+    }
+    const code = saveHandling({ ...ctx, positionals: [flags.category], flags: { ...flags, how: undefined } });
     if (code !== EXIT.ok) return code;
   }
   return answerItem({ ...ctx, flags: { ...flags, batchId, item, field: field.selector, source: 'user' } });
@@ -594,11 +659,11 @@ function importRead({ paths, flags, say }) {
   return EXIT.ok;
 }
 
-export const HANDLERS = { leftovers, answer: answerItem, save: saveAnswer, rule: saveRule, rules: listRules, letter, resume, draft, 'read-script': readScript, 'import-read': importRead, 'page-script': pageScript, change: changeAnswer };
-export const FLAGS = { 'batch-id': 'string', item: 'int', field: 'string', value: 'string', source: 'string', label: 'string', kind: 'string', question: 'string', url: 'string', yes: 'boolean', read: 'string', save: 'string', category: 'string', input: 'string' };
+export const HANDLERS = { leftovers, answer: answerItem, save: saveAnswer, rule: saveRule, handle: saveHandling, rules: listRules, letter, resume, draft, 'read-script': readScript, 'import-read': importRead, 'page-script': pageScript, change: changeAnswer };
+export const FLAGS = { how: 'string', 'batch-id': 'string', item: 'int', field: 'string', value: 'string', source: 'string', label: 'string', kind: 'string', question: 'string', url: 'string', yes: 'boolean', read: 'string', save: 'string', category: 'string', input: 'string' };
 
-const INPUT_KEYS = ['label', 'question', 'value', 'field'];
-const INPUT_COMMANDS = ['answer', 'save', 'rule', 'change'];
+const INPUT_KEYS = ['label', 'question', 'value', 'field', 'how'];
+const INPUT_COMMANDS = ['answer', 'save', 'rule', 'handle', 'change'];
 
 // --input FILE: the JSON object's label, question, value and field stand in for those flags (rule's value is its second
 // positional). A key given both ways is refused, so it is clear which text was used.
