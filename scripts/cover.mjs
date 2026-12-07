@@ -16,7 +16,7 @@ import * as yaml from 'js-yaml';
 import { UsageError, isMain, parseArgs, runCli } from '../lib/args.mjs';
 import { clean } from '../lib/clean-text.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
-import { companyOutsideSentences, check as factCheck, stripInvisible } from '../lib/fact-gate.mjs';
+import { companyOutsideSentences, check as factCheck, repairEmployerProblems, stripInvisible } from '../lib/fact-gate.mjs';
 import { runHeadless } from '../lib/headless.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { readProfileAnswers } from '../lib/profile-answers.mjs';
@@ -124,8 +124,10 @@ export function fillPlaceholders(text, { company = '', role = '' } = {}) {
 // True when the gate's only finding is the target company named outside the allowed frames.
 const onlyCompany = (gate, company) => gate.length === 1 && gate[0].toLowerCase() === String(company ?? '').trim().toLowerCase();
 
-// The repair instruction for that finding: the exact failing sentences, to be rewritten with "your team".
-export const companySentenceProblem = (company, sentences) => `these sentences name ${company} outside the opening sentence; rewrite each one with "your team" and no company name, and claim no work for or with their team: ${sentences.map((s) => JSON.stringify(s)).join(' ')}`;
+// The repair instruction for that finding: the exact failing sentences, each to be rewritten with no reference to the
+// company or its people at all, or deleted. A "your team" rewrite could carry a work claim at the employer, so the
+// reply's new sentences are checked by repairEmployerProblems (lib/fact-gate.mjs) and a reference refuses the letter.
+export const companySentenceProblem = (company, sentences) => `these sentences name ${company} outside the opening sentence; rewrite each one with no reference to the company or its people at all (no name, no "you" or "your", no "there", "the company" or "the team"; this replaces any instruction to say "your team" for these sentences), keeping only your own facts, or delete it, and claim no work for or with them: ${sentences.map((s) => JSON.stringify(s)).join(' ')}`;
 
 // Hard problems of one letter: unfilled placeholders, the shared locked facts, size and shape, plus the fact gate of
 // lib/fact-gate.mjs. companyOnly: the one hard problem is the target company named outside the allowed frames (no other
@@ -168,7 +170,10 @@ export async function writeCover({ cv, posting, answers, company, role, presets 
     const problems = quoted.length ? [...res.hard, companySentenceProblem(company, quoted)] : res.hard;
     const failures = [{ id: 'letter', shape, text: res.text, problems }];
     paragraphs = letterOf(await call(writingRepairPrompt({ failures, posting, ties, company, role, facts }))) ?? paragraphs;
+    const draftText = res.text;
     res = letterProblems(paragraphs, shape, ctx);
+    const laundered = quoted.length ? repairEmployerProblems(draftText, res.text, company) : [];
+    if (laundered.length) return { ok: false, path: null, text: '', flags: laundered.slice(0, 3), notes: res.soft, calls };
   }
   if (res.hard.length) return { ok: false, path: null, text: '', flags: res.hard.slice(0, 3), notes: res.soft, calls };
   const text = clean(res.text);

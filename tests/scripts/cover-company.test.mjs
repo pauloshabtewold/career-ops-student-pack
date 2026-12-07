@@ -1,6 +1,7 @@
 // scripts/cover.mjs writeCover: when the fact gate's only hard problem is the target company named outside the allowed
-// frames, the repair call gets the failing sentences quoted and is asked for "your team". The code never edits or drops a
-// sentence: a clean repair is written, a repair still naming the company is refused. [Company] and [Role] placeholders
+// frames, the repair call gets the failing sentences quoted and is asked to rewrite them with no reference to the company
+// or its people, or to delete them. The code never edits or drops a sentence: a clean repair is written; a repair still
+// naming the company, or with a new sentence that refers to the employer (you, your, there, the company), is refused. [Company] and [Role] placeholders
 // are filled from the args; any other bracket fails the letter. The headless call is a fake; fake person and company.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -17,10 +18,11 @@ const filler = (n) => Array.from({ length: n }, () => 'work').join(' ');
 const P0 = `I am applying for the ${ROLE} role at ${COMPANY}, where I want to build tools. ${filler(60)}.`;
 const P1 = `I built a Python scheduling tool for the robotics lab and wrote SQL reports for 3 lab teams. ${filler(55)}.`;
 const P2 = `Thank you for reading. ${filler(70)}.`;
-const CLEAN = [P0, P1, `${P2} I would be glad to help your team.`];
+const REWRITE = 'I built a scheduler in Python.';
+const CLEAN = [P0, P1, `${P2} ${REWRITE}`];
 const BAD = `${COMPANY} has a strong engineering culture.`;
 const NAMED = [P0, `${P1} ${BAD}`, P2];
-const QUOTE = 'rewrite each one with "your team"';
+const QUOTE = 'rewrite each one with no reference to the company or its people at all';
 
 // Replies in turn (the last one repeats); every prompt is kept.
 const stub = (replies, prompts = []) => async ({ prompt }) => {
@@ -54,13 +56,13 @@ test('companyOutsideSentences matches the company in any case and with any white
   assert.ok(check('initrode labs has a strong engineering culture.', sources).length > 0);
 });
 
-test('the repair prompt quotes the failing sentence and asks for "your team"; a clean repair is written', async (t) => {
+test('the repair prompt quotes the failing sentence and asks for no reference to the company; a clean repair is written', async (t) => {
   const { res, prompts } = await run(t, [NAMED, CLEAN]);
   assert.equal(prompts.length, 2, 'one writing call and one repair call');
   assert.ok(prompts[1].includes(QUOTE) && prompts[1].includes(JSON.stringify(BAD)), prompts[1]);
   assert.ok(res.ok && existsSync(res.path), JSON.stringify(res));
   const letter = readFileSync(res.path, 'utf8');
-  assert.ok(letter.includes('help your team') && !letter.includes(BAD));
+  assert.ok(letter.includes(REWRITE) && !letter.includes(BAD));
 });
 
 test('a repair that still names the company outside the frame is refused, never written', async (t) => {
@@ -130,7 +132,54 @@ test('a "your team" rewrite in the repair reply that claims work there is refuse
     assert.ok(prompts[1].includes(QUOTE), `${line}: the repair call got the quote line`);
     assert.equal(res.ok, false, line);
     assert.equal(res.path, null, line);
-    assert.ok(res.flags.some((f) => /your team/.test(f)), `${line}: ${JSON.stringify(res.flags)}`);
+    assert.ok(res.flags.some((f) => /your team/i.test(f)), `${line}: ${JSON.stringify(res.flags)}`);
     assert.ok(!existsSync(join(dataDir, 'covers')), line);
   }
+});
+
+// A review found "your team" rewrites that claim work at the employer in ways no gate rule catches, so a company-only
+// repair whose new sentences refer to the employer at all is refused in code.
+const LAUNDERED = [
+  'I interned with your org last summer.',
+  'I worked with you all last summer.',
+  'My time on your team taught me a lot.',
+  'I am returning to your team.',
+  'I was hired by your team.',
+  'I was mentored by your engineers.',
+  'Your team extended me a return offer.',
+  'Your team taught me SQL.',
+  'I accepted your return offer.',
+  'Your team and I shipped the scheduler.',
+  'I am part of your team.',
+  'I interned there last summer.',
+  'I interned at the company last summer.',
+];
+
+test('a company-only repair whose new sentence refers to the employer is refused and nothing is written', async (t) => {
+  for (const line of LAUNDERED) {
+    const { res, prompts, dataDir } = await run(t, [NAMED, [P0, P1, `${P2} ${line}`]]);
+    assert.equal(prompts.length, 2, line);
+    assert.ok(prompts[1].includes(QUOTE), `${line}: the repair call got the quote line`);
+    assert.equal(res.ok, false, line);
+    assert.equal(res.path, null, line);
+    assert.ok(res.flags.some((f) => f.startsWith('cover repair:') && f.includes(JSON.stringify(line))), `${line}: ${JSON.stringify(res.flags)}`);
+    assert.ok(!existsSync(join(dataDir, 'covers')), line);
+  }
+});
+
+test('the repair prompt asks for no "you", "your", "there" or "the company" and keeps the no-work line', async (t) => {
+  const { prompts } = await run(t, [NAMED, CLEAN]);
+  for (const part of ['no "you" or "your"', 'no "there", "the company" or "the team"', 'or delete it', 'claim no work for or with them']) assert.ok(prompts[1].includes(part), part);
+});
+
+test('compliments, comparisons and an interview invitation are not work claims', () => {
+  const sources = { cv: CV, company: COMPANY, role: ROLE, posting: POSTING };
+  for (const line of [
+    'You offered me an interview.',
+    'I built a scheduler similar to your product.',
+    'I built Python tools like the ones your team ships.',
+    'I received an interview invitation from your team.',
+    REWRITE,
+  ]) assert.deepEqual(check(line, sources), [], line);
+  assert.ok(check('You offered me an internship last summer.', sources).length > 0, 'an offered internship still flags');
 });
