@@ -167,7 +167,7 @@ export function planOf(dataDir, batchId, item) {
   if (!existsSync(file)) return { problem: `no fill plan for item ${item} of batch ${batchId}` };
   const plan = JSON.parse(readFileSync(file, 'utf8'));
   if ((plan.link ?? plan.url) !== line.link) return { problem: `the fill plan for item ${item} is for ${plan.link ?? plan.url}, not ${line.link}` };
-  return { plan, link: line.link, shownFile: file.replace(/\.json$/, '') + '.shown.json' };
+  return { plan, link: line.link, lineScore: line.score, shownFile: file.replace(/\.json$/, '') + '.shown.json' };
 }
 
 async function cmdRecord({ paths, flags, say }) {
@@ -255,11 +255,22 @@ function submitCheck({ paths, flags, found, tableHash, say }) {
     return EXIT.refused;
   }
   const plan = found.plan;
-  const args = [BUDGET, 'log', 'apply.pending', '--batch-id', batchId, '--item', String(item), '--target', String(plan.url ?? found.link), '--company', String(plan.company ?? ''), '--root', paths.root, '--data-dir', paths.dataDir];
-  const res = spawnSync(process.execPath, args, { cwd: paths.root, encoding: 'utf8' });
+  // The full submit check first (caps, per-company and first-week limits, a posting scheduled for later, the other
+  // track), as chrome.mjs submit ran it; then the pending log, which re-checks the approval under the lock and spends it.
+  const s = Number(plan.score ?? found.lineScore);
+  const score = Number.isFinite(s) && s > 0 ? ['--score', String(s)] : [];
+  const budget = (args) => spawnSync(process.execPath, args, { cwd: paths.root, encoding: 'utf8' });
+  const firstLine = (res) => (res.stdout || res.stderr || '').trim().split('\n')[0];
+  const exitOf = (res) => (res.status === 4 ? EXIT.wait : res.status === 5 ? EXIT.needsUser : EXIT.refused);
+  const check = budget([BUDGET, 'check', 'apply.submit', '--company', String(plan.company ?? ''), '--batch-id', batchId, '--item', String(item), '--root', paths.root, '--data-dir', paths.dataDir, '--batch', '1', ...score, ...(plan.track ? ['--track', String(plan.track)] : [])]);
+  if (check.status !== 0) {
+    say(`apply-gate: budget.mjs refused the submit of item ${item} (${firstLine(check)}); do not click Submit`);
+    return exitOf(check);
+  }
+  const res = budget([BUDGET, 'log', 'apply.pending', '--batch-id', batchId, '--item', String(item), '--target', String(plan.url ?? found.link), '--company', String(plan.company ?? ''), '--root', paths.root, '--data-dir', paths.dataDir]);
   if (res.status !== 0) {
-    say(`apply-gate: budget.mjs refused the submit of item ${item} (${(res.stdout || res.stderr || '').trim().split('\n')[0]}); do not click Submit`);
-    return res.status === 4 ? EXIT.wait : res.status === 5 ? EXIT.needsUser : EXIT.refused;
+    say(`apply-gate: budget.mjs refused the submit of item ${item} (${firstLine(res)}); do not click Submit`);
+    return exitOf(res);
   }
   say(`apply-gate: click Submit now on item ${item} of ${batchId} in this tab, then read the page that follows; on a confirmation page: node student/scripts/applied.mjs --batch-id ${shellQuote(batchId)} --item ${item}; otherwise tell the student what the page shows (the item is spent, so it is never clicked again)`);
   return EXIT.ok;
