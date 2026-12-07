@@ -342,3 +342,13 @@ test('setup still ends by sending the student to session-start, which routes an 
     assert.ok(next && next.includes('session-start.mjs'), lines.join('\n'));
     assert.ok(existsSync(join(p.pack, 'scripts', 'setup-flow.mjs')), 'the pack ships the setup flow session-start points to');
   }));
+
+test('setup names the everyday-Chrome extension step in a real run and a dry run', () =>
+  withPack({ upstreamVersion: MAX }, (p) => {
+    const { runner } = fakeRunner({ head: 'ccc333', tagCommit: 'ccc333' });
+    const real = run(p, { runner });
+    assert.ok(real.some((l) => l.startsWith('next step:') && l.includes('Claude in Chrome')), real.join('\n'));
+    assert.ok(real.findIndex((l) => l.startsWith('next step:')) < real.findIndex((l) => l.startsWith('SETUP OK')));
+    const dry = run(p, { runner, dryRun: true });
+    assert.ok(dry.some((l) => l.startsWith('next step:') && l.includes('Claude in Chrome')), dry.join('\n'));
+  }));

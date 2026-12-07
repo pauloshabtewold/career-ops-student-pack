@@ -1,0 +1,63 @@
+# One-command setup, 2026-12-07: student/setup.mjs on a throwaway career-ops-v1.40.0 checkout (Linux cloud container; re-run after the browser-step rewording, --skip-playwright because the container ships its own Chromium). Branch claude/project-thread-btzwez.
+
+$ node student/setup.mjs --dry-run
+done: folder is not inside a cloud-synced location
+done: Node, git and the career-ops checkout are fine
+skipped: career-ops is already at career-ops-v1.40.0
+would do: npm ci --omit=dev in the pack folder
+would do: npm install in the career-ops folder
+would do: config/local-paths.txt: added pack paths
+would do: .git/info/exclude: added pack entries
+would do: CLAUDE.local.md: wrote the pack import block
+would do: AGENTS.override.md: wrote the pack block and the career-ops AGENTS.md copy
+would do: plugins.local/github-lists: copied (not enabled)
+would do: plugins.local/nyc-jobs: copied (not enabled)
+would do: plugins.local/usajobs: copied (not enabled)
+would do: .codex/config.toml: wrote the suggested Codex config
+would do: .claude/settings.local.json: wrote the suggested Claude Code permissions
+would do: npx playwright install chromium in <scratch>/pk/career-ops
+next step: install the Claude in Chrome extension in your everyday Chrome from the Chrome Web Store (or Codex's Chrome extension if you use Codex) and sign in to it; sessions use it for browser work. The setup interview may still open a separate automation Chrome for the scheduled steps. Setup never signs in for you
+exit 0
+
+$ node student/setup.mjs --skip-playwright
+done: folder is not inside a cloud-synced location
+done: Node, git and the career-ops checkout are fine
+skipped: career-ops is already at career-ops-v1.40.0
+done: npm ci --omit=dev in the pack folder
+done: npm install in the career-ops folder
+done: config/local-paths.txt: added pack paths
+done: .git/info/exclude: added pack entries
+done: CLAUDE.local.md: wrote the pack import block
+done: AGENTS.override.md: wrote the pack block and the career-ops AGENTS.md copy
+done: plugins.local/github-lists: copied (not enabled)
+done: plugins.local/nyc-jobs: copied (not enabled)
+done: plugins.local/usajobs: copied (not enabled)
+done: .codex/config.toml: wrote the suggested Codex config
+done: .claude/settings.local.json: wrote the suggested Claude Code permissions
+skipped: playwright chromium install (--skip-playwright)
+done: setup files verified
+next step: install the Claude in Chrome extension in your everyday Chrome from the Chrome Web Store (or Codex's Chrome extension if you use Codex) and sign in to it; sessions use it for browser work. The setup interview may still open a separate automation Chrome for the scheduled steps. Setup never signs in for you
+SETUP OK: <scratch>/pk/career-ops
+NEXT: start the interview now. Work from <scratch>/pk/career-ops, run "node student/scripts/session-start.mjs" there, and follow student/AGENTS.student.md.
+exit 0
+
+$ node student/setup.mjs --skip-playwright   (second run)
+done: folder is not inside a cloud-synced location
+done: Node, git and the career-ops checkout are fine
+skipped: career-ops is already at career-ops-v1.40.0
+done: npm ci --omit=dev in the pack folder
+done: npm install in the career-ops folder: skipped, career-ops already has node_modules
+done: plugins.local/github-lists: copied (not enabled)
+done: plugins.local/nyc-jobs: copied (not enabled)
+done: plugins.local/usajobs: copied (not enabled)
+skipped: .codex/config.toml already matches the suggested Codex config
+skipped: .claude/settings.local.json already has the suggested Claude Code permissions
+skipped: playwright chromium install (--skip-playwright)
+done: setup files verified
+next step: install the Claude in Chrome extension in your everyday Chrome from the Chrome Web Store (or Codex's Chrome extension if you use Codex) and sign in to it; sessions use it for browser work. The setup interview may still open a separate automation Chrome for the scheduled steps. Setup never signs in for you
+SETUP OK: <scratch>/pk/career-ops
+NEXT: start the interview now. Work from <scratch>/pk/career-ops, run "node student/scripts/session-start.mjs" there, and follow student/AGENTS.student.md.
+exit 0
+
+$ grep -c student/scripts .claude/settings.local.json
+22
