@@ -11,7 +11,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { appliedLine, appliedTsv, mergeDecision, recordApplied, trackerStatus } from '../../lib/shared/applied-row.mjs';
+import { appliedLine, appliedTsv, canonicalStatus, mergeDecision, recordApplied, trackerStatus } from '../../lib/shared/applied-row.mjs';
 
 const TRACKER = `# Applications Tracker
 
@@ -53,12 +53,40 @@ test('mergeDecision reads an add, an update, a skipped re-eval and a refusal for
   assert.deepEqual(mergeDecision('⏭️  Skipping 007-initech-applied.tsv: re-eval of #12 Initech \u2014 SDET Intern produced no score (N/A); keeping 4.0/5', who), { kind: 'existing', num: 12 });
   assert.equal(mergeDecision('❌ 007-initech-applied.tsv: header refused', who).kind, 'unknown');
   assert.equal(mergeDecision('➕ Add #9: Other \u2014 Role (N/A)', who).kind, 'unknown');
+  assert.equal(mergeDecision('➕ Add #9: Big Initech \u2014 SDET Intern (N/A)\n➕ Add #8: Initech \u2014 SDET Intern II (N/A)', who).kind, 'unknown', 'a longer company or role is another row');
 });
 
 test('trackerStatus finds a row by # through the header labels', () => {
   assert.equal(trackerStatus(TRACKER, 1), 'Evaluated');
   assert.equal(trackerStatus(TRACKER, 2), 'Interview');
   assert.equal(trackerStatus(TRACKER, 5), null);
+});
+
+test('canonicalStatus keeps only canonical states; bold, dated or alias cells are left for a person', () => {
+  assert.equal(canonicalStatus('Evaluated'), 'evaluated');
+  assert.equal(canonicalStatus(''), '');
+  assert.equal(canonicalStatus('**Evaluated**'), null);
+  assert.equal(canonicalStatus('Applied 2026-12-01'), null);
+  assert.equal(canonicalStatus('hold'), null);
+});
+
+test('other pending tracker additions stop it before anything is reserved, and a disk error is a failed result, not a throw', async () => {
+  const dir = root();
+  try {
+    mkdirSync(join(dir, 'batch', 'tracker-additions'), { recursive: true });
+    writeFileSync(join(dir, 'batch', 'tracker-additions', '005-other.tsv'), 'x');
+    const up = scripted({ dry: '' });
+    const res = await recordApplied({ dataRoot: dir, plan: { company: 'Initech', role: 'SDET Intern', url: 'https://jobs.ashbyhq.com/initech/333' }, date: '2026-12-07', run: up.run, env: {} });
+    assert.equal(res.state, 'failed');
+    assert.match(res.detail, /1 other tracker addition\(s\) wait/);
+    assert.equal(up.calls.length, 0);
+    rmSync(join(dir, 'batch'), { recursive: true });
+    writeFileSync(join(dir, 'batch'), 'a file where the folder should be');
+    const up2 = scripted({ dry: '' });
+    const broken = await recordApplied({ dataRoot: dir, plan: { company: 'Initech', role: 'SDET Intern', url: 'https://jobs.ashbyhq.com/initech/333' }, date: '2026-12-07', run: up2.run, env: {} });
+    assert.equal(broken.state, 'failed');
+    assert.deepEqual(up2.calls.at(-1), ['reserve-report-num.mjs', '--release', '007'], 'the reservation is released');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('a new posting is merged after a dry run names it an add, and the reserved number is released', async () => {
@@ -126,6 +154,14 @@ test('real upstream: a new posting gets an Applied row, an Evaluated row moves t
     assert.ok(!existsSync(join(dir, 'reports')) || readdirSync(join(dir, 'reports')).every((f) => !f.includes('RESERVED')), 'reservations released');
     const again = await recordApplied({ dataRoot: dir, plan: { company: 'Initech', role: 'SDET Intern', url: 'https://jobs.ashbyhq.com/initech/333' }, date: '2026-12-07', run, env });
     assert.deepEqual(again, { state: 'kept', num: added.num, status: 'Applied' }, 'a second submit of the same posting adds no row');
+    // An unrelated pending evaluation TSV: nothing is merged, so it cannot rewrite another row.
+    writeFileSync(join(dir, 'batch', 'tracker-additions', '050-globex.tsv'), 'num\tdate\tcompany\trole\tstatus\tscore\tpdf\treport\tnotes\n50\t2026-12-07\tGlobex\tData Engineer Intern\tEvaluated\t2.0/5\t❌\t\u2014\tre-eval\n');
+    const before = readFileSync(join(dir, 'data', 'applications.md'), 'utf8');
+    const held = await recordApplied({ dataRoot: dir, plan: { company: 'Hooli', role: 'QA Intern', url: 'https://jobs.lever.co/hooli/444' }, date: '2026-12-07', run, env });
+    assert.equal(held.state, 'failed');
+    assert.equal(readFileSync(join(dir, 'data', 'applications.md'), 'utf8'), before, 'the tracker is untouched');
+    assert.ok(existsSync(join(dir, 'batch', 'tracker-additions', '050-globex.tsv')), 'the other addition still waits');
+    rmSync(join(dir, 'batch', 'tracker-additions', '050-globex.tsv'));
     // A fresh data root with no tracker: the empty tracker is created, then the row merged into it.
     rmSync(join(dir, 'data', 'applications.md'));
     const fresh = await recordApplied({ dataRoot: dir, plan: { company: 'Hooli', role: 'QA Intern', url: 'https://jobs.lever.co/hooli/444' }, date: '2026-12-07', run, env });
