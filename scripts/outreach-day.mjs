@@ -5,8 +5,9 @@
 // early-career engineers, a hiring manager only when the posting names one; moderately weak ties first) from
 // data/contacts-found.tsv (written by contact-search.mjs), and drafts:
 //   - a LinkedIn connection request with no note, for a new contact (one engineer per company on LinkedIn);
-//   - a same-day LinkedIn message to an accepted contact at a company applied to today (it may ask for a referral);
-//   - a referral ask by job id to a contact who replied (warm-up openers asking advice stay with outreach-drafts.mjs);
+//   - a same-day LinkedIn warm opener to an accepted contact at a company applied to today (role and job id, no ask);
+//   - a referral ask by job id once outreach-state recommends it (two exchanges; warm-up openers asking advice stay
+//     with outreach-drafts.mjs);
 //   - a first email to a university recruiter whose address was sourced (50 to 100 words, short subject, plain text,
 //     no link or attachment, only the LinkedIn URL in the signature), on the recipient's weekday morning;
 //   - an email asking the recruiter to link a referral that came after the application, by job id (code-written).
@@ -28,13 +29,13 @@ import { createClock } from '../lib/clock.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { runHeadless } from '../lib/headless.mjs';
 import { readLessons } from '../lib/outreach-lessons.mjs';
-import { closedStage, contactRecords, inviteAccepted, lower } from '../lib/outreach-state.mjs';
+import { closedStage, contactRecords, inviteAccepted, lower, nextAction } from '../lib/outreach-state.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { parsePipeline } from '../lib/pipeline-md.mjs';
 import { appendTsv, readTsv } from '../lib/tsv.mjs';
 import { checkBullet, problemText } from '../lib/shared/locked-facts.mjs';
 import { emailNotBefore, jobIdOf, linkedinKind, outreachAhead, rankContacts, splitBudget, spreadTimes, warmTargets } from '../lib/shared/outreach-plan.mjs';
-import { assembleEmail, assembleLinkedIn, checkEmail, checkLinkedIn, contactNameProblem, draftPrompt, messageFeatures, parseDrafts, referralLinkEmail, signature } from '../lib/shared/outreach-text.mjs';
+import { DEFAULT_TEMPLATES, TEMPLATES_FILE, assembleEmail, assembleLinkedIn, checkEmail, checkLinkedIn, contactNameProblem, draftPrompt, messageFeatures, parseDrafts, parseTemplates, referralLinkEmail, signature } from '../lib/shared/outreach-text.mjs';
 import { isStopRequest } from '../lib/shared/reply-watch.mjs';
 import { SOURCES } from '../lib/shared/email-address.mjs';
 import { effectiveLimits } from './budget.mjs';
@@ -118,6 +119,13 @@ export function appliedPostings(dataDir, actionRows) {
   return out;
 }
 
+// The approved templates: the shipped defaults, replaced kind by kind by the user's own outreach-templates.md in the
+// data folder when it exists.
+export function readTemplates(dataDir) {
+  const file = join(dataDir, TEMPLATES_FILE);
+  return { ...DEFAULT_TEMPLATES, ...(existsSync(file) ? parseTemplates(readFileSync(file, 'utf8')) : {}) };
+}
+
 /**
  * planDay({ queue, found, records, contactRows, actionRows, applied, stops, config, today, nowMs, limits }) -> { jobs, skipped, ahead }
  * Pure: which contacts get which message today. jobs: [{ company, title, jobId, url, contact, channel, kind, sameDay }].
@@ -150,7 +158,9 @@ export function planDay({ queue, found, records, contactRows = [], actionRows = 
     const sameDay = sameDayKeys.has(lower(r.company));
     for (const c of records.filter((x) => lower(x.company) === lower(r.company))) {
       if (stops.has(keyOf(c.name, c.company)) || waiting.has(keyOf(c.name, c.company)) || closedStage(c, nowMs)) continue;
-      const kind = linkedinKind({ accepted: inviteAccepted(c), replied: c.replies.length > 0, messaged: c.messages.length > 0, sameDay, jobId: p.jobId });
+      // A referral ask only when outreach-state recommends one: two exchanges (rapport), their reply unanswered, an open posting.
+      const askReady = nextAction(c, { nowMs, openPostings: new Set([lower(r.company)]) }).action === 'referral-ask';
+      const kind = linkedinKind({ accepted: inviteAccepted(c), replied: askReady, messaged: c.messages.length > 0, sameDay, jobId: p.jobId });
       const sheet = c.sheetStage;
       if (kind === 'referral-ask' && !['referral-ask', 'referred'].includes(sheet)) jobs.push({ ...p, contact: { name: c.name, company: c.company }, channel: 'linkedin', kind, sameDay });
       else if (kind === 'same-day') jobs.push({ ...p, contact: { name: c.name, company: c.company }, channel: 'linkedin', kind, sameDay });
@@ -240,7 +250,7 @@ async function draftCompany(all, ctx) {
 
 async function draftGroup(group, ctx) {
   const items = group.map((j, i) => ({ ...j, id: String(i + 1) }));
-  const prompt = draftPrompt({ items, facts: ctx.facts, posting: { company: group[0].company, title: group[0].title, jobId: group[0].jobId }, student: ctx.student, lessons: ctx.lessons, tag: ctx.tag() });
+  const prompt = draftPrompt({ items, facts: ctx.facts, posting: { company: group[0].company, title: group[0].title, jobId: group[0].jobId }, student: ctx.student, lessons: ctx.lessons, templates: ctx.templates, tag: ctx.tag() });
   const call = async (text, step) => parseDrafts((await ctx.headless({ agent: ctx.agent, prompt: text, step, feature: 'P4', dataDir: ctx.dataDir, date: ctx.today, source: ctx.source, root: ctx.root })).text).drafts;
   const out = new Map();
   let drafts;
@@ -333,7 +343,7 @@ export async function outreachDay({ paths, today, flags = {}, deps = {}, say = c
   const { cv, digest, candidate, facts } = studentFacts(paths);
   const studentName = String(candidate.full_name ?? '').trim() || (/^#\s+([^:\n]+)/m.exec(cv)?.[1].trim() ?? '');
   const sign = signature({ name: studentName, school: config.outreach?.school ?? '', linkedin: config.outreach?.linkedin_url ?? '' });
-  const ctx = { facts, sources: [cv, digest, ...Object.values(candidate).map(String)].join('\n'), sign, student: { name: studentName, school: config.outreach?.school ?? '' }, lessons: deps.lessons ?? readLessons(paths.dataDir), tag: () => Math.random().toString(16).slice(2, 10), agent: config.agent ?? 'claude', dataDir: paths.dataDir, today, source: deps.source ?? 'session', root: paths.root, headless: deps.headless ?? runHeadless };
+  const ctx = { facts, sources: [cv, digest, ...Object.values(candidate).map(String)].join('\n'), sign, student: { name: studentName, school: config.outreach?.school ?? '' }, lessons: deps.lessons ?? readLessons(paths.dataDir), templates: deps.templates ?? readTemplates(paths.dataDir), tag: () => Math.random().toString(16).slice(2, 10), agent: config.agent ?? 'claude', dataDir: paths.dataDir, today, source: deps.source ?? 'session', root: paths.root, headless: deps.headless ?? runHeadless };
   const needModel = plan.jobs.filter((j) => MODEL_KINDS.has(j.kind));
   const byCompany = new Map();
   for (const j of needModel) byCompany.set(lower(j.company), [...(byCompany.get(lower(j.company)) ?? []), j]);

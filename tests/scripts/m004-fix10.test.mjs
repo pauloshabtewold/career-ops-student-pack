@@ -97,7 +97,7 @@ const R8 = [
   [ALICE, 'Holds an MBA.'], [ALICE, 'Big fan of acme example since the internship.'],
 ];
 
-// Contact probes run as a follow-up, the one contact kind with no length cap and no first-message referral rail, so only
+// Contact probes run as a follow-up, the one contact kind with no length cap and only the explicit-ask rail, so only
 // the verifier can hold them (the code path from the body to the verifier is the same for every kind).
 const NORA = person('Nora Nudge', ACME, 'follow-up');
 const jobOf = (text) => (/\{title\}|Software Engineering Intern|11\/14|november 14|globex example/i.test(text) ? APP : /notion/i.test(text) ? { ...NOTION, action: 'follow-up' } : NORA);

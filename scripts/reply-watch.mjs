@@ -42,7 +42,7 @@ import { BOUNCES_FILE, splitName } from './email-address.mjs';
 import { liveState } from './chrome.mjs';
 import { linkedinGate, observeLinkedIn } from './linkedin-guard.mjs';
 import { splitFrame } from '../lib/shared/linkedin-guard.mjs';
-import { FOUND_FILE, appliedPostings, draftProblems, notAfterOf, recordStop, studentFacts } from './outreach-day.mjs';
+import { FOUND_FILE, appliedPostings, draftProblems, notAfterOf, readTemplates, recordStop, studentFacts } from './outreach-day.mjs';
 
 export const SEEN_FILE = join('outreach', 'reply-seen.json');
 export const INBOX_ACTION = 'linkedin.inbox_read';
@@ -105,7 +105,7 @@ const DRAFT_KIND = { thanks: 'thanks', 'invite-reply': 'invite-reply', reply: 'r
 async function draftReply({ who, kind, posting, ctx }) {
   const item = { id: '1', channel: who.channel, kind: who.channel === 'linkedin' && kind === 'invite-reply' ? 'reply' : kind, contact: { name: who.name, headline: who.headline }, replyText: who.text };
   const job = { ...item, company: who.company, title: posting.title, jobId: posting.jobId };
-  const prompt = draftPrompt({ items: [item], facts: ctx.facts, posting: { company: who.company, title: posting.title, jobId: posting.jobId }, student: ctx.student, tone: toneOf(who.text), tag: Math.random().toString(16).slice(2, 10) });
+  const prompt = draftPrompt({ items: [item], facts: ctx.facts, posting: { company: who.company, title: posting.title, jobId: posting.jobId }, student: ctx.student, tone: toneOf(who.text), templates: ctx.templates, tag: Math.random().toString(16).slice(2, 10) });
   let flags = [];
   for (let attempt = 0; attempt < 2; attempt++) {
     let d;
@@ -146,7 +146,7 @@ export async function poll({ paths, config, today, now, input, messages: given =
   const { cv, digest, candidate, facts } = studentFacts({ ...paths, configDir: paths.configDir ?? join(paths.root, 'config') });
   const studentName = String(candidate.full_name ?? '').trim() || (/^#\s+([^:\n]+)/m.exec(cv)?.[1].trim() ?? '');
   const sign = signature({ name: studentName, school: config.outreach?.school ?? '', linkedin: config.outreach?.linkedin_url ?? '' });
-  const ctx = { facts, sources: [cv, digest, ...Object.values(candidate).map(String)].join('\n'), sign, student: { name: studentName, school: config.outreach?.school ?? '' }, agent: config.agent ?? 'claude', dataDir: paths.dataDir, today, source: deps.source ?? 'scheduled', root: paths.root, headless: deps.headless ?? runHeadless };
+  const ctx = { facts, sources: [cv, digest, ...Object.values(candidate).map(String)].join('\n'), sign, student: { name: studentName, school: config.outreach?.school ?? '' }, templates: deps.templates ?? readTemplates(paths.dataDir), agent: config.agent ?? 'claude', dataDir: paths.dataDir, today, source: deps.source ?? 'scheduled', root: paths.root, headless: deps.headless ?? runHeadless };
   const applied = appliedPostings(paths.dataDir, actionRows);
   const items = [];
   const notes = [];

@@ -55,6 +55,7 @@ import { readTsv } from '../lib/tsv.mjs';
 import { append as appendLedger, zeroRow } from '../lib/usage-ledger.mjs';
 import { effectiveLimits } from './budget.mjs';
 import { outreachState } from './outreach-state.mjs';
+import { hasFirstMessageAsk } from '../lib/shared/outreach-text.mjs';
 
 // T5 (off until its A/B verdict): a code-written base sentence per contact type opens a warm opener's body and the model
 // writes one personal sentence after it. The bases state interest only, never a fact about the student, and the verifier
@@ -308,7 +309,12 @@ export function frameSentences(job) {
 // not hold. Claims are not judged here; the verifier does that.
 const OPENER_CHARS = 299;
 const FIRST_MESSAGES = ['connect', 'warm-opener'];
-const REFERRAL_ASK = /\brefer(ral|ring|red)?\b|\b(job|role|position) (opening|for me)\b/i;
+// The shared first-message check (outreach-day uses the same one), plus asking about an opening for the student.
+const JOB_ASK = /\b(job|role|position) (opening|for me)\b/i;
+const asksInFirstMessage = (text) => hasFirstMessageAsk(text) || JOB_ASK.test(text);
+// A follow-up nudges a message that got no answer, so it comes before any reply: an explicit ask is flagged there too.
+// Softer job talk in a follow-up is left to the verifier.
+const asksBeforeReply = (job, text) => (FIRST_MESSAGES.includes(job.action) ? asksInFirstMessage(text) : job.action === 'follow-up' && hasFirstMessageAsk(text));
 const PH = "company|company[ _]?name|title|job[ _]?title|role|position|first[ _]?name|last[ _]?name|full[ _]?name|your[ _]?name|name|applied[ _]?date|date|recruiter(?:[ _]?name)?|hiring[ _]?manager|manager[ _]?name|contact(?:[ _]?name)?|school|university";
 const PH_PART = new Set(['company', 'name', 'title', 'date', 'role', 'position', 'manager', 'recruiter', 'contact', 'firstname', 'lastname', 'fullname']);
 const PLACEHOLDER_RAILS = [
@@ -349,7 +355,7 @@ export function rails(final, job, { sources = '' } = {}) {
   if (/\n[ \t]*\n[ \t]*\n/.test(text)) flags.push('the message has more than one blank line in a row');
   if (job.action === 'connect' && text.length > job.noteChars) flags.push(`note of ${text.length} characters exceeds the ${job.noteChars} limit`);
   if (job.action === 'warm-opener' && text.length > OPENER_CHARS) flags.push(`opener of ${text.length} characters exceeds the ${OPENER_CHARS} limit`);
-  if (FIRST_MESSAGES.includes(job.action) && REFERRAL_ASK.test(text)) flags.push('asks for a referral in a first message');
+  if (asksBeforeReply(job, text)) flags.push('asks for a referral in a first message');
   const known = [sources, job.to, job.replyText, job.contact?.company, job.application?.company].map((t) => t ?? '').join('\n').toLowerCase();
   const links = [...text.matchAll(LINKS)].map((m) => m[0].replace(/[.,;:!?]+$/, '')).filter((l) => !known.includes(l.toLowerCase()));
   if (links.length) flags.push(`a link or email address your data does not hold: ${[...new Set(links)].join(', ')}`);
