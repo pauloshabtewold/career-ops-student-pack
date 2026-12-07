@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { serializeTsv } from '../../lib/tsv.mjs';
 import { writeBatches } from '../../lib/batch-file.mjs';
 import { recordSkip } from '../../lib/read-runner.mjs';
@@ -174,7 +175,7 @@ test('M-002-S5 done refuses unknown, used, other-item and expired tokens; a budg
       const t2 = tokenOf((await run(r2, ['begin', 'linkedin-fresh'])).out);
       const page = capture(r2);
       const child = () => new Promise((done) => {
-        const p = spawn(process.execPath, ['--input-type=module', '-e', `import { main } from ${JSON.stringify(join(PACK_ROOT, 'scripts', 'browser-queue.mjs'))}; process.exitCode = await main(['done', 'linkedin-fresh', '--token', '${t2}', '--page', ${JSON.stringify(page)}, '--root', ${JSON.stringify(r2.root)}, '--data-dir', ${JSON.stringify(r2.data)}, '--today', '2026-12-07'], { now: new Date('${NOON.toISOString()}'), env: {} });`], { stdio: ['ignore', 'pipe', 'pipe'] });
+        const p = spawn(process.execPath, ['--input-type=module', '-e', `import { main } from ${JSON.stringify(pathToFileURL(join(PACK_ROOT, 'scripts', 'browser-queue.mjs')).href)}; process.exitCode = await main(['done', 'linkedin-fresh', '--token', '${t2}', '--page', ${JSON.stringify(page)}, '--root', ${JSON.stringify(r2.root)}, '--data-dir', ${JSON.stringify(r2.data)}, '--today', '2026-12-07'], { now: new Date('${NOON.toISOString()}'), env: {} });`], { stdio: ['ignore', 'pipe', 'pipe'] });
         p.on('close', (code) => done(code));
       });
       const codes = (await Promise.all([child(), child()])).sort();
