@@ -11,11 +11,13 @@ import { readActionLog } from '../lib/action-log.mjs';
 import { createClock } from '../lib/clock.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { detailValue } from '../lib/action-log.mjs';
+import { readStyles } from '../lib/outreach-lessons.mjs';
 import { contactRecords, followupsDue, isAppFollowup, isMessage, lower, nextAction, oneActivePerCompany, weeklySentBy, withPendingSends } from '../lib/outreach-state.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { parsePipeline, sectionRows } from '../lib/pipeline-md.mjs';
 import { archiveMessage } from '../lib/thread-archive.mjs';
 import { parseTsv } from '../lib/tsv.mjs';
+import { OUTREACH_STYLES } from '../lib/shared/outreach-text.mjs';
 
 const readIf = (f) => (existsSync(f) ? readFileSync(f, 'utf8') : '');
 
@@ -30,16 +32,19 @@ function lastChannel(actions, name, company) {
 // Builds contact records from contacts.tsv joined with action-log.tsv (both through contactRecords, the helper budget.mjs
 // uses, so a contact known only from a logged linkedin.connect holds its company too) and returns the due actions (at
 // most one opener per company, none while another contact there is active), the application follow-ups due and the
-// weekly sent counts. A contact follow-up carries the channel (and address) of the contact's last message.
-export async function outreachState(dataDir, now) {
+// weekly sent counts. A contact follow-up carries the channel (and address) of the contact's last message. Each due entry
+// carries the contact's conversation style ('' when none), and a styled contact's referral bar is its style's.
+// styles (readStyles of the data folder by default) lets a test pass the ledger.
+export async function outreachState(dataDir, now, { styles = readStyles(dataDir) } = {}) {
   // A Date or epoch milliseconds.
   const nowMs = Number(now);
   // An unconfirmed gmail.pending counts as its email, so a contact with a pending first email gets no second opener.
   const actions = withPendingSends(await readActionLog(join(dataDir, 'action-log.tsv')));
   const contacts = contactRecords(parseTsv(readIf(join(dataDir, 'contacts.tsv'))).rows, actions);
   const openPostings = new Set(sectionRows(parsePipeline(readIf(join(dataDir, 'pipeline.md')) || '# Pipeline\n'), 'Pending').map(({ row }) => String(row.company).toLowerCase()));
+  const styleOf = (c) => styles.get(`${lower(c.name)}|${lower(c.company)}`)?.style ?? '';
   const all = contacts
-    .map((c) => ({ name: c.name, company: c.company, ...nextAction(c, { nowMs, openPostings }) }))
+    .map((c) => ({ name: c.name, company: c.company, style: styleOf(c), ...nextAction(c, { nowMs, openPostings, referralAfter: OUTREACH_STYLES[styleOf(c)]?.referralAfter }) }))
     .filter((d) => !['stop', 'wait'].includes(d.action))
     .map((d) => (d.action === 'follow-up' ? { ...d, ...lastChannel(actions, d.name, d.company) } : d));
   return { due: oneActivePerCompany(all, contacts, nowMs), followups: followupsDue(actions, nowMs), weekly: weeklySentBy(actions, nowMs) };
