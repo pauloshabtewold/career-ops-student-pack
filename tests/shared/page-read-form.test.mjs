@@ -1,0 +1,111 @@
+// lib/shared/page-read-form.mjs: PAGE_READ_FORM_SCRIPT, run in a headless Chrome (launched with chrome.mjs's own flags,
+// in a temp profile) on a job-boards.greenhouse.io-style fixture, returns the apply-gate read format (react-select proxy
+// skipped, comboboxes labelled with their chosen text, the open menu's options, the shown upload name, one radio entry
+// per group, no password and no SSN value) and only reads: no event fires and the DOM does not change. formReadFromPage
+// keeps the form shape and drops what the page held. Skips the browser test when no Chrome binary is found. Fake data.
+//
+// Run:  node --test tests/shared/page-read-form.test.mjs
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { evaluate, openPage, withBrowser } from '../../lib/cdp.mjs';
+import { PAGE_READ_FORM_SCRIPT, formReadFromPage, pageFillScript } from '../../lib/shared/page-read-form.mjs';
+import { findChrome, launchArgs, waitForDevtools } from '../../scripts/chrome.mjs';
+
+const FIXTURE = fileURLToPath(new URL('../fixtures/page-read/greenhouse-board.html', import.meta.url));
+const FILL_FIXTURE = fileURLToPath(new URL('../fixtures/page-read/fill-form.html', import.meta.url));
+const CHROME = findChrome();
+
+// Runs fn(run) on a fixture page in a throwaway headless Chrome, where run(expression) evaluates in that page.
+async function inChrome(fixture, fn) {
+  const profile = mkdtempSync(join(tmpdir(), 'pack-page-read-'));
+  const sandbox = typeof process.getuid === 'function' && process.getuid() === 0 ? ['--no-sandbox'] : [];
+  const child = spawn(CHROME, [...launchArgs(profile, { headless: true }), ...sandbox, 'about:blank'], { stdio: 'ignore' });
+  try {
+    const { port, ready } = await waitForDevtools(profile, child.pid);
+    assert.ok(ready, 'the test Chrome answered on its debugging port');
+    return await withBrowser(port, async (client) => {
+      const { sessionId } = await openPage(client, pathToFileURL(fixture).href);
+      return fn((expression) => evaluate(client, sessionId, expression));
+    });
+  } finally {
+    child.kill();
+    await new Promise((res) => (child.exitCode !== null ? res() : child.once('exit', res)));
+    rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+}
+
+// Reads the fixture: { read, before, after } with the page's event and mutation counts.
+const readFixture = () => inChrome(FIXTURE, async (run) => {
+  const probe = '({ mutations: window.__mutations, html: document.documentElement.outerHTML, active: document.activeElement && document.activeElement.tagName, events: window.__events })';
+  const before = await run(probe);
+  const read = await run(PAGE_READ_FORM_SCRIPT);
+  const after = await run(probe);
+  return { read, before, after };
+});
+
+test('the page read returns the read format on a Greenhouse-style form and only reads', { skip: !CHROME && 'no Chrome binary found' }, async () => {
+  const { read, before, after } = await readFixture();
+  assert.deepEqual(after.events, [], 'no event fired');
+  assert.equal(after.mutations, before.mutations, 'no DOM change');
+  assert.equal(after.html, before.html);
+  assert.equal(after.active, before.active, 'focus did not move');
+  assert.equal(read.submitText, 'Submit application');
+  assert.equal(read.form, '#application-form');
+  assert.ok(read.submit);
+  const by = Object.fromEntries(read.fields.map((f) => [f.id || f.name, f]));
+  assert.deepEqual(Object.keys(by), ['first_name', 'email', 'start_term', 'question_1', 'question_2', 'resume', 'cover_letter', 'sponsorship', 'ssn', 'consent', 'why'], 'proxies and the password box are not listed');
+  assert.deepEqual([by.question_1.type, by.question_1.label, by.question_1.text, by.question_1.required], ['combobox', 'Are you legally authorized to work in the United States?*', 'Yes', true]);
+  assert.deepEqual([by.question_2.label, by.question_2.options], ['How did you hear about this job?', ['LinkedIn', 'Indeed', 'Employee Referral']]);
+  assert.deepEqual([by.start_term.text, by.start_term.options], ['Summer 2027', ['Summer 2027', 'Fall 2027']]);
+  assert.deepEqual(by.resume.files, ['Jordan_Testwell_resume.pdf'], 'the name the upload widget shows');
+  assert.deepEqual([by.sponsorship.type, by.sponsorship.text, by.sponsorship.options], ['radio', 'No', ['Yes', 'No']]);
+  assert.equal(by.ssn.value, '', 'an SSN box never carries its value');
+  assert.equal(JSON.stringify(read).includes('fixture-only'), false, 'no password value');
+});
+
+test('formReadFromPage keeps the form shape, drops what the page held and refuses what is not a page read', () => {
+  const { read, problems } = formReadFromPage({ url: 'https://example.com/apply', form: '#f', submit: '#go', submitText: ' Submit ', fields: [
+    { selector: '#a', label: 'Email', type: 'EMAIL', required: true, value: 'x@example.com', maxlength: 80 },
+    { selector: '#b', label: 'Pick', type: 'combobox', text: 'Yes', options: ['Yes', ' No ', ''] },
+    { label: 'No selector' },
+  ] });
+  assert.deepEqual(read, { url: 'https://example.com/apply', form: '#f', submit: '#go', submitText: 'Submit', fields: [
+    { selector: '#a', label: 'Email', name: '', id: '', type: 'email', required: true, maxlength: 80 },
+    { selector: '#b', label: 'Pick', name: '', id: '', type: 'combobox', required: false, options: ['Yes', 'No'] },
+  ] });
+  assert.deepEqual(problems, ['left out a field with no selector ("No selector")']);
+  assert.equal(formReadFromPage({ fields: [], submit: '#go' }).read, undefined);
+  assert.equal(formReadFromPage([]).read, undefined);
+  assert.equal(formReadFromPage({ fields: [{ selector: '#a' }], submit: '#go' }).read.submit, null, 'a submit with no label is not kept');
+});
+
+test('the code-first fill sets plain fields with events, skips pickers, files, passwords and read-only boxes, and never clicks', { skip: !CHROME && 'no Chrome binary found' }, async () => {
+  const plan = [
+    { label: 'First Name', selector: '#first_name', type: 'text', value: 'Jordan' },
+    { label: 'Why Example Robotics?', selector: '#why', type: 'textarea', value: 'Route planning.' },
+    { label: 'Start term', selector: '#start_term', type: 'select-one', value: 'Fall 2027' },
+    { label: 'Will you require sponsorship?', selector: '#sp_yes', type: 'radio', value: 'No' },
+    { label: 'I acknowledge the privacy notice', selector: '#privacy', type: 'checkbox', value: 'accept' },
+    { label: 'Requisition', selector: '#locked', type: 'text', value: 'R-2' },
+    { label: 'How did you hear about this job?', selector: '#question_2', type: 'combobox', value: 'LinkedIn' },
+    { label: 'Resume', selector: '#resume', type: 'file', value: '/tmp/Jordan_Testwell_resume.pdf' },
+    { label: 'Password', selector: '#pw', type: 'text', value: 'fixture-only' },
+  ];
+  const { out, state } = await inChrome(FILL_FIXTURE, async (run) => ({
+    out: await run(pageFillScript(plan)),
+    state: await run('({ first: first_name.value, why: why.value, term: start_term.value, no: sp_no.checked, privacy: privacy.checked, locked: locked.value, q2: question_2.value, pw: pw.value, clicks: window.__clicks, submits: window.__submits })'),
+  }));
+  assert.deepEqual(out.filled, ['First Name', 'Why Example Robotics?', 'Start term', 'Will you require sponsorship?', 'I acknowledge the privacy notice']);
+  assert.deepEqual(out.skipped.map((x) => x.label), ['Requisition', 'How did you hear about this job?', 'Resume', 'Password']);
+  assert.equal(JSON.stringify(out).includes('Jordan'), false, 'no value in the output');
+  assert.deepEqual([state.first, state.why, state.term, state.no, state.privacy], ['Jordan', 'Route planning.', 'f27', true, true]);
+  assert.deepEqual([state.locked, state.q2, state.pw], ['R-1', '', ''], 'skipped fields are untouched');
+  assert.equal(state.clicks, 0, 'nothing was clicked');
+  assert.equal(state.submits, 0, 'the form was never submitted');
+});
