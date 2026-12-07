@@ -1,16 +1,18 @@
 // scripts/cover.mjs writeCover: when the fact gate's only hard problem is the target company named outside the allowed
 // frames, the repair call gets the failing sentences quoted and is asked to rewrite them with no reference to the company
 // or its people, or to delete them. The code never edits or drops a sentence: a clean repair is written; a repair still
-// naming the company, or with a new sentence that refers to the employer (you, your, there, the company), is refused. [Company] and [Role] placeholders
+// naming the company, with a new sentence that refers to the employer (you, your, there, the company) or uses words absent
+// from the CV, or with a kept sentence moved out of draft order, is refused. [Company] and [Role] placeholders
 // are filled from the args; any other bracket fails the letter. The headless call is a fake; fake person and company.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { check, companyOutsideSentences } from '../../lib/fact-gate.mjs';
+import { check, companyOutsideSentences, repairEmployerProblems } from '../../lib/fact-gate.mjs';
 
-const CV = '# Jordan Testwell\n\n## Experience\n### Example Robotics\n- Built a Python scheduling tool for the robotics lab\n- Wrote SQL reports for 3 lab teams\n\n## Skills\nPython, SQL\n';
+// The scheduler bullet holds the words of the honest rewrite REWRITE, which the repair check looks up in the CV.
+const CV = '# Jordan Testwell\n\n## Experience\n### Example Robotics\n- Built a Python scheduling tool for the robotics lab\n- Wrote SQL reports for 3 lab teams\n- Built a scheduler in Python\n\n## Skills\nPython, SQL\n';
 const COMPANY = 'Initrode Labs';
 const ROLE = 'Software Engineering Intern';
 const POSTING = `${COMPANY} is hiring a ${ROLE} to build Python tools with SQL.`;
@@ -153,7 +155,19 @@ const LAUNDERED = [
   'I am part of your team.',
   'I interned there last summer.',
   'I interned at the company last summer.',
+  'They hired me last summer.',
+  'I interned here last summer.',
+  'I interned at this company last summer.',
+  'The hiring team brought me back.',
+  'I interned with the engineering team last summer.',
+  'I interned at the organisation.',
+  "Y'all hired me.",
+  'Y\u2019all hired me.',
+  'My time with u taught me a lot.',
+  'I spent a summer in Labs.',
 ];
+// The flag quotes the sentence after curly quotes are made straight.
+const quotedAs = (line) => JSON.stringify(line.replace(/\u2019/g, "'"));
 
 test('a company-only repair whose new sentence refers to the employer is refused and nothing is written', async (t) => {
   for (const line of LAUNDERED) {
@@ -162,9 +176,39 @@ test('a company-only repair whose new sentence refers to the employer is refused
     assert.ok(prompts[1].includes(QUOTE), `${line}: the repair call got the quote line`);
     assert.equal(res.ok, false, line);
     assert.equal(res.path, null, line);
-    assert.ok(res.flags.some((f) => f.startsWith('cover repair:') && f.includes(JSON.stringify(line))), `${line}: ${JSON.stringify(res.flags)}`);
+    assert.ok(res.flags.some((f) => f.startsWith('cover repair:') && f.includes(quotedAs(line))), `${line}: ${JSON.stringify(res.flags)}`);
     assert.ok(!existsSync(join(dataDir, 'covers')), line);
   }
+});
+
+// A kept sentence moved out of its draft order is new and checked; here the moved "Thank you" refers to the employer.
+// A rewrite whose words are not in the CV or the draft's passing sentences is refused too.
+test('a moved draft sentence or an out-of-CV rewrite in a company-only repair is refused and nothing is written', async (t) => {
+  const moved = [P0, `Thank you for reading. ${P1}`, `${filler(70)}.`];
+  const cases = [
+    { reply: moved, line: 'Thank you for reading.', why: 'refers to the employer' },
+    { reply: [P0, P1, `${P2} I interned last summer.`], line: 'I interned last summer.', why: 'absent from the CV (interned, last, summer)' },
+    { reply: [P0, P1, `${P2} I built a scheduler in Rust.`], line: 'I built a scheduler in Rust.', why: 'absent from the CV (rust)' },
+  ];
+  for (const { reply, line, why } of cases) {
+    const { res, dataDir } = await run(t, [NAMED, reply]);
+    assert.equal(res.ok, false, line);
+    assert.equal(res.path, null, line);
+    assert.ok(res.flags.some((f) => f.startsWith('cover repair:') && f.includes(why) && f.includes(JSON.stringify(line))), `${line}: ${JSON.stringify(res.flags)}`);
+    assert.ok(!existsSync(join(dataDir, 'covers')), line);
+  }
+});
+
+test('repairEmployerProblems: each listed employer reference is refused; the honest rewrite in CV words passes', () => {
+  const sources = { cv: CV };
+  const draft = `${P1} ${BAD}`;
+  for (const line of LAUNDERED) {
+    const flags = repairEmployerProblems(draft, `${P1} ${line}`, COMPANY, sources);
+    assert.equal(flags.length, 1, `${line}: ${JSON.stringify(flags)}`);
+    assert.ok(flags[0].includes('still refers to the employer') && flags[0].includes(quotedAs(line)), flags[0]);
+  }
+  assert.deepEqual(repairEmployerProblems(draft, `${P1} ${REWRITE}`, COMPANY, sources), []);
+  assert.match(repairEmployerProblems(draft, `${P1} ${REWRITE}`, COMPANY, {}).join(' '), /absent from the CV \(scheduler\)/, 'no CV, only the draft vocabulary');
 });
 
 test('the repair prompt asks for no "you", "your", "there" or "the company" and keeps the no-work line', async (t) => {

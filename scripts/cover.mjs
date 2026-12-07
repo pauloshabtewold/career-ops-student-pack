@@ -172,7 +172,7 @@ export async function writeCover({ cv, posting, answers, company, role, presets 
     paragraphs = letterOf(await call(writingRepairPrompt({ failures, posting, ties, company, role, facts }))) ?? paragraphs;
     const draftText = res.text;
     res = letterProblems(paragraphs, shape, ctx);
-    const laundered = quoted.length ? repairEmployerProblems(draftText, res.text, company) : [];
+    const laundered = quoted.length ? repairEmployerProblems(draftText, res.text, company, ctx.gateSources) : [];
     if (laundered.length) return { ok: false, path: null, text: '', flags: laundered.slice(0, 3), notes: res.soft, calls };
   }
   if (res.hard.length) return { ok: false, path: null, text: '', flags: res.hard.slice(0, 3), notes: res.soft, calls };
