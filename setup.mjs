@@ -19,10 +19,10 @@ const PLAYWRIGHT_TIMEOUT_MS = 15 * 60 * 1000;
 const CODEX_TEMPLATE = 'templates/codex-config.suggested.toml';
 const CLAUDE_TEMPLATE = 'templates/claude-settings.suggested.json';
 
-// Browser work runs in the student's everyday Chrome, driven by the Claude in Chrome extension (Claude Code) or Codex's
-// Chrome extension, not by a separate automation profile. A script cannot see which extensions Chrome has, so setup
-// names the step instead of checking it.
-export const BROWSER_STEP = 'next step: browser work runs in your everyday Chrome: install the Claude in Chrome extension from the Chrome Web Store (or Codex\'s Chrome extension if you use Codex), sign in to it, and keep Chrome open during sessions; setup never signs in for you';
+// Browser work in sessions moves to the student's everyday Chrome, driven by the Claude in Chrome extension (Claude Code)
+// or Codex's Chrome extension. Until the setup interview moves too, it still opens the automation Chrome for scheduled
+// steps, so the line names both. A script cannot see which extensions Chrome has, so setup names the step.
+export const BROWSER_STEP = 'next step: install the Claude in Chrome extension in your everyday Chrome from the Chrome Web Store (or Codex\'s Chrome extension if you use Codex) and sign in to it; sessions use it for browser work. The setup interview may still open a separate automation Chrome for the scheduled steps. Setup never signs in for you';
 
 const slashed = (p) => String(p).replace(/\\/g, '/').replace(/\/+$/, '');
 

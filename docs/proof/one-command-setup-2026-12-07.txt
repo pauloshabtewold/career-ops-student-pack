@@ -1,4 +1,4 @@
-# One-command setup, 2026-12-07: student/setup.mjs on a throwaway career-ops-v1.40.0 checkout (Linux cloud container, --skip-playwright because the container ships its own Chromium). Branch claude/project-thread-btzwez.
+# One-command setup, 2026-12-07: student/setup.mjs on a throwaway career-ops-v1.40.0 checkout (Linux cloud container; re-run after the browser-step rewording, --skip-playwright because the container ships its own Chromium). Branch claude/project-thread-btzwez.
 
 $ node student/setup.mjs --dry-run
 done: folder is not inside a cloud-synced location
@@ -16,7 +16,7 @@ would do: plugins.local/usajobs: copied (not enabled)
 would do: .codex/config.toml: wrote the suggested Codex config
 would do: .claude/settings.local.json: wrote the suggested Claude Code permissions
 would do: npx playwright install chromium in <scratch>/pk/career-ops
-next step: browser work runs in your everyday Chrome: install the Claude in Chrome extension from the Chrome Web Store (or Codex's Chrome extension if you use Codex), sign in to it, and keep Chrome open during sessions; setup never signs in for you
+next step: install the Claude in Chrome extension in your everyday Chrome from the Chrome Web Store (or Codex's Chrome extension if you use Codex) and sign in to it; sessions use it for browser work. The setup interview may still open a separate automation Chrome for the scheduled steps. Setup never signs in for you
 exit 0
 
 $ node student/setup.mjs --skip-playwright
@@ -36,7 +36,7 @@ done: .codex/config.toml: wrote the suggested Codex config
 done: .claude/settings.local.json: wrote the suggested Claude Code permissions
 skipped: playwright chromium install (--skip-playwright)
 done: setup files verified
-next step: browser work runs in your everyday Chrome: install the Claude in Chrome extension from the Chrome Web Store (or Codex's Chrome extension if you use Codex), sign in to it, and keep Chrome open during sessions; setup never signs in for you
+next step: install the Claude in Chrome extension in your everyday Chrome from the Chrome Web Store (or Codex's Chrome extension if you use Codex) and sign in to it; sessions use it for browser work. The setup interview may still open a separate automation Chrome for the scheduled steps. Setup never signs in for you
 SETUP OK: <scratch>/pk/career-ops
 NEXT: start the interview now. Work from <scratch>/pk/career-ops, run "node student/scripts/session-start.mjs" there, and follow student/AGENTS.student.md.
 exit 0
@@ -54,7 +54,7 @@ skipped: .codex/config.toml already matches the suggested Codex config
 skipped: .claude/settings.local.json already has the suggested Claude Code permissions
 skipped: playwright chromium install (--skip-playwright)
 done: setup files verified
-next step: browser work runs in your everyday Chrome: install the Claude in Chrome extension from the Chrome Web Store (or Codex's Chrome extension if you use Codex), sign in to it, and keep Chrome open during sessions; setup never signs in for you
+next step: install the Claude in Chrome extension in your everyday Chrome from the Chrome Web Store (or Codex's Chrome extension if you use Codex) and sign in to it; sessions use it for browser work. The setup interview may still open a separate automation Chrome for the scheduled steps. Setup never signs in for you
 SETUP OK: <scratch>/pk/career-ops
 NEXT: start the interview now. Work from <scratch>/pk/career-ops, run "node student/scripts/session-start.mjs" there, and follow student/AGENTS.student.md.
 exit 0
