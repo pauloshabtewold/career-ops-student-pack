@@ -16,7 +16,7 @@ import * as yaml from 'js-yaml';
 import { UsageError, isMain, parseArgs, runCli } from '../lib/args.mjs';
 import { clean } from '../lib/clean-text.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
-import { check as factCheck, stripInvisible } from '../lib/fact-gate.mjs';
+import { companyOutsideSentences, check as factCheck, stripInvisible } from '../lib/fact-gate.mjs';
 import { runHeadless } from '../lib/headless.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { readProfileAnswers } from '../lib/profile-answers.mjs';
@@ -109,12 +109,35 @@ const slug = (s) => String(s ?? '').replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-
 // Default letter file: data/covers/<company>-<role>.txt.
 export const coverPath = (dataDir, company, role) => join(dataDir, 'covers', `${slug(company)}-${slug(role)}.txt`);
 
-// Hard problems of one letter: the shared locked facts, size and shape, plus the fact gate of lib/fact-gate.mjs.
+// Bracket placeholders a model leaves in a draft: [Company] and [Role] (and their spellings below) are filled from the
+// args; any other ([Hiring Manager], [Your Name]) is returned in unfilled so the letter is flagged, never sent.
+const COMPANY_SLOT = /\[\s*(?:the\s+)?(?:company(?:\s+name)?|organi[sz]ation(?:\s+name)?|employer|team\s+name)\s*\]/giu;
+const ROLE_SLOT = /\[\s*(?:the\s+)?(?:role|role\s+title|position(?:\s+title)?|job(?:\s+title)?|title)(?:\s+name)?\s*\]/giu;
+const ANY_SLOT = /\[[^\]\n]{0,40}\p{L}[^\]\n]{0,40}\]/gu;
+export function fillPlaceholders(text, { company = '', role = '' } = {}) {
+  let out = String(text ?? '');
+  if (company) out = out.replace(COMPANY_SLOT, company);
+  if (role) out = out.replace(ROLE_SLOT, role);
+  return { text: out, unfilled: [...new Set(out.match(ANY_SLOT) ?? [])] };
+}
+
+// True when the gate's only finding is the target company named outside the allowed frames.
+const onlyCompany = (gate, company) => gate.length === 1 && gate[0].toLowerCase() === String(company ?? '').trim().toLowerCase();
+
+// The repair instruction for that finding: the exact failing sentences, to be rewritten with "your team".
+export const companySentenceProblem = (company, sentences) => `these sentences name ${company} outside the opening sentence; rewrite each one with "your team" and no company name, and claim no work for or with their team: ${sentences.map((s) => JSON.stringify(s)).join(' ')}`;
+
+// Hard problems of one letter: unfilled placeholders, the shared locked facts, size and shape, plus the fact gate of
+// lib/fact-gate.mjs. companyOnly: the one hard problem is the target company named outside the allowed frames (no other
+// gate finding, no placeholder, no shape or locked-fact problem), the case whose repair prompt quotes the sentences.
 function letterProblems(paragraphs, shape, ctx) {
-  const res = checkLetter((paragraphs ?? []).map((p) => clean(stripInvisible(p))), shape, ctx);
+  const drafts = (paragraphs ?? []).map((p) => fillPlaceholders(clean(stripInvisible(p)), ctx));
+  const res = checkLetter(drafts.map((d) => d.text), shape, ctx);
   const gate = res.text ? factCheck(res.text, ctx.gateSources) : [];
-  const hard = [...(gate.length ? [`cover letter named facts absent from cv.md: ${gate.join(', ')}`] : []), ...res.hard];
-  return { ...res, hard: paragraphs?.length ? hard : ['letter: no letter written'] };
+  const unfilled = [...new Set(drafts.flatMap((d) => d.unfilled))];
+  const hard = [...(unfilled.length ? [`letter: unfilled placeholder ${unfilled.join(', ')}`] : []), ...(gate.length ? [`cover letter named facts absent from cv.md: ${gate.join(', ')}`] : []), ...res.hard];
+  const companyOnly = Boolean(paragraphs?.length) && !unfilled.length && !res.hard.length && onlyCompany(gate, ctx.company);
+  return { ...res, companyOnly, hard: paragraphs?.length ? hard : ['letter: no letter written'] };
 }
 
 /**
@@ -141,7 +164,9 @@ export async function writeCover({ cv, posting, answers, company, role, presets 
   let res = letterProblems(paragraphs, shape, ctx);
   if (res.hard.length && calls < callsLeft) {
     calls += 1;
-    const failures = [{ id: 'letter', shape, text: res.text, problems: res.hard }];
+    const quoted = res.companyOnly ? companyOutsideSentences(res.text, company) : [];
+    const problems = quoted.length ? [...res.hard, companySentenceProblem(company, quoted)] : res.hard;
+    const failures = [{ id: 'letter', shape, text: res.text, problems }];
     paragraphs = letterOf(await call(writingRepairPrompt({ failures, posting, ties, company, role, facts }))) ?? paragraphs;
     res = letterProblems(paragraphs, shape, ctx);
   }
