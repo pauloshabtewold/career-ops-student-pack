@@ -44,7 +44,7 @@ function fakeHeadless({ bad = false } = {}) {
     const drafts = [...prompt.matchAll(/- id (\d+): (linkedin|email) (\S+)/g)].map(([, id, , kind]) => ({
       id,
       subject: kind === 'intro' ? 'State University student, Software Engineering Intern' : '',
-      body: bad && calls.length === 1 ? 'I led a team of 12 at Globex Example. https://example.com/x' : kind === 'intro' ? INTRO.replace('JOBID', jobId) : kind === 'same-day' ? `I applied today for the Software Engineering Intern role, job id ${jobId}. Would you be open to referring me?` : `Thank you for the advice. Would you be comfortable referring me for job id ${jobId}?`,
+      body: bad && calls.length === 1 ? 'I led a team of 12 at Globex Example. https://example.com/x' : kind === 'intro' ? INTRO.replace('JOBID', jobId) : kind === 'same-day' ? `I applied today for the Software Engineering Intern role, job id ${jobId}. What do you enjoy most about the team?` : `Thank you for the advice. Would you be comfortable referring me for job id ${jobId}?`,
     }));
     return { text: JSON.stringify({ drafts }) };
   };
@@ -90,6 +90,7 @@ test('same-day message to an accepted contact and a referral ask after a reply b
     const sameDay = res.items.find((it) => it.target === 'Avery Example');
     assert.equal(sameDay.action, 'same-day');
     assert.match(sameDay.message, /4000001/);
+    assert.doesNotMatch(sameDay.message, /refer/i, 'a first message carries no referral ask');
     const ask = res.items.find((it) => it.target === 'Quinn Example');
     assert.equal(ask.action, 'referral-ask');
     assert.match(ask.message, /4000012/);

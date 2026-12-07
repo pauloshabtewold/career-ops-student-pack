@@ -15,13 +15,14 @@ test('a connection request carries no note', () => {
   assert.deepEqual(checkLinkedIn({ kind: 'connect', text: 'Hi, let us connect' }), ['a connection request carries no note']);
 });
 
-test('warm-up asks advice only, with a question; a referral ask names the job id', () => {
+test('warm-up and same-day first messages ask nothing; a referral ask names the job id', () => {
   assert.deepEqual(checkLinkedIn({ kind: 'advice', text: 'Hi Jordan, I enjoyed your post on robot testing. What helped you most in your first year?' }), []);
   assert.ok(checkLinkedIn({ kind: 'advice', text: 'Could you refer me for the intern role?' }).some((p) => /never a referral/.test(p)));
   assert.ok(checkLinkedIn({ kind: 'advice', text: 'I enjoyed your post on robot testing.' }).some((p) => /one question/.test(p)));
   assert.ok(checkLinkedIn({ kind: 'referral-ask', text: 'Would you be open to referring me?', jobId: 'R-1042' }).some((p) => /job id R-1042/.test(p)));
   assert.deepEqual(checkLinkedIn({ kind: 'referral-ask', text: 'Thanks for the advice! Would you be open to referring me for job R-1042?', jobId: 'R-1042' }), []);
-  assert.deepEqual(checkLinkedIn({ kind: 'same-day', text: 'I just applied to the intern role (R-1042) and would be grateful for a referral if you are comfortable.', jobId: 'R-1042' }), []);
+  assert.ok(checkLinkedIn({ kind: 'same-day', text: 'I just applied to the intern role (R-1042) and would be grateful for a referral if you are comfortable.', jobId: 'R-1042' }).some((p) => /first message is a warm opener/.test(p)));
+  assert.deepEqual(checkLinkedIn({ kind: 'same-day', text: 'I just applied to the intern role (R-1042). What do you enjoy most about the team?', jobId: 'R-1042' }), []);
 });
 
 test('LinkedIn messages stay under the cap, plain text, no links or placeholders', () => {
