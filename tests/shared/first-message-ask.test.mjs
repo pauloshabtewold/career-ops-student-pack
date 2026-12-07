@@ -9,6 +9,8 @@ import { rails } from '../../scripts/outreach-drafts.mjs';
 
 const ASK_FLAG = /first message is a warm opener/;
 const ASKS = [
+  'Could I send you my resume?', 'Could you forward my profile to the recruiter?', 'Could you refer my application?', 'Would you be my referral?',
+  'Could you introduce me to the hiring manager?', 'Could you connect me with the recruiter?', 'Could you refer me to the hiring manager?',
   'Would you be open to referring me?', 'Could you put in a word for me?', 'Could you put a word in with the team?',
   'Happy to forward my resume?', 'Can you pass along my application?', 'Could you flag my application to the hiring manager?',
   'Would you recommend me?', 'Would you consider recommending me?', 'Could you send my resume to the hiring manager?',
@@ -17,6 +19,9 @@ const ASKS = [
   'Could you put my name forward?',
 ];
 const NOT_ASKS = [
+  'I am sending my application today for the Intern role. What do you enjoy about the team?', "I'm submitting my resume today for the Intern role.",
+  'Could you recommend me a good book on distributed systems?', 'What would you recommend me to learn before an infra internship?',
+  'Could you refer me to any public talks by your team?', 'I got a referral from my professor.', 'Thanks for any referral tips you have posted.',
   'I saw your referral program page and liked how it works.', 'I referred to your talk in my class notes.',
   'I just submitted my application for the intern role (R-1042).', 'Your referral bonus post was a fun read.',
   'I hope to get my application in this week.', 'What do you enjoy most about the team?',
@@ -55,6 +60,7 @@ test('same-day, advice and first intro drafts that ask are flagged; a later refe
   const email = { kind: 'intro', subject: 'State University student, Intern', body, signature: 'Sam Placeholder', jobId: 'R-1042' };
   assert.match(checkEmail({ ...email, first: true }).join(' | '), ASK_FLAG);
   assert.doesNotMatch(checkEmail({ ...email, first: false }).join(' | '), ASK_FLAG);
+  assert.match(checkEmail({ ...email, kind: 'follow-up', first: false }).join(' | '), ASK_FLAG, 'a follow-up email comes before any reply');
 });
 
 test('outreach-drafts flags an ask in a warm opener with the shared detector, and not a bare referral word', () => {
@@ -62,4 +68,5 @@ test('outreach-drafts flags an ask in a warm opener with the shared detector, an
   for (const t of ASKS) assert.ok(rails(`Hi Avery, ${t}`, job).includes('asks for a referral in a first message'), t);
   assert.deepEqual(rails('Hi Avery, I saw your referral program page. What do you enjoy most about the team?', job), []);
   assert.deepEqual(rails('Hi Avery, Could you put in a word for me?', { ...job, action: 'referral-ask' }), []);
+  assert.ok(rails('Hi Avery, Just following up. Could you put in a word for me?', { ...job, action: 'follow-up' }).includes('asks for a referral in a first message'), 'a follow-up comes before any reply');
 });
