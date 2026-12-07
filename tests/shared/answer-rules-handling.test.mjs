@@ -121,3 +121,14 @@ test('salary handling fills only a desired-pay question with no posted range and
   assert.deepEqual(handlingAnswer({ label: 'Desired annual salary', type: 'number' }, annual), { value: '95000', category: 'salary' });
   assert.equal(handlingAnswer({ label: 'Desired hourly rate' }, annual).unknown, true, 'an annual figure never answers an hourly question');
 });
+
+test('salary handling adds no note or value when the posting has a pay range or the profile a compensation target', () => {
+  const field = { label: 'Desired salary', type: 'text' };
+  for (const entry of [{ salary: 'how: give the midpoint of my range' }, { salary: '$40/hr' }]) {
+    const handling = readHandling({ handling: entry });
+    assert.equal(handlingAnswer(field, handling, { posted: { min: 30, max: 45, unit: 'hour' } }), null, `posted range: ${JSON.stringify(entry)}`);
+    assert.equal(handlingAnswer(field, handling, { compTarget: true }), null, `comp target: ${JSON.stringify(entry)}`);
+  }
+  assert.deepEqual(handlingAnswer(field, readHandling({ handling: { salary: 'how: give the midpoint of my range' } })), { how: 'give the midpoint of my range', category: 'salary' }, 'neither: the instruction is a note');
+  assert.deepEqual(readHandling({ handling: { salary: 'ask' } }), {}, 'ask is not a salary handling form');
+});

@@ -141,3 +141,28 @@ test('a saved exact answer wins over handling on a mapped or reworded label; han
   assert.deepEqual([by.reworded.value, by.reworded.source], ['May 2027', 'handling start_date']);
   assert.deepEqual([by.reworded2.value, by.reworded2.source], ['Any listed location', 'handling location_preference']);
 });
+
+test('leftovers reports an ask entry as ask, and a how-did-you-hear question lists only the heard_about rule', async () => {
+  const r = sessionRoot({ plan: (dir) => ({ ...PLAN(dir), unknown: [...(PLAN(dir).unknown ?? []), 'Do you have relatives employed at Example Robotics?', 'How did you hear about us?'] }) });
+  try {
+    const file = join(r.root, 'in.json');
+    writeFileSync(file, JSON.stringify({ how: 'ask' }));
+    assert.equal(await r.run(['handle', 'relatives', '--input', file, '--yes']), 0, r.lines.join('\n'));
+    r.lines.length = 0;
+    assert.equal(await r.run(['leftovers', ...ITEM, '--json']), 0);
+    const rows = JSON.parse(r.lines[0])[0].rows;
+    const heard = rows.find((x) => x.label === 'How did you hear about us?');
+    assert.deepEqual([heard?.rule, heard?.handling], ['heard_about', null], JSON.stringify(heard));
+    r.lines.length = 0;
+    assert.equal(await r.run(['leftovers', ...ITEM]), 0);
+    const relLine = r.lines.find((l) => l.includes('relatives employed'));
+    assert.ok(relLine, r.lines.join('\n'));
+    assert.match(relLine, /handling relatives saved \(ask each time\)/);
+    assert.equal(rows.find((x) => x.label.includes('relatives employed'))?.handlingSaved, 'ask');
+    const heardLine = r.lines.find((l) => l.includes('How did you hear'));
+    assert.match(heardLine, /rule heard_about/);
+    assert.doesNotMatch(heardLine, /handling how_heard/);
+  } finally {
+    r.cleanup();
+  }
+});

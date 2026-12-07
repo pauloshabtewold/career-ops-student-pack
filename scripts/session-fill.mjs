@@ -142,16 +142,17 @@ function leftoverOf(field, rules, company, handling = {}) {
   return {
     label: flat(field.label || field.selector), selector: field.selector ?? null, kind: field.type ?? 'text', required: Boolean(field.required), optionCount: options.length, options: options.slice(0, OPTIONS_SHOWN),
     flag: flagOf(field, eeo), rule: rule?.category ?? null, ruleSaved: Boolean(rule && rules[rule.category]),
-    ...handlingOf(field, handling),
+    ...handlingOf(field, handling, rule),
   };
 }
 
-// The handling category of a leftover and whether one is saved ('value' a fixed answer, 'how' an instruction), never
-// the saved text.
-function handlingOf(field, handling) {
-  const category = field.label ? handlingCategoryOf(field.label, { type: field.kind ?? field.type }) : null;
+// The handling category of a leftover and whether one is saved ('value' a fixed answer, 'how' an instruction, 'ask'
+// ask on each form), never the saved text. A how-did-you-hear question the heard_about rule covers lists only the
+// rule, not how_heard handling as well.
+function handlingOf(field, handling, rule = null) {
+  const category = field.label && rule?.category !== 'heard_about' ? handlingCategoryOf(field.label, { type: field.kind ?? field.type }) : null;
   const entry = category ? handling[category] : null;
-  return { handling: category, handlingSaved: entry ? (entry.how ? 'how' : 'value') : null };
+  return { handling: category, handlingSaved: entry ? (entry.ask ? 'ask' : entry.how ? 'how' : 'value') : null };
 }
 
 export function leftoversOf(plan, rules = {}, handling = {}) {
@@ -192,7 +193,7 @@ function leftovers({ paths, flags, say }) {
     for (const r of it.rows) {
       const opts = r.optionCount ? `; ${r.optionCount} option(s): ${r.options.map((o) => JSON.stringify(o)).join(', ')}${r.optionCount > r.options.length ? ', ...' : ''}` : '';
       const rule = r.rule ? `; rule ${r.rule} ${r.ruleSaved ? 'saved' : 'not saved'}` : '';
-      const handled = r.handling ? `; handling ${r.handling} ${r.handlingSaved === 'how' ? 'saved (instruction)' : r.handlingSaved === 'value' ? 'saved' : 'not saved'}` : '';
+      const handled = r.handling ? `; handling ${r.handling} ${r.handlingSaved === 'how' ? 'saved (instruction)' : r.handlingSaved === 'ask' ? 'saved (ask each time)' : r.handlingSaved === 'value' ? 'saved' : 'not saved'}` : '';
       say(`  ${JSON.stringify(r.label)}${r.selector ? ` [${r.selector}]` : ''}: ${r.kind}, ${r.required ? 'required' : 'optional'}${opts}${r.flag ? `; ${r.flag}` : ''}${rule}${handled}`);
     }
     if (it.cover) say(`  cover letter: ${JSON.stringify(it.cover.label)} (${it.cover.kind}, ${it.cover.required ? 'required' : 'optional'}): session-fill.mjs letter --batch-id ${flags.batchId} --item ${it.item}`);
