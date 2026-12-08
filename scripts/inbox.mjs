@@ -307,7 +307,19 @@ const PANEL_SPLIT = new RegExp(`\\s+and\\s+(?=${NAME}${DASH})`, 'u');
 const LIST_SEP = '(?:\\s*,\\s*(?:and\\s+)?|\\s+and\\s+|\\s*&\\s*)';
 const PANEL_UNTITLED = new RegExp(`\\bwith\\s+(${NAME}${LIST_SEP}${NAME}(?:${LIST_SEP}${NAME})*)`, 'u');
 const NOT_A_PERSON = /\b(?:teams|zoom|google|meet|microsoft|webex|skype|outlook|calendar|link|phone|video|camera|team|hr|recruiter|us|me)\b/i;
-export function panelNames(text) {
+// A panel name is a person: two to four words, none of them a company suffix or a role word, and not the company the
+// invite is from. "Acme Corp", "Hiring Manager" or "Plaid, Inc" never become interviewer contacts.
+const NOT_A_NAME_WORD = /^(?:inc|corp|corporation|co|llc|ltd|limited|labs?|group|technologies|technology|systems|solutions|holdings|company|hiring|manager|director|engineer(?:ing)?|intern(?:ship)?|lead|head|recruit\w*|team|panel|interview|role|software|senior|staff|principal|next|steps?|your|the|of|and)$/i;
+const isPerson = (name, company) => {
+  const words = name.split(/\s+/).filter(Boolean);
+  if (words.length < 2 || words.length > 4 || words.some((w) => NOT_A_NAME_WORD.test(w.replace(/[.,']+$/, '')))) return false;
+  return !company || name.toLowerCase() !== String(company).toLowerCase();
+};
+export function panelNames(text, company = '') {
+  const people = panelCandidates(text).filter((n) => !NOT_A_PERSON.test(n) && isPerson(n, company));
+  return people.length >= 2 ? people : [];
+}
+function panelCandidates(text) {
   const t = String(text ?? '');
   const line = PANEL_LINE.exec(t);
   if (line) {
@@ -354,7 +366,7 @@ async function applyOutcome({ m, c }, company, env) {
     const command = { Assessment: 'oa', Interview: 'invite', Offer: 'offer', Rejected: 'rejected' }[decision.status];
     const text = `${m.subject} ${m.snippet}`;
     // Panel names go in only for an applied invite; a proposal waits for the student and records no interviewers.
-    const names = command === 'invite' ? panelNames(text) : [];
+    const names = command === 'invite' ? panelNames(text, company) : [];
     if (command) out.followups.push({ command, company, role: row.role, text, received: m.date, ...(names.length ? { interviewers: names } : {}) });
   }
 }

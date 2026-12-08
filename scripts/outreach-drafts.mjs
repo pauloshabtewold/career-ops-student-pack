@@ -918,7 +918,9 @@ export function planRound({ due = [], replies = [], actionRows = [], waiting = [
   const out = { due: [], replies: [], deferred: 0 };
   const take = (group) => (room[group] > 0 ? (room[group] -= 1, true) : (out.deferred += 1, false));
   for (const rep of replies) if (take(groupOfDraft('reply', rep.channel))) out.replies.push(rep);
-  for (const d of due) if (take(groupOfDraft(d.action, d.channel))) out.due.push(d);
+  // A due reply is answered only from the session's --replies (draftJobs drafts no reply from due), so it takes no room
+  // here: charging it would hold openers and referral asks back for a draft that never comes.
+  for (const d of due) if (d.action !== 'reply' && take(groupOfDraft(d.action, d.channel))) out.due.push(d);
   return out;
 }
 

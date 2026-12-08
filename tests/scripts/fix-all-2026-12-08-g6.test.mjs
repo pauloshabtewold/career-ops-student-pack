@@ -5,7 +5,7 @@
 // Synthetic contacts, logs and mail only; every agent is a stub and nothing is sent.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { LOG_HEADER } from '../../lib/action-log.mjs';
@@ -162,6 +162,11 @@ test('DIF-081 a round drafts only what the budget allows today, replies first', 
   assert.equal(plan.deferred, 2);
   const busy = planRound({ due: [{ name: 'A', company: 'X', action: 'connect' }], replies: [], actionRows: [{ action: 'linkedin.connect', date: '2026-12-03' }], waiting: [], config: { limits: { connect_per_day: 1 } }, today: '2026-12-03' });
   assert.deepEqual(busy.due, []);
+  // A due reply is drafted only from the session's replies, so it takes none of the room an opener needs.
+  const replyDue = planRound({ due: [{ name: 'R1', company: 'Q', action: 'reply', channel: 'linkedin' }, { name: 'R2', company: 'P', action: 'reply', channel: 'linkedin' }, { name: 'W1', company: 'Z', action: 'warm-opener' }], replies: [{ name: 'R1', company: 'Q', channel: 'linkedin' }], actionRows: [], waiting: [], config: { limits: { message_per_day: 3 } }, today: '2026-12-03' });
+  assert.deepEqual(replyDue.replies.map((x) => x.name), ['R1']);
+  assert.deepEqual(replyDue.due.map((x) => x.name), ['W1']);
+  assert.equal(replyDue.deferred, 0);
 });
 
 test('DIF-083 a drafting call that fails before the agent runs leaves a (not started) usage-ledger row', async () => {
@@ -204,6 +209,12 @@ test('DIF-091 the thread folder is owner-only and a new thread file too', { skip
   const r = makeRoot();
   try {
     const file = archiveMessage(r.data, { name: 'Ana Ruiz', company: 'Acme Example', direction: 'received', channel: 'linkedin', text: 'Hello there.' });
+    assert.equal(statSync(join(r.data, 'threads')).mode & 0o777, 0o700);
+    assert.equal(statSync(file).mode & 0o777, 0o600);
+    // An older install's folder and file are tightened on the next write too.
+    chmodSync(join(r.data, 'threads'), 0o755);
+    chmodSync(file, 0o644);
+    archiveMessage(r.data, { name: 'Ana Ruiz', company: 'Acme Example', direction: 'sent', channel: 'linkedin', text: 'Thanks, talk soon.' });
     assert.equal(statSync(join(r.data, 'threads')).mode & 0o777, 0o700);
     assert.equal(statSync(file).mode & 0o777, 0o600);
   } finally {

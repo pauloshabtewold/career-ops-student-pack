@@ -39,6 +39,7 @@ const SNIPPET_CHARS = 300;
 const HOUR_MS = 3600000;
 const DAY_MS = 86400000;
 const LAST_PASS = '.student-inbox-last-pass';
+const STUCK_DAYS = 7;
 
 // ---- prompt ----
 
@@ -271,7 +272,7 @@ export async function inboxPass({ paths, config, agent, agentPath, today, deadli
   const answer = parseAnswer(run.answerText);
   if (!answer) return fail('answer was not a JSON array');
   const classify = inboxDeps.classify ?? agentClassifier({ agent, agentPath, runner, dataDir: paths.dataDir, today, deadline, now });
-  await stageAndApply({ paths, today, answer, runner, now, inboxDeps: { ...inboxDeps, classify }, digest });
+  await stageAndApply({ paths, today, answer, runner, now, last, inboxDeps: { ...inboxDeps, classify }, digest });
   return { ok: true, reason: '' };
 }
 
@@ -279,7 +280,7 @@ export async function inboxPass({ paths, config, agent, agentPath, today, deadli
 // when every status update succeeded: a failed set-status leaves its message unseen, and a moved window would never
 // search it again.
 // --classify-outcomes lets the scheduled pass classify outcome mail with the pass's own agent while lever T7 is off (G3).
-async function stageAndApply({ paths, today, answer, runner, now, inboxDeps, digest }) {
+async function stageAndApply({ paths, today, answer, runner, now, last, inboxDeps, digest }) {
   mkdirSync(paths.dataDir, { recursive: true });
   const file = join(paths.dataDir, `inbox-${today}.json`);
   // A message id reaches the digest, so only a plain token is kept; the bad text is counted, never printed.
@@ -295,8 +296,14 @@ async function stageAndApply({ paths, today, answer, runner, now, inboxDeps, dig
     } catch (err) {
       lines.push(`- merge-post failed (${oneLine(err.stderr || err.message)}); the rows stay staged for the next daily run`);
     }
-    if (result.counts?.failed) lines.push(`- ${result.counts.failed} status update(s) failed; window not moved, so the next pass reads this mail again`);
-    else writeFileSync(join(paths.dataDir, LAST_PASS), `${now()}\n`);
+    // A status update that keeps failing (a deleted row, a damaged tracker) would hold the window forever and widen every
+    // search past the message cap, so after STUCK_DAYS the window moves anyway and the digest says so.
+    const stuck = result.counts?.failed && last !== null && now() - last > STUCK_DAYS * DAY_MS;
+    if (result.counts?.failed && !stuck) lines.push(`- ${result.counts.failed} status update(s) failed; window not moved, so the next pass reads this mail again`);
+    else {
+      if (stuck) lines.push(`- ${result.counts.failed} status update(s) still failing after ${STUCK_DAYS} days; window moved, so check those applications in the tracker yourself`);
+      writeFileSync(join(paths.dataDir, LAST_PASS), `${now()}\n`);
+    }
     // Proposals and warnings name a message id, a company and a fixed phrase, never message text, so they are safe to keep.
     digest([summaryLine({ counts: result.counts, notRead: answer.notRead, dropped }), ...lines.filter((l) => l.startsWith('- ')).map((l) => l.slice(2))]);
   } finally {

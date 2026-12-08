@@ -61,6 +61,23 @@ test('ISS-16 the inbox pass keeps its search window when a status update failed'
   }
 });
 
+test('ISS-16 a status update still failing after 7 days moves the window anyway and says so', async () => {
+  const r = makeInboxRoot();
+  try {
+    const reject = msg('o-1602', 'Northwind Robotics Recruiting <recruiting@northwindrobotics.example.com>', 'Update on your application', 'We have decided to move forward with other candidates for this role.');
+    const classifier = JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'rejection', usage: { input_tokens: 10, output_tokens: 1 } });
+    const claude = (args) => (args.includes('stream-json') ? claudeStream({ answer: answerText([reject]) }) : classifier);
+    const failing = { runner: async (argv) => ({ code: argv[0] === 'set-status.mjs' ? 1 : 0, stdout: '' }) };
+    const now = Date.parse('2026-12-08T12:00:00Z');
+    r.write('data/.student-inbox-last-pass', `${now - 8 * 86400000}\n`);
+    await runPass(r, { inboxPass, handlers: { claude }, inboxDeps: failing, now: () => now });
+    assert.equal(r.read('data/.student-inbox-last-pass').trim(), String(now), 'the window moved');
+    assert.match(r.read(digestFile), /still failing after 7 days; window moved/);
+  } finally {
+    r.cleanup();
+  }
+});
+
 test('ISS-35 headless runs switch off hooks', () => {
   const settings = JSON.parse(read('templates/triage-claude-settings.json'));
   assert.equal(settings.disableAllHooks, true);
@@ -105,6 +122,10 @@ test('DIF-093 an online-assessment invite is the Assessment class, and an invite
   assert.equal(stranger.status, undefined, 'a vendor mail that does not name the company is only a proposal');
   assert.deepEqual(panelNames('Your interview is with Jordan Reyes - Director of Eng and Sam Ito - Manager of QA.'), ['Jordan Reyes', 'Sam Ito']);
   assert.deepEqual(panelNames('You will meet with Jordan Reyes and Sam Ito on Zoom.'), ['Jordan Reyes', 'Sam Ito']);
+  // Company names and role phrases are never interviewers.
+  assert.deepEqual(panelNames('Interview with Acme Corp, Software Engineer Intern role and Hiring Manager - next steps', 'Acme Corp'), []);
+  assert.deepEqual(panelNames('Your interview with Acme Corp - Software Engineer Intern and Jordan Reyes - Director', 'Acme Corp'), []);
+  assert.deepEqual(panelNames('Interview with Stripe and Plaid, Inc'), []);
   assert.deepEqual(panelNames('Join with Zoom and Google Meet.'), []);
 });
 
