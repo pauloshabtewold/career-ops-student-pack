@@ -256,8 +256,8 @@ test('DIF-104 setup merges new permissions into an existing settings.local.json 
 });
 
 test('DIF-105 claude is looked for in ~/.local/bin on macOS and Linux', () => {
-  assert.ok(knownLocations('claude', { platform: 'linux', home: '/home/s' }).includes(join('/home/s', '.local', 'bin', 'claude')));
-  assert.ok(knownLocations('claude', { platform: 'darwin', home: '/Users/s' }).includes(join('/Users/s', '.local', 'bin', 'claude')));
+  assert.ok(knownLocations('claude', { platform: 'linux', home: '/home/s' }).includes('/home/s/.local/bin/claude'));
+  assert.ok(knownLocations('claude', { platform: 'darwin', home: '/Users/s' }).includes('/Users/s/.local/bin/claude'));
 });
 
 test('DIF-106 settings show the Easy Apply and contacts-per-company limits and refuse a raise above the ceiling', async () => {
