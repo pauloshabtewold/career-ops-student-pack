@@ -202,8 +202,7 @@ export async function atsCheck({ pdf, html }) {
   const buffer = readFileSync(pdf);
   const text = await extractPdfText(buffer);
   const problems = [...textLayerProblems(text, sourceContacts(source), sourceWords(source)), ...atsTextProblems(text, { sections: htmlSections(source), sourceText: source, words: sourceWords(source), glued: false })];
-  // The line read (lib/ats-read.mjs): a pdf.js problem (a date off its row, a merged line) fails like any ATS problem;
-  // PDFKit's read (macOS only) never does, it is reported.
+  // The line read (lib/ats-read.mjs): a pdf.js problem (a date off its row, a merged line) fails like any ATS problem.
   const read = text.trim() ? await readResume({ pdf, html: source }) : null;
   if (read) problems.push(...read.pdfjs.problems.map((p) => `ats-read: ${p}`));
   let fill = null;

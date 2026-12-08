@@ -1,4 +1,4 @@
-// tests/lib/ats-read.test.mjs — the line-structure ATS read (lib/shared/resume-read.mjs, lib/ats-read.mjs) and the
+// tests/lib/ats-read.test.mjs: the line-structure ATS read (lib/shared/resume-read.mjs, lib/ats-read.mjs) and the
 // stale-resume gate (check-resume, setup-flow). Owner brief 2026-12-07 (personal repo, ported here): a resume read with
 // (a) its Education dates moved to the page end, (b) a heading glued to the contact line, (c) two skill lines merged and
 // (d) a first bullet joined to its role line passed every word-level check, and a resume 4 days older than cv.md was
@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { htmlStructure, lineProblems } from '../../lib/shared/resume-read.mjs';
-import { RESUME_CODE, readResume } from '../../lib/ats-read.mjs';
+import { PDFKIT_NOTE, RESUME_CODE, readResume } from '../../lib/ats-read.mjs';
 import { parseCv, renderHtml, reportRead } from '../../scripts/build-resume.mjs';
 import { checkResume } from '../../scripts/check-resume.mjs';
 import { makePdf } from '../helpers/mini-pdf.mjs';
@@ -51,7 +51,7 @@ function files(t, lines) {
   writeFileSync(join(dir, 'resume.html'), HTML);
   return { dir, pdf: join(dir, 'resume.pdf'), html: join(dir, 'resume.html') };
 }
-const noMac = async () => ({ ran: false, note: 'not run: not macOS' });
+const noMac = async () => ({ ran: false, note: PDFKIT_NOTE });
 const pdfjsProblems = async (t, lines) => {
   const { pdf } = files(t, lines);
   return (await readResume({ pdf, html: HTML, readers: { pdfkit: noMac } })).pdfjs.problems;
@@ -100,7 +100,7 @@ test('build-resume reportRead exits 1 on a pdf.js problem and 0 on a clean read,
   const good = files(t, CLEAN);
   said.length = 0;
   assert.equal(await reportRead({ ...good, say: (l) => said.push(l), read: (o) => readResume({ ...o, readers: { pdfkit: noMac } }) }), 0);
-  assert.deepEqual(said, ['build-resume: ATS read (pdf.js): OK', 'build-resume: ATS read (PDFKit): not run: not macOS']);
+  assert.deepEqual(said, ['build-resume: ATS read (pdf.js): OK', `build-resume: ATS read (PDFKit): ${PDFKIT_NOTE}`]);
 });
 
 // Built after the render code (checked out earlier) but before the cv: stale only because of the cv.
@@ -120,7 +120,7 @@ test('check-resume refuses a PDF older than its cv and names the newer file; a f
   at(cv, 2);
   const fresh = await checkResume({ pdf, html, variant: 'grad-a', config: CONFIG, root: dir, readers: { pdfkit: noMac } });
   assert.deepEqual(fresh.problems, []);
-  assert.equal(fresh.pdfkit, 'PDFKit read: not run: not macOS');
+  assert.equal(fresh.pdfkit, `PDFKit read: ${PDFKIT_NOTE}`);
 });
 
 test('setup-flow rebuilds a resume older than cv.md instead of keeping it', async (t) => {

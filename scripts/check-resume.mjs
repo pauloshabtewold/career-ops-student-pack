@@ -6,7 +6,7 @@
 // lib/ats-text.mjs checks (reading order, mid-sentence breaks, split words, broken hyphenated tokens, single column) run
 // too, and each failure line names its check. The line checks (lib/ats-read.mjs) read the PDF with pdf.js in
 // content-stream order: each date stays on its row and each heading, skill line and first bullet starts its own line, or
-// the check fails. On a Mac, PDFKit (Preview's reader) reads it too; its findings are notes and never fail. A PDF older
+// the check fails (macOS PDFKit is not run in the pack; the tagged PDF pass covers it). A PDF older
 // than its cv (--cv, else a cv.md beside the PDF, else the career-ops folder's cv.md) or the code that renders it is
 // stale and fails, naming the newer file.
 // Usage: check-resume.mjs --pdf FILE --html FILE --variant NAME [--cv FILE] [--root R]
@@ -103,7 +103,7 @@ export function cvSource(pdf, cv, root) {
   return null;
 }
 
-// pdf and html are file paths; config carries resume_variants. notes collects non-blocking lines (PDFKit findings).
+// pdf and html are file paths; config carries resume_variants. notes collects non-blocking lines (read warnings).
 export async function checkResume({ pdf, html, variant, config, cv, root, readers, notes = [] }) {
   const spec = (config.resume_variants ?? []).find((v) => v.name === variant);
   if (!spec) return { code: 2, problems: [`unknown resume variant ${variant}`] };
