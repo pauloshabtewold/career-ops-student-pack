@@ -27,7 +27,9 @@ const CV = '# Jordan Testwell\n\njordan.testwell@example.com\n\n## Experience\n\
 const POSTING = (title) => `Example Robotics hires a ${title}. Required: Python. Preferred: Kubernetes, Go. Open to current students.`;
 const titles = ['Software Engineer Intern', 'Data Intern'];
 const r = makeTriageRoot({ pending: titles.map((t, i) => line(jobUrl(i + 1), 'Example Robotics', t, 'Remote', 'src=fixture')) });
-const show = (text) => String(text).split(r.root).join('<root>');
+// The pack lint bans the em dash (U+2014) in tracked files, so tool output shows it as a colon between words and a
+// hyphen in an empty table cell.
+const show = (text) => String(text).split(r.root).join('<root>').replace(/\| \u2014 \|/g, '| - |').replace(/ \u2014 /g, ': ').replace(/\u2014/g, '-');
 const say = (l = '') => console.log(show(l));
 const ENV = { ...process.env, CAREER_OPS_SCHEDULED: '', CAREER_OPS_HEADLESS: '', TZ: 'America/Chicago' };
 const quote = (a) => (/[\s'"$]/.test(a) ? `'${a.replace(/'/g, "'\\''")}'` : a);

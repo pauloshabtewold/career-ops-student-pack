@@ -65,7 +65,7 @@ export async function logSubmit({ plan, paths, batchId, item, kind = 'apply', de
   const released = releasedPending(rows);
   // The student clicked Submit themselves: their click is the approval of the pending row.
   const steps = [
-    ...(mine.some((r) => r.action === 'apply.pending' && !released.has(r)) ? [] : [['apply.pending', '--kind', action, '--approval', 'user clicked submit']]),
+    ...(mine.some((r) => r.action === 'apply.pending' && !released.has(r)) ? [] : [['apply.pending', '--kind', action, '--approval', 'user clicked submit', '--user-clicked']]),
     [action, ...(plan.track ? ['--track', plan.track] : [])],
   ];
   for (const [step, ...extra] of steps) {

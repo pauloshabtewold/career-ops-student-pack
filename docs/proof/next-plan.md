@@ -28,12 +28,15 @@ What the run shows:
   from the student, unusual items, the consent box ticked, uploads and the top 3 missing requirements, ending "Submit?".
 - `record --submit --words 'wait, submit'` exits 3 quoting the words; `--words 'submit it'` exits 0 and logs
   `apply.pending` with the words as its approval; `applied.mjs` logs `apply.submit` and adds the Applied row.
-- Item 2: the click is refused, `apply-gate blocked` logs `apply.blocked` and tells the student to click Submit in that
-  tab or come back later; a second `record --submit` exits 3; `batch.mjs status` shows "blocked, user clicks or comes
+- Item 2: the click is refused, `apply-gate blocked` logs `apply.blocked` and tells the student to check first whether
+  the application went through (a confirmation page or email), and only if it did not, to click Submit in that tab or
+  come back later; a second `record --submit` exits 3; `batch.mjs status` shows "blocked, user clicks or comes
   back"; after the student's own click `applied.mjs` logs a fresh `apply.pending` ("user clicked submit") and
   `apply.submit` and adds the second Applied row.
 - With `CAREER_OPS_SCHEDULED=1` the gate refuses and records nothing. `after-apply.mjs due` 46 days later proposes the
   stale close-out without changing the row.
+- The pack lint bans the em dash, so the runner shows the one in tool output as a colon between words and a hyphen in an
+  empty tracker cell.
 
 ## Transcript
 
@@ -216,13 +219,13 @@ apply-gate: item 1 of 2026-10-27-apply-1: Example Robotics Software Engineer Int
 | Earliest start date | ok | May 2027 | May 2027 |
 | upload Jordan_Testwell_resume.pdf | ok | Jordan_Testwell_resume.pdf | Jordan_Testwell_resume.pdf |
 | I agree to the privacy policy | not in plan |  | Yes |
-apply-gate: click Submit now on item 1 of 2026-10-27-apply-1 in this tab, then read the page that follows; on a confirmation page: node student/scripts/applied.mjs --batch-id '2026-10-27-apply-1' --item 1; if the site refuses the click or no confirmation shows: node student/scripts/apply-gate.mjs blocked --batch-id '2026-10-27-apply-1' --item 1 --reason '<what the page showed>', then tell the student to click Submit themselves in that tab or come back to it later (the item is spent, so the session never clicks it again)
+apply-gate: click Submit now on item 1 of 2026-10-27-apply-1 in this tab, then read the page that follows; on a confirmation page: node student/scripts/applied.mjs --batch-id '2026-10-27-apply-1' --item 1; if the site refuses the click or no confirmation shows: node student/scripts/apply-gate.mjs blocked --batch-id '2026-10-27-apply-1' --item 1 --reason '<what the page showed>', then tell the student to check first whether the application went through (a confirmation page in that tab or a confirmation email) and say "submitted" if it did, otherwise to click Submit themselves in that tab or come back to it later (the item is spent, so the session never clicks it again)
 [exit 0]
 
 (the session clicks Submit here; the fixture form shows its confirmation page)
 $ node scripts/applied.mjs --batch-id 2026-10-27-apply-1 --item 1
 budget: logged apply.submit for item 1 of 2026-10-27-apply-1
-tracker: added #1 Example Robotics — Software Engineer Intern as Applied
+tracker: added #1 Example Robotics: Software Engineer Intern as Applied
 [exit 0]
 
 ## 8. Blocked click on item 2: the site refuses the click, the item goes back to the student
@@ -280,17 +283,17 @@ apply-gate: item 2 of 2026-10-27-apply-1: Example Robotics Data Intern
 | Earliest start date | ok | May 2027 | May 2027 |
 | upload Jordan_Testwell_resume.pdf | ok | Jordan_Testwell_resume.pdf | Jordan_Testwell_resume.pdf |
 | I agree to the privacy policy | not in plan |  | Yes |
-apply-gate: click Submit now on item 2 of 2026-10-27-apply-1 in this tab, then read the page that follows; on a confirmation page: node student/scripts/applied.mjs --batch-id '2026-10-27-apply-1' --item 2; if the site refuses the click or no confirmation shows: node student/scripts/apply-gate.mjs blocked --batch-id '2026-10-27-apply-1' --item 2 --reason '<what the page showed>', then tell the student to click Submit themselves in that tab or come back to it later (the item is spent, so the session never clicks it again)
+apply-gate: click Submit now on item 2 of 2026-10-27-apply-1 in this tab, then read the page that follows; on a confirmation page: node student/scripts/applied.mjs --batch-id '2026-10-27-apply-1' --item 2; if the site refuses the click or no confirmation shows: node student/scripts/apply-gate.mjs blocked --batch-id '2026-10-27-apply-1' --item 2 --reason '<what the page showed>', then tell the student to check first whether the application went through (a confirmation page in that tab or a confirmation email) and say "submitted" if it did, otherwise to click Submit themselves in that tab or come back to it later (the item is spent, so the session never clicks it again)
 [exit 0]
 
 (the session clicks Submit; the fixture page shows an error and no confirmation)
 $ node scripts/apply-gate.mjs blocked --batch-id 2026-10-27-apply-1 --item 2 --reason 'the page showed "Something went wrong" after the click'
 apply-gate: item 2 of 2026-10-27-apply-1 (Example Robotics) is marked blocked: the page showed "Something went wrong" after the click
-apply-gate: tell the student: click Submit yourself in that tab, or come back to it later; when you have clicked it, say "submitted" (node student/scripts/applied.mjs --batch-id '2026-10-27-apply-1' --item 2)
+apply-gate: tell the student: check first whether the application went through (a confirmation page in that tab or a confirmation email) and say "submitted" if it did; otherwise click Submit yourself in that tab, or come back to it later; when you have clicked it, say "submitted" (node student/scripts/applied.mjs --batch-id '2026-10-27-apply-1' --item 2)
 [exit 0]
 
 $ node scripts/apply-gate.mjs record --batch-id 2026-10-27-apply-1 --item 2 --read <root>/read-2.json --submit --words 'submit it'
-apply-gate: item 2 of 2026-10-27-apply-1 is blocked: the site refused the submit click, so the session does not click it again; the student clicks Submit themselves in that tab and says "submitted" (node student/scripts/applied.mjs --batch-id '2026-10-27-apply-1' --item 2); do not click Submit
+apply-gate: item 2 of 2026-10-27-apply-1 is blocked: the site refused the submit click, so the session does not click it again; the student checks first whether the application went through (a confirmation page in that tab or a confirmation email) and says "submitted" if it did; otherwise the student clicks Submit themselves in that tab and says "submitted" (node student/scripts/applied.mjs --batch-id '2026-10-27-apply-1' --item 2); do not click Submit
 [exit 3]
 
 $ node scripts/batch.mjs status 2026-10-27-apply-1
@@ -302,7 +305,7 @@ $ node scripts/batch.mjs status 2026-10-27-apply-1
 $ node scripts/applied.mjs --batch-id 2026-10-27-apply-1 --item 2
 budget: logged apply.pending for item 2 of 2026-10-27-apply-1
 budget: logged apply.submit for item 2 of 2026-10-27-apply-1
-tracker: added #2 Example Robotics — Data Intern as Applied
+tracker: added #2 Example Robotics: Data Intern as Applied
 [exit 0]
 
 ## 9. In a scheduled run the gate refuses
@@ -311,11 +314,11 @@ apply-gate: refused: apply-gate.mjs record never runs inside the scheduled run o
 [exit 3]
 
 ## 10. After applying: after-apply.mjs due on the day, and 46 days later (past the 45-day Applied close-out)
-$ node scripts/after-apply.mjs due --today 2026-12-07
+$ node scripts/after-apply.mjs due --today 2026-12-08
 after-apply: nothing due today
 [exit 0]
 
-$ node scripts/after-apply.mjs due --today 2027-01-22
+$ node scripts/after-apply.mjs due --today 2027-01-23
 stale: Example Robotics, Software Engineer Intern looks stale (Applied 46 days); proposed Discarded, not changed: no status history for this row
 stale: Example Robotics, Data Intern looks stale (Applied 46 days); proposed Discarded, not changed: no status history for this row
 today: stale Example Robotics Applied 46 days
@@ -336,6 +339,6 @@ data/applications.md:
 
 | # | Date | Company | Role | Score | Status | PDF | Report | Notes |
 |---|------|---------|------|-------|--------|-----|--------|-------|
-| 1 | 2026-12-07 | Example Robotics | Software Engineer Intern | N/A | Applied | ✅ | — | submitted, batch 2026-10-27-apply-1 item 1, fit 3.5 |
-| 2 | 2026-12-07 | Example Robotics | Data Intern | N/A | Applied | ✅ | — | submitted, batch 2026-10-27-apply-1 item 2, fit 3.5 |
+| 1 | 2026-12-08 | Example Robotics | Software Engineer Intern | N/A | Applied | ✅ | - | submitted, batch 2026-10-27-apply-1 item 1, fit 3.5 |
+| 2 | 2026-12-08 | Example Robotics | Data Intern | N/A | Applied | ✅ | - | submitted, batch 2026-10-27-apply-1 item 2, fit 3.5 |
 ```

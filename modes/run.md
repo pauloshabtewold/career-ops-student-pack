@@ -41,7 +41,7 @@ The student said submit (for example 'submit it') after the summary. Read the fo
 
 ## 'blocked'
 
-The site refused the Submit click, or no confirmation page showed. Run `node student/scripts/apply-gate.mjs blocked --batch-id B --item N --reason '<what the page showed>'`: the item is released from the daily caps and is never clicked again by the session. Tell the student to click Submit themselves in that tab, or come back to it later, and to say 'submitted' once they have.
+The site refused the Submit click, or no confirmation page showed. Run `node student/scripts/apply-gate.mjs blocked --batch-id B --item N --reason '<what the page showed>'`: the item is released from the daily caps and is never clicked again by the session. Tell the student to check first whether the application went through (a confirmation page or a confirmation email): no confirmation does not always mean it failed. Only if it did not go through do they click Submit themselves in that tab, or come back to it later. They say 'submitted' once it went through or they have clicked it.
 
 ## 'submitted'
 

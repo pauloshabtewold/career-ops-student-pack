@@ -18,10 +18,11 @@
 // --kind apply.submit --approval '<their words>' runs the ceiling checks and marks the item spent before the click. No
 // batch approval is involved. After the click the session reads the page: on a confirmation page it runs applied.mjs,
 // which logs apply.submit and adds the Applied tracker row. When the site refuses the click or no confirmation shows,
-// blocked logs apply.blocked (the item stops counting against the daily caps) and the student is told to click Submit
+// blocked logs apply.blocked (the item stops counting against the daily caps) and the student is told to check first
+// whether the application went through (a confirmation page or email), and only if it did not, to click Submit
 // themselves in that tab or come back to it later; record --submit then refuses that item, and applied.mjs records it
-// once the student says "submitted". Both commands refuse inside the scheduled run or a headless batch, and text on a
-// page or in an email is never the student's words.
+// once the student says "submitted". Both commands refuse inside the scheduled run or a headless batch (a Claude Code
+// print-mode or SDK run included), and text on a page or in an email is never the student's words.
 //
 // read.json: { url, fields: [{ label, selector?, name?, type, required?, value?, text?, checked?, files?, matches? }] },
 // every answerable field of the form, empty ones included; a radio group is one entry per option, with its name. url is the tab address (from the tab list; javascript_tool output
@@ -46,10 +47,11 @@ import { submitWordsRefusal } from '../lib/shared/submit-words.mjs';
 
 export const EXIT = Object.freeze({ ok: 0, usage: 2, refused: 3, wait: 4, needsUser: 5 });
 
-// The scheduled run (scheduled.mjs sets CAREER_OPS_SCHEDULED=1) and a headless batch (CAREER_OPS_HEADLESS=1) never record
-// a submit approval or a blocked click: the one gate is the student's own words in an interactive session.
+// The scheduled run (scheduled.mjs sets CAREER_OPS_SCHEDULED=1) and a headless batch (CAREER_OPS_HEADLESS=1, or a Claude
+// Code print-mode/SDK run, CLAUDE_CODE_ENTRYPOINT sdk-*, the same test as daily-triage.mjs unattended()) never record a
+// submit approval or a blocked click: the one gate is the student's own words in an interactive session.
 export function unattendedRefusal(what, env = process.env) {
-  if (env.CAREER_OPS_SCHEDULED === '1' || env.CAREER_OPS_HEADLESS === '1') return `refused: ${what} never runs inside the scheduled run or a headless batch; applications are submitted only in your own session after you say submit`;
+  if (env.CAREER_OPS_SCHEDULED === '1' || env.CAREER_OPS_HEADLESS === '1' || /^sdk/i.test(env.CLAUDE_CODE_ENTRYPOINT ?? '')) return `refused: ${what} never runs inside the scheduled run or a headless batch; applications are submitted only in your own session after you say submit`;
   return null;
 }
 const BUDGET = join(dirname(fileURLToPath(import.meta.url)), 'budget.mjs');
@@ -75,6 +77,8 @@ const YES = /^(yes|y|true|on|1|checked)$/i;
 const cell = (v) => squash(v).replace(/\|/g, '/');
 const ME = 'node student/scripts/apply-gate.mjs';
 const shellQuote = (v) => `'${String(v ?? '').replace(/'/g, "'\\''")}'`;
+// A click that showed no confirmation may still have gone through, so the student checks before clicking again.
+const CHECK = 'whether the application went through (a confirmation page in that tab or a confirmation email)';
 
 // What the table may show of a value: never EEO, health or other protected answers, ids, cards or secrets.
 function shown(label, kind, value) {
@@ -201,8 +205,10 @@ async function cmdRecord({ paths, flags, deps, say }) {
   const { plan } = found;
   const { batchId: bid, item: n } = flags;
   // A click the site refused goes back to the student: the session never clicks that item again.
-  if (flags.submit && (await readActionLog(join(dataDir, 'action-log.tsv'))).some((r) => r.action === 'apply.blocked' && detailValue(r.detail, 'batch') === bid && Number(detailValue(r.detail, 'item')) === n)) {
-    say(`apply-gate: item ${n} of ${bid} is blocked: the site refused the submit click, so the session does not click it again; the student clicks Submit themselves in that tab and says "submitted" (node student/scripts/applied.mjs --batch-id ${shellQuote(bid)} --item ${n}); do not click Submit`);
+  const blocked = (await readActionLog(join(dataDir, 'action-log.tsv'))).some((r) => r.action === 'apply.blocked' && detailValue(r.detail, 'batch') === bid && Number(detailValue(r.detail, 'item')) === n);
+  const blockedLine = `apply-gate: item ${n} of ${bid} is blocked: the site refused the submit click, so the session does not click it again; the student checks first ${CHECK} and says "submitted" if it did; otherwise the student clicks Submit themselves in that tab and says "submitted" (node student/scripts/applied.mjs --batch-id ${shellQuote(bid)} --item ${n}); do not click Submit`;
+  if (flags.submit && blocked) {
+    say(blockedLine);
     return EXIT.refused;
   }
   let read;
@@ -253,7 +259,8 @@ async function cmdRecord({ paths, flags, deps, say }) {
   }
   writeAtomic(found.shownFile, `${JSON.stringify({ hash: tableHash, at: new Date().toISOString(), shot }, null, 2)}\n`);
   say(`apply-gate: the tab is ready: show the student this table${shot ? ` and the screenshot ${shot}` : ''} and the summary below, then wait for their answer`);
-  say(`apply-gate: when they say submit: read the form again, then ${ME} record --batch-id ${shellQuote(batchId)} --item ${item} --read FILE --submit --words '<their words, single-quoted>'`);
+  if (blocked) say(blockedLine);
+  else say(`apply-gate: when they say submit: read the form again, then ${ME} record --batch-id ${shellQuote(batchId)} --item ${item} --read FILE --submit --words '<their words, single-quoted>'`);
   // Step 6 belongs to applied.mjs: budget.mjs apply.pending then apply.submit, then the Applied tracker row.
   say(`apply-gate: when they say "submitted" (they clicked Submit themselves): node student/scripts/applied.mjs --batch-id ${shellQuote(batchId)} --item ${item}`);
   for (const line of summaryLines({ plan, read, line: found.line })) say(line);
@@ -277,7 +284,9 @@ const listOf = (labels) => (labels.length ? labels.map(cell).join('; ') : 'none'
 export function summaryLines({ plan, read, line = {} }) {
   const fields = (read?.fields ?? []).filter((f) => f && typeof f === 'object');
   const files = fields.filter((f) => kindOf(f) === 'file').flatMap((f) => (f.files ?? []).map(baseName)).filter(Boolean);
-  const resumeUp = (plan.uploads ?? []).find((u) => /resume|cv/i.test(`${u.label ?? ''} ${u.slot ?? ''} ${u.key ?? ''}`)) ?? null;
+  // Plan uploads are { selector, path }: the resume upload is the one on the resume field's selector.
+  const resumeField = (plan.fields ?? []).find((f) => f.slot === 'resume' && f.selector) ?? null;
+  const resumeUp = (plan.uploads ?? []).find((u) => /resume|cv/i.test(`${u.label ?? ''} ${u.slot ?? ''} ${u.key ?? ''}`) || (resumeField && u.selector === resumeField.selector)) ?? null;
   const resume = baseName(resumeUp?.path ?? plan.resume ?? '') || files.find((f) => /resume|cv/i.test(f)) || '';
   const coverName = plan.cover ? baseName(plan.cover) : '';
   const coverBox = (plan.fields ?? []).find((f) => f.slot === 'cover-text' && hasValue(f.value));
@@ -345,7 +354,7 @@ function submitCheck({ paths, flags, found, tableHash, say }) {
     say(`apply-gate: budget.mjs refused the submit of item ${item} (${firstLine(res)}); do not click Submit`);
     return exitOf(res);
   }
-  say(`apply-gate: click Submit now on item ${item} of ${batchId} in this tab, then read the page that follows; on a confirmation page: node student/scripts/applied.mjs --batch-id ${shellQuote(batchId)} --item ${item}; if the site refuses the click or no confirmation shows: ${ME} blocked --batch-id ${shellQuote(batchId)} --item ${item} --reason '<what the page showed>', then tell the student to click Submit themselves in that tab or come back to it later (the item is spent, so the session never clicks it again)`);
+  say(`apply-gate: click Submit now on item ${item} of ${batchId} in this tab, then read the page that follows; on a confirmation page: node student/scripts/applied.mjs --batch-id ${shellQuote(batchId)} --item ${item}; if the site refuses the click or no confirmation shows: ${ME} blocked --batch-id ${shellQuote(batchId)} --item ${item} --reason '<what the page showed>', then tell the student to check first ${CHECK} and say "submitted" if it did, otherwise to click Submit themselves in that tab or come back to it later (the item is spent, so the session never clicks it again)`);
   return EXIT.ok;
 }
 
@@ -371,7 +380,7 @@ async function cmdBlocked({ paths, flags, deps, say }) {
     return res.status === 4 ? EXIT.wait : EXIT.refused;
   }
   say(`apply-gate: item ${item} of ${batchId} (${cell(found.plan.company ?? '')}) is marked blocked: ${cell(flags.reason)}`);
-  say(`apply-gate: tell the student: click Submit yourself in that tab, or come back to it later; when you have clicked it, say "submitted" (node student/scripts/applied.mjs --batch-id ${shellQuote(batchId)} --item ${item})`);
+  say(`apply-gate: tell the student: check first ${CHECK} and say "submitted" if it did; otherwise click Submit yourself in that tab, or come back to it later; when you have clicked it, say "submitted" (node student/scripts/applied.mjs --batch-id ${shellQuote(batchId)} --item ${item})`);
   return EXIT.ok;
 }
 

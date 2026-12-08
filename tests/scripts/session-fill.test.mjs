@@ -155,7 +155,7 @@ test('M-004-S8 leftovers lists each required blank field with its flags and no v
     assert.equal(await r.run(['leftovers', '--batch-id', BATCH]), 0);
     const text = r.lines.join('\n');
     assert.match(text, /in one message/);
-    assert.match(text, /"Citizenship Status"[^\n]*answer: this form only; never saved/);
+    assert.match(text, /"Citizenship Status"[^\n]*answer: this form only; not saved automatically \(a protected answer is saved only if you ask\)/);
     assert.match(text, /"Are you authorized to work in the US\?"[^\n]*answer: saved when you answer/);
     assert.doesNotMatch(text, /saveDecision not exported/);
   } finally {
@@ -183,7 +183,8 @@ test('M-004-S17 a stable answer from the student is saved on its own, and a job-
     assert.match(readFileSync(join(r.root, 'config', 'profile.yml'), 'utf8'), /start_date[^\n]*\n?[^\n]*May 2027/);
     r.lines.length = 0;
     assert.equal(await r.run(answer('#question_4', 'U.S. Citizen', 'user')), 0, r.lines.join('\n'));
-    assert.ok(r.lines.some((l) => l === 'session-fill: next: form only: a protected or sensitive answer is never saved'), r.lines.join('\n'));
+    assert.ok(r.lines.some((l) => l === 'session-fill: next: form only: a protected or sensitive answer is not saved automatically; save a protected one only if the student asks'), r.lines.join('\n'));
+    assert.doesNotMatch(readFileSync(join(r.root, 'config', 'profile.yml'), 'utf8'), /U\.S\. Citizen/, 'a protected answer is not saved automatically');
   } finally {
     r.cleanup();
   }
@@ -200,7 +201,7 @@ test('M-004-S21 with an answer-rules stub that exports no saveDecision, leftover
     const notice = 'session-fill: saveDecision not exported by lib/shared/answer-rules.mjs: use session-fill save, rule or change';
     assert.equal(r.lines.filter((l) => l === notice).length, 1, r.lines.join('\n'));
     assert.match(r.lines.join('\n'), /"Are you authorized to work in the US\?"[^\n]*answer: offer session-fill save, rule or change/);
-    assert.match(r.lines.join('\n'), /"Citizenship Status"[^\n]*answer: this form only; never saved/);
+    assert.match(r.lines.join('\n'), /"Citizenship Status"[^\n]*answer: this form only; not saved automatically \(a protected answer is saved only if you ask\)/);
     r.lines.length = 0;
     assert.equal(await r.run(['leftovers', '--batch-id', BATCH, '--json'], deps), 0);
     const json = JSON.parse(r.lines.at(-1));

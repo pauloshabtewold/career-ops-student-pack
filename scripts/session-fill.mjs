@@ -17,7 +17,8 @@
 //   save keeps a stable answer and refuses a per-application one (shared saveDecision, exit 2). answer with source user
 //   follows saveDecision for that answer: a stable answer is saved as the exact answer with no question asked, a
 //   per-application kind with no saved handling asks the student once how to handle that kind (saved with handle), and
-//   one whose handling is saved is for this form only. A protected or never-stored answer is for the form only. When
+//   one whose handling is saved is for this form only. A protected or never-stored answer is for the form only and is
+//   never saved automatically: a protected one is saved as an exact answer only when the student asks (save). When
 //   lib/shared/answer-rules.mjs exports no saveDecision, one notice line names it and save, rule and change are offered.
 //        session-fill.mjs letter --batch-id ID --item N | resume --batch-id ID --item N | draft --batch-id ID --item N
 //   leftovers lists, per item, the required fields still blank (kind, options as quoted data, protected or trap flag,
@@ -147,7 +148,7 @@ function flagOf(field, eeo) {
 
 // What happens to the student's answer to one leftover, with no value: 'saved' (a stable answer, saved when given),
 // 'ask-handling' (ask once how to handle its kind), 'this-only' (its saved handling applies), 'form-only' (a protected
-// or never-stored question: never saved), or 'save-rule-change' when saveDecision is not exported.
+// or never-stored question: not saved automatically), or 'save-rule-change' when saveDecision is not exported.
 function offerOf(field, flag, { company, handling, decide }) {
   if (flag?.startsWith('protected') || isSensitive({ label: field.label, name: field.name, type: field.type })) return { offer: 'form-only' };
   if (!decide) return { offer: 'save-rule-change' };
@@ -198,7 +199,7 @@ const OFFER_TEXT = {
   saved: 'saved when you answer (a stable answer)',
   'ask-handling': 'I ask once how to handle this kind of question, then save that',
   'this-only': 'this application only (your saved handling applies)',
-  'form-only': 'this form only; never saved',
+  'form-only': 'this form only; not saved automatically (a protected answer is saved only if you ask)',
   'save-rule-change': 'offer session-fill save, rule or change',
 };
 
@@ -270,11 +271,11 @@ function lookupFor({ paths, plan, answers, config }) {
 // What happens to an answer the student gave (shared saveDecision), said with no value. A stable answer is saved as the
 // exact answer with no question asked; a per-application kind with no saved handling asks once how to handle that kind
 // (asked records it in the plan, so one form asks it once); one whose handling is saved is for this form only. A
-// protected or sensitive answer is never saved. Returns the category asked about, or null.
+// protected or sensitive answer is never saved automatically. Returns the category asked about, or null.
 function afterUserAnswer({ paths, deps, say }, field, value, plan, asked = []) {
   const eeo = eeoOf(field);
   if (eeo || isProtectedQuestion(field.label) || isSensitive({ label: field.label, name: field.name, type: field.type })) {
-    say('session-fill: next: form only: a protected or sensitive answer is never saved');
+    say('session-fill: next: form only: a protected or sensitive answer is not saved automatically; save a protected one only if the student asks');
     return null;
   }
   const decide = saveDecisionOf(deps);

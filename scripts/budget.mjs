@@ -723,7 +723,7 @@ export const sameTrack = (track) => {
 // --batch is the integer fill-session size; --batch-id names an approval batch and --item its numbered line.
 // --email is the address of a gmail.send whose --target is the contact's name; --nudge marks that email as the contact's
 // follow-up; --followup marks it as an application's follow-up, with the application as --target.
-const FLAGS = { reply: 'string', target: 'string', company: 'string', approval: 'string', track: 'string', length: 'int', batch: 'int', score: 'string', search: 'string', pending: 'int', tier: 'string', kind: 'string', 'batch-id': 'string', item: 'int', items: 'string', email: 'string', nudge: 'boolean', followup: 'boolean', commit: 'string', reason: 'string' };
+const FLAGS = { reply: 'string', target: 'string', company: 'string', approval: 'string', track: 'string', length: 'int', batch: 'int', score: 'string', search: 'string', pending: 'int', tier: 'string', kind: 'string', 'batch-id': 'string', item: 'int', items: 'string', email: 'string', nudge: 'boolean', followup: 'boolean', commit: 'string', reason: 'string', 'user-clicked': 'boolean' };
 const COMMANDS = ['check', 'log', 'session-start', 'status', 'warning', 'due-withdrawals'];
 // Outreach sends name the person and the company, so the hygiene rules never run on half a key. An application
 // follow-up email (gmail.send --followup) names the application and needs no company.
@@ -992,7 +992,8 @@ async function logPendingRow({ flags, file, mkRow, clock }, action, check, detai
 // apply.pending, logged right before the submit click: the student's submit words (--approval) must pass the shared
 // submitWordsRefusal, the item must not be submitted or mid-submit already, and the daily submit ceiling must still
 // allow one more, so two submits of different items never both pass the last daily slot. --kind names the send kind
-// (apply.submit by default, apply.easy_apply for Easy Apply).
+// (apply.submit by default, apply.easy_apply for Easy Apply). An item with an apply.blocked row is refused: the session
+// never clicks it again, and only applied.mjs, after the student clicked Submit themselves, passes --user-clicked.
 function logPending(env) {
   const { flags, config, session, clock } = env;
   const kind = flags.kind ?? 'apply.submit';
@@ -1002,7 +1003,12 @@ function logPending(env) {
     console.log(`refused: blocked-on-user: apply.pending for item ${flags.item} of batch ${flags.batchId}: ${words}`);
     return EXIT.refused;
   }
-  const gate = (rows) => (itemSpent(rows, `${flags.batchId}#${flags.item}`) ? `refused: item ${flags.item} of batch ${flags.batchId} is already submitted or mid-submit` : null);
+  const key = `${flags.batchId}#${flags.item}`;
+  const gate = (rows) => {
+    if (itemSpent(rows, key)) return `refused: item ${flags.item} of batch ${flags.batchId} is already submitted or mid-submit`;
+    if (!flags.userClicked && rows.some((r) => r.action === 'apply.blocked' && itemKey(r) === key)) return `refused: item ${flags.item} of batch ${flags.batchId} is blocked: the site refused the session's submit click, so the student clicks Submit themselves and says "submitted" (applied.mjs); do not click Submit`;
+    return null;
+  };
   const check = (rows) => {
     const ctx = makeContext({ action: 'apply.submit', args: argsFrom(flags, true), history: rows, config, session, now: clock.now() });
     return ctx.cap(ctx.L.submit_per_day, submitRows(ctx.rows, ctx.args).filter(ctx.isToday).length, 'submits today');

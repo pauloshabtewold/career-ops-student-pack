@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { main as gateMain } from '../../scripts/apply-gate.mjs';
+import { main as gateMain, summaryLines, unattendedRefusal } from '../../scripts/apply-gate.mjs';
 import { main as appliedMain } from '../../scripts/applied.mjs';
 import { writeBatches } from '../../lib/batch-file.mjs';
 import { evaluate } from '../../scripts/budget.mjs';
@@ -133,6 +133,8 @@ test('M-004-S5 blocked logs apply.blocked, frees the item\'s cap slot, and tells
     const b = await g.blocked(1);
     assert.equal(b.code, 0, b.text);
     assert.match(b.text, /click Submit yourself in that tab, or come back to it later/);
+    // A click with no confirmation may have gone through: the student checks before clicking again.
+    assert.match(b.text, /check first whether the application went through \(a confirmation page in that tab or a confirmation email\) and say "submitted" if it did; otherwise click Submit yourself/);
     const rows = await g.rows();
     const row = rows.find((x) => x.action === 'apply.blocked');
     assert.ok(row, JSON.stringify(rows));
@@ -211,7 +213,7 @@ test('M-004-S11 in a scheduled or headless run record and blocked exit 3 and rec
   const g = setup();
   try {
     g.read(1);
-    for (const env of [{ ...ENV, CAREER_OPS_SCHEDULED: '1' }, { ...ENV, CAREER_OPS_HEADLESS: '1' }]) {
+    for (const env of [{ ...ENV, CAREER_OPS_SCHEDULED: '1' }, { ...ENV, CAREER_OPS_HEADLESS: '1' }, { ...ENV, CLAUDE_CODE_ENTRYPOINT: 'sdk-cli' }]) {
       for (const res of [await g.record(1, [], env), await g.submit(1, 'submit it', env), await g.blocked(1, 'x', env)]) {
         assert.equal(res.code, 3, res.text);
         assert.match(res.text, /nothing was recorded/);
@@ -242,7 +244,7 @@ test('M-004-S19 record --submit after apply.blocked exits 3, logs nothing and sa
     const said = [];
     const trackerRun = async (script, args) => {
       if (script === 'reserve-report-num.mjs') return { code: 0, stdout: args.length ? '' : '007\n', stderr: '' };
-      if (script === 'merge-tracker.mjs') return { code: 0, stdout: `➕ Add #7: ${COMPANY} — Software Engineering Intern 1 (Applied)\n`, stderr: '' };
+      if (script === 'merge-tracker.mjs') return { code: 0, stdout: `➕ Add #7: ${COMPANY} \u2014 Software Engineering Intern 1 (Applied)\n`, stderr: '' };
       return { code: 0, stdout: '', stderr: '' };
     };
     const code = await appliedMain(['--batch-id', g.id, '--item', '1', '--root', g.r.root, '--data-dir', g.r.data], { say: (l) => said.push(String(l)), trackerRun, today: () => '2026-12-07' });
@@ -257,4 +259,60 @@ test('M-004-S19 record --submit after apply.blocked exits 3, logs nothing and sa
   } finally {
     g.r.cleanup();
   }
+});
+
+// M-004 review fix: a Claude Code print-mode or SDK run (CLAUDE_CODE_ENTRYPOINT sdk-*) is unattended, like daily-triage.mjs
+// unattended(); an interactive entrypoint is not.
+test('M-004 a print-mode or SDK run (CLAUDE_CODE_ENTRYPOINT sdk-*) refuses record --submit and logs nothing; an interactive entrypoint does not', async () => {
+  const g = setup();
+  try {
+    g.read(1);
+    assert.equal((await g.record(1)).code, 0);
+    for (const entry of ['sdk-cli', 'sdk-ts', 'sdk-py']) {
+      const res = await g.submit(1, 'submit it', { ...ENV, CLAUDE_CODE_ENTRYPOINT: entry });
+      assert.equal(res.code, 3, `${entry}: ${res.text}`);
+      assert.match(res.text, /never runs inside the scheduled run or a headless batch; .*nothing was recorded/);
+    }
+    assert.deepEqual(await g.rows(), [], 'no pending row');
+    for (const entry of ['cli', 'claude-vscode', 'remote_projects']) assert.equal(unattendedRefusal('x', { CLAUDE_CODE_ENTRYPOINT: entry }), null, entry);
+  } finally {
+    g.r.cleanup();
+  }
+});
+
+// M-004 review fix: an item already blocked is never offered the submit step again, and budget.mjs refuses its pending row
+// unless applied.mjs passes --user-clicked (the student clicked Submit themselves).
+test('M-004 plain record on a blocked item says it is blocked instead of the record --submit step, and budget log apply.pending refuses it', async () => {
+  const g = setup();
+  try {
+    g.read(1);
+    await g.record(1);
+    assert.equal((await g.submit(1, 'submit it')).code, 0);
+    assert.equal((await g.blocked(1)).code, 0);
+    const plain = await g.record(1);
+    assert.equal(plain.code, 0, plain.text);
+    assert.doesNotMatch(plain.text, /record --batch-id .* --submit/);
+    assert.match(plain.text, /item 1 of .* is blocked: .*the student clicks Submit themselves in that tab and says "submitted"/);
+    const before = (await g.rows()).length;
+    const again = runBudget(g.pack, ['log', 'apply.pending', '--kind', 'apply.submit', '--approval', 'submit it', '--batch-id', g.id, '--item', '1', '--company', COMPANY, '--target', link(1)]);
+    assert.equal(again.code, 3, again.stdout + again.stderr);
+    assert.match(again.stdout, /is blocked: the site refused the session's submit click/);
+    assert.equal((await g.rows()).length, before, 'nothing logged');
+    const clicked = runBudget(g.pack, ['log', 'apply.pending', '--kind', 'apply.submit', '--approval', 'user clicked submit', '--user-clicked', '--batch-id', g.id, '--item', '1', '--company', COMPANY, '--target', link(1)]);
+    assert.equal(clicked.code, 0, clicked.stdout + clicked.stderr);
+  } finally {
+    g.r.cleanup();
+  }
+});
+
+// M-004 review fix: plan uploads are { selector, path }, so the summary finds the resume upload by the resume field's
+// selector, the same as the personal copy.
+test('M-004 the summary resume line follows the upload on the resume field\'s selector', () => {
+  const plan = {
+    company: COMPANY, role: 'Intern', resume: '/fake/old_resume.pdf',
+    fields: [{ selector: '#resume', label: 'Resume/CV', kind: 'file', slot: 'resume' }],
+    uploads: [{ selector: '#resume', path: '/fake/Jordan_Testwell_resume.pdf' }, { selector: '#cover', path: '/fake/Jordan_Testwell_cover_letter.pdf' }],
+  };
+  const lines = summaryLines({ plan, read: { fields: [] } });
+  assert.ok(lines.includes('- resume: Jordan_Testwell_resume.pdf'), lines.join('\n'));
 });
