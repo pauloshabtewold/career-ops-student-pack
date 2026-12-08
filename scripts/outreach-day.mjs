@@ -5,8 +5,9 @@
 // early-career engineers, a hiring manager only when the posting names one; moderately weak ties first) from
 // data/contacts-found.tsv (written by contact-search.mjs), and drafts:
 //   - a LinkedIn connection request with no note, for a new contact (one engineer per company on LinkedIn);
-//   - a same-day LinkedIn message to an accepted contact at a company applied to today (it may ask for a referral);
-//   - a referral ask by job id to a contact who replied (warm-up openers asking advice stay with outreach-drafts.mjs);
+//   - a same-day LinkedIn warm opener to an accepted contact at a company applied to today (role title, no job id, no ask);
+//   - a referral ask by job id once outreach-state recommends it (two exchanges; warm-up openers asking advice stay
+//     with outreach-drafts.mjs);
 //   - a first email to a university recruiter whose address was sourced (50 to 100 words, short subject, plain text,
 //     no link or attachment, only the LinkedIn URL in the signature), on the recipient's weekday morning;
 //   - an email asking the recruiter to link a referral that came after the application, by job id (code-written).
@@ -27,14 +28,14 @@ import { listBatches, readBatch, writeBatches } from '../lib/batch-file.mjs';
 import { createClock } from '../lib/clock.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { runHeadless } from '../lib/headless.mjs';
-import { readLessons } from '../lib/outreach-lessons.mjs';
-import { closedStage, contactRecords, inviteAccepted, lower } from '../lib/outreach-state.mjs';
+import { readActiveStyles, readLessons, readStyles, recordStyles } from '../lib/outreach-lessons.mjs';
+import { closedStage, contactRecords, inviteAccepted, lower, nextAction } from '../lib/outreach-state.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { parsePipeline } from '../lib/pipeline-md.mjs';
 import { appendTsv, readTsv } from '../lib/tsv.mjs';
 import { checkBullet, problemText } from '../lib/shared/locked-facts.mjs';
-import { emailNotBefore, jobIdOf, linkedinKind, outreachAhead, rankContacts, splitBudget, spreadTimes, warmTargets } from '../lib/shared/outreach-plan.mjs';
-import { assembleEmail, assembleLinkedIn, checkEmail, checkLinkedIn, contactNameProblem, draftPrompt, messageFeatures, parseDrafts, referralLinkEmail, signature } from '../lib/shared/outreach-text.mjs';
+import { emailNotBefore, jobIdOf, linkedinKind, outreachAhead, pickStyle, rankContacts, splitBudget, spreadTimes, warmTargets } from '../lib/shared/outreach-plan.mjs';
+import { DEFAULT_TEMPLATES, OUTREACH_STYLES, STYLE_IDS, TEMPLATES_FILE, assembleEmail, assembleLinkedIn, checkEmail, checkLinkedIn, contactNameProblem, draftPrompt, messageFeatures, parseDrafts, parseTemplates, referralLinkEmail, signature } from '../lib/shared/outreach-text.mjs';
 import { isStopRequest } from '../lib/shared/reply-watch.mjs';
 import { SOURCES } from '../lib/shared/email-address.mjs';
 import { effectiveLimits } from './budget.mjs';
@@ -118,11 +119,21 @@ export function appliedPostings(dataDir, actionRows) {
   return out;
 }
 
+// The approved templates: the shipped defaults, replaced kind by kind by the user's own outreach-templates.md in the
+// data folder when it exists.
+export function readTemplates(dataDir) {
+  const file = join(dataDir, TEMPLATES_FILE);
+  return { ...DEFAULT_TEMPLATES, ...(existsSync(file) ? parseTemplates(readFileSync(file, 'utf8')) : {}) };
+}
+
 /**
- * planDay({ queue, found, records, contactRows, actionRows, applied, stops, config, today, nowMs, limits }) -> { jobs, skipped, ahead }
+ * planDay({ queue, found, records, contactRows, actionRows, applied, stops, config, today, nowMs, limits, styles? }) -> { jobs, skipped, ahead }
  * Pure: which contacts get which message today. jobs: [{ company, title, jobId, url, contact, channel, kind, sameDay }].
+ * styles ({ assigned: readStyles(), active: readActiveStyles() }) adds the conversation style: a same-day opener to a
+ * contact never messaged draws one (style and newStyle), a referral ask keeps the stored one and waits for that style's
+ * referral bar. Without styles no job carries a style.
  */
-export function planDay({ queue, found, records, contactRows = [], actionRows = [], applied = new Map(), stops = new Set(), waiting = new Set(), config = {}, nowMs, limits }) {
+export function planDay({ queue, found, records, contactRows = [], actionRows = [], applied = new Map(), stops = new Set(), waiting = new Set(), config = {}, nowMs, limits, styles = null }) {
   const appsPerDay = Number(config.daily_target) || 10;
   const school = config.outreach?.school || '';
   const warmFrom = config.outreach?.warm_from ?? 11;
@@ -149,11 +160,19 @@ export function planDay({ queue, found, records, contactRows = [], actionRows = 
     const p = posting(r);
     const sameDay = sameDayKeys.has(lower(r.company));
     for (const c of records.filter((x) => lower(x.company) === lower(r.company))) {
-      if (stops.has(keyOf(c.name, c.company)) || waiting.has(keyOf(c.name, c.company)) || closedStage(c, nowMs)) continue;
-      const kind = linkedinKind({ accepted: inviteAccepted(c), replied: c.replies.length > 0, messaged: c.messages.length > 0, sameDay, jobId: p.jobId });
+      const key = keyOf(c.name, c.company);
+      if (stops.has(key) || waiting.has(key) || closedStage(c, nowMs)) continue;
+      const stored = styles?.assigned.get(key)?.style ?? '';
+      // A referral ask only when outreach-state recommends one: two exchanges (rapport), or more under the contact's style,
+      // their reply unanswered, an open posting.
+      const askReady = nextAction(c, { nowMs, openPostings: new Set([lower(r.company)]), referralAfter: OUTREACH_STYLES[stored]?.referralAfter }).action === 'referral-ask';
+      const kind = linkedinKind({ accepted: inviteAccepted(c), replied: askReady, messaged: c.messages.length > 0, sameDay, jobId: p.jobId });
       const sheet = c.sheetStage;
-      if (kind === 'referral-ask' && !['referral-ask', 'referred'].includes(sheet)) jobs.push({ ...p, contact: { name: c.name, company: c.company }, channel: 'linkedin', kind, sameDay });
-      else if (kind === 'same-day') jobs.push({ ...p, contact: { name: c.name, company: c.company }, channel: 'linkedin', kind, sameDay });
+      if (kind === 'referral-ask' && !['referral-ask', 'referred'].includes(sheet)) jobs.push({ ...p, contact: { name: c.name, company: c.company }, channel: 'linkedin', kind, sameDay, ...(stored ? { style: stored } : {}) });
+      else if (kind === 'same-day') {
+        const pick = styles ? pickStyle({ key, assigned: styles.assigned, active: styles.active, all: STYLE_IDS, messaged: c.messages.length > 0 || c.replies.length > 0 }) : { style: '' };
+        jobs.push({ ...p, contact: { name: c.name, company: c.company }, channel: 'linkedin', kind, sameDay, ...(pick.style ? { style: pick.style, newStyle: pick.isNew } : {}) });
+      }
     }
   }
 
@@ -240,7 +259,7 @@ async function draftCompany(all, ctx) {
 
 async function draftGroup(group, ctx) {
   const items = group.map((j, i) => ({ ...j, id: String(i + 1) }));
-  const prompt = draftPrompt({ items, facts: ctx.facts, posting: { company: group[0].company, title: group[0].title, jobId: group[0].jobId }, student: ctx.student, lessons: ctx.lessons, tag: ctx.tag() });
+  const prompt = draftPrompt({ items, facts: ctx.facts, posting: { company: group[0].company, title: group[0].title, jobId: group[0].jobId }, student: ctx.student, lessons: ctx.lessons, templates: ctx.templates, tag: ctx.tag() });
   const call = async (text, step) => parseDrafts((await ctx.headless({ agent: ctx.agent, prompt: text, step, feature: 'P4', dataDir: ctx.dataDir, date: ctx.today, source: ctx.source, root: ctx.root })).text).drafts;
   const out = new Map();
   let drafts;
@@ -275,7 +294,7 @@ async function draftGroup(group, ctx) {
 
 // The batch item for one finished draft.
 function itemOf(j, { sign, studentName, notBefore }) {
-  const base = { company: j.company, score: null, link: '', action: j.kind, channel: j.channel, target: j.contact.name, not_before: notBefore, job_id: j.jobId || '' };
+  const base = { company: j.company, score: null, link: '', action: j.kind, channel: j.channel, target: j.contact.name, not_before: notBefore, job_id: j.jobId || '', ...(j.style ? { style: j.style } : {}) };
   if (j.kind === 'connect') return { ...base, role: `${j.contact.name} (connect, no note)`, preview: '(connection request, no note)', message: '' };
   if (j.kind === 'referral-link') {
     const m = referralLinkEmail({ recruiterFirst: first(j.contact.name), referrer: j.referrer, title: j.title, jobId: j.jobId, company: j.company, student: sign || studentName });
@@ -328,12 +347,13 @@ export async function outreachDay({ paths, today, flags = {}, deps = {}, say = c
     const res = seenEmail.get(k);
     resolved.push(res.skip ? { ...f, email: '', email_source: '', email_skip: res.skip } : { ...f, email: res.email, email_source: res.source });
   }
-  const plan = planDay({ queue, found: resolved, records, contactRows, actionRows, applied: appliedPostings(paths.dataDir, actionRows), stops: await stoppedKeys(paths.dataDir), waiting: waitingKeys(paths.dataDir), config, nowMs, limits });
+  const styles = deps.styles ?? { assigned: readStyles(paths.dataDir), active: readActiveStyles(paths.dataDir) };
+  const plan = planDay({ queue, found: resolved, records, contactRows, actionRows, applied: appliedPostings(paths.dataDir, actionRows), stops: await stoppedKeys(paths.dataDir), waiting: waitingKeys(paths.dataDir), config, nowMs, limits, styles });
   for (const s of plan.skipped) say(`outreach-day: ${s.company}: ${s.reason}`);
   const { cv, digest, candidate, facts } = studentFacts(paths);
   const studentName = String(candidate.full_name ?? '').trim() || (/^#\s+([^:\n]+)/m.exec(cv)?.[1].trim() ?? '');
   const sign = signature({ name: studentName, school: config.outreach?.school ?? '', linkedin: config.outreach?.linkedin_url ?? '' });
-  const ctx = { facts, sources: [cv, digest, ...Object.values(candidate).map(String)].join('\n'), sign, student: { name: studentName, school: config.outreach?.school ?? '' }, lessons: deps.lessons ?? readLessons(paths.dataDir), tag: () => Math.random().toString(16).slice(2, 10), agent: config.agent ?? 'claude', dataDir: paths.dataDir, today, source: deps.source ?? 'session', root: paths.root, headless: deps.headless ?? runHeadless };
+  const ctx = { facts, sources: [cv, digest, ...Object.values(candidate).map(String)].join('\n'), sign, student: { name: studentName, school: config.outreach?.school ?? '' }, lessons: deps.lessons ?? readLessons(paths.dataDir), templates: deps.templates ?? readTemplates(paths.dataDir), tag: () => Math.random().toString(16).slice(2, 10), agent: config.agent ?? 'claude', dataDir: paths.dataDir, today, source: deps.source ?? 'session', root: paths.root, headless: deps.headless ?? runHeadless };
   const needModel = plan.jobs.filter((j) => MODEL_KINDS.has(j.kind));
   const byCompany = new Map();
   for (const j of needModel) byCompany.set(lower(j.company), [...(byCompany.get(lower(j.company)) ?? []), j]);
@@ -363,6 +383,9 @@ export async function outreachDay({ paths, today, flags = {}, deps = {}, say = c
   } else if (items.length) {
     ids = writeBatches(paths.dataDir, { date: today, kind: 'outreach', items });
   }
+  // A drawn style is kept only once its opener reached the student's batch or drafts file; a held draft or a dry run
+  // records nothing, and the same deterministic draw comes back next run.
+  await recordStyles(paths.dataDir, done.filter((j) => j.newStyle).map((j) => ({ date: today, name: j.contact.name, company: j.company, style: j.style })));
   // Message features, so tactics can be compared later; changing a tactic waits for the student's OK.
   const featureRows = items.filter((it) => it.message).map((it, i) => ({ date: today, batch: ids[Math.floor(i / 10)] ?? '', item: '', company: it.company, target: it.target, ...messageFeatures({ channel: it.channel, kind: it.action, subject: it.subject ?? '', body: it.message, jobId: it.job_id }) }));
   if (featureRows.length) await appendTsv(join(paths.dataDir, FEATURES_FILE), FEATURE_HEADER, featureRows);

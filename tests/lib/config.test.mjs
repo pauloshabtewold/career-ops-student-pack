@@ -248,3 +248,15 @@ test('M-001-S20-osdr lib/config.mjs still accepts every existing student config 
     rmSync(fixtureRoot, { recursive: true, force: true });
   }
 });
+
+// M-003-S7
+test('M-003-S7 a config that still carries browser.automation_profile loads without error and does not return the key', async () => {
+  const root = rootWith('browser:\n  automation_profile: data/chrome-automation\n  slot_cmd: "sh /fake/slot.sh"\n');
+  try {
+    const cfg = await loadStudentConfig({ root });
+    assert.equal(cfg.browser.slot_cmd, 'sh /fake/slot.sh', 'the other browser key is kept');
+    assert.equal('automation_profile' in cfg.browser, false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

@@ -14,10 +14,10 @@ import { main as guardMain } from '../../scripts/linkedin-guard.mjs';
 import { main as emailMain, resolveEmail } from '../../scripts/email-address.mjs';
 
 const FIX = join(PACK_ROOT, 'tests', 'fixtures', 'linkedin-guard');
-const NOW = () => new Date('2026-12-03T15:00:00Z');
+const NOW = () => new Date('2026-12-07T15:00:00Z');
 const guard = async (r, argv) => {
   const lines = [];
-  const code = await guardMain([...argv, '--root', r.root, '--data-dir', r.data, '--today', '2026-12-03'], { say: (l) => lines.push(l), nowFn: NOW });
+  const code = await guardMain([...argv, '--root', r.root, '--data-dir', r.data, '--today', '2026-12-07'], { say: (l) => lines.push(l), nowFn: NOW });
   return { code, out: lines.join('\n') };
 };
 

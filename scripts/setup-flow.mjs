@@ -1,10 +1,12 @@
 #!/usr/bin/env node
 // The setup checklist after install, run by plain code with zero model calls: install state, interview done, resume
-// built from the template and passing check-resume, automation Chrome open, the student's one-time sign-ins (LinkedIn,
-// Gmail, Handshake), schedule installed (then the schedule probe records chrome_in_schedule, and an answer it could not
-// give is recorded as no). It fixes what it can itself (folders, defaults, the resume build) and stops only at a step
-// that is the student's: a sign-in. Every run ends with the Next/Type/Why block.
-// Usage: setup-flow.mjs [--signed-in LinkedIn,Gmail,Handshake] [--slot-cmd CMD] [--root R] [--data-dir D] [--today D]
+// built from the template and passing check-resume, the browser extension set up (Claude in Chrome, or the Codex Chrome
+// plugin, in the student's own Chrome; confirmed with --browser-ready, never opened or probed here), the student's
+// one-time sign-ins in that Chrome (LinkedIn, Gmail, Handshake), schedule installed (an unset chrome_in_schedule is then
+// recorded as no: scheduled reads stay off until tools/read-probe.mjs passes). It fixes what it can itself (folders,
+// defaults, the resume build) and stops only at a step that is the student's: the extension or a sign-in. Every run ends
+// with the Next/Type/Why block.
+// Usage: setup-flow.mjs [--browser-ready] [--signed-in LinkedIn,Gmail,Handshake] [--slot-cmd CMD] [--root R] [--data-dir D] [--today D]
 // Exit 0 always; the block says what is next.
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -17,9 +19,7 @@ import { loadStudentConfig, writeConfigKey } from '../lib/config.mjs';
 import { isOn, readOverrides } from '../lib/levers.mjs';
 import { SIGN_IN_SITES, guidedFooter, nextStep } from '../lib/next-step.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
-import { RECHECK_OFFER, probeUnsure, readProbeState, writeProbeState } from '../lib/probe-state.mjs';
 import { matchQuestion, normalize, readProfileAnswers } from '../lib/profile-answers.mjs';
-import { runResult } from '../lib/run.mjs';
 import { bankFromCv } from '../lib/shared/bullet-bank.mjs';
 import { fillCheck } from '../lib/shared/fill-check.mjs';
 import { append, zeroRow } from '../lib/usage-ledger.mjs';
@@ -98,58 +98,40 @@ export const setupComplete = (state) => Boolean(state.installed && state.intervi
 
 // Default steps. Imported on use so session-start, which reads only the state helpers, loads none of them.
 function defaultDeps({ paths, config }) {
-  const script = (name) => join(paths.packRoot, 'scripts', name);
   return {
     buildResume: async ({ cvFile, outDir }) => (await import('./build-resume.mjs')).buildResume({ root: paths.root, cvFile, outDir, config }),
     atsCheck: async (files) => (await import('./fill-plan.mjs')).atsCheck(files),
-    // chrome.mjs open runs the browser-slot gate itself and returns at once when the automation Chrome is already up.
-    chrome: async () => runResult(process.execPath, [script('chrome.mjs'), 'open', '--root', paths.root, '--data-dir', paths.dataDir], { cwd: paths.root }),
     // Only checks: installing the schedule picks a time, which is the interview's Part D answer.
-    schedule: async () => scheduleStep({
-      config,
-      readJob: async () => (await import('./schedule.mjs')).readJob(),
-      runProbe: async () => {
-        const probe = join(paths.packRoot, 'tools', 'schedule-probe.mjs');
-        return existsSync(probe) ? runResult(process.execPath, [probe, '--root', paths.root, '--data-dir', paths.dataDir], { cwd: paths.root }) : null;
-      },
-    }),
+    schedule: async () => scheduleStep({ readJob: async () => (await import('./schedule.mjs')).readJob() }),
     say: (line) => console.log(line),
   };
 }
 
-// The schedule step: done when a daily job is installed. While chrome_in_schedule is not recorded yet it then runs
-// tools/schedule-probe.mjs once (a one-shot scheduled job that checks whether a scheduled run reaches the automation
-// Chrome and writes yes or no). Returns { code, probe } with the probe's last line, or null when it did not run.
-export async function scheduleStep({ config, readJob, runProbe }) {
-  if (!(await readJob())) return { code: 1, probe: null };
-  if (CHROME_REACH.includes(config?.chrome_in_schedule)) return { code: 0, probe: null };
-  const res = await runProbe();
-  return { code: 0, probe: res ? lastLine(res) || `exit ${res.code}` : null };
+// The schedule step: done when a daily job is installed. It runs no probe: scheduled reads open only after
+// tools/read-probe.mjs passes on the student's machine.
+export async function scheduleStep({ readJob }) {
+  return { code: (await readJob()) ? 0 : 1 };
 }
 
 const CHROME_REACH = ['yes', 'no'];
 
-// After the schedule step: a chrome_in_schedule the probe could not answer (no scheduler on Linux, the probe job could
-// not be installed or timed out, the automation Chrome was closed) becomes no, never stays unset, so the daily autopilot
-// runs and its Chrome steps wait for a session. Returns the line to say, or null when the key was already recorded.
-// The probe's own reason (lib/probe-state.mjs) stays when it ran; without one the reason is no-probe.
-export async function recordChromeReach(root, dataDir = null) {
+// After the schedule step: an unset chrome_in_schedule becomes no, never stays unset, so the daily autopilot runs and
+// the scheduled reads stay off until the read probe passes and the student sets yes. Returns the line to say, or null
+// when the key was already recorded.
+export async function recordChromeReach(root) {
   const config = await loadStudentConfig({ root }).catch(() => null);
   if (!config || CHROME_REACH.includes(config.chrome_in_schedule)) return null;
   writeConfigKey({ root }, 'chrome_in_schedule', 'no');
-  if (dataDir) {
-    const reason = readProbeState(dataDir)?.reason ?? 'no-probe';
-    writeProbeState(dataDir, { value: 'no', reason, date: new Date().toISOString().slice(0, 10) });
-    if (probeUnsure(dataDir)) return `setup: the schedule probe could not tell whether a scheduled run reaches the automation Chrome (${reason}), so chrome_in_schedule is no for now: the daily autopilot prepares your batches and its Chrome steps wait for a session. ${RECHECK_OFFER}`;
-  }
-  return 'setup: the schedule probe could not tell whether a scheduled run reaches the automation Chrome, so chrome_in_schedule is no: the daily autopilot prepares your batches and its Chrome steps wait for a session';
+  return 'setup: chrome_in_schedule is no: the daily autopilot prepares your batches and the browser steps wait for "run my browser queue"; scheduled reads turn on after tools/read-probe.mjs passes (docs/browser.md)';
 }
 
 const lastLine = (res) => String(res?.error || res?.stdout || res?.stderr || '').trim().split('\n').pop();
 
 /**
- * Runs the steps in order and stops at the first one that is not done; deps { buildResume, atsCheck, chrome, schedule,
- * say } are injected by tests. Returns { lines, state, next }.
+ * Runs the steps in order and stops at the first one that is not done; deps { buildResume, atsCheck, schedule, say }
+ * are injected by tests. The browser step is done once the student passed --browser-ready (state.chrome keeps it). The key stays named `chrome`
+ * because setup-state.json on student machines and setupComplete already read it; renaming it would reset finished setups.
+ * Returns { lines, state, next }.
  */
 export async function setupFlow({ paths: given, flags = {}, today, deps = {} }) {
   const paths = { ...resolvePaths({ root: given.root, dataDir: given.dataDir }), ...given };
@@ -197,18 +179,18 @@ export async function setupFlow({ paths: given, flags = {}, today, deps = {} }) 
       if (gap.status === 'intake') say(`setup: your resume has few bullets yet, so a guided intake of ${gap.questions.length} questions fills it from your own facts; I'll ask them one at a time, approve? Type: node student/scripts/bank.mjs fill`);
       return true;
     }],
+    // The extension is the student's to install and sign in: recorded from --browser-ready, never opened here.
     ['chrome', async () => {
-      const res = await d.chrome({ root: paths.root, dataDir: paths.dataDir });
-      if (res?.code !== 0) say(`setup: automation Chrome did not open (${lastLine(res) || `exit ${res?.code}`})`);
-      return res?.code === 0;
+      if (state.chrome || flags.browserReady) return true;
+      say('setup: install Claude in Chrome (or the Codex Chrome plugin) in your own Chrome, signed in to your Claude account, then tell me (docs/browser.md)');
+      return false;
     }],
-    // Sign-ins are the student's: recorded from --signed-in, never attempted.
+    // Sign-ins are the student's, in their own Chrome: recorded from --signed-in, never attempted.
     ['signins', async () => SIGN_IN_SITES.every((s) => state.signins[s])],
     ['schedule', async () => {
       const res = await d.schedule({ root: paths.root });
       if (res?.code !== 0) return false;
-      if (res.probe) say(`setup: ${res.probe}`);
-      const reach = await recordChromeReach(paths.root, paths.dataDir);
+      const reach = await recordChromeReach(paths.root);
       if (reach) say(reach);
       return true;
     }],
@@ -224,8 +206,8 @@ export async function setupFlow({ paths: given, flags = {}, today, deps = {} }) 
   }
   writeState(paths.dataDir, state);
 
-  const report = [['install', state.installed], ['interview', state.interview], ['resume', state.resume], ['automation Chrome', state.chrome], ...SIGN_IN_SITES.map((s) => [`sign-in ${s}`, Boolean(state.signins[s])]), ['schedule', state.schedule]];
-  for (const [name, done] of report) say(`setup ${name}: ${done ? 'done' : 'not yet'}`);
+  const report = [['install', state.installed], ['interview', state.interview], ['resume', state.resume], ['browser extension', state.chrome], ...SIGN_IN_SITES.map((s) => [`sign-in ${s}`, Boolean(state.signins[s])]), ['schedule', state.schedule]];
+  for (const [name, done] of report) say(`setup ${name}${name.startsWith('sign-in') ? ' in your own Chrome' : ''}: ${done ? 'done' : 'not yet'}`);
   if (!ackGiven(config?.outreach?.linkedin_risk_ack)) say(`setup linkedin risk notice: not acknowledged. ${LINKEDIN_ACK_LINE}`);
   let answers = {};
   try {
@@ -241,7 +223,7 @@ export async function setupFlow({ paths: given, flags = {}, today, deps = {} }) 
 }
 
 async function main() {
-  const { flags } = parseArgs(process.argv.slice(2), { flags: { 'signed-in': 'string', 'slot-cmd': 'string' } });
+  const { flags } = parseArgs(process.argv.slice(2), { flags: { 'browser-ready': 'boolean', 'signed-in': 'string', 'slot-cmd': 'string' } });
   const paths = resolvePaths({ root: flags.root, dataDir: flags.dataDir });
   const today = createClock({ today: flags.today }).today();
   await setupFlow({ paths, flags, today });

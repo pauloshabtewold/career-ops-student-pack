@@ -29,7 +29,7 @@ import { makeRoot } from '../helpers/script-harness.mjs';
 
 const TODAY = '2026-12-03';
 const NOW = new Date('2026-12-03T15:00:00Z');
-const ACK = 'outreach:\n  linkedin_risk_ack: "2026-12-01"\n  school: "State University"\n';
+const ACK = 'outreach:\n  linkedin_risk_ack: "2026-12-07"\n  school: "State University"\n';
 const CV = '# Sam Placeholder\n\nState University, B.S. Computer Science, 2027\n\n## Experience\n\n### Example Labs\n**Software Engineering Intern**\nJune 2026 - August 2026\n- Built a Python service that cut report time by 40 percent\n';
 const row = (ts, action, extra = {}) => ({ ts, date: ts.slice(0, 10), session: 's', action, target: '', company: '', approval: '', detail: '', ms: Date.parse(ts), ...extra });
 const writeLog = (r, rows) => r.write('data/action-log.tsv', serializeTsv([...LOG_HEADER], rows.map(({ ms, ...x }) => x)));
@@ -125,18 +125,18 @@ test('fix 4: the fresh search needs the acknowledgement; the probe reads nothing
   try {
     writeLog(plain, paused);
     const lines = [];
-    assert.equal(await guardMain(['probe', '--root', plain.root, '--data-dir', plain.data, '--today', TODAY], { say: (l) => lines.push(l), nowFn: () => NOW, runner: () => assert.fail('no read without the ack') }), 5);
+    assert.equal(await guardMain(['probe', '--root', plain.root, '--data-dir', plain.data, '--today', TODAY], { say: (l) => lines.push(l), nowFn: () => NOW, probe: { result: 'pass' }, readPage: async () => assert.fail('no read without the ack') }), 5);
   } finally {
     plain.cleanup();
   }
-  const r = makeRoot({ config: ACK });
+  const r = makeRoot({ config: `chrome_in_schedule: "yes"\n${ACK}` });
   try {
     writeLog(r, paused);
     const reads = [];
-    const runner = (cmd, args) => (reads.push(args), 'URL: https://www.linkedin.com/feed/\nTITLE: Feed | LinkedIn\nHome My Network Jobs Messaging Notifications');
-    const code = await guardMain(['probe', '--root', r.root, '--data-dir', r.data, '--today', TODAY], { say: () => {}, nowFn: () => NOW, runner });
+    const readPage = async (opts) => (reads.push(opts.url), { ok: true, output: 'URL: https://www.linkedin.com/feed/\nTITLE: Feed | LinkedIn\nHome My Network Jobs Messaging Notifications' });
+    const code = await guardMain(['probe', '--root', r.root, '--data-dir', r.data, '--today', TODAY], { say: () => {}, nowFn: () => NOW, probe: { result: 'pass' }, readPage });
     assert.equal(code, 0);
-    assert.ok(reads[0].includes('--frame'));
+    assert.equal(reads.length, 1);
     const st = [];
     await guardMain(['status', '--root', r.root, '--data-dir', r.data], { say: (l) => st.push(l) });
     assert.match(st.join('\n'), /linkedin guard: run/);
@@ -186,7 +186,7 @@ test('fix 6: a second referral ask to the same person is refused until a new rep
     row('2026-12-02T15:00:00Z', 'batch.approve', { detail: 'batch=b2;items=1' }),
     row('2026-12-02T16:00:00Z', 'linkedin.message', { target: 'Quinn Example', company: 'Co13 Example', approval: 'send all', detail: 'batch=b1;item=1' }),
   ];
-  const check = (history) => evaluateCheck({ action: 'linkedin.message', args: { target: 'Quinn Example', company: 'Co13 Example', batchId: 'b2', item: 1 }, history, config: { timezone: 'America/Chicago', outreach: { linkedin_risk_ack: '2026-12-01' } }, now: NOW, batch: batches.b2, batchOf: (id) => batches[id] ?? null });
+  const check = (history) => evaluateCheck({ action: 'linkedin.message', args: { target: 'Quinn Example', company: 'Co13 Example', batchId: 'b2', item: 1 }, history, config: { timezone: 'America/Chicago', outreach: { linkedin_risk_ack: '2026-12-07' } }, now: NOW, batch: batches.b2, batchOf: (id) => batches[id] ?? null });
   const again = check(base);
   assert.equal(again.status, 'refused');
   assert.match(again.reason, /referral ask with no reply since/);

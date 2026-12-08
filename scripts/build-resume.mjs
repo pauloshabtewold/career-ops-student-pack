@@ -15,7 +15,7 @@ import { UsageError, isMain, parseArgs, runCli } from '../lib/args.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { runResult } from '../lib/run.mjs';
-import { resolveSlotCommand, runSlotCommand } from './chrome.mjs';
+import { resolveSlotCommand, runSlotCommand } from '../lib/browser-slot.mjs';
 import { readReport, readResume } from '../lib/ats-read.mjs';
 
 const PACK_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -158,7 +158,7 @@ export function renderPdf({ root, html, pdf, runner = runResult }) {
 export const EXIT_WAIT = 4;
 
 // The browser-slot gate before any PDF render: null when the render may start, else the slot command's exit code. With
-// no slot command configured the render starts, as chrome.mjs open does.
+// no slot command configured the render starts.
 export function slotRefusal({ env = process.env, config = null, runSlot = runSlotCommand } = {}) {
   const slot = resolveSlotCommand({ env, config });
   if (!slot) return null;

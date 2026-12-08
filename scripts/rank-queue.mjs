@@ -125,6 +125,33 @@ function statusNotesState(text, keyOf, today) {
   return { state, missing: [] };
 }
 
+// The contact who referred the student at company, from contacts.tsv text: { name } of the first row at that company key
+// whose stage is referred (stage format) or whose notes hold status:referred (status-notes format), or null. Missing or
+// empty text, or no such contact, is the no-referral case; it never throws. fill-plan and session-fill read it for the
+// referral and heard_about rules, with the same company key the ranker uses.
+export function referredContact(contactsText, company, { keyOf = keyOfFromConfig({}), format = 'stage' } = {}) {
+  const want = keyOf(company ?? '');
+  const text = String(contactsText ?? '');
+  if (!want || !text.trim()) return null;
+  const named = (name) => ({ name: String(name ?? '').trim() || null });
+  if (format === 'status-notes') {
+    const lines = text.split(/\r?\n/).filter((l) => l !== '');
+    const header = lines[0].replace(/^#\s*/, '').split('\t').map((h) => h.trim().toLowerCase());
+    const at = { company: header.indexOf('company'), notes: header.indexOf('notes'), name: header.indexOf('name') };
+    if (at.company === -1 || at.notes === -1) return null;
+    const hit = lines.slice(1).map((l) => l.split('\t')).find((c) => keyOf(c[at.company] ?? '') === want && /status:referred/i.test(c[at.notes] ?? ''));
+    return hit ? named(at.name === -1 ? null : hit[at.name]) : null;
+  }
+  let rows;
+  try {
+    rows = parseTsv(text).rows;
+  } catch {
+    return null;
+  }
+  const hit = rows.find((r) => r.stage === 'referred' && keyOf(r.company ?? '') === want);
+  return hit ? named(hit.name) : null;
+}
+
 // Returns { state, missing }; missing is non-empty only for status-notes contacts whose header lacks a required column.
 function contactState(text, keyOf, { format = 'stage', today } = {}) {
   return format === 'status-notes' ? statusNotesState(text, keyOf, today) : { state: stageState(text, keyOf), missing: [] };
@@ -290,7 +317,7 @@ function scoreRow({ row, triage, key, age, state, closesIn }, { weights, marquee
   if (closesIn !== null) why.push(closesIn === 0 ? 'closes today' : `closes in ${closesIn} day${closesIn === 1 ? '' : 's'}`);
   const inMetro = metroTests.some((test) => test(row.location)) ? 1 : 0;
   const nudge = weights.marquee * (marquee.has(key) ? 1 : 0) + weights.metro * inMetro + weights.effort * effortFactor(row, easyHosts) + (rates ? replyBoost(row, rates, base) : 0);
-  // track goes into the fill plan, so chrome.mjs submit passes --track and budget.mjs runs its other-track check.
+  // track goes into the fill plan, so the submit check passes --track and budget.mjs runs its other-track check.
   return {
     url: row.url, company: row.company, title: row.title, location: row.location, triage, score: weights.triage * triage, nudge,
     ageDays: age.realPosted ? age.age : null, reposts: Number(row.notes.get('reposts')) || 0, referral: Boolean(state.referred), warm: Boolean(state.warm || connections.get(key)),

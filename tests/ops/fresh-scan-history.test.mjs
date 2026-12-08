@@ -1,7 +1,7 @@
 // scripts/fresh-scan.mjs fix round: the first scan of a board adds only the newest fresh_first_scan postings, a repost of
 // one company plus title under a new id carries reposts= and the earliest posted= date, LinkedIn cards with an unknown
 // company dedupe on the job id, a LinkedIn read the budget refuses is named in the digest and the read is logged before it
-// starts, and the scan writes data/digest/fresh-<today>.md. daily-triage turns the notes into the ghost rule's inputs.
+// starts (through the open read gate and a fake read runner), and the scan writes data/digest/fresh-<today>.md. daily-triage turns the notes into the ghost rule's inputs.
 // No network, no browser, no agent: a fake fetch and a fake runner. Fake companies and LinkedIn job ids only.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -24,10 +24,11 @@ const fakeFetch = (body) => async (input) => {
 };
 const allowAll = { check: async () => ({ allowed: true, reason: '', crawlDelay: null }) };
 
-async function scanWith(r, { body = { jobs: [] }, runner = () => '', linkedinOnly = false, today = TODAY } = {}) {
+// gate: extra deps for a LinkedIn read through the open read gate (probe, readPage, now).
+async function scanWith(r, { body = { jobs: [] }, runner = () => '', linkedinOnly = false, today = TODAY, gate = {} } = {}) {
   const { freshScan } = await import('../../scripts/fresh-scan.mjs');
   const paths = resolvePaths({ root: r.root, dataDir: r.data });
-  return freshScan({ paths, today, linkedinOnly, deps: { fetchFn: fakeFetch(body), robots: allowAll, sleep: async () => {}, runner } });
+  return freshScan({ paths, today, linkedinOnly, deps: { fetchFn: fakeFetch(body), robots: allowAll, sleep: async () => {}, runner, ...gate } });
 }
 
 function withRoot(config, fn) {
@@ -79,30 +80,27 @@ test('LinkedIn cards with an unknown company dedupe on the job id, not the title
   assert.equal(newRows(one, { seen: new Set(), pipelineRows: [{ url: 'https://www.linkedin.com/jobs/view/1111111/', company: 'unknown', title: 'Data Analyst' }] }).length, 1);
 });
 
-test('a refused LinkedIn read is named in the digest and stdout notes; the read is logged before chrome runs', () =>
-  withRoot('', async (r) => {
+test('a refused LinkedIn read is named in the digest and stdout notes; the read is logged before the page is read', () =>
+  withRoot('chrome_in_schedule: "yes"\n', async (r) => {
+    const calls = [];
+    // 10:00 in Chicago, inside the LinkedIn window; the read runner records its page read in the same call list.
+    const gate = { probe: { result: 'pass' }, now: () => new Date('2026-11-04T16:00:00.000Z'), rng: () => 0, readPage: async () => (calls.push('read'), { ok: false, reason: 'timeout' }) };
     const refusing = (cmd, args) => {
       const err = new Error('exit 4');
       err.status = 4;
       err.stdout = 'wait: fresh search: 1 of 1 this hour; earliest 2026-11-04T16:00:00.000Z\n';
       if (basename(String(args[0])) === 'budget.mjs') throw err;
-      throw new Error('chrome must not run');
+      throw new Error('nothing else may run');
     };
-    const res = await scanWith(r, { runner: refusing, linkedinOnly: true });
+    const res = await scanWith(r, { runner: refusing, gate });
     assert.match(res.notes.join('\n'), /LinkedIn read not allowed \(wait: fresh search/);
     assert.match(r.read(`data/digest/fresh-${TODAY}.md`), /LinkedIn read not allowed/);
+    assert.deepEqual(calls, [], 'no page is read after a refusal');
 
-    const calls = [];
     const failingRead = (cmd, args) => {
       calls.push(args.slice(1, 3).join(' ') || basename(String(args[0])));
-      if (basename(String(args[0])) === 'chrome.mjs') {
-        const err = new Error('timed out');
-        err.status = 1;
-        err.stdout = '';
-        throw err;
-      }
       return 'ok';
     };
-    await scanWith(r, { runner: failingRead, linkedinOnly: true });
+    await scanWith(r, { runner: failingRead, gate });
     assert.deepEqual(calls.map((c) => c.split(' ')[0]), ['check', 'log', 'read'], 'check, then the logged claim, then the read');
   }));

@@ -61,7 +61,7 @@ test('budget splits half today, half warm-up; unused same-day share goes to warm
   assert.deepEqual(splitBudget(0, 3), { sameDay: 0, warmup: 0 });
 });
 
-test('LinkedIn kinds: connect with no note, advice first, referral by job id after a reply, same-day direct', () => {
+test('LinkedIn kinds: connect with no note, advice first, referral by job id after a reply, same-day warm opener', () => {
   assert.equal(linkedinKind({}), 'connect');
   assert.equal(linkedinKind({ accepted: true }), 'advice');
   assert.equal(linkedinKind({ accepted: true, sameDay: true }), 'same-day');

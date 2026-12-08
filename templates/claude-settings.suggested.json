@@ -2,7 +2,11 @@
   "permissions": {
     "allow": [
       "Bash(node student/scripts/session-start.mjs:*)",
-      "Bash(node student/scripts/budget.mjs:*)",
+      "Bash(node student/scripts/budget.mjs check:*)",
+      "Bash(node student/scripts/budget.mjs status:*)",
+      "Bash(node student/scripts/budget.mjs session-start:*)",
+      "Bash(node student/scripts/budget.mjs warning:*)",
+      "Bash(node student/scripts/budget.mjs due-withdrawals:*)",
       "Bash(node student/scripts/cycle.mjs:*)",
       "Bash(node student/scripts/first-run.mjs:*)",
       "Bash(node student/interview/resume-text.mjs:*)",
@@ -23,7 +27,11 @@
       "Bash(node student/update.mjs:*)",
       "Bash(node plugins.mjs run github-lists:*)",
       "Bash(node doctor.mjs --json:*)",
-      "Bash(node set-status.mjs:*)"
+      "Bash(node set-status.mjs:*)",
+      "Bash(node student/scripts/linkedin-send.mjs next:*)",
+      "Bash(node student/scripts/mail-send.mjs next:*)",
+      "Bash(node student/scripts/applied.mjs:*)",
+      "Bash(node student/scripts/browser-queue.mjs:*)"
     ]
   }
 }

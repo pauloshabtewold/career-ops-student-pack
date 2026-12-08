@@ -2,10 +2,12 @@
 // One-shot backfill with zero model calls: every finding source once, with the first-run caps raised so the student
 // starts from a large pool, and triage left to the daily run, which grades the backlog a day's budget at a time.
 // Order: the github-lists hook (up to INTERVIEW_MAX_LIST_PASSES passes, so every enabled list is read), fresh-scan once per
-// saved LinkedIn search when chrome_in_schedule is yes (each read is one past-week page; boards new to the seen file add
-// up to backfill.first_scan postings; budget.mjs check and log come first, and the first refusal ends the LinkedIn
-// reads), otherwise fresh-scan once for the boards alone, the full scan, the
-// big-tech feed, the preset feed plugins, alert-mail over backfill.alert_days days when chrome_in_schedule is yes, the
+// saved LinkedIn search while the read gate is open (readGateOpen: chrome_in_schedule yes and a pass read probe; each read
+// is one past-week page through the read runner and lib/linkedin-read.mjs finishFresh; boards new to the seen file add
+// up to backfill.first_scan postings; budget.mjs check and log come first, and the first refusal or skip ends the
+// LinkedIn reads), otherwise fresh-scan once for the boards alone with the LinkedIn reads reported as 'skipped: scheduled
+// reads off; run my browser queue', the full scan, the big-tech feed, the preset feed plugins, alert-mail over
+// backfill.alert_days days while the read gate is open for Gmail (else skipped the same way), the
 // merge into Pending, then the weekly ATS sweep started now as its own detached process (startSweep: the 7-day wait is
 // skipped, a live sweep lock still holds). No LinkedIn, triage or safety cap is raised: it ends with the backlog against
 // the student's own daily triage budget and, when that backlog is more than a week of it, the commands that price and
@@ -37,6 +39,8 @@ import { oneLine, stepErrorText } from '../lib/text.mjs';
 import { backlogLines } from '../lib/triage-budget.mjs';
 import { writeAtomic } from '../lib/tsv.mjs';
 import { defaultRunner } from '../lib/upstream.mjs';
+import { readProbeRecord } from '../lib/read-runner.mjs';
+import { readGateOpen } from '../lib/shared/read-runner-core.mjs';
 import { readArchetypes, savedSearches } from './alert-plan.mjs';
 import { startSweep } from './ats-sweep.mjs';
 
@@ -46,6 +50,8 @@ export const BACKFILL_DEFAULTS = Object.freeze({ first_scan: 200, alert_days: 30
 const REFUSED = /LinkedIn read (not allowed|paused)/;
 const STOPPED = /^fresh-scan: stopped/;
 const SEARCH_READ = /LinkedIn search .* read \(/;
+const READS_OFF = 'scheduled reads off; run my browser queue';
+const SKIPPED = /skipped: scheduled reads off/;
 const NEW_ROWS = /^fresh-scan: (\d+) new row\(s\)/m;
 const readJson = (file) => {
   try {
@@ -62,8 +68,9 @@ export function freshScanOutcome(stdout) {
   const lines = text.split('\n').map((l) => l.trim());
   const stopped = lines.find((l) => STOPPED.test(l)) ?? null;
   const refused = lines.find((l) => REFUSED.test(l)) ?? null;
+  const skipped = lines.find((l) => SKIPPED.test(l)) ?? null;
   const added = Number(NEW_ROWS.exec(text)?.[1] ?? 0);
-  return { stopped, refused, read: !stopped && (lines.some((l) => SEARCH_READ.test(l)) || added > 0) };
+  return { stopped, refused, skipped, read: !stopped && (lines.some((l) => SEARCH_READ.test(l)) || added > 0) };
 }
 
 // Source names in run order; feeds are the preset feed plugins the student enabled.
@@ -122,6 +129,7 @@ export async function backfill({ paths, today, only = null, dryRun = false, deps
   const runner = deps.runner ?? defaultRunner;
   const sweep = deps.sweep ?? startSweep;
   const config = (await loadStudentConfig({ root }).catch(() => null)) ?? {};
+  const probe = deps.probe !== undefined ? deps.probe : readProbeRecord({ dataDir });
   const caps = { ...BACKFILL_DEFAULTS, ...(config.backfill ?? {}) };
   const { feeds, searches } = backfillWork({ root, dataDir, config });
   const names = backfillSources(feeds);
@@ -176,11 +184,11 @@ export async function backfill({ paths, today, only = null, dryRun = false, deps
     // skipped when there was no saved search or LinkedIn refused before any read.
     let read = false;
     let failed = false;
-    // Like alert-mail, the LinkedIn searches need the automation Chrome the student said yes to; without it one run still
-    // reads the boards at the raised first-scan cap, and no LinkedIn page is opened.
-    const chrome = config.chrome_in_schedule === 'yes';
+    // Like alert-mail, the LinkedIn searches read only through the open read gate; with it closed one run still reads the
+    // boards at the raised first-scan cap, and no LinkedIn page is opened.
+    const chrome = readGateOpen(config, probe);
     if (!chrome) {
-      lines.push('LinkedIn searches skipped: chrome_in_schedule is not yes');
+      lines.push(`LinkedIn searches skipped: ${READS_OFF}`);
       try {
         const got = freshScanOutcome(pack('fresh-scan.mjs', ['--today', today, '--first-scan', String(caps.first_scan)]));
         if (got.read) read = true;
@@ -194,9 +202,9 @@ export async function backfill({ paths, today, only = null, dryRun = false, deps
       try {
         const got = freshScanOutcome(pack('fresh-scan.mjs', ['--today', today, '--first-scan', String(caps.first_scan), '--linkedin-window', 'week', '--search', text]));
         if (got.read) read = true;
-        else if (!got.refused) failed = true;
-        lines.push(got.stopped ?? got.refused ?? `"${text}" ${got.read ? 'read' : 'not read'}`);
-        if (got.stopped || got.refused) break;
+        else if (!got.refused && !got.skipped) failed = true;
+        lines.push(got.stopped ?? got.refused ?? (got.skipped ? `LinkedIn searches skipped: ${READS_OFF}` : `"${text}" ${got.read ? 'read' : 'not read'}`));
+        if (got.stopped || got.refused || got.skipped) break;
       } catch (err) {
         failed = true;
         lines.push(stepErrorText(err));
@@ -209,7 +217,7 @@ export async function backfill({ paths, today, only = null, dryRun = false, deps
   ingestSteps({ ...base, step: stepOnly(new Set(['scan', 'bigtech-feed', ...feeds])), flag });
 
   if (wanted('alert-mail')) {
-    if (config.chrome_in_schedule !== 'yes') report('alert-mail', 'skipped', 'chrome_in_schedule is not yes');
+    if (!readGateOpen(config, probe, 'gmail')) report('alert-mail', 'skipped', READS_OFF);
     else {
       try {
         report('alert-mail', 'staged', oneLine(pack('alert-mail.mjs', ['--days', String(caps.alert_days), '--today', today])));

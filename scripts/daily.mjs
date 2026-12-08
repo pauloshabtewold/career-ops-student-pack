@@ -38,6 +38,8 @@ import { weeklyFilterReport } from './filter-report.mjs';
 import { perDayEstimate } from '../lib/usage-cost.mjs';
 import { append as appendLedger, read as readLedger, zeroRow } from '../lib/usage-ledger.mjs';
 import { MISSED_FILE } from './scheduled.mjs';
+import { readProbeRecord } from '../lib/read-runner.mjs';
+import { readGateOpen } from '../lib/shared/read-runner-core.mjs';
 import { outreachState } from './outreach-state.mjs';
 
 const HOUR_MS = 3600000;
@@ -95,8 +97,9 @@ export function plannedSteps({ today, markerText, hasConfig, feeds = [], alerts 
 // only when the switch is on and a Worker URL is set; scripts/metrics.mjs).
 const AFTER_STEPS = ['after-apply', 'metrics'];
 
-// The job-alert read needs the automation Chrome, which the daily run reaches only when the student said yes to it.
-export const alertsOn = (config) => config?.chrome_in_schedule === 'yes';
+// The job-alert read is a scheduled Gmail read through Claude in Chrome, so it runs only while the read gate is open for
+// Gmail: chrome_in_schedule yes and a pass read probe (tools/read-probe.mjs) with its gmail task.
+export const alertsOn = (config, dataDir) => readGateOpen(config, readProbeRecord({ dataDir }), 'gmail');
 
 // A preset that cannot be read leaves the extra feeds out; github-lists and the scan still run.
 function feedsFor(root, config) {
@@ -137,7 +140,7 @@ function runSteps({ root, dataDir, packRoot, today, config, limits, runner, resu
     step('audit-portals', () => upstream('audit-portals.mjs', ['--summary']));
     writeFileSync(markerFile, `${today.slice(0, 7)}\n`);
   }
-  ingestSteps({ root, dataDir, packRoot, today, runner, step, sweep: isSunday(today), feeds: feedsFor(root, config), flag: (line) => flags.push(line), alerts: alertsOn(config) });
+  ingestSteps({ root, dataDir, packRoot, today, runner, step, sweep: isSunday(today), feeds: feedsFor(root, config), flag: (line) => flags.push(line), alerts: alertsOn(config, dataDir) });
   // Weekly look-alike suggestions (zero model calls); they are suggestions in data/lookalike-suggestions.md only.
   if (isSunday(today)) step('lookalike', () => pack('lookalike.mjs', ['--today', today]));
   step('after-apply', () => pack('after-apply.mjs', ['due', '--today', today]));
@@ -185,8 +188,8 @@ async function autoSkillList({ root, dataDir, today }) {
   }
 }
 
-// The code-built summary (lib/digest.mjs). Any read failure becomes one line; the run never fails on it. Steps waiting
-// for Chrome are appended by the autopilot, which knows whether Chrome was reached.
+// The code-built summary (lib/digest.mjs). Any read failure becomes one line; the run never fails on it. Browser steps
+// waiting for a session are appended by the autopilot, which knows whether the read gate was open.
 async function digestSummary({ root, dataDir, today, nowMs, config, limits }) {
   try {
     const actions = await readActionLog(join(dataDir, 'action-log.tsv'));
@@ -279,7 +282,7 @@ async function dryRunReport({ root, dataDir, today }) {
     const config = await loadStudentConfig({ root });
     hasConfig = Boolean(config);
     feeds = feedsFor(root, config);
-    alerts = alertsOn(config);
+    alerts = alertsOn(config, dataDir);
   } catch (err) {
     configError = oneLine(err.message);
   }

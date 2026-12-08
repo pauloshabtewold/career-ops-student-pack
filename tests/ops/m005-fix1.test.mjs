@@ -1,11 +1,10 @@
 // SYNTHETIC FIXTURE: placeholder companies, example.com addresses and fake mail only.
-// M-005 review fixes: M-1 the autopilot fills and submits approved items through chrome.mjs, whose budget.mjs check runs
-// for real here (real budget.mjs and chrome.mjs children; no Chrome is running, so nothing is clicked) and never submits a
-// link twice; M-2 outcome mail read in Chrome reaches inbox.mjs with its sender, --classify-outcomes when T7 is off, and
+// M-005 review fixes: M-2 outcome mail read through the open Gmail read gate reaches inbox.mjs with its sender,
+// --classify-outcomes when T7 is off, and
 // inbox.mjs's counts in the digest; M-3 sender domains match on the registrable domain only; M-4 ambiguous outcome mail
 // stays a proposal; M-5 missedSlots takes both call forms; the empty digest carries the estimate line; S-3 guided footers;
 // S-4 rows and contacts already waiting are not prepared again; N-2, N-4, N-5, N-6, N-9.
-// No browser, model, network, Gmail or launchctl is reached: every Chrome and model step is a fake or refuses first.
+// No browser, model, network, Gmail or launchctl is reached: every read and model step is a fake or refuses first.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -50,86 +49,13 @@ async function approvedWithPlans(r, links, { date = YESTERDAY } = {}) {
   return id;
 }
 
-// A fake chrome.mjs fill: records a filled text field in the plan's tab and a clean read-back like the real fill, and
-// prints its count.
-function fakeFill(args, n = 1) {
-  const file = args[args.indexOf('--plan') + 1];
-  const plan = JSON.parse(readFileSync(file, 'utf8'));
-  writeFileSync(file, `${JSON.stringify({ ...plan, tab: { targetId: 't1', url: plan.url, sentinel: { selector: '#first_name', value: 'Test' } }, readBack: { ok: true, rows: [{ label: 'First name', ok: true, note: 'text kept' }] } })}\n`);
-  return `chrome: filled ${n} field(s) on example.com`;
-}
-
 async function runPilot(r, runner, deps = {}) {
   const out = [];
-  const res = await autopilot({ paths: resolvePaths({ root: r.root, dataDir: r.data }), today: TODAY, deps: { runner, chromeOpen: () => true, chromeState: async () => null, out: (l) => out.push(String(l)), ...deps } });
+  const res = await autopilot({ paths: resolvePaths({ root: r.root, dataDir: r.data }), today: TODAY, deps: { runner, probe: null, out: (l) => out.push(String(l)), ...deps } });
   return { res, out, digest: digestOf(r) };
 }
 
-// The hourly job on the same fixture: approved applications are submitted there, with the automation Chrome open and
-// no daily run in progress.
-async function runHourly(r, runner, deps = {}) {
-  const res = await hourly({ paths: resolvePaths({ root: r.root, dataDir: r.data }), today: TODAY, deps: { runner, chromeState: async () => ({ port: 9 }), dailyRunActive: () => false, out: () => {}, ...deps } });
-  return { res, digest: digestOf(r) };
-}
-
-test('M-1 approved items are filled, then submitted through chrome.mjs, whose real budget.mjs check passes the plan score', async () => {
-  const r = makeRoot({ config: `${BASE}chrome_in_schedule: yes\n` });
-  try {
-    const id = await approvedWithPlans(r, [jobUrl(1), jobUrl(2)]);
-    const calls = [];
-    const runner = (cmd, args, opts) => {
-      const s = scriptOf(args);
-      calls.push(`${s} ${args[1]}`);
-      if (s === 'chrome.mjs' && args[1] === 'fill') return fakeFill(args, 3);
-      // chrome.mjs submit runs for real: it reads the plan, runs the real budget.mjs check, then finds no Chrome running.
-      if (s === 'chrome.mjs' || s === 'budget.mjs') return execFileSync(cmd, args, { ...opts, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-      if (s === 'rank-queue.mjs') return '[]';
-      return '';
-    };
-    const daily = await runPilot(r, runner);
-    assert.deepEqual(calls.filter((c) => /^chrome\.mjs (fill|submit)$/.test(c)), [], 'the daily run neither fills nor submits');
-    assert.ok(daily.res.lines.includes('2 approved item(s) wait for the hourly job'), daily.res.lines.join('\n'));
-    calls.length = 0;
-    const { res } = await runHourly(r, runner);
-    assert.deepEqual(calls.filter((c) => c.startsWith('chrome.mjs')), ['chrome.mjs fill', 'chrome.mjs submit', 'chrome.mjs fill', 'chrome.mjs submit'], 'fill then submit for each approved item');
-    assert.ok(!calls.some((c) => c.startsWith('budget.mjs')), 'no budget pre-check of its own: chrome.mjs submit runs the scored check');
-    const notes = res.lines.filter((l) => /^submit approved: item/.test(l));
-    assert.equal(notes.length, 2, res.lines.join('\n'));
-    for (const n of notes) assert.match(n, /automation Chrome is not running/, 'the budget check passed and only the missing Chrome stopped the click');
-    assert.ok(notes.every((n) => n.includes(id)));
-    const refusals = (await logRows(r)).filter((x) => x.action === 'budget.refusal');
-    assert.deepEqual(refusals, [], 'budget.mjs logged no refusal');
-  } finally {
-    r.cleanup();
-  }
-});
-
-test('M-1 a link already submitted from another approved page is not submitted again', async () => {
-  const r = makeRoot({ config: `${BASE}chrome_in_schedule: yes\n` });
-  try {
-    const first = await approvedWithPlans(r, [jobUrl(1)]);
-    await appendTsv(join(r.data, 'action-log.tsv'), LOG_HEADER, [row({ ts: `${YESTERDAY}T21:00:00.000Z`, action: 'apply.submit', target: jobUrl(1), company: 'Fake Co 1', detail: `batch=${first};item=1` })]);
-    const second = await approvedWithPlans(r, [`${jobUrl(1)}/`, jobUrl(2), jobUrl(2)]);
-    const calls = [];
-    const runner = (cmd, args) => {
-      calls.push(args);
-      if (scriptOf(args) === 'chrome.mjs' && args[1] === 'fill') return fakeFill(args);
-      return scriptOf(args) === 'rank-queue.mjs' ? '[]' : '';
-    };
-    const daily = await runPilot(r, runner);
-    assert.deepEqual(calls.filter((a) => scriptOf(a) === 'chrome.mjs' && a[1] === 'submit'), [], 'the daily run submits nothing');
-    assert.ok(daily.res.lines.includes('3 approved item(s) wait for the hourly job'), daily.res.lines.join('\n'));
-    calls.length = 0;
-    const { res } = await runHourly(r, runner);
-    const submits = calls.filter((a) => scriptOf(a) === 'chrome.mjs' && a[1] === 'submit').map((a) => `${a[a.indexOf('--batch-id') + 1]}#${a[a.indexOf('--item') + 1]}`);
-    assert.deepEqual(submits, [`${second}#2`], 'the same posting goes out once');
-    assert.equal(res.lines.filter((l) => /was already submitted/.test(l)).length, 2, res.lines.join('\n'));
-  } finally {
-    r.cleanup();
-  }
-});
-
-test('M-2 outcome mail read in Chrome reaches inbox.mjs with its sender and --classify-outcomes with T7 off and on', async () => {
+test('M-2 outcome mail read through the Gmail read gate reaches inbox.mjs with its sender and --classify-outcomes with T7 off and on', async () => {
   for (const t7On of [false, true]) {
     const r = makeRoot({ config: `${BASE}chrome_in_schedule: yes\n` });
     try {
@@ -146,7 +72,7 @@ test('M-2 outcome mail read in Chrome reaches inbox.mjs with its sender and --cl
         { id: 'id-abc', from: 'recruiting@northwindrobotics.example.com', subject: 'Northwind Robotics, Update on your application', snippet: 'We regret to inform you that we decided to move forward with other candidates.' },
         { id: 'h-0123456789abcdef', from: '', subject: 'Contoso Analytics, interview invitation', snippet: 'Contoso Analytics, interview invitation' },
       ];
-      const { res } = await runPilot(r, runner, { chromeState: async () => ({ port: 9 }), readOutcomeMail: async () => ({ mails }), t7On });
+      const { res } = await runPilot(r, runner, { probe: { result: 'pass', tasks: { gmail: { result: 'pass' } } }, readOutcomeMail: async () => ({ mails }), t7On });
       assert.equal(inboxCalls.length, 1);
       assert.ok(inboxCalls[0].includes('--classify-outcomes'), `T7 ${t7On ? 'on' : 'off'}: decideOutcome orders rules and agent by T7`);
       const input = JSON.parse(readFileSync(inboxCalls[0][inboxCalls[0].indexOf('--input') + 1], 'utf8'));
@@ -281,27 +207,22 @@ function rankingRunner() {
   return { runner, calls };
 }
 
-test('S-3 with chrome_in_schedule no the autopilot section ends with Next, Type and Why offering to submit in a session', async () => {
-  const r = pilotRoot('chrome_in_schedule: no\n');
-  try {
-    await approvedWithPlans(r, [jobUrl(7), jobUrl(8)]);
-    const { runner } = rankingRunner();
-    const { digest, res } = await runPilot(r, runner, { chromeOpen: () => false });
-    const tail = digest.trimEnd().split('\n').slice(-5);
-    assert.match(tail[0], /^Next: submit the 2 approved application\(s\) in a session$/);
-    assert.equal(tail[1], 'Type: submit all');
-    assert.match(tail[2], /^Why: .*I can submit them in a session, approve\?$/);
-    assert.deepEqual(res.footer.slice(0, 3), tail.slice(0, 3));
-    const closed = pilotRoot('chrome_in_schedule: yes\n');
+test('S-3 the autopilot section ends with Next, Type and Why offering the browser queue for approved applications', async () => {
+  for (const config of ['chrome_in_schedule: no\n', 'chrome_in_schedule: yes\n']) {
+    const r = pilotRoot(config);
     try {
-      await approvedWithPlans(closed, [jobUrl(7)]);
-      const out = await runPilot(closed, rankingRunner().runner, { chromeOpen: () => false });
-      assert.ok(out.digest.includes('Next: open the automation Chrome'), out.digest);
+      await approvedWithPlans(r, [jobUrl(7), jobUrl(8)]);
+      const { runner } = rankingRunner();
+      const { digest, res } = await runPilot(r, runner);
+      const tail = digest.trimEnd().split('\n').slice(-5);
+      assert.match(tail[0], /^Next: work the \d+ waiting browser step\(s\) in a session$/, `${config}${digest}`);
+      assert.equal(tail[1], 'Type: run my browser queue');
+      assert.match(tail[2], /^Why: .*approve\?$/);
+      assert.deepEqual(res.footer.slice(0, 3), tail.slice(0, 3));
+      assert.ok(!digest.includes('automation Chrome'), digest);
     } finally {
-      closed.cleanup();
+      r.cleanup();
     }
-  } finally {
-    r.cleanup();
   }
 });
 
@@ -330,7 +251,7 @@ test('S-4 ranked rows already on a waiting apply page are skipped and named; fil
   try {
     writeBatches(r.data, { date: YESTERDAY, kind: 'apply', items: [{ company: 'Northwind Robotics', role: 'Data Analyst Intern 1', score: 4.8, preview: 'p', link: jobUrl(1) }] });
     const { runner, calls } = rankingRunner();
-    const { res } = await runPilot(r, runner, { chromeOpen: () => false });
+    const { res } = await runPilot(r, runner);
     const fill = calls.find((a) => scriptOf(a) === 'fill-plan.mjs');
     assert.ok(fill.includes('--fields-dir') && fill[fill.indexOf('--fields-dir') + 1] === join(r.data, 'form-fields'), fill.join(' '));
     const ranked = JSON.parse(readFileSync(fill[fill.indexOf('--rows') + 1], 'utf8'));
@@ -412,7 +333,7 @@ test('the autopilot never approves and writes no batch for rows it skipped', asy
   const r = pilotRoot('chrome_in_schedule: no\n');
   try {
     const { runner } = rankingRunner();
-    await runPilot(r, runner, { chromeOpen: () => false });
+    await runPilot(r, runner);
     assert.deepEqual((await logRows(r)).filter((x) => x.action === 'batch.approve'), []);
     for (const id of listBatches(r.data)) assert.equal(readBatch(r.data, id).approved, null);
   } finally {

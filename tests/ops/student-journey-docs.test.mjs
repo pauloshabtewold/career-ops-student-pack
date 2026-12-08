@@ -257,3 +257,15 @@ test('W-023-A4-14 the defaults file does not promise an automation flip nothing 
   assert.doesNotMatch(defaults, /Becomes scheduled-discovery after the first successful run/);
   assert.match(defaults, /Set by the interview's Phase 5 answer; manual unless the student chose a schedule\./);
 });
+
+// M-003-S12
+test('M-003-S12 apply-loop.md names the student\'s click, "submit it" after apply-gate.mjs record --submit --words, and applied.mjs, with no chrome.mjs or same-turn submit', () => {
+  const text = readDoc('modes/apply-loop.md');
+  assert.doesNotMatch(text, /chrome\.mjs/);
+  assert.doesNotMatch(text, /same turn/i);
+  assert.match(text, /student clicks Submit/);
+  assert.match(text, /"submit it"/);
+  assert.match(text, /apply-gate\.mjs record --submit --words/);
+  assert.match(text, /applied\.mjs --batch-id \S+ --item/);
+  assert.match(text, /approv[a-z]* [^\n]*allows the fill|allows the fill/);
+});

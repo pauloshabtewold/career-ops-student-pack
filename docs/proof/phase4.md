@@ -1,5 +1,7 @@
 # Phase 4 proof: outreach on LinkedIn and email
 
+The automation Chrome was retired on 2026-12-07: `scripts/chrome.mjs`, `lib/cdp.mjs`, `lib/gmail-chrome.mjs`, `scripts/gmail.mjs` and `tools/schedule-probe.mjs` are gone, and browser work runs in the student's own Chrome through Claude in Chrome (`docs/browser.md`). This record is kept as it was run.
+
 Run 2026-12-03 on fixture data only (fake student "Sam Placeholder", fake contacts and companies under example.com). Nothing was sent; every item went into a batch waiting for approval.
 
 ## Live drafting run

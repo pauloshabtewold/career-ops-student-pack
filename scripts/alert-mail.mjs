@@ -1,12 +1,12 @@
 #!/usr/bin/env node
-// Daily job-alert read through the automation Chrome, with zero model calls: searches Gmail for alert mail from
-// LinkedIn, Indeed, Handshake and Glassdoor, reads each alert's body text and link targets as text (never opening a
-// link), parses the jobs with lib/shared/alert-parsers.mjs and hands the messages that carried jobs to the inbox step
+// Daily job-alert read through the scheduled read runner (lib/read-runner.mjs readGmail, Claude in Chrome in the
+// student's own Chrome): searches Gmail for alert mail from LinkedIn, Indeed, Handshake and Glassdoor, reads each alert's
+// body text and link targets as text (never opening a link), parses the jobs with lib/shared/alert-parsers.mjs and hands the messages that carried jobs to the inbox step
 // (scripts/inbox.mjs, connector backend, --resolve), so the rows are staged, deduped and resolved to the employer's
 // board exactly as connector mail is. Messages with no parsed job are left alone, so LinkedIn's other mail never stages a
 // row. The inbox step's seen-ids file keeps a message from being staged twice.
-// When the automation Chrome is not running the read is skipped with one line; the scheduled inbox pass (Gmail
-// connector) still reads alert mail that day.
+// While the read gate is closed for Gmail (readGateOpen with the gmail task) the read is skipped with one line and a
+// recorded skip the browser queue lists; the scheduled inbox pass (Gmail connector) still reads alert mail that day.
 // Usage: alert-mail.mjs [--days N] [--cap N] [--dry-run] [--root R] [--data-dir D] [--today YYYY-MM-DD]
 // Exit 0 after a run, a skip or a failed Gmail read (each a line, never a failed daily step); an error while staging
 // exits 1, so the daily run lists the step as failed; 2 usage.
@@ -15,11 +15,11 @@ import { join } from 'node:path';
 import { UsageError, isMain, parseArgs, runCli } from '../lib/args.mjs';
 import { createClock } from '../lib/clock.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
-import { readAlerts } from '../lib/gmail-chrome.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
+import { readGmail, readProbeRecord, recordSkip } from '../lib/read-runner.mjs';
+import { readGateOpen } from '../lib/shared/read-runner-core.mjs';
 import { alertSearchQuery, parseAlertEmail } from '../lib/shared/alert-parsers.mjs';
 import { withTempDir } from '../lib/temp-dir.mjs';
-import { liveState } from './chrome.mjs';
 import { runInbox } from './inbox.mjs';
 
 export const DEFAULT_DAYS = 2;
@@ -35,24 +35,31 @@ export function alertMessages(messages, nowIso) {
   return messages.map((m) => ({ ...m, date: m.date || nowIso, parsed: parseAlertEmail(m).jobs.length })).filter((m) => m.parsed > 0).map(({ parsed, ...m }) => m);
 }
 
+export const ALERTS_ID = 'gmail-alerts';
+
+// readGmail messages in the inbox step's connector shape.
+const connectorShape = (messages) => messages.map((m) => ({ id: m.id, from: m.from, subject: m.subject, snippet: '', text: m.text, links: m.links ?? [], ...(Array.isArray(m.anchors) ? { anchors: m.anchors } : {}), ...(m.date ? { date: m.date } : {}) }));
+
 /**
- * deps: chromeState (() => { port } | null), read (readAlerts stand-in), inbox (runInbox stand-in), now, say.
- * Returns { read, alerts, dropped, jobs, skipped }; dropped counts messages read with no parsed job.
+ * deps: config (the student config, else loaded), probe (the read-probe record, else read), read (readGmail stand-in),
+ * inbox (runInbox stand-in), now, say. Returns { read, alerts, dropped, jobs, skipped }; dropped counts messages read
+ * with no parsed job.
  */
 export async function alertMail({ paths, today, days = DEFAULT_DAYS, cap = DEFAULT_CAP, dryRun = false, deps = {} }) {
   const say = deps.say ?? ((l) => console.log(l));
-  const live = await (deps.chromeState ?? (() => liveState(paths.dataDir)))();
-  if (!live?.port) {
-    say('alert-mail: automation Chrome is not running; alert mail is left to the inbox pass today');
-    return { read: 0, alerts: 0, dropped: 0, jobs: 0, skipped: 'chrome' };
+  const config = deps.config !== undefined ? deps.config : await loadStudentConfig({ root: paths.root }).catch(() => null);
+  const query = alertQuery(days);
+  if (!readGateOpen(config, deps.probe !== undefined ? deps.probe : readProbeRecord(paths), 'gmail')) {
+    say('alert-mail: skipped: scheduled reads off; run my browser queue (alert mail is left to the inbox pass today)');
+    await recordSkip(paths, { id: ALERTS_ID, kind: 'read', query, reason: 'scheduled-reads-off', at: new Date().toISOString() });
+    return { read: 0, alerts: 0, dropped: 0, jobs: 0, skipped: 'scheduled-reads-off' };
   }
-  let messages;
-  try {
-    messages = await (deps.read ?? readAlerts)({ dataDir: paths.dataDir, port: live.port, query: alertQuery(days), date: today, cap });
-  } catch (err) {
-    say(`alert-mail: Gmail read failed (${String(err?.message ?? err).split('\n')[0]}); alert mail is left to the inbox pass today`);
-    return { read: 0, alerts: 0, dropped: 0, jobs: 0, skipped: 'read' };
+  const res = await (deps.read ?? readGmail)({ paths, id: ALERTS_ID, query, cap, today, say, mode: 'alerts' });
+  if (!res?.ok) {
+    say(`alert-mail: skipped: Gmail read ${res?.reason ?? 'failed'}; alert mail is left to the inbox pass today`);
+    return { read: 0, alerts: 0, dropped: 0, jobs: 0, skipped: res?.reason ?? 'read' };
   }
+  const messages = connectorShape(res.messages ?? []);
   const now = (deps.now ?? (() => new Date()))();
   const alerts = alertMessages(messages, now.toISOString());
   const jobs = alerts.reduce((n, m) => n + parseAlertEmail(m).jobs.length, 0);

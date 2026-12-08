@@ -108,18 +108,18 @@ test('an interview is credited to its source', async () => {
 test('the LinkedIn inbox read needs the acknowledgement and keeps its hourly limit', async () => {
   const plain = setup();
   try {
-    const res = await run(plain, ['linkedin'], { runner: () => assert.fail('no read') });
+    const res = await run(plain, ['linkedin'], { probe: { result: 'pass' }, readPage: async () => assert.fail('no read') });
     assert.equal(res.code, 3);
   } finally {
     plain.cleanup();
   }
-  const r = setup('  linkedin_risk_ack: "2026-12-01"\n');
+  const r = setup('  linkedin_risk_ack: "2026-12-07"\nchrome_in_schedule: "yes"\n');
   try {
     const reads = [];
-    const runner = (cmd, args) => (reads.push(args), 'Messaging\nJordan Fixture: thanks for connecting');
-    assert.equal((await run(r, ['linkedin'], { runner, headless: headless([]) })).code, 0);
+    const readPage = async (opts) => (reads.push(opts.url), { ok: true, output: 'Messaging\nJordan Fixture: thanks for connecting' });
+    assert.equal((await run(r, ['linkedin'], { probe: { result: 'pass' }, readPage, headless: headless([]) })).code, 0);
     assert.equal(reads.length, 2);
-    const again = await run(r, ['linkedin'], { runner });
+    const again = await run(r, ['linkedin'], { probe: { result: 'pass' }, readPage });
     assert.equal(again.code, 4);
     assert.equal(reads.length, 2);
   } finally {
@@ -131,13 +131,13 @@ test('the LinkedIn inbox read parses conversations into the poll and records acc
   const { htmlLines } = await import('../../lib/shared/reply-watch.mjs');
   const { PACK_ROOT } = await import('../helpers/script-harness.mjs');
   const fix = join(PACK_ROOT, 'tests', 'fixtures', 'linkedin-guard');
-  const r = setup('  linkedin_risk_ack: "2026-12-01"\n');
+  const r = setup('  linkedin_risk_ack: "2026-12-07"\nchrome_in_schedule: "yes"\n');
   try {
     writeFileSync(join(r.data, 'contacts.tsv'), serializeTsv(['date', 'company', 'name', 'stage'], [{ date: '2026-11-28', company: 'Example Robotics', name: 'Morgan Mock', stage: 'connect' }]));
     const pages = { messaging: htmlLines(readFileSync(join(fix, 'messaging.html'), 'utf8')), connections: htmlLines(readFileSync(join(fix, 'connections.html'), 'utf8')) };
-    const runner = (cmd, args) => (args.some((a) => a.includes('/messaging/')) ? pages.messaging : pages.connections);
+    const readPage = async (opts) => ({ ok: true, output: opts.url.includes('/messaging/') ? pages.messaging : pages.connections });
     const calls = [];
-    const res = await run(r, ['linkedin'], { runner, headless: headless(calls) });
+    const res = await run(r, ['linkedin'], { probe: { result: 'pass' }, readPage, headless: headless(calls) });
     assert.equal(res.code, 0, res.out);
     assert.match(res.out, /3 LinkedIn conversation\(s\) read/);
     assert.equal(calls.length, 1, 'one draft: Jordan Fixture is an outreach contact; Riley Sample has no LinkedIn send');

@@ -97,7 +97,7 @@ const R8 = [
   [ALICE, 'Holds an MBA.'], [ALICE, 'Big fan of acme example since the internship.'],
 ];
 
-// Contact probes run as a follow-up, the one contact kind with no length cap and no first-message referral rail, so only
+// Contact probes run as a follow-up, the one contact kind with no length cap and only the explicit-ask rail, so only
 // the verifier can hold them (the code path from the body to the verifier is the same for every kind).
 const NORA = person('Nora Nudge', ACME, 'follow-up');
 const jobOf = (text) => (/\{title\}|Software Engineering Intern|11\/14|november 14|globex example/i.test(text) ? APP : /notion/i.test(text) ? { ...NOTION, action: 'follow-up' } : NORA);
@@ -279,7 +279,7 @@ test('fix 10 D the final string is NFKC-normalized before the rails and stored t
   assert.equal(draftIn(out.verifies[0].prompt), out.items[0].message);
 });
 
-// E. checked === stored === sent, for every draft kind (r8 N2).
+// E. checked === stored === verified, for every draft kind (r8 N2).
 const KIND_CASES = [
   [ALICE, "I'm a CS student who automated a weekly report at my internship. What does your team spend the most time on?"],
   [person('Carl Connect', 'Wayne Example', 'connect'), 'Your posts on Python tools are a great read, and I would like to connect.'],
@@ -289,16 +289,15 @@ const KIND_CASES = [
   [APP, 'The focus on practical internal tools stands out, and I built something similar at my internship. I am happy to send code samples.'],
 ];
 
-test('fix 10 E checked === stored === verified for every draft kind, and === sent for the email', async () => {
+test('fix 10 E checked === stored === verified for every draft kind', async () => {
   for (const [job, body] of KIND_CASES) {
     const checked = od.checkDraft(body, job, { sources: SOURCES });
     assert.deepEqual(checked.flags, [], job.action);
     const due = job.action === 'referral-ask' ? job : job;
-    const out = await roundFor(due, { drafts: [body], send: job.channel === 'email' });
+    const out = await roundFor(due, { drafts: [body] });
     assert.equal(out.items.length, 1, `${job.action}: ${JSON.stringify(out.res.flagged)}`);
     assert.equal(out.items[0].message, checked.text, `${job.action} stored === checked`);
     assert.equal(draftIn(out.verifies[0].prompt), checked.text, `${job.action} verified === checked`);
-    if (job.channel === 'email') assert.equal(out.sentBody, checked.text, 'sent === checked');
   }
 });
 

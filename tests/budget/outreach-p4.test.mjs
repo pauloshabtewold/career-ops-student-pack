@@ -10,7 +10,7 @@ import { CEILINGS, evaluate, evaluateCheck } from '../../scripts/budget.mjs';
 import { DAY, at, baseConfig, liRow, many, row } from '../helpers/budget-harness.mjs';
 
 const NOW = at(DAY, 15, 0);
-const ACKED = baseConfig({ outreach: { linkedin_risk_ack: '2026-03-01' } });
+const ACKED = baseConfig({ outreach: { linkedin_risk_ack: '2026-12-07' } });
 const ev = (action, { args = {}, history = [], config = ACKED, now = NOW } = {}) => evaluate({ action, args, history, config, session: 's1', now });
 const guard = (state, h = 10) => row({ ts: at(DAY, h, 0), action: 'linkedin.guard', detail: `state=${state}` });
 

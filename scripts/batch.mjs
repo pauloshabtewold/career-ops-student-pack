@@ -69,24 +69,27 @@ async function cmdApprove({ paths, positionals, say, today, runner }) {
   updateBatch(paths.dataDir, id, (b) => ({ ...b, approved: { items: [...new Set([...(b.approved?.items ?? []), ...res.items])].sort((x, y) => x - y), words } }));
   await append(paths.dataDir, zeroRow({ date: today, step: 'batch-approve', feature: 'H3', rows: res.items.length, source: 'session' }));
   say(`batch: approved items ${res.items.join(', ')} of ${id}`);
+  // LinkedIn and email items are clicked by the agent in the student's own Chrome, gated by linkedin-send.mjs and mail-send.mjs.
+  if (res.items.some((n) => batch.items[n - 1]?.channel === 'linkedin')) say('batch: the approved LinkedIn items go out in your Chrome: node student/scripts/linkedin-send.mjs next (steps: modes/outreach.md, Sending)');
+  if (res.items.some((n) => batch.items[n - 1]?.channel === 'email')) say('batch: the approved emails go out in Gmail in your Chrome: node student/scripts/mail-send.mjs next (steps: modes/outreach.md, Gmail path)');
   for (const line of guidedFooter(afterApproval(batch, id, res.items))) say(line);
   return 0;
 }
 
 // One batch's items with their send state (submitted for applications, sent for outreach), then its finish-these-yourself
-// jobs with their direct links and reasons. An apply.pending or gmail.pending row with no send row is a click the page
-// never confirmed: the application or email may or may not have gone out.
+// jobs with their direct links and reasons. An apply.pending, gmail.pending or linkedin.pending row with no send row is a
+// click the page never confirmed: the application, email or LinkedIn send may or may not have gone out.
 function sayBatchStatus(batch, id, rows, say) {
   const itemsWith = (pred) => new Set(rows.filter((r) => pred(r) && detailValue(r.detail, 'batch') === id).map((r) => Number(detailValue(r.detail, 'item'))));
   const sent = itemsWith((r) => SEND_ACTIONS.has(r.action));
-  const pending = itemsWith((r) => r.action === 'apply.pending' || r.action === 'gmail.pending');
+  const pending = itemsWith((r) => ['apply.pending', 'gmail.pending', 'linkedin.pending'].includes(r.action));
   const done = batch.kind === 'apply' ? 'submitted' : 'sent';
   const approved = new Set(batch.approved?.items ?? []);
   const finishReason = new Map((batch.finishYourself ?? []).map((f) => [f.link, f.reason]));
   batch.items.forEach((it, i) => {
     const n = i + 1;
     const finish = finishReason.has(it.link) ? `on finish these yourself${finishReason.get(it.link) ? `: ${finishReason.get(it.link)}` : ''}` : null;
-    const state = sent.has(n) ? done : pending.has(n) ? `clicked, not confirmed: check ${it.link || 'the Sent folder'}` : finish ?? (approved.has(n) ? 'approved, waiting' : batch.approved ? 'not approved' : 'waiting for approval');
+    const state = sent.has(n) ? done : pending.has(n) ? `clicked, not confirmed: check ${it.link || (it.channel === 'linkedin' ? `${it.target}'s profile` : 'the Sent folder')}` : finish ?? (approved.has(n) ? 'approved, waiting' : batch.approved ? 'not approved' : 'waiting for approval');
     say(`${n}. ${it.company} | ${it.role} | ${state}`);
   });
   const finish = batch.finishYourself ?? [];

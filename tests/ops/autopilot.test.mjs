@@ -1,14 +1,14 @@
-// Assumed (M-005): scripts/autopilot.mjs exports autopilot({ paths, today, deps }) and approvedUnsent(dataDir).
+// Assumed (M-005): scripts/autopilot.mjs exports autopilot({ paths, today, deps }), hourly() and approvedUnsent(dataDir).
 //   paths = resolvePaths({ root, dataDir }); config/student.yml is read from paths.root.
-//   deps.runner(cmd, args, opts) runs every pack script child (rank-queue, fill-plan, cover, outreach-drafts, budget,
-//     chrome) as runner(process.execPath, [script, ...args], opts); it returns stdout or throws { status, stderr }.
-//   deps.chromeOpen() -> true when the automation Chrome is running; deps.out(line) receives progress lines.
-//   Submits go only through `chrome.mjs submit --batch-id <id> --item <n>`. Batches are written with lib/batch-file.mjs
-//   under data/batches. autopilot appends its digest lines to data/digest/student-<today>.md, one line per failed step,
-//   and never rejects. Approvals live in data/action-log.tsv as batch.approve rows (detail batch=<id>;items=1,2) and a
-//   spent item as an apply.submit row (detail batch=<id>;item=<n>).
-// The fake runner runs the read-only rank-queue.mjs for real and answers every other child itself: budget.mjs check
-// passes only for approved, unspent items, like the real one. No browser, model or network is reached. Fake data only.
+//   deps.runner(cmd, args, opts) runs every pack script child (rank-queue, fill-plan, cover, outreach-drafts, budget) as
+//     runner(process.execPath, [script, ...args], opts); it returns stdout or throws { status, stderr }.
+//   deps.probe is the read-probe record (null: no record, so the read gate stays closed); deps.out(line) gets progress.
+//   A scheduled run never fills, submits or sends: approved items wait for the browser queue. Batches are written with
+//   lib/batch-file.mjs under data/batches. autopilot appends its digest lines to data/digest/student-<today>.md, one line
+//   per failed step, and never rejects. Approvals live in data/action-log.tsv as batch.approve rows (detail
+//   batch=<id>;items=1,2) and a spent item as an apply.submit row (detail batch=<id>;item=<n>).
+// The fake runner runs the read-only rank-queue.mjs for real and answers every other child itself. No browser, model or
+// network is reached. Fake data only.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -63,23 +63,22 @@ function fakeRunner({ approved = new Set(), used = new Set(), fail = () => false
   return { runner, calls };
 }
 
-async function runPilot(r, runnerOpts = {}, { chromeOpen = true } = {}) {
+async function runPilot(r, runnerOpts = {}) {
   const { runner, calls } = fakeRunner(runnerOpts);
   const lines = [];
-  await autopilot({ paths: resolvePaths({ root: r.root, dataDir: r.data }), today: TODAY, deps: { runner, chromeOpen: () => chromeOpen, out: (l) => lines.push(String(l)) } });
+  await autopilot({ paths: resolvePaths({ root: r.root, dataDir: r.data }), today: TODAY, deps: { runner, probe: null, out: (l) => lines.push(String(l)) } });
   const digest = r.exists(digestFile) ? r.read(digestFile) : '';
   return { calls, lines, digest };
 }
 
-// The hourly job on the same fixture: approved applications are submitted there, with the automation Chrome open and
-// no daily run in progress.
+// The hourly job on the same fixture, with no read-probe record: it reads nothing and submits nothing.
 async function runHourly(r, runnerOpts = {}) {
   const { runner, calls } = fakeRunner(runnerOpts);
-  const res = await hourly({ paths: resolvePaths({ root: r.root, dataDir: r.data }), today: TODAY, deps: { runner, chromeState: async () => ({ port: 9 }), dailyRunActive: () => false, out: () => {} } });
+  const res = await hourly({ paths: resolvePaths({ root: r.root, dataDir: r.data }), today: TODAY, deps: { runner, probe: null, out: () => {} } });
   return { calls, lines: res.lines };
 }
 
-const submits = (calls) => calls.filter((c) => c.args.some((a) => /chrome\.mjs$/.test(String(a))) && c.args.includes('submit'));
+const submits = (calls) => calls.filter((c) => c.args.includes('submit') || (scriptOf(c.args) === 'budget.mjs' && c.args.includes('apply.submit')));
 const logRows = async (r) => (existsSync(join(r.data, 'action-log.tsv')) ? (await readTsv(join(r.data, 'action-log.tsv'))).rows : []);
 
 // M-005-S3-osdr
@@ -102,15 +101,16 @@ test('M-005-S3-osdr autopilot writes one-page apply and outreach batches with ze
 });
 
 // M-005-S9-osdr
-test('M-005-S9-osdr with chrome_in_schedule no the digest names the steps waiting for Chrome', async () => {
+test('M-005-S9-osdr with chrome_in_schedule no the digest names the steps waiting for the browser queue', async () => {
   const r = makePilotRoot('chrome_in_schedule: no\n');
   try {
     const batch = await approvedBatch(r);
     const { calls, digest } = await runPilot(r, batch);
-    assert.deepEqual(calls.filter((c) => c.args.some((a) => /chrome\.mjs$/.test(String(a)))), [], 'no Chrome step runs');
-    const waiting = digest.split('\n').filter((l) => /waiting for Chrome/i.test(l));
-    assert.ok(waiting.length >= 1, `the digest has a waiting-for-Chrome line:\n${digest}`);
-    assert.ok(waiting.some((l) => /submit/i.test(l)), `the submit step is named: ${waiting.join(' / ')}`);
+    assert.deepEqual(submits(calls), [], 'no submit step runs');
+    assert.ok(digest.includes('2 approved item(s) wait for the browser queue'), digest);
+    const waiting = digest.split('\n').filter((l) => /browser steps waiting/i.test(l));
+    assert.ok(waiting.length >= 1, `the digest has a browser-steps-waiting line:\n${digest}`);
+    assert.ok(waiting.some((l) => /run my browser queue/.test(l)), `the session phrase is named: ${waiting.join(' / ')}`);
   } finally {
     r.cleanup();
   }
@@ -139,7 +139,7 @@ test('M-005-S11-osdr a failing autopilot step becomes a digest line and schedule
 });
 
 // M-005-S15-osdr
-test('M-005-S15-osdr autopilot submits only items whose budget check apply.submit with --batch-id and --item exits 0 and an approved item already submitted is not submitted again', async () => {
+test('M-005-S15-osdr neither the daily nor the hourly run submits an approved item; the unsent one waits for the browser queue', async () => {
   const r = makePilotRoot('chrome_in_schedule: yes\n');
   try {
     const batch = await approvedBatch(r, { spent: [1] });
@@ -147,10 +147,10 @@ test('M-005-S15-osdr autopilot submits only items whose budget check apply.submi
     assert.equal(unsent.length, 1, `only item 2 is approved and unsent: ${JSON.stringify(unsent)}`);
     const daily = await runPilot(r, batch);
     assert.deepEqual(submits(daily.calls), [], 'the daily run submits nothing');
-    assert.ok(daily.digest.includes('1 approved item(s) wait for the hourly job'), daily.digest);
-    const { calls } = await runHourly(r, batch);
-    const sent = submits(calls).map((c) => [flag(c.args, '--batch-id'), flag(c.args, '--item')]);
-    assert.deepEqual(sent, [[batch.id, '2']], 'item 2 is submitted once and the spent item 1 is not submitted again');
+    assert.ok(daily.digest.includes('1 approved item(s) wait for the browser queue'), daily.digest);
+    const hourlyRun = await runHourly(r, batch);
+    assert.deepEqual(submits(hourlyRun.calls), [], 'the hourly run submits nothing');
+    assert.ok(hourlyRun.lines.includes('1 approved item(s) wait for the browser queue'), hourlyRun.lines.join('\n'));
   } finally {
     r.cleanup();
   }

@@ -12,7 +12,7 @@ Solo run status: solo run 2026-11-23 finished: 20 lever(s). Stacked run status: 
 | M3 | autopilot | 0 | 0 | 0 | 0 | not in the live verify | no ledger | no AI cost: the autopilot only runs the steps below; their tokens are counted in their own rows | mechanical: zero agent calls |
 | M4 | batches | 0 | 0 | 0 | 0 | not in the live verify | no ledger | no AI cost: batches and approvals are files and budget.mjs rows | mechanical: zero agent calls |
 | M5 | known fields | 0 | 0 | 0 | 0 | not in the live verify | no ledger | no AI cost: known fields are filled from the answer bank and the ATS maps by code (T3 adds learned maps) | mechanical; T3 pass |
-| M6 | chrome | session tokens, not measured | session tokens, not measured | session tokens, not measured | session tokens, not measured | not in the live verify | no ledger | no AI cost of its own: chrome.mjs drives the browser by code; an agent page read is paid by the session (T17 caps it) | T17 milder |
+| M6 | chrome | session tokens, not measured | session tokens, not measured | session tokens, not measured | session tokens, not measured | not in the live verify | no ledger | no AI cost of its own: Claude in Chrome works the page in a session; an agent page read is paid by the session (T17 caps it) | T17 milder |
 | M7 | outreach drafts | 4622 | not measured | 11933 | not measured | not in the live verify | no ledger | T5, T10 | T5 fail, T10 fail |
 | M8 | cover paragraph (before = P0 whole-letter prompt) | 6009 | not measured | 12813 | not measured | not in the live verify | no ledger | T10, T11 | T10 fail, T11 fail |
 | M9 | ATS check | 0 | 0 | 0 | 0 | not in the live verify | no ledger | no AI cost: template render and text checks run by code | mechanical: zero agent calls |
@@ -26,7 +26,7 @@ Solo run status: solo run 2026-11-23 finished: 20 lever(s). Stacked run status: 
 | U4 | reply drafts | 4648 | not measured | 11999 | not measured | not in the live verify | no ledger | T6, T10 | T6 fail, T10 fail |
 | U4 | reply sort | 0 | 0 | 0 | 0 | not in the live verify | no ledger | no AI cost: thanks and no replies are sorted by code when T6 is on | mechanical; T6 fail |
 | U5 | digest | 0 | 0 | 0 | 0 | not in the live verify | no ledger | no AI cost: the digest is built by code; T9 would add one AI line and stays off until its verdict | mechanical; T9 fail |
-| U8 | codex browser | session tokens, not measured | session tokens, not measured | session tokens, not measured | session tokens, not measured | not in the live verify | no ledger | no AI cost of its own: Codex runs chrome.mjs; its page reads are paid by the session | T17 milder |
+| U8 | codex browser | session tokens, not measured | session tokens, not measured | session tokens, not measured | session tokens, not measured | not in the live verify | no ledger | no AI cost of its own: the Codex Chrome plugin works the page in a session; its page reads are paid by the session | T17 milder |
 | G2 | hygiene | 0 | 0 | 0 | 0 | not in the live verify | no ledger | no AI cost: budget.mjs hygiene rules | mechanical: zero agent calls |
 | G3 | outcome classify | 3405 | not measured | 11186 | not measured | no call (no outcome mail in the run) | no ledger | T7 | T7 pass |
 | G3 | gmail read | 0 | 0 | 0 | 0 | not in the live verify | no ledger | no AI cost: reading mail is code | mechanical: zero agent calls |

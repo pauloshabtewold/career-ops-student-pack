@@ -1,11 +1,11 @@
 // scripts/fresh-scan.mjs: the hourly zero-token scan of Greenhouse, Lever and Ashby boards named in portals.yml, and the
-// one LinkedIn past-hour page read through a fake `chrome.mjs read --links` output. No network, no browser, no agent:
-// board API answers come from a fake fetch (also installed as globalThis.fetch for the test so nothing reaches the
-// network), and every child process goes through a fake runner that answers chrome.mjs read with the fixture text and
-// budget.mjs check with exit 0. Fake companies and LinkedIn job ids only.
-// deps used here (ruling): { fetchFn, robots, sleep, runner }. fetchFn(url, init) is fetch-shaped and returns a Response;
-// robots is a { check } robots checker; runner(cmd, args, opts) runs child processes (chrome.mjs, budget.mjs) and returns
-// stdout or throws like execFileSync. The digest is any file under data/digest/; rows land in data/pipeline.md.
+// one LinkedIn past-hour page read through a fake read runner (deps.readPage) behind an open read gate (deps.probe pass
+// and chrome_in_schedule yes). No network, no browser, no agent: board API answers come from a fake fetch (also installed
+// as globalThis.fetch for the test so nothing reaches the network), and every child process goes through a fake runner
+// that answers budget.mjs check with exit 0. Fake companies and LinkedIn job ids only.
+// deps used here (ruling): { fetchFn, robots, sleep, runner, probe, readPage, now }. fetchFn(url, init) is fetch-shaped
+// and returns a Response; robots is a { check } robots checker; runner(cmd, args, opts) runs child processes (budget.mjs,
+// linkedin-guard.mjs) and returns stdout or throws like execFileSync. The digest is any file under data/digest/; rows land in data/pipeline.md.
 // LinkedIn card shape in the read output: a numbered /jobs/view/ link ref carries the title. A /company/ link ref before
 // the next card's ref is that card's own and wins over the page text; /company/ refs after the last card belong to the
 // detail pane and name the last card's company only when the page text gives none.
@@ -82,14 +82,21 @@ function fakeRunner({ page = '' } = {}) {
   const runner = (cmd, args = [], opts = {}) => {
     const script = cmd === process.execPath ? basename(String(args[0] ?? '')) : basename(String(cmd));
     calls.push({ cmd, args, opts, script });
-    if (script === 'chrome.mjs' && args.includes('read')) return page;
     if (script === 'budget.mjs') return 'ok';
     if (script === 'linkedin-guard.mjs') return 'linkedin-guard: probe read ok; guard run';
-    if (script === 'chrome.mjs') return '';
     throw new Error(`unexpected child process in test: ${cmd} ${args.join(' ')}`);
   };
-  return { runner, calls };
+  // The read runner's page read: recorded in the same call list, so its order against budget.mjs shows.
+  const readPage = async (opts) => {
+    calls.push({ script: 'readPage', id: opts.id, url: opts.url, args: [] });
+    return { ok: true, output: page };
+  };
+  return { runner, readPage, calls };
 }
+
+// 10:00 in Chicago on TODAY, inside the LinkedIn window.
+const IN_WINDOW = () => new Date('2026-11-04T16:00:00.000Z');
+const GATED = 'chrome_in_schedule: "yes"\n';
 
 const allowAll = { check: async () => ({ allowed: true, reason: '', crawlDelay: null }) };
 const agentCalls = (calls) => calls.filter((c) => /claude|codex/i.test(basename(String(c.cmd))));
@@ -118,12 +125,14 @@ async function withScan({ config = '', pipeline = pipelineText() } = {}, fn) {
   };
   try {
     const { freshScan } = await import('../../scripts/fresh-scan.mjs');
-    const scan = async ({ answers = {}, page = '', linkedinOnly = false } = {}) => {
+    // gated: the read gate is open (a pass record) at 10:00, so the hourly run reads the LinkedIn page through readPage.
+    const scan = async ({ answers = {}, page = '', linkedinOnly = false, gated = false } = {}) => {
       const f = fakeFetch(answers);
       globalThis.fetch = f.fn;
       const run = fakeRunner({ page });
       const paths = resolvePaths({ root: r.root, dataDir: r.data });
-      await freshScan({ paths, today: TODAY, deps: { fetchFn: f.fn, robots: allowAll, sleep: async () => {}, runner: run.runner }, linkedinOnly });
+      const gate = gated ? { probe: { result: 'pass' }, readPage: run.readPage, now: IN_WINDOW, rng: () => 0 } : { probe: null, readPage: run.readPage };
+      await freshScan({ paths, today: TODAY, deps: { fetchFn: f.fn, robots: allowAll, sleep: async () => {}, runner: run.runner, ...gate }, linkedinOnly });
       return { fetched: f.seen, calls: run.calls };
     };
     await fn(r, scan);
@@ -165,7 +174,7 @@ test('M-003-S2-osdr fresh-scan adds only Greenhouse Lever and Ashby rows new sin
     assert.deepEqual(pendingUrls(r).sort(), [GH(1002), LV('a1b2c3d4-0000-4000-8000-000000000002')].sort(), 'only rows absent from data/fresh-seen.tsv are added');
     for (const run of [first, second]) {
       assert.deepEqual(agentCalls(run.calls), [], 'no agent is started');
-      assert.ok(!run.calls.some((c) => c.script === 'chrome.mjs'), 'no LinkedIn read without chrome_in_schedule');
+      assert.ok(!run.calls.some((c) => c.script === 'readPage'), 'no LinkedIn read without the read gate');
     }
     assert.deepEqual(nonZeroLedgerRows(r), [], 'every ledger row is zero-token');
   }));
@@ -188,7 +197,7 @@ test('M-003-S8-osdr a board fetch failure is named in the digest notes and the o
   }));
 
 // M-003-S13-osdr
-test('M-003-S13-osdr fresh-scan takes the job cards from a fake chrome.mjs read --links output and adds only new LinkedIn rows with a fresh LinkedIn page digest line and zero agent calls', async () => {
+test('M-003-S13-osdr fresh-scan takes the job cards from the read runner\'s page text and adds only new LinkedIn rows with a fresh LinkedIn page digest line and zero agent calls', async () => {
   const { linkedinJobs } = await import('../../scripts/fresh-scan.mjs');
   const page = liPage([
     [4100000001, 'Software Engineering Intern', 'Example Robotics', 'example-robotics'],
@@ -203,18 +212,17 @@ test('M-003-S13-osdr fresh-scan takes the job cards from a fake chrome.mjs read 
     ],
   );
 
-  await withScan({}, async (r, scan) => {
-    const run = await scan({ page, linkedinOnly: true });
+  await withScan({ config: GATED }, async (r, scan) => {
+    const run = await scan({ page, gated: true });
     const pend = rowsOf(r.read('data/pipeline.md'), 'Pending');
     assert.deepEqual(pend.map((x) => x.url).sort(), [LI(4100000001), LI(4100000002)].sort());
     for (const row of pend) assert.equal(row.notes.get('src'), 'fresh-linkedin');
     assert.match(digestText(r), /fresh LinkedIn page:/);
     const budgetAt = run.calls.findIndex((c) => c.script === 'budget.mjs' && c.args.includes('check') && c.args.includes('linkedin.fresh_search'));
-    const readAt = run.calls.findIndex((c) => c.script === 'chrome.mjs' && c.args.includes('read') && c.args.includes('--links'));
+    const readAt = run.calls.findIndex((c) => c.script === 'readPage' && c.id === 'linkedin-fresh');
     assert.ok(budgetAt >= 0, 'budget.mjs check linkedin.fresh_search runs');
-    assert.ok(readAt > budgetAt, 'the page is read with --links only after the budget check');
-    assert.equal(run.calls.filter((c) => c.script === 'chrome.mjs' && c.args.includes('read')).length, 1, 'one page read');
-    assert.equal(run.fetched.length, 0, 'the --linkedin run reads no boards');
+    assert.ok(readAt > budgetAt, 'the page is read only after the budget check');
+    assert.equal(run.calls.filter((c) => c.script === 'readPage').length, 1, 'one page read');
     assert.deepEqual(agentCalls(run.calls), []);
     assert.deepEqual(nonZeroLedgerRows(r), []);
   });
@@ -223,9 +231,9 @@ test('M-003-S13-osdr fresh-scan takes the job cards from a fake chrome.mjs read 
 // M-003-S14-osdr
 test('M-003-S14-osdr a LinkedIn job card already in data/fresh-seen.tsv or the pipeline is not added again', () =>
   withScan(
-    { pipeline: pipelineText({ processed: [line(LI(4200000001), 'Example Robotics', 'Software Engineering Intern', 'Remote', 'src=linkedin')] }) },
+    { config: GATED, pipeline: pipelineText({ processed: [line(LI(4200000001), 'Example Robotics', 'Software Engineering Intern', 'Remote', 'src=linkedin')] }) },
     async (r, scan) => {
-      await scan({ page: liPage([[4200000002, 'Data Engineering Intern', 'Sample Labs', 'sample-labs']]), linkedinOnly: true });
+      await scan({ page: liPage([[4200000002, 'Data Engineering Intern', 'Sample Labs', 'sample-labs']]), gated: true });
       assert.deepEqual(pendingUrls(r), [LI(4200000002)]);
       dropRows(r, [LI(4200000002)]);
 
@@ -235,7 +243,7 @@ test('M-003-S14-osdr a LinkedIn job card already in data/fresh-seen.tsv or the p
           [4200000002, 'Data Engineering Intern', 'Sample Labs', 'sample-labs'],
           [4200000003, 'Backend Engineering Intern', 'Demo Works', 'demo-works'],
         ]),
-        linkedinOnly: true,
+        gated: true,
       });
       assert.deepEqual(pendingUrls(r), [LI(4200000003)], 'only the card in neither the seen file nor the pipeline is added');
       assert.equal(anyUrls(r).filter((u) => u === LI(4200000001)).length, 1, 'the pipeline card is not duplicated');
@@ -484,8 +492,8 @@ test('fresh-scan linkedinJobs never takes the previous card\'s Remote location a
 // stops LinkedIn jobs; budget.mjs then refuses the next LinkedIn read until the student clears it.
 test('fresh-scan: a checkpoint page on the LinkedIn read stops LinkedIn jobs and adds no postings', async () => {
   const page = 'Security Verification\nWe noticed some unusual activity on your account\n[1] Software Engineering Intern -> https://www.linkedin.com/jobs/view/4100000009/';
-  await withScan({}, async (r, scan) => {
-    await scan({ page, linkedinOnly: true });
+  await withScan({ config: GATED }, async (r, scan) => {
+    await scan({ page, gated: true });
     assert.deepEqual(pendingUrls(r), []);
     assert.match(r.read('data/action-log.tsv'), /linkedin\.guard\t.*state=checkpoint/);
     assert.match(digestText(r), /checkpoint page; LinkedIn jobs are stopped/);
@@ -495,9 +503,9 @@ test('fresh-scan: a checkpoint page on the LinkedIn read stops LinkedIn jobs and
 // Review fix 4: a signed-out pause lifts only after a signed-in read, so the hourly run starts the guard's sign-in probe
 // while paused (the probe itself checks the acknowledgement and its 30-minute spacing).
 test('fresh-scan: while LinkedIn jobs are paused the hourly run starts the sign-in probe', async () => {
-  await withScan({ config: 'outreach:\n  linkedin_risk_ack: "2026-12-01"\n' }, async (r, scan) => {
+  await withScan({ config: `${GATED}outreach:\n  linkedin_risk_ack: "2026-12-07"\n` }, async (r, scan) => {
     r.write('data/action-log.tsv', 'ts\tdate\tsession\taction\ttarget\tcompany\tapproval\tdetail\n2026-11-30T15:00:00.000Z\t2026-11-30\ts\tlinkedin.guard\t\t\t\tstate=logged-out\n');
-    const { calls } = await scan({ page: 'Feed\nMy Network Messaging Notifications', linkedinOnly: true });
+    const { calls } = await scan({ page: 'Feed\nMy Network Messaging Notifications', gated: true });
     assert.ok(calls.some((c) => c.script === 'linkedin-guard.mjs' && c.args.includes('probe')), calls.map((c) => c.script).join(','));
     assert.match(digestText(r), /sign-in probe: linkedin-guard: probe read ok/);
   });

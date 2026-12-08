@@ -87,9 +87,16 @@ test('M-002-S21 compat-hash --write rewrites only budgetSha256, keeping key orde
 // (was c81676705cbf63ff...); the lead-decision notes on the email cap and the acknowledgement (was 4a2da58fb67c7b9c...,
 // then 777d85f879ce72df...). Rework phase 2 removed the score_floor ceiling and its submit check (owner decision
 // 2026-11-30); with both phases merged the pin is this file's combined hash (phase 2 alone was 9e0188ad...,
-// phase 4 alone 7984e9c0...).
+// phase 4 alone 7984e9c0...). The session-commit OK (owner decision 2026-12-07: answers a session adds after the batch
+// approval need the owner's OK on the filled form) added the apply.form_ok log row (was 512f8233d182d703...). Approved
+// LinkedIn sends made by an agent in the student's own Chrome (owner decision 2026-12-07: no automation Chrome) added
+// the linkedin.pending row and its pairing check (was 6108c10bfffb6201...). The same send gate for approved emails
+// (scripts/mail-send.mjs) added the gmail.send / apply.followup pairing after gmail.pending (was c1589598b97e88e1...).
+// The automation Chrome retirement (owner decision 2026-12-07) changed comments only: they name apply-gate.mjs,
+// applied.mjs and mail-send.mjs as the loggers of the pre-click rows instead of the deleted chrome.mjs and
+// gmail-chrome.mjs (was cd20af7942f894ad...).
 test('M-001-S13-vuak keep: scripts/budget.mjs and compat.json budgetSha256 stay byte-identical', () => {
-  const PINNED = '512f8233d182d703931c547f20959c1fbfb045267e901554ec8e0a8963c5b2e6';
+  const PINNED = 'afd0197d5c18eae843c07a6945b6198d7b99ca78b07be1c05da1b95c5e840adc';
   assert.equal(sha(join(PACK_ROOT, 'scripts', 'budget.mjs')), PINNED);
   assert.equal(JSON.parse(readFileSync(join(PACK_ROOT, 'compat.json'), 'utf8')).budgetSha256, PINNED);
 });

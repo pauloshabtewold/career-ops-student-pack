@@ -39,7 +39,7 @@ export function freshSearchUrl({ config, archetypes }) {
 }
 
 export const INSTANT_ALERT_STEPS = Object.freeze([
-  'open the past-hour search above in the automation Chrome',
+  'open the past-hour search above in your own Chrome (run my browser queue)',
   'press Set alert, then choose Daily or Instant and Email',
   'the inbox step reads the alert mail; nothing else on LinkedIn changes',
 ]);
@@ -143,7 +143,7 @@ async function main() {
   const plan = alertPlan({ config, archetypes, merged: loadMerged(config.presets ?? [], { root: paths.root }) });
   console.log(formatPlan(plan).join('\n'));
   const searches = savedSearches({ config, archetypes });
-  console.log(['', `Fresh LinkedIn jobs (past hour, one page an hour in the automation Chrome, rotating through ${searches.length} saved search(es)):`, ...searches.map((x) => `   open: ${linkedinSearchUrl(x)}`), ...INSTANT_ALERT_STEPS.map((s, i) => `   ${i + 1}. ${s}`)].join('\n'));
+  console.log(['', `Fresh LinkedIn jobs (past hour, one page an hour through Claude in Chrome, rotating through ${searches.length} saved search(es)):`, ...searches.map((x) => `   open: ${linkedinSearchUrl(x)}`), ...INSTANT_ALERT_STEPS.map((s, i) => `   ${i + 1}. ${s}`)].join('\n'));
   return 0;
 }
 

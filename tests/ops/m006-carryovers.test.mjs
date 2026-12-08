@@ -9,7 +9,7 @@ import { check as factCheck } from '../../lib/fact-gate.mjs';
 import { footerLines } from '../../lib/digest.mjs';
 import { applyPromptLevers, bulkEffort } from '../../lib/headless.mjs';
 import { trimJobText } from '../../lib/jd-trim.mjs';
-import { OUTCOME_QUERY, planWait } from '../../scripts/autopilot.mjs';
+import { OUTCOME_QUERY } from '../../scripts/autopilot.mjs';
 import { t5Opener } from '../../scripts/outreach-drafts.mjs';
 import { QUOTA_RE, readReply, unsupportedFeelings } from '../../tools/lever-ab.mjs';
 import { PACK_ROOT } from '../helpers/script-harness.mjs';
@@ -42,16 +42,12 @@ test('the outcome query reaches every labeled outcome fixture mail and still neg
   }
 });
 
-test('N-r4-1: the held-items footer no longer says no form was read', () => {
-  const why = footerLines({ fillWaiting: 2 }).find((l) => l.startsWith('Why:'));
-  assert.match(why, /filled completely/);
+test('N-r4-1: the held-items footer offers the browser queue and no longer says no form was read', () => {
+  const lines = footerLines({ fillWaiting: 2 });
+  const why = lines.find((l) => l.startsWith('Why:'));
+  assert.ok(lines.includes('Type: run my browser queue'), lines.join('\n'));
   assert.doesNotMatch(why, /no form was read/);
-  assert.match(why, /I'll fill each form first, approve\?$/);
-});
-
-test('N-r4-4: a field label with page line breaks stays on one waiting line', () => {
-  const line = planWait({ fields: [{ id: 'a' }], formSelector: '#f', submitSelector: '#go', submitText: 'submit application', blocked: ['Social\nSecurity\n  number'] });
-  assert.equal(line, 'waits for you: fields only you fill (Social Security number)');
+  assert.match(why, /approve\?$/);
 });
 
 test('quota and rate-limit wordings of claude and codex stop the A/B; a reply without usage stays unmeasured', () => {
@@ -454,14 +450,13 @@ test('R3-M2: a stacked-pass verdict whose pins differ from the pack now resolves
   }
 });
 
-test('R3-S1: config/levers.yml off reaches the T10 and T11 (runHeadless, cover), T5 (outreach) and T17 (chrome) readers', async () => {
+test('R3-S1: config/levers.yml off reaches the T10 and T11 (runHeadless, cover) and T5 (outreach) readers', async () => {
   const { h } = await fix2();
   const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import('node:fs');
   const { tmpdir } = await import('node:os');
   const { runHeadless } = await import('../../lib/headless.mjs');
   const { writeCover } = await import('../../scripts/cover.mjs');
   const { t5Setting } = await import('../../scripts/outreach-drafts.mjs');
-  const { t17Lever } = await import('../../scripts/chrome.mjs');
   const farm = await passedFarm(h, ['T5', 'T10', 'T11', 'T17'], await currentPinsOf());
   const root = mkdtempSync(join(tmpdir(), 'pack-r3s1-'));
   const off = mkdtempSync(join(tmpdir(), 'pack-r3s1-off-'));
@@ -481,7 +476,6 @@ test('R3-S1: config/levers.yml off reaches the T10 and T11 (runHeadless, cover),
     // The letter size is the owner's rule (200 to 250 words), so T11 leaves the cover letter's length alone.
     assert.deepEqual([words[0], words.at(-1)], ['250', '250'], 'cover letter size is fixed whatever T11 says');
     assert.deepEqual([t5Setting(root, { packRoot: farm.dir }), t5Setting(off, { packRoot: farm.dir })], [true, false]);
-    assert.deepEqual([t17Lever({ packRoot: farm.dir }, root).on, t17Lever({ packRoot: farm.dir }, off).on], [true, false]);
   } finally {
     farm.cleanup();
     rmSync(root, { recursive: true, force: true });

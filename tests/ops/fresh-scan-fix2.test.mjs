@@ -64,9 +64,10 @@ test('a run whose jitter ends at 22:00 asks no budget and writes no refusal', ()
     const res = await freshScan({
       paths: resolvePaths({ root: r.root, dataDir: r.data }),
       today: '2026-11-21',
-      deps: { sleep: async () => { t += 2 * 60000; }, now: () => new Date(t), runner, rng: () => 0.99, fetchFn: async () => new Response('', { status: 404 }) },
+      // The read gate is open, so only the window check after the jitter keeps the read from running.
+      deps: { sleep: async () => { t += 2 * 60000; }, now: () => new Date(t), runner, rng: () => 0.99, probe: { result: 'pass' }, readPage: async () => (calls.push('readPage'), { ok: true, output: '' }), fetchFn: async () => new Response('', { status: 404 }) },
     });
-    assert.deepEqual(calls, [], 'budget.mjs and chrome.mjs never ran');
+    assert.deepEqual(calls, [], 'budget.mjs and the page read never ran');
     assert.equal(res.linkedinPages, 0);
     assert.equal(res.failed, 0);
     assert.equal(res.boardFailures, 0);

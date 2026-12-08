@@ -1,16 +1,11 @@
-// Application follow-ups: followupsDue() in lib/outreach-state.mjs, draftJobs() in scripts/outreach-drafts.mjs, budget
-// check apply.followup (one per application, 7 to 10 days after apply.submit, only for a logged approved batch item) and
-// lib/gmail-chrome.mjs sendEmail refusing to send when the budget refuses. Scratch packs with fake applications only.
-// Rulings: an application is named by the --target and --company of its apply.submit row, and apply.followup is checked
-// with the same two flags; the gmail-chrome email object carries batchId, item, target, company, to, subject, body and
-// followup (with the application's target and company); sendEmail resolves to an exit code or an object with code.
-// The sendEmail flow runs the real budget CLI on the real clock, so its pack is dated from the real local date; its
-// browser is a fake that records calls and its port is never opened.
+// Application follow-ups: followupsDue() in lib/outreach-state.mjs, draftJobs() in scripts/outreach-drafts.mjs and budget
+// check apply.followup (one per application, 7 to 10 days after apply.submit, only for a logged approved batch item).
+// Scratch packs with fake applications only. Ruling: an application is named by the --target and --company of its
+// apply.submit row, and apply.followup is checked with the same two flags.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { followupsDue } from '../../lib/outreach-state.mjs';
 import { draftJobs } from '../../scripts/outreach-drafts.mjs';
-import { sendEmail } from '../../lib/gmail-chrome.mjs';
 import { resolvePaths } from '../../lib/paths.mjs';
 import { runResult } from '../../lib/run.mjs';
 import { DAY, at, shiftDate, row, makePack, readLog } from '../helpers/budget-harness.mjs';
@@ -95,38 +90,4 @@ test('M-004-S12-osdr an application follow-up is drafted only as an email and bu
     assert.equal(bare.code, 3, `no --batch-id and --item: ${out(bare)}`);
     await noSends(p);
   });
-});
-
-// M-004-S13-osdr
-test('M-004-S13-osdr a due email follow-up checked as apply.followup outside a logged approved item exits 3 and gmail-chrome sends nothing', async () => {
-  const today = realToday();
-  await withPack(
-    submitted(8, { today }),
-    async (p) => {
-      const r = followupCheck(p, ROLE, ACME, 2, { today });
-      assert.equal(r.code, 3, `item 2 is not in the approved batch: ${out(r)}`);
-
-      let browserCalls = 0;
-      const browser = async () => {
-        browserCalls += 1;
-        throw new Error('the browser must not open');
-      };
-      const email = {
-        batchId: OB,
-        item: 2,
-        target: 'Hiring Team',
-        company: ACME,
-        to: 'jobs@example.com',
-        subject: 'Following up on my application',
-        body: 'Thanks for considering my application.',
-        followup: { target: ROLE, company: ACME },
-      };
-      const res = await sendEmail({ paths: resolvePaths({ root: p.root, dataDir: p.dataDir }), port: 9, email, date: today, runner: runResult, browser });
-      const code = typeof res === 'number' ? res : res?.code;
-      assert.equal(code, 3, `sendEmail stops on the budget refusal: ${JSON.stringify(res)}`);
-      assert.equal(browserCalls, 0, 'gmail-chrome never opened the browser');
-      await noSends(p);
-    },
-    { today },
-  );
 });

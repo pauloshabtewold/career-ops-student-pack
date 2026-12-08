@@ -1,5 +1,5 @@
 // M-007 fix round 1, NITs N-4 and N-5: rank-queue rows carry a track (intern or fulltime, from the title) that the fill
-// plan keeps for chrome.mjs submit, and lib/url-key.mjs drops more tracking parameters (lever-origin, trk, refId,
+// plan keeps for the submit check, and lib/url-key.mjs drops more tracking parameters (lever-origin, trk, refId,
 // trackingId) while keeping posting ids. Scratch roots and fake postings only.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

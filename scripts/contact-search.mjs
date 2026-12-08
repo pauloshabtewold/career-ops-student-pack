@@ -1,8 +1,10 @@
 #!/usr/bin/env node
-// Finds outreach contacts for a company and keeps them in data/contacts-found.tsv for outreach-day.mjs. The LinkedIn
-// people search runs in the automation Chrome (chrome.mjs read) only after the LinkedIn risk acknowledgement, while the
-// LinkedIn guard runs, and under its own hourly limit (budget.mjs linkedin.contact_search, logged before the read). Every
-// page read goes to the guard first. When LinkedIn cannot be read, `web` prints web-search queries for the same lanes and
+// Finds outreach contacts for a company and keeps them in data/contacts-found.tsv for outreach-day.mjs. The scheduled
+// LinkedIn people search (`due`) reads through the read runner (lib/read-runner.mjs readPage, Claude in Chrome in the
+// student's own Chrome) only while the read gate is open, after the LinkedIn risk acknowledgement, while the LinkedIn guard
+// runs, and under its own hourly limit (budget.mjs linkedin.contact_search, logged before the read); the page goes to
+// lib/linkedin-read.mjs finishPeople, which starts with the guard. A search in a session goes through the browser queue
+// (browser-queue.mjs begin contacts:<company>); `search --file` reads a saved page. When LinkedIn cannot be read, `web` prints web-search queries for the same lanes and
 // `add` keeps a contact the student or the agent found that way. Contacts are ranked by lane (lib/shared/outreach-plan.mjs).
 // Reading only: nothing here connects, follows or messages anyone.
 // Usage: contact-search.mjs search --company "Name" [--file PAGE.html] [--json]
@@ -12,7 +14,8 @@
 //                               [--profile-url U] [--degree 2] [--mutual 3] [--timezone Area/City] [--source web|known]
 //        [--root R] [--data-dir D] [--today YYYY-MM-DD]
 // Exit codes: 0 ok, 2 usage, 3 refused (not acknowledged, guard paused or stopped, budget refused), 4 wait (hourly limit;
-// the earliest time is printed), 7 automation Chrome not running.
+// the earliest time is printed; search with no --file in a session also exits 3 after naming the browser queue command),
+// 7 page not read (the read runner skipped it; the browser queue lists it).
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { appendAction, readActionLog } from '../lib/action-log.mjs';
@@ -21,14 +24,14 @@ import { createClock } from '../lib/clock.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { lower } from '../lib/outreach-state.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
-import { runText } from '../lib/run.mjs';
+import { readPage, readProbeRecord } from '../lib/read-runner.mjs';
+import { readGateOpen } from '../lib/shared/read-runner-core.mjs';
 import { readTsv, writeTsvAtomic } from '../lib/tsv.mjs';
 import { SOURCES, isEmail } from '../lib/shared/email-address.mjs';
 import { pageFromHtml } from '../lib/shared/linkedin-guard.mjs';
 import { rankContacts } from '../lib/shared/outreach-plan.mjs';
 import { evaluate } from './budget.mjs';
-import { linkedinGate, observeLinkedIn } from './linkedin-guard.mjs';
-import { splitFrame } from '../lib/shared/linkedin-guard.mjs';
+import { linkedinGate, observeLinkedIn, pauseForSignIn } from './linkedin-guard.mjs';
 import { FOUND_FILE, FOUND_HEADER, loadQueue } from './outreach-day.mjs';
 
 export const SEARCH_ACTION = 'linkedin.contact_search';
@@ -61,7 +64,7 @@ export function parsePeople(text, company) {
     }
     out.push({ company, name, headline, degree: m[2].startsWith('1') ? 1 : m[2].startsWith('2') ? 2 : 3, mutual, profile_url: profile });
   }
-  // chrome.mjs read --people lists profile links after the text ("[n] Name ... -> https://www.linkedin.com/in/x"); a
+  // A page read lists profile links after the text ("[n] Name ... -> https://www.linkedin.com/in/x"); a
   // link list without the arrow ("[n] Name ... https://...") is read too, as the personal port reads its --links output.
   const refs = [...String(text ?? '').matchAll(/^\[\d+\]\s+(.*?)\s+(?:->\s+)?(https:\/\/www\.linkedin\.com\/in\/[A-Za-z0-9_-]+\/?)/gm)];
   for (const p of out) if (!p.profile_url) p.profile_url = refs.find((r) => r[1].toLowerCase().startsWith(p.name.toLowerCase()))?.[2] ?? '';
@@ -94,10 +97,17 @@ export async function saveFound(dataDir, people, today) {
   return byKey.size;
 }
 
-async function cmdSearch({ paths, config, flags, now, today, deps, say }) {
+// The search a session asks for goes through the browser queue, which spends the budget before the page opens.
+export const sessionSearchLine = (company) => `contact-search: LinkedIn reads in a session go through the browser queue: node student/scripts/browser-queue.mjs begin contacts:${company}, then done with the captured page`;
+
+async function cmdSearch({ paths, config, flags, now, today, deps, say, viaDue = false }) {
   if (!flags.company) throw new UsageError('search needs --company');
   let text;
-  let url = peopleSearchUrl(flags.company);
+  const url = peopleSearchUrl(flags.company);
+  if (!flags.file && !viaDue) {
+    say(sessionSearchLine(flags.company));
+    return 3;
+  }
   if (flags.file) {
     if (!existsSync(flags.file)) throw new UsageError(`no such file ${flags.file}`);
     const html = readFileSync(flags.file, 'utf8');
@@ -108,7 +118,6 @@ async function cmdSearch({ paths, config, flags, now, today, deps, say }) {
       return 3;
     }
     text = textFromHtml(html);
-    url = '';
   } else {
     const gate = await linkedinGate(paths, config);
     if (!gate.ok) {
@@ -128,20 +137,20 @@ async function cmdSearch({ paths, config, flags, now, today, deps, say }) {
     }
     // Logged before the read, so a read that fails still uses its place in the hour.
     await appendAction(join(paths.dataDir, 'action-log.tsv'), { ts: now.toISOString(), date: today, session: 'contact-search', action: SEARCH_ACTION, target: 'contact-search', company: flags.company, approval: '', detail: '' });
-    const runner = deps.runner ?? runText;
-    try {
-      text = String(runner(process.execPath, [join(paths.packRoot, 'scripts', 'chrome.mjs'), 'read', url, '--people', '--frame', '--root', paths.root, '--data-dir', paths.dataDir], { cwd: paths.root, timeout: 120000 }) ?? '');
-    } catch (err) {
-      say(`contact-search: LinkedIn page not read (${String(err?.stdout ?? err?.message ?? err).split('\n')[0]})`);
+    const res = await (deps.readPage ?? readPage)({ paths, id: `contacts:${flags.company}`, url, today, say: () => {} });
+    if (!res?.ok) {
+      if (res?.reason === 'sign-in') await pauseForSignIn({ paths, config, url, now, today, deps });
+      say(`contact-search: LinkedIn page not read (skipped: ${res?.reason ?? 'error'}; the browser queue lists it)`);
       return 7;
     }
-    const page = splitFrame(text, url);
-    text = page.text;
-    const seen = await observeLinkedIn({ paths, config, page, now, today, deps });
-    if (seen.mode !== 'run') {
-      say(`contact-search: LinkedIn showed a ${seen.verdict.state} page; LinkedIn jobs are ${seen.mode}`);
+    const { finishPeople } = await import('../lib/linkedin-read.mjs');
+    const done = await finishPeople({ paths, config, output: res.output, company: flags.company, url, now, today, deps });
+    if (done.mode !== 'run') {
+      say(`contact-search: LinkedIn showed a ${done.state} page; LinkedIn jobs are ${done.mode}`);
       return 3;
     }
+    say(`contact-search: ${done.read} people read at ${flags.company}`);
+    return 0;
   }
   const people = parsePeople(text, flags.company);
   const ranked = rankContacts(people, { school: config.outreach?.school ?? '' });
@@ -203,6 +212,10 @@ export function dueCompanies({ queue = [], found = [], contactRows = [], actionR
 // single search (the risk acknowledgement, the guard and the hourly limit). The first wait or refusal stops the run; the
 // remaining companies wait for the next run.
 async function cmdDue({ paths, config, flags, now, today, deps, say }) {
+  if (!readGateOpen(config, deps.probe !== undefined ? deps.probe : readProbeRecord(paths))) {
+    say('contact-search: skipped: scheduled reads off; the browser queue lists the due contact searches (run my browser queue)');
+    return 0;
+  }
   const actionRows = await readActionLog(join(paths.dataDir, 'action-log.tsv'));
   const { rows: found } = await readTsv(join(paths.dataDir, FOUND_FILE));
   const { rows: contactRows } = await readTsv(join(paths.dataDir, 'contacts.tsv'));
@@ -214,7 +227,7 @@ async function cmdDue({ paths, config, flags, now, today, deps, say }) {
   }
   let searched = 0;
   for (const company of due) {
-    const code = await cmdSearch({ paths, config, flags: { ...flags, company, file: undefined }, now, today, deps, say });
+    const code = await cmdSearch({ paths, config, flags: { ...flags, company, file: undefined }, now, today, deps, say, viaDue: true });
     if (code === 0) {
       searched++;
       continue;
