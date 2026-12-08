@@ -4,10 +4,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import * as yaml from 'js-yaml';
 import plugin from '../../plugins/github-lists/index.mjs';
 import { readTsv } from '../../lib/tsv.mjs';
 import * as H from '../helpers/feed-harness.mjs';
+import { ingestSteps, robotsGatePortals, sliceScan } from '../../lib/ingest.mjs';
 const readText = H.readText;
 
 const RAW = 'https://raw.githubusercontent.com/example-org/';
@@ -294,5 +297,77 @@ test('never-read lists go first even when an earlier list was read but deferred'
     assert.equal(registry.sources.find((r) => r.name === 'list-c').last_read, H.TODAY);
   } finally {
     s.cleanup();
+  }
+});
+
+// M-001-S27: the robots.txt gate on unverified-provider portals entries before the upstream scan.mjs run. A fixture
+// robots.txt per host through an injected fetch; the injected runner stands in for upstream and records what it saw.
+test('M-001-S27 a robots.txt that disallows one new-provider entry keeps it out of scan.mjs through CAREER_OPS_PORTALS and names it; allowed and greenhouse entries run unchanged', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ingest-gate-'));
+  const dataDir = join(root, 'data');
+  mkdirSync(dataDir);
+  writeFileSync(join(root, 'portals.yml'), [
+    'tracked_companies:',
+    '  - name: Example Health',
+    '    careers_url: https://examplehealth.taleo.example/careersection/2/jobsearch.ftl',
+    '    provider: taleo',
+    '    enabled: true',
+    '  - name: Example District',
+    '    careers_url: https://www.schoolspring.example/jobs?employer=1',
+    '    provider: schoolspring',
+    '    enabled: true',
+    '  - name: Example Robotics',
+    '    careers_url: https://boards.greenhouse.io/examplerobotics',
+    '    enabled: true',
+    '',
+  ].join('\n'));
+  const robotsFor = { 'examplehealth.taleo.example': 'User-agent: *\nDisallow: /careersection/\n', 'www.schoolspring.example': 'User-agent: *\nAllow: /\n' };
+  const fetched = [];
+  const fetchFn = async (input) => {
+    const u = new URL(String(input?.url ?? input));
+    fetched.push(u.href);
+    if (u.pathname !== '/robots.txt') throw new Error(`gate fetched more than robots.txt: ${u.href}`);
+    return new Response(robotsFor[u.hostname] ?? '', { status: robotsFor[u.hostname] ? 200 : 404 });
+  };
+  const gate = await robotsGatePortals({ root, fetch: fetchFn, env: {} });
+  try {
+    assert.deepEqual([...gate.skipped], ['Example Health']);
+    assert.equal(gate.notes.length, 1);
+    assert.match(gate.notes[0], /^scan: Example Health skipped \(robots\.txt: .+\)$/);
+    assert.ok(!fetched.some((u) => u.includes('greenhouse')), 'a greenhouse entry is not gated');
+
+    const seen = [];
+    const runner = (cmd, args, opts = {}) => {
+      const file = opts.env?.CAREER_OPS_PORTALS;
+      seen.push({ script: args[0], args: args.slice(1), entries: file ? yaml.load(readFileSync(file, 'utf8')).tracked_companies : null });
+      return 'scan ok';
+    };
+    ingestSteps({ root, dataDir, packRoot: root, today: '2026-12-08', runner, step: (name, fn) => (name === 'scan' ? fn() : null), portalsGate: gate });
+    const scanRun = seen.find((s) => s.script.endsWith('scan.mjs'));
+    assert.ok(scanRun.entries, 'scan.mjs got CAREER_OPS_PORTALS');
+    const byName = Object.fromEntries(scanRun.entries.map((e) => [e.name, e]));
+    assert.equal(byName['Example Health'].enabled, false);
+    assert.equal(byName['Example District'].enabled, true);
+    assert.equal(byName['Example Robotics'].enabled, true);
+    assert.equal(byName['Example District'].careers_url, 'https://www.schoolspring.example/jobs?employer=1');
+
+    seen.length = 0;
+    sliceScan({ root, dataDir, upstream: (script, args, opts) => runner(process.execPath, [script, ...args], opts), today: '2026-12-08', gate });
+    assert.deepEqual(seen.map((s) => s.args.at(-1)).sort(), ['Example District', 'Example Robotics'], 'the sliced scan never starts the disallowed company');
+  } finally {
+    gate.cleanup();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('M-001-S27 with every new-provider entry allowed the gate writes no copy and scan.mjs runs on portals.yml as it is', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ingest-gate-'));
+  writeFileSync(join(root, 'portals.yml'), 'tracked_companies:\n  - name: Example District\n    careers_url: https://www.schoolspring.example/jobs\n    provider: schoolspring\n    enabled: true\n');
+  try {
+    const gate = await robotsGatePortals({ root, fetch: async () => new Response('', { status: 404 }), env: {} });
+    assert.equal(gate.file, null);
+    assert.deepEqual(gate.notes, []);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });

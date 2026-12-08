@@ -16,7 +16,7 @@ import { createClock } from '../lib/clock.mjs';
 import { ConfigError, deepMerge, validateConfig } from '../lib/config.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { ProfileParseError, mergeProfileAnswers } from '../lib/profile-answers.mjs';
-import { effectiveTitleRules, loadMerged, toUpstreamTerms } from '../lib/presets.mjs';
+import { UNVERIFIED_NOTE, effectiveTitleRules, loadMerged, toUpstreamTerms } from '../lib/presets.mjs';
 import { upsertPortalsBlock, yamlBlockRe } from '../lib/shared/portals-block.mjs';
 import { writeAtomic } from '../lib/tsv.mjs';
 import { runCycle } from '../scripts/cycle.mjs';
@@ -141,9 +141,12 @@ export function locationTerms(locations) {
 // A seed that names an upstream provider carries that provider's config (api, phenom, ibm); without it upstream's scan
 // cannot read the board, so every key after careers_url is written through.
 // watch_only is pack metadata for the audit, not an upstream key, so it is not written.
-function companyLines({ name, careers_url, watch_only: _w, ...config }) {
+// An unverified seed (lib/presets.mjs UNVERIFIED_PROVIDERS) is written disabled under a comment naming it, as
+// scripts/preset-portals.mjs writes it: nothing reads its host until the student enables it on purpose.
+function companyLines({ name, careers_url, watch_only: _w, unverified, ...config }) {
   const extra = Object.keys(config).length ? yaml.dump(config, { lineWidth: -1 }).trimEnd().split('\n').map((l) => `    ${l}`) : [];
-  return [`  - name: ${q(name)}`, `    careers_url: ${careers_url}`, ...extra, '    enabled: true'];
+  const note = unverified === true ? [`  # ${String(name).replace(/[\r\n]+/g, ' ')}: ${UNVERIFIED_NOTE}`] : [];
+  return [...note, `  - name: ${q(name)}`, `    careers_url: ${careers_url}`, ...extra, `    enabled: ${unverified === true ? 'false' : 'true'}`];
 }
 
 function portalLines(answers, merged, cfg, abbreviations, researched = new Set()) {

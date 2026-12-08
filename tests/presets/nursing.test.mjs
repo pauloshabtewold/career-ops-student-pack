@@ -14,13 +14,15 @@ function check(title, preset = loadPreset(ID)) {
   return isEligible(row, { cycle: { ...CYCLE, newgrad_years: [2027, 2028] }, titleRules: preset.title_rules, earlyCareer: preset.early_career });
 }
 
-test('W-020-S1 nursing validates with 50 to 150 seed employers, each exactly name and careers_url over https', () => {
+// A seed naming a provider (the unverified Taleo hospital seeds) carries that provider's keys; presets.test.mjs M-006-S12
+// checks those, so here only seeds without a provider are held to exactly name and careers_url.
+test('W-020-S1 nursing validates with 50 to 150 seed employers, each name and careers_url over https', () => {
   const p = loadPreset(ID);
   assert.equal(p.id, ID);
   assert.equal(p.name, 'Nursing');
   assert.ok(p.seed_employers.length >= 50 && p.seed_employers.length <= 150, `${p.seed_employers.length} seeds`);
   for (const [i, e] of p.seed_employers.entries()) {
-    assert.deepEqual(Object.keys(e).sort(), ['careers_url', 'name'], `seed ${i}`);
+    if (!e.provider) assert.deepEqual(Object.keys(e).sort(), ['careers_url', 'name'], `seed ${i}`);
     assert.match(e.careers_url, /^https:\/\//, `seed ${i}`);
   }
 });

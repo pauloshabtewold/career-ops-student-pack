@@ -5,8 +5,11 @@
 // Usage: daily.mjs [--root R] [--data-dir D] [--today YYYY-MM-DD] [--log-file F] [--via-scheduled] [--dry-run]
 // --dry-run prints the planned steps and writes nothing. --via-scheduled is passed only by scheduled.mjs.
 // Files: data/.student-daily.lock (run lock), data/.snapshots/<date>/, data/digest/student-<date>.md, data/run-log.md
-// The digest's Today section comes from lib/digest.mjs: applied, outreach this week, replies waiting, missed runs
-// (data/.missed-runs.txt from scheduled.mjs), the day's token estimate and, every 50 submitted applications, the skill list.
+// The digest's Today section comes from lib/digest.mjs: applied, outreach this week, replies waiting, the rows waiting in
+// the pipeline's Flagged section, missed runs (data/.missed-runs.txt from scheduled.mjs), the day's token estimate, on
+// Sundays the applied rows of the week by source (lib/feed-health.mjs appliedBySource) and, every 50 submitted
+// applications, the skill list. Flagged rows unresolved for 14 days move to Skipped (scripts/flagged.mjs expire), and the
+// scan step reads a portals.yml copy without the entries robots.txt denies (lib/ingest.mjs robotsGatePortals).
 // The Pipeline section also counts the rows waiting for triage and names the boards the weekly ATS sweep added to
 // portals.yml since the last digest; the Run health section judges data/student-runs.tsv with the shared
 // run-health-core.mjs (the hourly checks once the ledger holds an hourly row).
@@ -15,10 +18,10 @@ import { dirname, join } from 'node:path';
 import { UsageError, parseArgs, runCli, isMain } from '../lib/args.mjs';
 import { ISO_DATE, createClock } from '../lib/clock.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
-import { LockTimeoutError, acquireLock, releaseLock } from '../lib/dir-lock.mjs';
-import { feedHealth } from '../lib/feed-health.mjs';
-import { ingestStepNames, ingestSteps, presetFeedPlugins, stepRunners } from '../lib/ingest.mjs';
-import { parsePipeline, sectionRows } from '../lib/pipeline-md.mjs';
+import { LockTimeoutError, acquireLock, releaseLock, withLock } from '../lib/dir-lock.mjs';
+import { appliedBySource, feedHealth } from '../lib/feed-health.mjs';
+import { ingestStepNames, ingestSteps, presetFeedPlugins, robotsGatePortals, stepRunners } from '../lib/ingest.mjs';
+import { parsePipeline, sectionRows, serializePipeline } from '../lib/pipeline-md.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { oneLine, stepErrorText } from '../lib/text.mjs';
 import { defaultRunner } from '../lib/upstream.mjs';
@@ -41,6 +44,8 @@ import { MISSED_FILE } from './scheduled.mjs';
 import { readProbeRecord } from '../lib/read-runner.mjs';
 import { readGateOpen } from '../lib/shared/read-runner-core.mjs';
 import { outreachState } from './outreach-state.mjs';
+import { expireRows, flaggedCount } from './flagged.mjs';
+import { writeAtomic } from '../lib/tsv.mjs';
 
 const HOUR_MS = 3600000;
 const DAY_MS = 24 * HOUR_MS;
@@ -110,7 +115,7 @@ function feedsFor(root, config) {
   }
 }
 
-function runSteps({ root, dataDir, packRoot, today, config, limits, runner, results, flags }) {
+function runSteps({ root, dataDir, packRoot, today, config, limits, runner, results, flags, portalsGate = null }) {
   const step = (name, fn) => {
     try {
       const out = fn();
@@ -140,7 +145,7 @@ function runSteps({ root, dataDir, packRoot, today, config, limits, runner, resu
     step('audit-portals', () => upstream('audit-portals.mjs', ['--summary']));
     writeFileSync(markerFile, `${today.slice(0, 7)}\n`);
   }
-  ingestSteps({ root, dataDir, packRoot, today, runner, step, sweep: isSunday(today), feeds: feedsFor(root, config), flag: (line) => flags.push(line), alerts: alertsOn(config, dataDir) });
+  ingestSteps({ root, dataDir, packRoot, today, runner, step, sweep: isSunday(today), feeds: feedsFor(root, config), flag: (line) => flags.push(line), alerts: alertsOn(config, dataDir), portalsGate });
   // Weekly look-alike suggestions (zero model calls); they are suggestions in data/lookalike-suggestions.md only.
   if (isSunday(today)) step('lookalike', () => pack('lookalike.mjs', ['--today', today]));
   step('after-apply', () => pack('after-apply.mjs', ['due', '--today', today]));
@@ -203,6 +208,8 @@ async function digestSummary({ root, dataDir, today, nowMs, config, limits }) {
       // PD-028: the 7-day mean of the usage ledger once it holds measured days, else the constants; still an estimate.
       estimate: perDayEstimate(config, { ledgerRows: await readLedger(dataDir).catch(() => []), today }),
       skillList: skill.lines,
+      flagged: flaggedCount(readIf(join(dataDir, 'pipeline.md'))),
+      appliedBySource: isSunday(today) ? appliedBySource({ dataDir, today }) : null,
       filterReport: isSunday(today) ? (await weeklyFilterReport({ dataDir, today })).lines : null,
       ...waitingCounts(listBatches(dataDir).map((id) => readBatch(dataDir, id))),
     }) };
@@ -292,11 +299,48 @@ async function dryRunReport({ root, dataDir, today }) {
   return 0;
 }
 
+// Flagged rows unresolved for 14 days move to Skipped under the pipeline lock; a failure costs one note, never the run.
+async function expireFlagged(dataDir, today, notes) {
+  const file = join(dataDir, 'pipeline.md');
+  if (!existsSync(file)) return;
+  try {
+    const res = await withLock(file, () => {
+      const doc = parsePipeline(readFileSync(file, 'utf8'));
+      const out = expireRows(doc, today);
+      if (out.expired + out.stamped) writeAtomic(file, serializePipeline(doc));
+      return out;
+    });
+    if (res.expired) notes.push(`flagged: ${res.expired} row(s) unresolved for 14 days moved to Skipped ('flagged, not resolved')`);
+  } catch (err) {
+    notes.push(`flagged rows not expired (${oneLine(err.message)})`);
+  }
+}
+
+// The robots.txt gate for the scan step, taken before the steps because it fetches; a gate that throws leaves the scan
+// as it was and costs one note.
+async function scanGate(root, config, notes, fetchFn) {
+  if (!config) return null;
+  try {
+    const gate = await robotsGatePortals({ root, fetch: fetchFn });
+    notes.push(...gate.notes);
+    return gate;
+  } catch (err) {
+    notes.push(`scan: robots.txt check not run (${oneLine(err.message)})`);
+    return null;
+  }
+}
+
 // The steps, the digest and the zero-token ledger rows of one locked run; returns how many steps failed and ran.
-async function lockedRun({ root, dataDir, packRoot, today, now, config, limits, runner, notes }) {
+async function lockedRun({ root, dataDir, packRoot, today, now, config, limits, runner, notes, fetchFn }) {
   const results = [];
   const flags = [];
-  runSteps({ root, dataDir, packRoot, today, config, limits, runner, results, flags });
+  const portalsGate = await scanGate(root, config, notes, fetchFn);
+  try {
+    runSteps({ root, dataDir, packRoot, today, config, limits, runner, results, flags, portalsGate });
+  } finally {
+    portalsGate?.cleanup();
+  }
+  if (config) await expireFlagged(dataDir, today, notes);
   const { lines: summary, skillMade } = config ? await digestSummary({ root, dataDir, today, nowMs: now().getTime(), config, limits }) : { lines: [], skillMade: false };
   const health = config ? await runHealthLines({ dataDir, config, nowMs: now().getTime() }) : [];
   const failedCount = writeDigest({ dataDir, today, results, notes, flags, summary, health, config });
@@ -308,7 +352,8 @@ async function lockedRun({ root, dataDir, packRoot, today, now, config, limits, 
 }
 
 // Always returns 0, so a scheduler never retries; a failed step is a line in the digest.
-export async function dailyRun({ root, dataDir, packRoot, today, now, logFile, runner = defaultRunner, dryRun = false, viaScheduled = false }) {
+// fetchFn: fetch-shaped, for the scan step's robots.txt gate only.
+export async function dailyRun({ root, dataDir, packRoot, today, now, logFile, runner = defaultRunner, dryRun = false, viaScheduled = false, fetchFn = globalThis.fetch }) {
   const say = (line) => {
     console.log(line);
     if (logFile) appendFileSync(logFile, `${line}\n`);
@@ -334,7 +379,7 @@ export async function dailyRun({ root, dataDir, packRoot, today, now, logFile, r
     : [];
   try {
     log(`START ${stamp()} student-daily ${today}`);
-    const { failedCount, ran } = await lockedRun({ root, dataDir, packRoot, today, now, config, limits, runner, notes });
+    const { failedCount, ran } = await lockedRun({ root, dataDir, packRoot, today, now, config, limits, runner, notes, fetchFn });
     log(`END ${stamp()} student-daily ok=${ran - failedCount} failed=${failedCount}`);
     say(`student-daily: ${ran - failedCount} step(s) ok, ${failedCount} failed; digest at data/digest/student-${today}.md`);
     // The health line reads the digest just written; a failure to build it never fails the run.

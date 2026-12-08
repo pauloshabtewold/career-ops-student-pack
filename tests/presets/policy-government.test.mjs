@@ -70,3 +70,18 @@ test('W-017 no policy-government seed points at governmentjobs.com', () => {
     assert.ok(!/governmentjobs\.com/i.test(e.careers_url), `${e.name} points at governmentjobs.com`);
   }
 });
+
+// CI-M-001-051, adapted: the plan put NEOGOV agency seeds here, but every NEOGOV agency board lives on
+// governmentjobs.com, which W-017 bars because its robots.txt disallows all bots. The school-board NEOGOV host
+// (schooljobs.com) and the SchoolSpring, AppliTrack and HigherEdJobs seeds live in the education preset instead.
+test('CI-M-001-051 NEOGOV, SchoolSpring, AppliTrack and HigherEdJobs seeds validate in education and none points at governmentjobs.com', () => {
+  const edu = loadPreset('education').seed_employers;
+  for (const provider of ['neogov', 'schoolspring', 'applitrack', 'higheredjobs']) {
+    const seeds = edu.filter((e) => e.provider === provider);
+    assert.ok(seeds.length > 0, `education has a ${provider} seed`);
+    for (const e of seeds) assert.equal(e.unverified, true, `${e.name} ships unverified`);
+  }
+  for (const e of [...loadPreset(ID).seed_employers, ...edu]) {
+    assert.ok(!/governmentjobs\.com/i.test(e.careers_url), `${e.name} points at governmentjobs.com`);
+  }
+});

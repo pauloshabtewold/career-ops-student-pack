@@ -34,7 +34,8 @@ test('M-009-S1 software-cs validates with 50 to 150 seed employers, each with na
   assert.ok(seeds.length >= 50 && seeds.length <= 150, `${seeds.length} seed employers`);
   for (const [i, e] of seeds.entries()) {
     assert.ok(e.name && e.careers_url, `seed ${i}`);
-    assert.match(e.careers_url, BOARD_URL, `seed ${i} ${e.name}`);
+    // The unverified hackernews and builtin seeds name their provider and point at a listing page, not an ATS board.
+    assert.match(e.careers_url, e.provider ? /^https:\/\// : BOARD_URL, `seed ${i} ${e.name}`);
   }
 });
 

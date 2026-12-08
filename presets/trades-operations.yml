@@ -1,0 +1,188 @@
+# Manufacturers, utilities, retailers and logistics firms hiring apprentices, technicians and operations associates.
+id: trades-operations
+name: "Trades and operations: facilities, maintenance, logistics, plant operations"
+coverage:
+  level: semi-automated
+  note: "Semi-automated: the seed employer list covers about 55 manufacturers, utilities, retailers and logistics firms on Workday and SmartRecruiters boards the scan reads, so apprentice, technician and operations associate postings reach your ranking daily. Facilities and logistics firms on iCIMS boards ship as disabled seeds until a maintainer checks each board's robots.txt and that it reads without a sign-in. Union apprenticeships and local contractors post on their own sites; keep an Indeed alert for them."
+title_rules:
+  include:
+    - "apprentice"
+    - "technician"
+    - "maintenance"
+    - "facilities"
+    - "operations associate"
+    - "plant"
+    - "production"
+    - "logistics"
+    - "warehouse"
+    - "electrician"
+    - "hvac"
+    - "mechanic"
+    - "operator"
+    - "machinist"
+    - "welder"
+    - "fleet"
+  exclude:
+    - "inside sales|sales (rep|representative|associate)"
+    - "recruit"
+    - "driver"
+    - "software"
+early_career: "\\b(apprentice(ship)?|trainee|intern(ship)?|co-?op|entry[- ]level|early[- ]career|new ?grad(uate)?|associate|technician|helper|operator|rotational)\\b"
+recruiting_calendar:
+  rollover_month: 1
+  lead_months: 4
+  terms:
+    - {name: Spring, start_month: 3}
+    - {name: Summer, start_month: 6}
+    - {name: Fall, start_month: 9}
+sources:
+  github_lists: []
+  alerts:
+    - name: "Handshake saved search"
+      how: "Save searches for maintenance technician, apprentice and operations associate."
+      site: handshake
+      search: "maintenance technician"
+    - name: "Indeed job alerts"
+      how: "Plants, utilities and contractors post technician and apprentice roles on Indeed; the inbox step reads the alert mail."
+      site: indeed
+      search: "apprentice technician"
+    - name: "LinkedIn job alerts"
+      how: "Create alerts for operations associate and maintenance technician."
+      site: linkedin
+      search: "operations associate"
+    - name: "Apprenticeship programs"
+      how: "Union locals and state apprenticeship offices take applications on their own schedule; check them by hand."
+search_terms:
+  - "maintenance technician apprentice"
+  - "facilities technician"
+  - "operations associate"
+  - "production technician"
+  - "logistics coordinator entry level"
+  - "plant operations trainee"
+seed_employers:
+  - name: "Target"
+    careers_url: https://target.wd5.myworkdayjobs.com/targetcareers
+  - name: "The Home Depot"
+    careers_url: https://homedepot.wd5.myworkdayjobs.com/CareerDepot
+  - name: "Lowe's"
+    careers_url: https://lowes.wd5.myworkdayjobs.com/LWS_External_CS
+  - name: "Procter & Gamble"
+    careers_url: https://pg.wd5.myworkdayjobs.com/1000
+  - name: "The Coca-Cola Company"
+    careers_url: https://coke.wd1.myworkdayjobs.com/coca-cola-careers
+  - name: "Kimberly-Clark"
+    careers_url: https://kimberlyclark.wd1.myworkdayjobs.com/GLOBAL
+  - name: "General Motors"
+    careers_url: https://generalmotors.wd5.myworkdayjobs.com/Careers_GM
+  - name: "Caterpillar"
+    careers_url: https://cat.wd5.myworkdayjobs.com/CaterpillarCareers
+  - name: "Boeing"
+    careers_url: https://boeing.wd1.myworkdayjobs.com/EXTERNAL_CAREERS
+  - name: "RTX"
+    careers_url: https://globalhr.wd5.myworkdayjobs.com/REC_RTX_Ext_Gateway
+  - name: "Northrop Grumman"
+    careers_url: https://ngc.wd1.myworkdayjobs.com/Northrop_Grumman_External_Site
+  - name: "Dow"
+    careers_url: https://dow.wd1.myworkdayjobs.com/ExternalCareers
+  - name: "Sysco"
+    careers_url: https://sysco.wd5.myworkdayjobs.com/syscocareers
+  - name: "Nike"
+    careers_url: https://nike.wd1.myworkdayjobs.com/nke
+  - name: "3M"
+    careers_url: https://3m.wd1.myworkdayjobs.com/Search
+  - name: "GE Vernova"
+    careers_url: https://gevernova.wd5.myworkdayjobs.com/Vernova_ExternalSite
+  - name: "C.H. Robinson"
+    careers_url: https://chrobinson.wd5.myworkdayjobs.com/CHRobinson
+  - name: "Maersk"
+    careers_url: https://maersk.wd3.myworkdayjobs.com/Maersk_Careers
+  - name: "Mondelez International"
+    careers_url: https://mdlz.wd3.myworkdayjobs.com/External
+  - name: "GE Aerospace"
+    careers_url: https://geaerospace.wd5.myworkdayjobs.com/GE_ExternalSite
+  - name: "Johnson Controls"
+    careers_url: https://jci.wd5.myworkdayjobs.com/JCI
+  - name: "Rockwell Automation"
+    careers_url: https://rockwellautomation.wd1.myworkdayjobs.com/External_Rockwell_Automation
+  - name: "Clorox"
+    careers_url: https://clorox.wd1.myworkdayjobs.com/Clorox
+  - name: "Jabil"
+    careers_url: https://jabil.wd5.myworkdayjobs.com/Jabil_Careers
+  - name: "Air Products"
+    careers_url: https://airproducts.wd5.myworkdayjobs.com/AP0001
+  - name: "Masco"
+    careers_url: https://masco.wd1.myworkdayjobs.com/Masco
+  - name: "Illinois Tool Works"
+    careers_url: https://itw.wd5.myworkdayjobs.com/External
+  - name: "Michelin"
+    careers_url: https://michelinhr.wd3.myworkdayjobs.com/Michelin
+  - name: "Flex"
+    careers_url: https://flextronics.wd1.myworkdayjobs.com/Careers
+  - name: "Tyson Foods"
+    careers_url: https://tysonfoods.wd5.myworkdayjobs.com/TSN
+  - name: "Expeditors"
+    careers_url: https://careers.smartrecruiters.com/expeditors
+  - name: "Wabtec"
+    careers_url: https://careers.smartrecruiters.com/wabtec
+  - name: "Pentair"
+    careers_url: https://careers.smartrecruiters.com/pentair
+  - name: "Micron"
+    careers_url: https://micron.wd1.myworkdayjobs.com/External
+  - name: "Applied Materials"
+    careers_url: https://amat.wd1.myworkdayjobs.com/External
+  - name: "Medtronic"
+    careers_url: https://medtronic.wd1.myworkdayjobs.com/MedtronicCareers
+  - name: "Stryker"
+    careers_url: https://stryker.wd1.myworkdayjobs.com/StrykerCareers
+  - name: "Cardinal Health"
+    careers_url: https://cardinalhealth.wd1.myworkdayjobs.com/EXT
+  - name: "McKesson"
+    careers_url: https://mckesson.wd3.myworkdayjobs.com/External_Careers
+  - name: "General Dynamics"
+    careers_url: https://gdit.wd5.myworkdayjobs.com/External_Career_Site
+  - name: "Leidos"
+    careers_url: https://leidos.wd5.myworkdayjobs.com/External
+  - name: "Blue Origin"
+    careers_url: https://blueorigin.wd5.myworkdayjobs.com/BlueOrigin
+  - name: "Sierra Space"
+    careers_url: https://sierraspace.wd1.myworkdayjobs.com/Sierra_Space_External_Career_Site
+  - name: "Stellantis"
+    careers_url: https://stellantis.wd3.myworkdayjobs.com/External_Career_Site_ID01
+  - name: "Carrier"
+    careers_url: https://carrier.wd5.myworkdayjobs.com/jobs
+  - name: "DuPont"
+    careers_url: https://dupont.wd5.myworkdayjobs.com/Jobs
+  - name: "Chevron"
+    careers_url: https://chevron.wd5.myworkdayjobs.com/jobs
+  - name: "ConocoPhillips"
+    careers_url: https://conocophillips.wd1.myworkdayjobs.com/External
+  - name: "Baker Hughes"
+    careers_url: https://bakerhughes.wd5.myworkdayjobs.com/BakerHughes
+  - name: "Duke Energy"
+    careers_url: https://dukeenergy.wd1.myworkdayjobs.com/search
+  - name: "Microchip Technology"
+    careers_url: https://careers.smartrecruiters.com/microchip
+  - name: "Western Digital"
+    careers_url: https://careers.smartrecruiters.com/westerndigital
+  - name: "KLA"
+    careers_url: https://kla.wd1.myworkdayjobs.com/Search
+  - name: "ABM Industries"
+    careers_url: https://careers-abm.icims.com/jobs/search?ss=1
+    provider: icims
+    unverified: true
+  - name: "Ryder System"
+    careers_url: https://careers-ryder.icims.com/jobs/search?ss=1
+    provider: icims
+    unverified: true
+  - name: "Cintas"
+    careers_url: https://careers-cintas.icims.com/jobs/search?ss=1
+    provider: icims
+    unverified: true
+assessment_domains:
+  - "hirevue.com"
+  - "criteriacorp.com"
+archetypes:
+  - "Maintenance or facilities technician"
+  - "Operations or production associate"
+  - "Logistics coordinator"
+employer_policies: []

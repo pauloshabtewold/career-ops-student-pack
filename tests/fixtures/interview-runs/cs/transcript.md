@@ -1,7 +1,7 @@
 # SYNTHETIC FIXTURE: recorded personalization interview, set cs (invented person, test data only)
 
 Resume: tests/fixtures/resumes/cs.md | Persona: tests/fixtures/answers/cs.json
-Preset set: software-cs, mis-business-analytics, finance-economics, accounting, engineering-mech-elec, policy-government, consulting, cybersecurity, marketing-business, statistics-math-actuarial, supply-chain-operations, nursing, byo-employer-list (snapshot 1e38ac4)
+Preset set: software-cs, mis-business-analytics, finance-economics, accounting, engineering-mech-elec, policy-government, consulting, cybersecurity, marketing-business, statistics-math-actuarial, supply-chain-operations, nursing, education, healthcare, trades-operations, byo-employer-list (snapshot 1e38ac4)
 
 Run date: 2026-10-29. Invented person, school and employers; test data only. Script: interview/interview.md, Parts A to D. Commands ran against the pack snapshot; sign-ins, plugin enables and the live agent runs are recorded as a fixture would show them.
 

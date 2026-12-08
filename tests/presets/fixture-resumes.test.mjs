@@ -17,8 +17,10 @@ export const FIXTURE_RESUMES = Object.freeze({
   accounting: ['accounting.md'],
   consulting: ['consulting.md'],
   cybersecurity: ['cybersecurity.md'],
+  education: ['education.md'],
   'engineering-mech-elec': ['mechanical.md', 'electrical.md'],
   'finance-economics': ['finance.md'],
+  healthcare: ['healthcare.md'],
   'marketing-business': ['marketing.md'],
   'mis-business-analytics': ['mis.md'],
   nursing: ['nursing.md'],
@@ -26,6 +28,7 @@ export const FIXTURE_RESUMES = Object.freeze({
   'software-cs': ['cs.md'],
   'statistics-math-actuarial': ['statistics.md'],
   'supply-chain-operations': ['supply-chain.md'],
+  'trades-operations': ['trades.md'],
 });
 
 const presets = readdirSync(join(PACK_ROOT, 'presets')).filter((f) => f.endsWith('.yml') && !['OWNERS.yml', 'byo-employer-list.yml'].includes(f)).map((f) => f.replace(/\.yml$/, ''));

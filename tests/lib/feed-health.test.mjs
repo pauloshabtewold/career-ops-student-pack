@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { feedHealth, feedOf } from '../../lib/feed-health.mjs';
+import { appliedBySource, feedHealth, feedOf } from '../../lib/feed-health.mjs';
 
 const TODAY = '2026-10-27';
 const HIST_HEAD = 'date\tfeed\trows\n';
@@ -100,6 +100,40 @@ test('no feed step in the results reports it and writes nothing', () => {
   const s = setup();
   try {
     assert.deepEqual(feedHealth({ dataDir: s.dir, today: TODAY, results: ok('snapshot') }), ['- no feed step ran']);
+  } finally {
+    s.cleanup();
+  }
+});
+
+// M-001-S18
+test('M-001-S18 applied rows of the last 7 days are counted per feed from the tracker and scan history', () => {
+  const s = setup({ scan: [scanRow(1, { portal: 'github:list-a' }), scanRow(2, { portal: 'github:list-b' }), scanRow(3, { portal: 'greenhouse' })] });
+  const row = (n, date, status, url) => `| ${n} | ${date} | Example Robotics | Data Intern ${n} | 4.0/5 | ${status} | ❌ | - | ${url} |`;
+  const tracker = [
+    '# Applications Tracker',
+    '',
+    '| # | Date | Company | Role | Score | Status | PDF | Report | Notes |',
+    '|---|------|---------|------|-------|--------|-----|--------|-------|',
+    row(1, '2026-10-26', 'Applied', 'https://example.com/jobs/1'),
+    row(2, '2026-10-22', 'Interview', 'https://example.com/jobs/2'),
+    row(3, '2026-10-25', 'Rejected', 'https://example.com/jobs/3'),
+    row(4, '2026-10-24', 'Applied', 'https://www.usajobs.gov/job/123456'),
+    row(5, '2026-10-26', 'Evaluated', 'https://example.com/jobs/5'),
+    row(6, '2026-10-20', 'Applied', 'https://example.com/jobs/6'),
+    '',
+  ].join('\n');
+  writeFileSync(join(s.dir, 'applications.md'), tracker);
+  try {
+    assert.equal(appliedBySource({ dataDir: s.dir, today: TODAY }), 'applied rows by source, last 7 days: github-lists 2, scan 1, usajobs 1');
+  } finally {
+    s.cleanup();
+  }
+});
+
+test('M-001-S18 a week with no applied rows says none, and a missing tracker is not an error', () => {
+  const s = setup();
+  try {
+    assert.equal(appliedBySource({ dataDir: s.dir, today: TODAY }), 'applied rows by source, last 7 days: none');
   } finally {
     s.cleanup();
   }
