@@ -8,8 +8,8 @@ import { profileAnswers, scratch } from '../helpers/profile-harness.mjs';
 const HEAD = '# hand edited\ncandidate:\n  full_name: "Jordan Testwell"\n  email: "jordan.testwell@example.com"\n';
 const BLOCK = ['application_answers:', '  work_authorization: US citizen', '  requires_sponsorship: false', '  eeo:', '    gender: fake-gender-a'].join('\n');
 const TAIL = 'target_roles:\n  primary:\n    - Fake role\n';
-const QUESTION = 'Why do you want to work here?';
-const ANSWER = 'Fake reason about the team';
+const QUESTION = 'Which programming language do you like best?';
+const ANSWER = 'Fake answer about Python';
 const labelOf = (u) => (typeof u === 'string' ? u : u?.label ?? u?.question ?? '');
 
 // M-002-S3-osdr
@@ -27,12 +27,12 @@ test('M-002-S3-osdr an answer saved once with profile-answers learn fills the sa
     assert.ok(text.startsWith(HEAD), 'bytes before the block unchanged');
     assert.ok(text.endsWith(TAIL), 'bytes after the block unchanged');
     const answers = yaml.load(text).application_answers;
-    assert.equal(answers.questions['why do you want to work here'], ANSWER);
+    assert.equal(answers.questions['which programming language do you like best'], ANSWER);
     assert.equal(answers.work_authorization, 'US citizen');
 
-    const variant = 'why do you want to WORK here';
+    const variant = 'which programming language do you like BEST';
     assert.equal(matchQuestion(answers, variant), ANSWER);
-    const match = profileAnswers(r, ['match', 'Why do you want to work here!!']);
+    const match = profileAnswers(r, ['match', 'Which programming language do you like best!!']);
     assert.equal(match.code, 0, match.text);
     assert.ok(match.stdout.includes(ANSWER), match.text);
 
@@ -47,10 +47,12 @@ test('M-002-S3-osdr an answer saved once with profile-answers learn fills the sa
   }
 });
 
-test('P3 learn refuses an EEO, demographic, health or accommodation question: those answers are set as EEO items or given by hand', async () => {
+test('P3 learn saves an EEO answer under its eeo item and a health or accommodation answer as its exact answer; a per-application question is refused', async () => {
   const { learn, ProfileAnswerError } = await import('../../lib/profile-answers.mjs');
-  for (const q of ['What is your gender identity?', 'Ethnic background', 'Will you require a reasonable accommodation?', 'Do you have any medical conditions?']) {
-    assert.throws(() => learn(q, 'fake answer'), ProfileAnswerError, q);
+  assert.deepEqual(learn('Ethnic background', 'decline'), { eeo: { race_ethnicity: 'decline' } });
+  assert.deepEqual(learn('Will you require a reasonable accommodation?', 'No'), { questions: { 'will you require a reasonable accommodation': 'No' } });
+  assert.deepEqual(learn('Do you have any medical conditions?', 'No'), { questions: { 'do you have any medical conditions': 'No' } });
+  for (const q of ['Why do you want to work here?', 'What are your salary expectations?', 'When can you start?', 'Do you have relatives employed at Example Robotics?']) {
+    assert.throws(() => learn(q, 'fake answer'), (err) => err instanceof ProfileAnswerError && /answered for each application/.test(err.message), q);
   }
-  assert.deepEqual(learn('Why do you want to work here?', 'Fake reason'), { questions: { 'why do you want to work here': 'Fake reason' } });
 });

@@ -79,14 +79,18 @@ test('M-002-S8 error: an ungrounded answer, a protected field from a saved sourc
 });
 
 // M-002-S11
-test('M-002-S11 edge: save keeps an exact answer; an EEO, protected or sensitive question exits 2 and writes nothing; rules lists the saved rules', async () => {
+test('M-002-S11 edge: save keeps an exact answer (protected ones too, an EEO one under its eeo item); a sensitive or per-application question exits 2, writing nothing; rules lists the saved rules', async () => {
   const r = sessionRoot();
   try {
     const profile = join(r.root, 'config', 'profile.yml');
     assert.equal(await r.run(['save', '--question', 'Are you open to hybrid work?', '--value', 'Yes']), 0);
     assert.match(readFileSync(profile, 'utf8'), /are you open to hybrid work: ['"]Yes['"]/);
+    assert.equal(await r.run(['save', '--question', 'Citizenship Status', '--value', 'U.S. Citizen']), 0, r.lines.join('\n'));
+    assert.equal(await r.run(['save', '--question', 'What is your gender?', '--value', 'decline']), 0, r.lines.join('\n'));
+    assert.match(readFileSync(profile, 'utf8'), /gender: ['"]?decline/);
     const before = readFileSync(profile, 'utf8');
-    for (const q of ['Citizenship Status', 'What is your gender?', 'Social Security Number']) assert.equal(await r.run(['save', '--question', q, '--value', 'x']), 2, q);
+    assert.equal(await r.run(['save', '--question', 'Social Security Number', '--value', 'x']), 2);
+    for (const q of ['Why do you want to work here?', 'Desired salary', 'Earliest start date']) assert.equal(await r.run(['save', '--question', q, '--value', 'x']), 2, q);
     assert.equal(readFileSync(profile, 'utf8'), before);
     r.lines.length = 0;
     assert.equal(await r.run(['rules']), 0);

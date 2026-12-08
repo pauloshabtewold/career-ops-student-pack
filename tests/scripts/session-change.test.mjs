@@ -38,7 +38,7 @@ test('change refuses a rule for a protected question, an unknown label and a bad
     assert.equal(await r.run(['change', ...ITEM, '--label', 'Citizenship Status', '--value', 'Other', '--save', 'rule', '--category', 'relatives', '--yes']), 2);
     assert.ok(r.lines.some((l) => /protected question; it never becomes a rule/.test(l)), r.lines.join('\n'));
     assert.equal(await r.run(['change', ...ITEM, '--label', 'Favorite color', '--value', 'Blue']), 3);
-    await assert.rejects(r.run(['change', ...ITEM, '--label', 'School', '--value', 'X', '--save', 'maybe']), /--save takes exact or rule/);
+    await assert.rejects(r.run(['change', ...ITEM, '--label', 'School', '--value', 'X', '--save', 'maybe']), /--save takes exact, rule or handle/);
     assert.equal(r.text(), before);
     assert.equal(profileOf(r), profile);
   } finally {
