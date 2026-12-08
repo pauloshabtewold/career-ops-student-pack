@@ -176,3 +176,16 @@ test('a heading the PDF writer rewrote is unchecked (a warning), never a blockin
   const html = '<h2>Dean\u2019s List</h2><p>Fall 2025</p>';
   assert.deepEqual(lineProblems(["DEAN'S LIST", 'Fall 2025'], htmlStructure(html)), { problems: [], warnings: ['unchecked: 1 row(s) or line(s) not found in the text, so their placement was not checked'] });
 });
+
+test('a bullet that opens with a later row\'s name ("Google\'s ...") is not taken for that row\'s line', () => {
+  const html = renderHtml(parseCv('# Casey Placeholder\ncasey.placeholder@example.edu\n\n## Experience\n### Data Intern | Example Co | Jan 2025 - May 2025\n- Google\'s Cloud team adopted the report\n- Wrote tests\n### Google | Jun 2024 - Aug 2024\n- Built a dashboard\n'));
+  const lines = [
+    'Casey Placeholder', 'casey.placeholder@example.edu', 'EXPERIENCE',
+    'Data Intern | Example Co Jan 2025 - May 2025', "• Google's Cloud team adopted the report", '• Wrote tests',
+    'Google Jun 2024 - Aug 2024', '• Built a dashboard',
+  ];
+  assert.deepEqual(lineProblems(lines, htmlStructure(html)), { problems: [], warnings: [] });
+  // The same row with its dates moved away still fails.
+  const moved = [...lines.slice(0, 6), 'Google', '• Built a dashboard', 'Jun 2024 - Aug 2024'];
+  assert.match(lineProblems(moved, htmlStructure(html)).problems.join('\n'), /^date-attached: "Jun 2024 - Aug 2024" is not on the line of "Google"/);
+});
