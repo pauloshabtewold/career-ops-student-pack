@@ -9,6 +9,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { shownPath, staleness } from '../lib/ats-read.mjs';
 import { isMain, parseArgs, runCli } from '../lib/args.mjs';
 import { listBatches, readBatch } from '../lib/batch-file.mjs';
 import { createClock } from '../lib/clock.mjs';
@@ -179,7 +180,10 @@ export async function setupFlow({ paths: given, flags = {}, today, deps = {} }) 
     ['installed', async () => existsSync(join(paths.packRoot, 'scripts', 'budget.mjs'))],
     ['interview', async () => Boolean(config?.onboarding?.complete)],
     ['resume', async () => {
-      if (state.resume && existsSync(join(resumeDir, 'resume.pdf'))) return true;
+      // A resume older than cv.md or the code that renders it is rebuilt, never kept (lib/ats-read.mjs staleness).
+      const st = staleness(join(resumeDir, 'resume.pdf'), { cv: existsSync(cvFile) ? cvFile : null });
+      if (state.resume && !st.missing && !st.newer.length) return true;
+      if (state.resume && !st.missing) say(`setup: your resume is older than ${st.newer.map((f) => shownPath(f, paths.root)).join(', ')}; rebuilding it`);
       if (!existsSync(cvFile)) return say('setup: resume waits for cv.md in your career-ops folder'), false;
       cachedProfile({ root: paths.root, dataDir: paths.dataDir, cacheOn: isOn('T15', { overrides: readOverrides(paths.root) }) });
       const built = await d.buildResume({ root: paths.root, cvFile, outDir: resumeDir, config });
