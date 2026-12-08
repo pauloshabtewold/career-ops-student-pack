@@ -44,7 +44,7 @@ import { readBatch, setItemShot } from '../lib/batch-file.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { isSensitive as isSensitiveField } from '../lib/profile-answers.mjs';
 import { writeAtomic } from '../lib/tsv.mjs';
-import { isProtectedQuestion } from '../lib/shared/form-answers.mjs';
+import { attestsFact, isProtectedQuestion } from '../lib/shared/form-answers.mjs';
 import { formUrlOf } from '../lib/shared/form-url.mjs';
 import { submitApprovalRefusal } from '../lib/shared/submit-words.mjs';
 
@@ -166,9 +166,10 @@ export function compareRead(plan, read) {
   const reported = new Set();
   // A required consent box the session ticks is grounded when plan.consents lists it, or when its label only agrees to a
   // document (privacy, terms, a policy or notice) and states no fact about the student; a box that certifies citizenship,
-  // work authorization, age or a record is a legal attestation and needs a plan row. Any other filled field is EXTRA.
+  // work authorization, age, a record or a protected status (attestsFact) is a legal attestation and needs a plan row,
+  // even when plan.consents lists it. Any other filled field is EXTRA.
   const consents = plan.consents ?? [];
-  const isPlannedConsent = (f) => consents.some((c) => (c.selector && c.selector === f.selector) || (c.label && low(c.label) === low(f.label))) || (kindOf(f) === 'checkbox' && Boolean(f.required) && CONSENT.test(String(f.label ?? '')) && DOC_CONSENT.test(String(f.label ?? '')) && !ATTESTS_FACT.test(String(f.label ?? '')) && !isProtectedQuestion(f.label) && !isSensitiveField({ label: f.label, type: kindOf(f) }));
+  const isPlannedConsent = (f) => (!attestsFact(f.label) && consents.some((c) => (c.selector && c.selector === f.selector) || (c.label && low(c.label) === low(f.label)))) || (kindOf(f) === 'checkbox' && Boolean(f.required) && CONSENT.test(String(f.label ?? '')) && DOC_CONSENT.test(String(f.label ?? '')) && !attestsFact(f.label) && !isSensitiveField({ label: f.label, type: kindOf(f) }));
   fields.forEach((f, i) => {
     if (used.has(i)) return;
     const group = groupOf(f);
@@ -281,9 +282,8 @@ async function cmdRecord({ paths, flags, deps, say }) {
 
 // A consent or agreement box: a required box whose label agrees, certifies, consents or acknowledges.
 const CONSENT = /\b(agree|certify|consent|acknowledge|attest|privacy|terms|understand|notice|policy)\b/i;
-// Wording that agrees to a document, and wording that states a fact about the student (never grounded by label alone).
+// Wording that agrees to a document; wording that states a fact about the student is attestsFact (lib/shared/form-answers.mjs).
 const DOC_CONSENT = /\b(privacy|terms|policy|notice|statement|data|processing|have read|been informed)\b/i;
-const ATTESTS_FACT = /\b(citizen\w*|authori[sz]ed to work|work authori[sz]ation|sponsor\w*|visa|green card|permanent resident|18|years of age|criminal|convict\w*|felon\w*|accurate|true and complete)\b/i;
 const SALARY = /\b(salary|compensation|pay|wage|hourly rate|desired rate)\b/i;
 const EXPECTED_RESUME = /^[A-Z][A-Za-z0-9]*(_[A-Z][A-Za-z0-9]*)?_resume\.pdf$/;
 // Where an answer came from, in two groups: the student's own answer in this session, or a rule, a saved answer, the

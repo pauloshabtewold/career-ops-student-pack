@@ -280,11 +280,18 @@ test('ISS-24 a filled field the plan lacks is EXTRA and blocks a clean table; a 
   const itar = compareRead(plan, read([{ selector: '#itar', label: 'I certify that I am a U.S. person under ITAR*', type: 'checkbox', checked: true, required: true, value: 'on' }]));
   assert.equal(itar.rows.find((r) => r.label === 'I certify that I am a U.S. person under ITAR*').status, 'EXTRA');
   assert.equal(itar.ok, false);
-  const itarListed = compareRead({ ...plan, consents: [{ selector: '#itar' }] }, read([{ selector: '#itar', label: 'I certify that I am a U.S. person under ITAR*', type: 'checkbox', checked: true, required: true, value: 'on' }]));
-  assert.equal(itarListed.ok, true, 'an explicit plan.consents entry grounds it');
+  // A plan.consents entry does not ground an attestation box (it would skip field resolution); a plan field row with a
+  // value grounds it like any planned field.
+  const itarBox = { selector: '#itar', label: 'I certify that I am a U.S. person under ITAR*', type: 'checkbox', checked: true, required: true, value: 'on' };
+  const itarListed = compareRead({ ...plan, consents: [{ selector: '#itar' }] }, read([itarBox]));
+  assert.equal(itarListed.rows.find((r) => r.label === itarBox.label).status, 'EXTRA', 'a plan.consents entry does not ground an attestation');
+  assert.equal(itarListed.ok, false, 'a plan.consents entry does not ground an attestation');
+  const itarPlanned = compareRead({ fields: [...plan.fields, { selector: '#itar', label: itarBox.label, kind: 'checkbox', value: 'Yes' }] }, read([itarBox]));
+  assert.equal(itarPlanned.rows.find((r) => r.label === itarBox.label).status, 'ok');
+  assert.equal(itarPlanned.ok, true, 'a plan field row with a value grounds it');
   // A box that certifies a fact about the student (citizenship, work authorization, age, a record) is a legal attestation,
   // never grounded by its wording alone.
-  for (const label of ['I certify that I am a U.S. citizen*', 'I certify I am legally authorized to work in the United States without sponsorship', 'I acknowledge I will not require visa sponsorship', 'I certify that I am a permanent resident or green card holder', 'I certify I am over 18', 'I certify I have no criminal convictions', 'I certify that the information I provided is true and complete']) {
+  for (const label of ['I certify that I am a U.S. citizen*', 'I certify I am legally authorized to work in the United States without sponsorship', 'I acknowledge I will not require visa sponsorship', 'I certify that I am a permanent resident or green card holder', 'I certify I am over 18', 'I certify I have no criminal convictions', 'I certify that the information I provided is true and complete', 'I certify that I am eligible to work in the United States and have read the privacy notice', 'I confirm I have the right to work in the UK and agree to the data processing terms']) {
     const r = compareRead(plan, read([{ selector: '#att', label, type: 'checkbox', checked: true, required: true, value: 'on' }]));
     assert.equal(r.rows.find((x) => x.label === label).status, 'EXTRA', label);
     assert.equal(r.ok, false, label);
