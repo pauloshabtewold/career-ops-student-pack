@@ -3,8 +3,8 @@
 // student's own Chrome): searches Gmail for alert mail from LinkedIn, Indeed, Handshake and Glassdoor, reads each alert's
 // body text and link targets as text (never opening a link), parses the jobs with lib/shared/alert-parsers.mjs and hands the messages that carried jobs to the inbox step
 // (scripts/inbox.mjs, connector backend, --resolve), so the rows are staged, deduped and resolved to the employer's
-// board exactly as connector mail is; every alert job lands in Pending with check=employer-url in its notes (never in
-// Flagged), so triage still sees it and the apply session finds the employer posting first. At most GMAIL_CAP (10)
+// board exactly as connector mail is; an alert job the inbox step could not resolve to an employer posting goes to
+// Flagged (scripts/merge-post.mjs), where the browser queue asks for the employer posting. At most GMAIL_CAP (10)
 // conversations are read per run, the shared read cap, and the read's ledger row carries the step name alert-mail. Messages with no parsed job are left alone, so LinkedIn's other mail never stages a
 // row. The inbox step's seen-ids file keeps a message from being staged twice.
 // While the read gate is closed for Gmail (readGateOpen with the gmail task) the read is skipped with one line and a

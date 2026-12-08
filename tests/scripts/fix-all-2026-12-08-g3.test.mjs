@@ -9,7 +9,9 @@ import { join } from 'node:path';
 import { runHeadless, claudeFloor } from '../../lib/headless.mjs';
 import { jdRule, studentFromConfig } from '../../lib/jd-rules.mjs';
 import { CHARS_PER_WORD, MIN_BODY_WORDS, trimJobText } from '../../lib/jd-trim.mjs';
-import { resolve as resolveLever } from '../../lib/levers.mjs';
+import { leverOpts, resolve as resolveLever } from '../../lib/levers.mjs';
+import { riskRules } from '../../lib/posting-risk.mjs';
+import { resolvePaths } from '../../lib/paths.mjs';
 import { parsePipeline } from '../../lib/pipeline-md.mjs';
 import { freshnessPart, isAggregator } from '../../lib/shared/likelihood.mjs';
 import { DEFAULT_DAILY } from '../../lib/triage-budget.mjs';
@@ -100,6 +102,40 @@ test('DIF-036 a pending row already in Processed under another URL fails as a du
   assert.ok(!lines.some((l) => l.includes(jobUrl(4))), 'a I/II ladder stays open');
 });
 
+test('DIF-036 an Intern II or Co-op II title is a second work term and passes the level II rule', () => {
+  const text = pipelineText({ pending: [line(jobUrl(5), 'Globex', 'Software Engineering Intern II'), line(jobUrl(6), 'Globex', 'Mechanical Co-op II')] });
+  assert.deepEqual(prefilter({ pipelineText: text, preset: {}, config: {}, cycle: null }), []);
+});
+
+test("DIF-039 the prefilter matches dealbreakers as whole words too: 'java' leaves a JavaScript title alone, a regex dealbreaker still fires", () => {
+  const text = pipelineText({ pending: [line(jobUrl(7), 'Globex', 'JavaScript Developer Intern'), line(jobUrl(8), 'Initech', 'Java Developer Intern'), line(jobUrl(9), 'Hooli', 'Sales Intern, Commission Only')] });
+  const lines = prefilter({ pipelineText: text, preset: {}, config: { dealbreakers: ['java', 'commission[- ]only'] }, cycle: null });
+  assert.ok(!lines.some((l) => l.includes(jobUrl(7))), lines.join('\n'));
+  assert.ok(lines.some((l) => l.includes(jobUrl(8)) && /dealbreaker/.test(l)), lines.join('\n'));
+  assert.ok(lines.some((l) => l.includes(jobUrl(9)) && /dealbreaker/.test(l)), lines.join('\n'));
+  assert.equal(jdRule({ text: 'We build night shift schedules software.', location: '' }, { never: ['night shift|nights only'] }), 'never keyword');
+});
+
+test('ISS-36 leverOpts with no student root reads the default student root, the same file resolve() reads', () => {
+  // The default root is the folder above the pack, outside this repo, so the test compares the two reads instead of
+  // writing a levers.yml there.
+  const r = makeRoot();
+  try {
+    r.write('config/levers.yml', 'T13: off\n');
+    assert.deepEqual(leverOpts(undefined, r.root).overrides, { T13: 'off' });
+    assert.deepEqual(leverOpts().overrides, leverOpts(undefined, resolvePaths().root).overrides);
+    assert.equal(resolveLever('T13', { ...leverOpts(undefined, r.root), verdicts: null }).on, false);
+  } finally {
+    r.cleanup();
+  }
+});
+
+test('DIF-032 gift cards, wire transfers and cashier checks fail a posting only when the seeker pays with them', () => {
+  assert.deepEqual(riskRules({ text: 'Build services that process ACH and wire transfer requests for our bank clients.', company: 'Globex' }), []);
+  assert.deepEqual(riskRules({ text: 'Join the Gift Cards team and build APIs for our checkout.', company: 'Globex' }), []);
+  assert.ok(riskRules({ text: 'Before your first day you must pay a $95 registration fee by wire transfer.', company: 'Globex' }).includes('scam-payment'));
+  assert.ok(riskRules({ text: 'Buy three gift cards and send us the codes to reserve your laptop.', company: 'Globex' }).includes('scam-payment'));
+});
 test('DIF-041 a Claude call configured with haiku runs on sonnet; codex effort is untouched', async () => {
   assert.equal(claudeFloor('haiku'), 'sonnet');
   assert.equal(claudeFloor('claude-haiku-4-5'), 'sonnet');

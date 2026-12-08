@@ -148,7 +148,11 @@ export async function backfill({ paths, today, only = null, dryRun = false, deps
   const progressFile = join(dataDir, BACKFILL_PROGRESS);
   const pipelineFile = join(dataDir, 'pipeline.md');
   const readPipeline = () => (existsSync(pipelineFile) ? readFileSync(pipelineFile, 'utf8') : '');
-  const progress = only ? null : readJson(progressFile);
+  // Only a run cut short today or yesterday (a run past midnight, a first run the time limit stopped) resumes; an older
+  // progress file is a stale run whose staged sources would be skipped for no reason.
+  const saved = only ? null : readJson(progressFile);
+  const ageDays = (Date.parse(`${today}T00:00:00Z`) - Date.parse(`${saved?.date}T00:00:00Z`)) / 86400000;
+  const progress = ageDays >= 0 && ageDays <= 1 ? saved : null;
   // The sources an earlier, cut-short backfill staged; the merge is never skipped.
   const earlier = Object.fromEntries(Object.entries(progress?.sources ?? {}).filter(([name, status]) => status === 'staged' && names.includes(name) && name !== 'merge-post'));
   const wanted = (name) => (!only || only === name) && !earlier[name];

@@ -6,9 +6,9 @@
 //    keeps only title, url, company, location and salary
 // 3. drops company+title duplicates already in applications.md or earlier in Pending
 // 4. skips Workday reposts of a requisition already known
-// 5. moves needs-url and aggregator-host rows to Flagged, except a job-alert row (src=linkedin-alert, handshake-alert,
-//    indeed-alert or glassdoor-alert): that one goes to Pending with check=employer-url, so the employer board is
-//    looked up for it the way the personal merge-staging step does
+// 5. moves needs-url and aggregator-host rows to Flagged, job-alert rows included: the pack's Pending parser reads only
+//    http rows and nothing downstream honours a check=employer-url note, so the browser queue's flagged items, where
+//    the student finds the employer posting (scripts/flagged.mjs resolve refuses aggregator links), are the safe route
 // 6. stores a staged short link (lib/shared/short-links.mjs, go.vansh.nyc) as the employer posting it points to, with
 //    the short link kept as orig=; a short link that cannot be expanded, or points at an aggregator, stays as it is with
 //    check=url. Expanding here keeps url-key dedupe, liveness and triage on the employer address, and the expansion is
@@ -100,9 +100,6 @@ function parseLoose(line) {
 }
 
 const isPlaceholder = (url) => url.startsWith('needs-url');
-const ALERT_SRC = /^(linkedin|handshake|indeed|glassdoor)-alert$/;
-// A job-alert row with no employer address yet: kept in Pending and marked check=employer-url.
-const isAlertRow = (row) => ALERT_SRC.test(row.notes.get('src') ?? '');
 const needsEmployer = (row) => isPlaceholder(row.url) || isAggregator(hostOf(row.url));
 
 function parseStaging(text) {
@@ -123,14 +120,9 @@ function reviewPending(doc, sidecar, known, stats, changes, today) {
   pending.lines = pending.lines.flatMap((line) => {
     const row = parseLoose(line);
     if (!row || row.checkbox === null) return [line];
-    let changed = joinSidecar(row, sidecar, stats);
-    const alertNeedsUrl = needsEmployer(row) && isAlertRow(row);
-    if (alertNeedsUrl && row.notes.get('check') !== 'employer-url') {
-      row.notes.set('check', 'employer-url');
-      changed = true;
-    }
-    const placeholder = needsEmployer(row) && !alertNeedsUrl;
-    if (!placeholder && !alertNeedsUrl && known.ct.has(ctKey(row.company, row.title))) {
+    const changed = joinSidecar(row, sidecar, stats);
+    const placeholder = needsEmployer(row);
+    if (!placeholder && known.ct.has(ctKey(row.company, row.title))) {
       stats.dropped++;
       changes.push(`drop duplicate ${row.company} | ${row.title}`);
       return [];
@@ -238,11 +230,7 @@ export function plan({ doc, stagingText, applicationsText, blacklistText, sideca
       continue;
     }
     known.remember(row);
-    if (needsEmployer(row) && isAlertRow(row)) {
-      row.notes.set('check', 'employer-url');
-      added.push(formatRow(row));
-      stats.added++;
-    } else if (needsEmployer(row)) {
+    if (needsEmployer(row)) {
       const flaggedRow = { ...row, checkbox: null, notes: new Map([['flag', 'needs-url'], ...row.notes, ...(today && !row.notes.has('flagged') ? [['flagged', today]] : [])]) };
       flagged.push(formatRow(flaggedRow));
       stats.flagged++;

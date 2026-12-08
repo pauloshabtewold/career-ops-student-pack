@@ -1,5 +1,5 @@
 // Fix-all 2026-12-08, group G4 (pack side): job finding and feeds. ISS-15 DIF-014 the alert read cap and step name,
-// DIF-013 alert jobs in Pending, ISS-17 DIF-022 the liveness sweep, ISS-40 settings typos, DIF-002 DIF-005 DIF-006
+// DIF-013 alert jobs flagged (kept difference), ISS-17 DIF-022 the liveness sweep, ISS-40 settings typos, DIF-002 DIF-005 DIF-006
 // DIF-007 DIF-008 the board readers, DIF-017 the Instant alert, DIF-018 the weekly sweep, DIF-020 GitHub list discovery
 // and DIF-024 the blacklist by domain. Synthetic boards, mail, rows and people only; every fetch is a stub.
 import { test } from 'node:test';
@@ -13,7 +13,7 @@ import { parsePipeline } from '../../lib/pipeline-md.mjs';
 import { GMAIL_CAP } from '../../lib/shared/read-runner-core.mjs';
 import { DEFAULT_CAP, alertMail } from '../../scripts/alert-mail.mjs';
 import { INSTANT_ALERT_STEPS } from '../../scripts/alert-plan.mjs';
-import { SWEEP_FAMILIES, autoAddSetting, robotsVetted, runSweep, upstreamFamilies } from '../../scripts/ats-sweep.mjs';
+import { SWEEP_FAMILIES, robotsVetted, runSweep, upstreamFamilies } from '../../scripts/ats-sweep.mjs';
 import { backfillCaps } from '../../scripts/backfill.mjs';
 import { main as discoverMain, searchRepos } from '../../scripts/discover-github-lists.mjs';
 import { MULTI_PAGE_CAP, multiPageCap, rowLine } from '../../scripts/fresh-scan.mjs';
@@ -42,7 +42,7 @@ test('ISS-15 DIF-014 alert mail reads at most the shared Gmail cap and names its
   }
 });
 
-test('DIF-013 a staged alert job with no employer URL goes to Pending marked check=employer-url, while a needs-url list row is still flagged', () => {
+test('DIF-013 (kept) an alert job with no employer URL or with an aggregator URL is flagged, never left unreadable in Pending', () => {
   const doc = parsePipeline(pipelineText({}));
   const staging = [
     '- [ ] needs-url | Northwind Robotics | Software Engineer, New Grad | Pittsburgh, PA | note: src=linkedin-alert; extid=4100000001; imported=2026-12-08',
@@ -52,15 +52,12 @@ test('DIF-013 a staged alert job with no employer URL goes to Pending marked che
   const res = mergePlan({ doc, stagingText: staging, applicationsText: '', blacklistText: '', sidecar: { lookup: () => null }, today: '2026-12-08' });
   const pending = doc.blocks.find((b) => b.name === 'Pending').lines.filter((l) => l.startsWith('- ['));
   const flagged = doc.blocks.find((b) => b.name === 'Flagged').lines.filter((l) => l.trim());
-  assert.equal(pending.length, 2, pending.join('\n'));
-  assert.ok(pending.every((l) => /check=employer-url/.test(l)));
-  assert.equal(flagged.length, 1);
-  assert.match(flagged[0], /Globex/);
-  assert.equal(res.stats.flagged, 1);
-  // A later run keeps the alert row in Pending rather than flagging it then.
-  const again = parsePipeline(doc.blocks.map((b) => [b.heading, ...b.lines].filter((x) => x !== null).join('\n')).join('\n'));
-  mergePlan({ doc: again, stagingText: '', applicationsText: '', blacklistText: '', sidecar: { lookup: () => null }, today: '2026-12-09' });
-  assert.equal(again.blocks.find((b) => b.name === 'Pending').lines.filter((l) => l.startsWith('- [')).length, 2);
+  assert.equal(pending.length, 0, pending.join('\n'));
+  assert.equal(flagged.length, 3, flagged.join('\n'));
+  assert.ok(flagged.every((l) => /flag=needs-url/.test(l) && /flagged=2026-12-08/.test(l)));
+  assert.equal(res.stats.flagged, 3);
+  // Every flagged row stays readable by the flagged tools (parseRow needs an http first field or the needs-url stand-in).
+  assert.ok(flagged.some((l) => /Northwind Robotics/.test(l)) && flagged.some((l) => /Harbor Point Health/.test(l)));
 });
 
 test('ISS-17 a reason line naming a status word and a link is not read as a verdict', () => {
@@ -110,15 +107,15 @@ test('DIF-022 the liveness sweep honours --skip-days, prints one summary line an
   }
 });
 
-test("ISS-40 backfill caps refuse a non-positive or non-integer value naming the key, and auto_add 'no' turns auto-add off", () => {
+test("ISS-40 backfill caps refuse a non-positive or non-integer value naming the key, and a text auto_add stops the config load naming the key", async (t) => {
   assert.deepEqual(backfillCaps({ backfill: { first_scan: 50 } }), { first_scan: 50, alert_days: 30 });
   assert.throws(() => backfillCaps({ backfill: { first_scan: 0 } }), /backfill\.first_scan/);
   assert.throws(() => backfillCaps({ backfill: { alert_days: '30' } }), /backfill\.alert_days/);
-  assert.equal(autoAddSetting({ ats_sweep: { auto_add: 'no' } }), false);
-  assert.equal(autoAddSetting({ ats_sweep: { auto_add: 'yes' } }), true);
-  assert.equal(autoAddSetting({ ats_sweep: { auto_add: true } }), true);
-  assert.equal(autoAddSetting({}), true, 'unset keeps the shipped default on');
-  assert.equal(autoAddSetting({ ats_sweep: { auto_add: 'flase' } }), false, 'a typo is off');
+  for (const value of ['no', 'yes', 'flase']) {
+    const r = makeRoot({ config: `presets: []\nats_sweep:\n  auto_add: ${value}\n` });
+    t.after(r.cleanup);
+    await assert.rejects(loadStudentConfig({ root: r.root }), /ats_sweep\.auto_add: expected true or false/);
+  }
 });
 
 test('DIF-002 a board answer over 5 MB or a redirect aborts that board with its name and reason', async () => {
@@ -241,4 +238,18 @@ test('DIF-024 look-alike suggestions leave out a company blacklisted by name or 
   } finally {
     r.cleanup();
   }
+});
+
+test('DIF-019 a backfill progress file older than yesterday is ignored, so a new backfill runs every source again', async (t) => {
+  const { BACKFILL_PROGRESS, backfill } = await import('../../scripts/backfill.mjs');
+  const { PACK_ROOT } = await import('../helpers/script-harness.mjs');
+  const r = makeRoot({ config: 'presets: []\n' });
+  t.after(r.cleanup);
+  r.write(join('data', BACKFILL_PROGRESS), `${JSON.stringify({ date: '2026-01-01', found: false, sources: { 'github-lists': 'staged' } })}\n`);
+  const calls = [];
+  const runner = (cmd, args) => (calls.push(basename(args[0])), '');
+  const out = [];
+  await backfill({ paths: { root: r.root, dataDir: r.data, packRoot: PACK_ROOT }, today: TODAY, deps: { runner, sweep: () => null, out: (l) => out.push(l) } });
+  assert.ok(calls.includes('plugins.mjs'), `github-lists ran again: ${calls.join(', ')}`);
+  assert.ok(!/resuming/.test(out.join('\n')), out.join('\n'));
 });

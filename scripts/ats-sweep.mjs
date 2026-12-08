@@ -127,14 +127,6 @@ export function upstreamFamilies(root) {
   return keys.length ? keys : [...SWEEP_FAMILIES];
 }
 
-// config ats_sweep.auto_add read as a boolean: unset is on, true or the text yes is on, anything else (false, the text
-// no, a typo) is off.
-export function autoAddSetting(config) {
-  const v = config?.ats_sweep?.auto_add;
-  if (v === undefined || v === null) return true;
-  return v === true || String(v).trim().toLowerCase() === 'yes';
-}
-
 /**
  * Adds the eligible proposals to the student-pack sweep_companies block of portals.yml and data/sweep-added.tsv
  * (lib/shared/board-proposals.mjs addSweepBoards, the code the personal sweep runs). The new portals.yml text must parse
@@ -178,7 +170,7 @@ export async function robotsVetted(proposals, checker) {
 /**
  * One sweep. runner(cmd, args, opts) returns { code, stdout, stderr } (lib/run.mjs runResult); sources is the board
  * family list to rotate (default SWEEP_FAMILIES; an explicit ats is used as given). autoAdd is main's reading of config
- * ats_sweep.auto_add (autoAddSetting); left out, the sweep only proposes. robots is the
+ * ats_sweep.auto_add (on unless false); left out, the sweep only proposes. robots is the
  * lib/robots.mjs checker for the auto-add robots.txt check; under node --test none is made unless a test passes one,
  * so a test sweep reads no robots.txt. Writes the report and the state file and returns { proposals, sweep, ok, partial,
  * added }.
@@ -293,7 +285,8 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
   const today = createClock({ today: flags.today, timezone: config?.timezone }).today();
   const say = deps.say ?? ((l) => console.log(l));
   // A config.yml that fails to load cannot say whether the student turned auto_add off, so the sweep only proposes.
-  const autoAdd = config ? autoAddSetting(config) : false;
+  // loadStudentConfig types auto_add as a boolean, so a text yes, no or a typo stops the load naming the key.
+  const autoAdd = config ? config.ats_sweep?.auto_add !== false : false;
   if (!config) say('ats-sweep: config/student.yml not read; boards are only proposed this week');
   const res = await runSweep({ paths, today, runner: deps.runner ?? runResult, since: flags.since ?? 7, ats: flags.ats ?? '', limit: flags.limit ?? 0, autoAdd, titleOk: sweepTitleOk(config), say });
   return res.locked ? 3 : 0;
