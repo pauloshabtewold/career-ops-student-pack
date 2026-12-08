@@ -4,15 +4,21 @@
 // parsers drop other dashes and read run-together words as one), and
 // the HTML or markdown source it was rendered from must show the variant's graduation month and year. The
 // lib/ats-text.mjs checks (reading order, mid-sentence breaks, split words, broken hyphenated tokens, single column) run
-// too, and each failure line names its check.
-// Usage: check-resume.mjs --pdf FILE --html FILE --variant NAME [--root R]
+// too, and each failure line names its check. The line checks (lib/ats-read.mjs) read the PDF with pdf.js in
+// content-stream order: each date stays on its row and each heading, skill line and first bullet starts its own line, or
+// the check fails (macOS PDFKit is not run in the pack; the tagged PDF pass covers it). A PDF older
+// than its cv (--cv, else a cv.md beside the PDF, else the career-ops folder's cv.md) or the code that renders it is
+// stale and fails, naming the newer file.
+// Usage: check-resume.mjs --pdf FILE --html FILE --variant NAME [--cv FILE] [--root R]
 // Exit 0 ok, 1 mismatch (one line per problem), 2 usage or unknown variant.
 import { existsSync, readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { UsageError, parseArgs, runCli, isMain } from '../lib/args.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { atsTextProblems, htmlSections } from '../lib/ats-text.mjs';
 import { extractPdfText } from '../lib/pdf-text.mjs';
+import { readResume, shownPath, staleness } from '../lib/ats-read.mjs';
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
@@ -90,11 +96,20 @@ export function textLayerProblems(pdfText, { email, phone }, words = []) {
   return problems;
 }
 
-// pdf and html are file paths; config carries resume_variants.
-export async function checkResume({ pdf, html, variant, config }) {
+// The cv a PDF was built from: cv, else a cv.md beside the PDF (a per-job copy), else <root>/cv.md; null if none.
+export function cvSource(pdf, cv, root) {
+  if (cv) return cv;
+  for (const f of [join(dirname(pdf), 'cv.md'), root && join(root, 'cv.md')].filter(Boolean)) if (existsSync(f)) return f;
+  return null;
+}
+
+// pdf and html are file paths; config carries resume_variants. notes collects non-blocking lines (read warnings).
+export async function checkResume({ pdf, html, variant, config, cv, root, readers, notes = [] }) {
   const spec = (config.resume_variants ?? []).find((v) => v.name === variant);
   if (!spec) return { code: 2, problems: [`unknown resume variant ${variant}`] };
   const problems = [];
+  let pdfkit = null;
+  for (const f of staleness(pdf, { cv: cvSource(pdf, cv, root) }).newer) problems.push(`stale: PDF is older than ${shownPath(f, root)}; rebuild it with build-resume.mjs before use`);
   const buffer = readFileSync(pdf);
   const source = readFileSync(html, 'utf8');
   const pages = countPdfPages(buffer);
@@ -102,22 +117,32 @@ export async function checkResume({ pdf, html, variant, config }) {
   try {
     const text = await extractPdfText(buffer);
     problems.push(...textLayerProblems(text, sourceContacts(source), sourceWords(source)));
-    if (text.trim()) problems.push(...atsTextProblems(text, { sections: htmlSections(source), sourceText: source, words: sourceWords(source), glued: false }));
+    if (text.trim()) {
+      problems.push(...atsTextProblems(text, { sections: htmlSections(source), sourceText: source, words: sourceWords(source), glued: false }));
+      const read = await readResume({ pdf, html: source, readers });
+      problems.push(...read.pdfjs.problems.map((p) => `ats-read: ${p}`));
+      for (const w of read.pdfjs.warnings) notes.push(`note: ats-read warning (pdf.js): ${w}`);
+      for (const p of [...read.pdfkit.problems, ...read.pdfkit.warnings]) notes.push(`note: ats-read (PDFKit, not blocking): ${p}`);
+      pdfkit = read.pdfkit.ran ? (read.pdfkit.problems.length ? `PDFKit read: ${read.pdfkit.problems.length} problem(s), see notes` : 'PDFKit read: OK') : `PDFKit read: ${read.pdfkit.note}`;
+    }
   } catch (err) {
     problems.push(`PDF text layer could not be read: ${err.message}`);
   }
   if (!mentionsGraduation(source, spec.graduation)) problems.push(`source does not show graduation ${spec.graduation} for variant ${variant}`);
-  return { code: problems.length ? 1 : 0, problems, pages };
+  return { code: problems.length ? 1 : 0, problems, pages, ...(pdfkit ? { pdfkit } : {}) };
 }
 
 async function main() {
-  const { flags } = parseArgs(process.argv.slice(2), { flags: { pdf: 'string', html: 'string', variant: 'string' } });
-  if (!flags.pdf || !flags.html || !flags.variant) throw new UsageError('usage: check-resume.mjs --pdf FILE --html FILE --variant NAME');
+  const { flags } = parseArgs(process.argv.slice(2), { flags: { pdf: 'string', html: 'string', variant: 'string', cv: 'string' } });
+  if (!flags.pdf || !flags.html || !flags.variant) throw new UsageError('usage: check-resume.mjs --pdf FILE --html FILE --variant NAME [--cv FILE]');
   for (const f of [flags.pdf, flags.html]) if (!existsSync(f)) throw new UsageError(`no such file ${f}`);
-  const config = await loadStudentConfig({ root: resolvePaths({ root: flags.root }).root });
+  const { root } = resolvePaths({ root: flags.root });
+  const config = await loadStudentConfig({ root });
   if (!config) throw new UsageError('config/student.yml is missing');
-  const res = await checkResume({ pdf: flags.pdf, html: flags.html, variant: flags.variant, config });
-  if (res.code === 0) console.log(`check-resume: OK ${flags.variant} (${res.pages} page${res.pages === 1 ? '' : 's'})`);
+  const notes = [];
+  const res = await checkResume({ pdf: flags.pdf, html: flags.html, variant: flags.variant, config, cv: flags.cv, root, notes });
+  for (const n of notes) console.log(n);
+  if (res.code === 0) console.log(`check-resume: OK ${flags.variant} (${res.pages} page${res.pages === 1 ? '' : 's'}${res.pdfkit ? `, ${res.pdfkit}` : ''})`);
   else for (const p of res.problems) console.log(`check-resume: ${p}`);
   return res.code;
 }
