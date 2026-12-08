@@ -13,6 +13,9 @@
 // The Pipeline section also counts the rows waiting for triage and names the boards the weekly ATS sweep added to
 // portals.yml since the last digest; the Run health section judges data/student-runs.tsv with the shared
 // run-health-core.mjs (the hourly checks once the ledger holds an hourly row).
+// The after-apply step gets the count of replies waiting and prints 'today:' lines, which open the Today section as its
+// due-today block; when anything is due, sendDuePing sends one count-only ping through lib/outreach-ping.mjs (kind due:
+// a push only with outreach.ping push, always a line in data/outreach/pings.md), and a failed push never fails the run.
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { UsageError, parseArgs, runCli, isMain } from '../lib/args.mjs';
@@ -34,6 +37,7 @@ import { backlogLines } from '../lib/triage-budget.mjs';
 import { backlogCount } from './backfill.mjs';
 import { listBatches, readBatch } from '../lib/batch-file.mjs';
 import { summaryLines, waitingCounts } from '../lib/digest.mjs';
+import { ping as outreachPing } from '../lib/outreach-ping.mjs';
 import { weeklySentBy } from '../lib/outreach-state.mjs';
 import { writeHealth } from './health-line.mjs';
 import { skillList } from './skill-list.mjs';
@@ -115,13 +119,17 @@ function feedsFor(root, config) {
   }
 }
 
-function runSteps({ root, dataDir, packRoot, today, config, limits, runner, results, flags, portalsGate = null }) {
+// The after-apply 'today:' lines of a step's output, without the prefix: the digest's due-today items.
+export const todayItems = (out) => String(out ?? '').split('\n').map((l) => l.trim()).filter((l) => /^today: /.test(l)).map((l) => l.slice(7));
+
+function runSteps({ root, dataDir, packRoot, today, config, limits, runner, results, flags, portalsGate = null, repliesWaiting = null, dueToday = [] }) {
   const step = (name, fn) => {
     try {
       const out = fn();
       // github-lists puts its count line first; a time-budget deferral warning is shown as an extra line. after-apply and
-      // metrics show every line: an automatic Discard and the whole metrics notice must reach the student.
-      const extra = ['github-lists', ...AFTER_STEPS].includes(name) ? String(out ?? '').split('\n').map((l) => l.trim()).filter(Boolean).slice(1) : [];
+      // metrics show every line: an automatic Discard and the whole metrics notice must reach the student. after-apply's
+      // 'today:' lines go to the due-today block instead, so they are not listed twice.
+      const extra = ['github-lists', ...AFTER_STEPS].includes(name) ? String(out ?? '').split('\n').map((l) => l.trim()).filter(Boolean).slice(1).filter((l) => !/^today: /.test(l)) : [];
       results.push({ name, ok: true, detail: oneLine(out), extra });
     } catch (err) {
       results.push({ name, ok: false, detail: stepErrorText(err) });
@@ -148,7 +156,11 @@ function runSteps({ root, dataDir, packRoot, today, config, limits, runner, resu
   ingestSteps({ root, dataDir, packRoot, today, runner, step, sweep: isSunday(today), feeds: feedsFor(root, config), flag: (line) => flags.push(line), alerts: alertsOn(config, dataDir), portalsGate });
   // Weekly look-alike suggestions (zero model calls); they are suggestions in data/lookalike-suggestions.md only.
   if (isSunday(today)) step('lookalike', () => pack('lookalike.mjs', ['--today', today]));
-  step('after-apply', () => pack('after-apply.mjs', ['due', '--today', today]));
+  step('after-apply', () => {
+    const out = pack('after-apply.mjs', ['due', '--today', today, ...(Number.isInteger(repliesWaiting) ? ['--replies-waiting', String(repliesWaiting)] : [])]);
+    dueToday.push(...todayItems(out));
+    return out;
+  });
   step('metrics', () => pack('metrics.mjs', ['send', '--today', today]));
 }
 
@@ -195,12 +207,13 @@ async function autoSkillList({ root, dataDir, today }) {
 
 // The code-built summary (lib/digest.mjs). Any read failure becomes one line; the run never fails on it. Browser steps
 // waiting for a session are appended by the autopilot, which knows whether the read gate was open.
-async function digestSummary({ root, dataDir, today, nowMs, config, limits }) {
+async function digestSummary({ root, dataDir, today, nowMs, config, limits, dueToday = [] }) {
   try {
     const actions = await readActionLog(join(dataDir, 'action-log.tsv'));
     const state = await outreachState(dataDir, nowMs);
     const skill = await autoSkillList({ root, dataDir, today });
     return { skillMade: skill.made, lines: summaryLines({
+      dueToday,
       applied: appliedSinceLastDigest(actions, dataDir, today),
       outreach: { ...weeklySentBy(actions, nowMs), connectLimit: limits.connect_per_rolling_7d },
       replies: state.due.filter((d) => d.action === 'reply' || d.action === 'referral-ask').length,
@@ -325,20 +338,53 @@ async function scanGate(root, dataDir, config, notes, fetchFn) {
   return gate;
 }
 
+// The morning ping for the items due today: kind due, count only (lib/outreach-ping.mjs keeps it in pings.md, and posts
+// it only when outreach.ping is push). Nothing to send when nothing is due, and at most one a day: data/outreach/
+// due-ping.json holds the day of the last one, so a re-run or a catch-up run the same day sends nothing more. A failure
+// is recorded, never thrown, so the daily run still exits 0.
+export async function sendDuePing({ dataDir, config, count, fetchFn = globalThis.fetch, env = process.env, now = new Date(), today = now.toISOString().slice(0, 10) }) {
+  if (!(count > 0)) return null;
+  const mark = join(dataDir, 'outreach', 'due-ping.json');
+  try {
+    if (existsSync(mark) && JSON.parse(readFileSync(mark, 'utf8'))?.date === today) return { kept: false, pushed: false, skipped: 'already pinged today' };
+  } catch {
+    // An unreadable mark is replaced below: one more ping beats none.
+  }
+  try {
+    const res = await outreachPing({ dataDir, config: config ?? {}, kind: 'due', line: `${count} item(s) due today; see the due today block of the digest`, count, fetchFn, env, now });
+    writeFileSync(mark, `${JSON.stringify({ date: today })}\n`);
+    return res;
+  } catch (err) {
+    return { kept: false, pushed: false, error: oneLine(err?.message ?? String(err)) };
+  }
+}
+
+// Outreach replies waiting for an answer, for the after-apply due-today block; null when they cannot be read.
+async function repliesWaitingCount(dataDir, nowMs) {
+  try {
+    return (await outreachState(dataDir, nowMs)).due.filter((d) => d.action === 'reply' || d.action === 'referral-ask').length;
+  } catch {
+    return null;
+  }
+}
+
 // The steps, the digest and the zero-token ledger rows of one locked run; returns how many steps failed and ran.
-async function lockedRun({ root, dataDir, packRoot, today, now, config, limits, runner, notes, fetchFn }) {
+async function lockedRun({ root, dataDir, packRoot, today, now, config, limits, runner, notes, fetchFn, pingFetch = globalThis.fetch, env = process.env }) {
   const results = [];
   const flags = [];
+  const dueToday = [];
+  const repliesWaiting = config ? await repliesWaitingCount(dataDir, now().getTime()) : null;
   const portalsGate = await scanGate(root, dataDir, config, notes, fetchFn);
   try {
-    runSteps({ root, dataDir, packRoot, today, config, limits, runner, results, flags, portalsGate });
+    runSteps({ root, dataDir, packRoot, today, config, limits, runner, results, flags, portalsGate, repliesWaiting, dueToday });
   } finally {
     portalsGate?.cleanup();
   }
   if (config) await expireFlagged(dataDir, today, notes);
-  const { lines: summary, skillMade } = config ? await digestSummary({ root, dataDir, today, nowMs: now().getTime(), config, limits }) : { lines: [], skillMade: false };
+  const { lines: summary, skillMade } = config ? await digestSummary({ root, dataDir, today, nowMs: now().getTime(), config, limits, dueToday }) : { lines: [], skillMade: false };
   const health = config ? await runHealthLines({ dataDir, config, nowMs: now().getTime() }) : [];
   const failedCount = writeDigest({ dataDir, today, results, notes, flags, summary, health, config });
+  if (config) await sendDuePing({ dataDir, config, count: dueToday.length, fetchFn: pingFetch, env, now: now(), today });
   if (config) {
     const zero = (step, feature) => zeroRow({ date: today, step, feature, rows: 1 });
     await appendLedger(dataDir, [zero('digest', 'U5'), zero('catch-up', 'G5'), zero('reply-rates', 'G4'), ...(skillMade ? [zero('skill-gap', 'H5')] : [])]);
@@ -347,8 +393,8 @@ async function lockedRun({ root, dataDir, packRoot, today, now, config, limits, 
 }
 
 // Always returns 0, so a scheduler never retries; a failed step is a line in the digest.
-// fetchFn: fetch-shaped, for the scan step's robots.txt gate only.
-export async function dailyRun({ root, dataDir, packRoot, today, now, logFile, runner = defaultRunner, dryRun = false, viaScheduled = false, fetchFn = globalThis.fetch }) {
+// fetchFn: fetch-shaped, for the scan step's robots.txt gate only; pingFetch and env: the due ping's fetch and environment.
+export async function dailyRun({ root, dataDir, packRoot, today, now, logFile, runner = defaultRunner, dryRun = false, viaScheduled = false, fetchFn = globalThis.fetch, pingFetch = globalThis.fetch, env = process.env }) {
   const say = (line) => {
     console.log(line);
     if (logFile) appendFileSync(logFile, `${line}\n`);
@@ -374,7 +420,7 @@ export async function dailyRun({ root, dataDir, packRoot, today, now, logFile, r
     : [];
   try {
     log(`START ${stamp()} student-daily ${today}`);
-    const { failedCount, ran } = await lockedRun({ root, dataDir, packRoot, today, now, config, limits, runner, notes, fetchFn });
+    const { failedCount, ran } = await lockedRun({ root, dataDir, packRoot, today, now, config, limits, runner, notes, fetchFn, pingFetch, env });
     log(`END ${stamp()} student-daily ok=${ran - failedCount} failed=${failedCount}`);
     say(`student-daily: ${ran - failedCount} step(s) ok, ${failedCount} failed; digest at data/digest/student-${today}.md`);
     // The health line reads the digest just written; a failure to build it never fails the run.

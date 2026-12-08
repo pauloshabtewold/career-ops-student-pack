@@ -94,9 +94,13 @@ test('M-002-S21 compat-hash --write rewrites only budgetSha256, keeping key orde
 // (scripts/mail-send.mjs) added the gmail.send / apply.followup pairing after gmail.pending (was c1589598b97e88e1...).
 // The automation Chrome retirement (owner decision 2026-12-07) changed comments only: they name apply-gate.mjs,
 // applied.mjs and mail-send.mjs as the loggers of the pre-click rows instead of the deleted chrome.mjs and
-// gmail-chrome.mjs (was cd20af7942f894ad...).
+// gmail-chrome.mjs (was cd20af7942f894ad...). The interviewer exemption (next plan M-003, PD-018: an approved item with
+// interviewer=1 to an interviewer recorded in data/after-apply.json skips contacts_per_company and the one active contact
+// per company rule) moved it again (was afd0197d5c18eae8...). The M-003 review fix refusing an item past its expires
+// time (an interviewer intro after the round started) moved it once more (was 216e90bdc88837f9...).
+// The refusal of an intro written for a round that has since moved moved it again (was 023c290730252e22...).
 test('M-001-S13-vuak keep: scripts/budget.mjs and compat.json budgetSha256 stay byte-identical', () => {
-  const PINNED = 'afd0197d5c18eae843c07a6945b6198d7b99ca78b07be1c05da1b95c5e840adc';
+  const PINNED = 'bba0aa88c89fd4ec445709c84a8142fe79a6b2370fb0c07c3b7aac82a76c3a10';
   assert.equal(sha(join(PACK_ROOT, 'scripts', 'budget.mjs')), PINNED);
   assert.equal(JSON.parse(readFileSync(join(PACK_ROOT, 'compat.json'), 'utf8')).budgetSha256, PINNED);
 });

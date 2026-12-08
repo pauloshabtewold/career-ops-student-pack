@@ -12,7 +12,13 @@
 // (lib/shared/linkedin-guard.mjs over linkedin.guard rows): signed out pauses them, a checkpoint, captcha or restricted
 // page stops them until the owner clears it. Contact search and inbox reads also need the one-time LinkedIn risk
 // acknowledgement (outreach.linkedin_risk_ack) and keep their own hourly limits. An approved item scheduled for later
-// (not_before) waits (exit 4) until its time.
+// (not_before) waits (exit 4) until its time, and one past its expires time (an interviewer intro after the round
+// started) is refused, as is an intro written for a round the after-apply store now shows at another time.
+// Interviewers: an item whose batch line carries interviewer=1 and whose target is an interviewer recorded for that
+// company in data/after-apply.json skips contacts_per_company and the one-active-contact-per-company rule, so every member
+// of a panel gets a thank-you and a connect request; a thank-you to them also does not count their pre-interview intro as
+// an unanswered first message (the round was their answer). Approval, the text rails, the daily caps, the LinkedIn gap
+// and every other hygiene rule still apply, and interviewer=1 on a target the store does not hold changes nothing.
 // Exit codes: 0 ok, 2 usage, 3 refused, 4 wait, 5 needs the user.
 import { appendFileSync, existsSync, readFileSync, statSync, writeFileSync, mkdirSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
@@ -27,6 +33,7 @@ import { withLock } from '../lib/dir-lock.mjs';
 import { readBatch } from '../lib/batch-file.mjs';
 import { FOLLOWUP_MAX_DAYS, FOLLOWUP_MIN_DAYS, closedStage, contactRecords, isAppFollowup, isMessage, isNudge, lower, withPendingSends } from '../lib/outreach-state.mjs';
 import { escapeCell, readTsv } from '../lib/tsv.mjs';
+import { companyKey } from '../lib/company-key.mjs';
 import { ackGiven, guardMode, guardRefusal } from '../lib/shared/linkedin-guard.mjs';
 
 const entry = (value, unit, tighten, period) => ({ value, unit, tighten, period });
@@ -182,7 +189,7 @@ export function withLinkedInPending(rows, exceptItem = null) {
 
 const result = (status, reason, extra = {}) => ({ status, reason, remaining: null, earliest: null, ...extra });
 
-function makeContext({ action, args, history, contacts = [], config, session, now }) {
+function makeContext({ action, args, history, contacts = [], config, session, now, interviewer = null }) {
   const { values: L } = effectiveLimits(config);
   const local = createClock({ timezone: config.timezone }).localTime(now);
   const nowMs = now.getTime();
@@ -197,7 +204,7 @@ function makeContext({ action, args, history, contacts = [], config, session, no
     return null;
   };
   return {
-    action, args, config, session, L, local, nowMs, rows, contacts, remainingFrom, refuse, cap,
+    action, args, config, session, L, local, nowMs, rows, contacts, remainingFrom, refuse, cap, interviewer,
     group: groupOf(action, args),
     count: (pred) => rows.filter(pred).length,
     isToday: (r) => r.date === local.date,
@@ -287,7 +294,7 @@ function connectRule(ctx) {
   const stop =
     cap(L.connect_per_day, connects.filter(isToday).length, 'connect requests today') ||
     cap(L.connect_per_rolling_7d, connects.filter(inWeek).length, 'connect requests in the rolling 7 days') ||
-    companyCap(rows, args, L.contacts_per_company, cap) ||
+    (ctx.interviewer ? null : companyCap(rows, args, L.contacts_per_company, cap)) ||
     hygieneRefusal(ctx, 'linkedin.connect');
   return stop || noteRule(ctx, connects);
 }
@@ -319,7 +326,9 @@ function hygieneRefusal(ctx, action) {
   if (action === 'linkedin.connect' && (sheetConnect || mine.some((r) => r.action === 'linkedin.connect'))) {
     return refuse(`${args.target} already had a connection request; never invite the same person twice`, { unlogged: true });
   }
-  if (action === 'linkedin.message' || action === 'gmail.send') {
+  // A thank-you to a recorded interviewer follows the round itself, so their pre-interview intro is no unanswered first
+  // message.
+  if ((action === 'linkedin.message' || action === 'gmail.send') && ctx.interviewer?.action !== 'thanks') {
     const firsts = mine.filter(isMessage).length;
     if (lastReply === -Infinity && firsts >= L.first_message_per_target) return refuse(`${args.target} already has a first message with no reply`, { unlogged: true });
   }
@@ -332,8 +341,8 @@ function hygieneRefusal(ctx, action) {
 // The limit counts per channel: an email contact never holds the company's LinkedIn slot, and the reverse. A contacts.tsv
 // connect row is a LinkedIn contact.
 const channelOf = (action) => (action === 'gmail.send' ? 'email' : 'linkedin');
-function activeCompanyRefusal({ action, args, L, rows, contacts, nowMs, refuse }) {
-  if (!args.company) return null;
+function activeCompanyRefusal({ action, args, L, rows, contacts, nowMs, refuse, interviewer }) {
+  if (!args.company || interviewer) return null;
   const atCompany = (r) => lower(r.company) === lower(args.company);
   const channel = channelOf(action);
   const sends = rows.filter((r) => OUTREACH_SENDS.includes(r.action) && !isAppFollowup(r) && atCompany(r) && channelOf(r.action) === channel);
@@ -350,7 +359,7 @@ function activeCompanyRefusal({ action, args, L, rows, contacts, nowMs, refuse }
 
 function messageRule(ctx) {
   const { args, L, rows, count, isToday, refuse, cap } = ctx;
-  const stop = cap(L.message_per_day, count((r) => r.action === 'linkedin.message' && isToday(r)), 'messages today') || companyCap(rows, args, L.contacts_per_company, cap) || hygieneRefusal(ctx, 'linkedin.message');
+  const stop = cap(L.message_per_day, count((r) => r.action === 'linkedin.message' && isToday(r)), 'messages today') || (ctx.interviewer ? null : companyCap(rows, args, L.contacts_per_company, cap)) || hygieneRefusal(ctx, 'linkedin.message');
   if (stop) return stop;
   const first = !rows.some((r) => r.action === 'linkedin.message' && r.target === args.target);
   return first && args.length > L.opener_len ? refuse(`first message of ${args.length} characters exceeds ${L.opener_len}`) : null;
@@ -521,7 +530,13 @@ function repeatAskRefusal({ listed, args, history, batchOf, refuse }) {
 
 // An item with a send window (not_before to not_after, a morning email) goes only inside that window on some day: before
 // it, or after it, the check waits for the next window start (the same clock time on a later weekday).
-function windowWait({ listed, args, now }) {
+function windowWait({ listed, args, now, interviewer = null }) {
+  // An item with an absolute expiry (an interviewer intro expires at the round's start) is never sent after it, nor once
+  // its round has moved.
+  const expires = Date.parse(listed.expires ?? '');
+  if (now && Number.isFinite(expires) && now.getTime() >= expires) return result('refused', `item ${args.item} of batch ${args.batchId} expired at ${listed.expires}; it no longer applies`, { period: 'day', unlogged: true });
+  const moved = movedIntroRefusal({ listed, args, interviewer });
+  if (moved) return moved;
   const at = Date.parse(listed.not_before ?? '');
   const until = Date.parse(listed.not_after ?? '');
   if (!now || !Number.isFinite(at)) return null;
@@ -537,7 +552,16 @@ function windowWait({ listed, args, now }) {
   return result('refused', `item ${args.item} of batch ${args.batchId} missed its send window for two weeks; draft it again`, { period: 'day', unlogged: true });
 }
 
-function approvalRefusal({ action, args = {}, history = [], batch = null, batchOf = null, now = null }) {
+// An interviewer intro written for a round that has since moved (or is no longer scheduled) is refused, even with an
+// old approval: its day and expiry belong to the old time. interviewer is interviewerItem()'s answer.
+function movedIntroRefusal({ listed, args, interviewer }) {
+  if (listed?.action !== 'intro' || !interviewer || !listed.expires) return null;
+  if (interviewer.roundAt && Date.parse(interviewer.roundAt) === Date.parse(listed.expires)) return null;
+  const now = interviewer.roundAt ? `the interview is now at ${interviewer.roundAt}` : 'the interview is no longer scheduled';
+  return result('refused', `item ${args.item} of batch ${args.batchId} is an intro for the round at ${listed.expires}; ${now}, so it no longer applies`, { period: 'day', unlogged: true });
+}
+
+function approvalRefusal({ action, args = {}, history = [], batch = null, batchOf = null, now = null, interviewer = null }) {
   if (!SEND_KINDS.includes(action) || args.recheck) return null;
   const refuse = (reason) => result('refused', reason, { period: 'day', unlogged: true });
   if (!args.batchId || !Number.isInteger(args.item)) return refuse(`${action} needs --batch-id and --item from an approved batch`);
@@ -549,7 +573,7 @@ function approvalRefusal({ action, args = {}, history = [], batch = null, batchO
   const again = repeatAskRefusal({ listed, args, history, batchOf, refuse });
   if (again) return again;
   // Sends are spread through the day and emails go on the recipient's weekday morning: an item scheduled for later waits.
-  return windowWait({ listed, args, now });
+  return windowWait({ listed, args, now, interviewer });
 }
 
 // The CLI check: a send kind first needs its approved, unused batch item (bound to its target), then the ceilings decide.
@@ -558,9 +582,13 @@ export function evaluateCheck(opts) {
   return approvalRefusal(opts) ?? evaluate(opts);
 }
 
-/** Decides one action. history is the action-log rows, contacts the data/contacts.tsv rows; gaps are drawn at log time, not here. */
-export function evaluate({ action, args = {}, history = [], contacts = [], config = {}, session = '', now = createClock({ timezone: config.timezone }).now() }) {
-  const ctx = makeContext({ action, args, history, contacts, config, session, now });
+/**
+ * Decides one action. history is the action-log rows, contacts the data/contacts.tsv rows; gaps are drawn at log time, not
+ * here. interviewer is interviewerItem()'s answer for the item checked: { action } when it is a recorded interviewer's
+ * item, else null.
+ */
+export function evaluate({ action, args = {}, history = [], contacts = [], config = {}, session = '', now = createClock({ timezone: config.timezone }).now(), interviewer = null }) {
+  const ctx = makeContext({ action, args, history, contacts, config, session, now, interviewer });
   if (!CHECKABLE.includes(action)) return ctx.refuse(`unknown action ${action}`);
   for (const check of PREFLIGHT) {
     const refusal = check(ctx);
@@ -568,6 +596,28 @@ export function evaluate({ action, args = {}, history = [], contacts = [], confi
   }
   return ACTION_RULES[action]?.(ctx) || gapOrOk(ctx);
 }
+
+// { action, roundAt } when item args.item of batch carries interviewer=1, names args.target, and the target is an
+// interviewer recorded for args.company in the after-apply store; else null. roundAt is the start of that interview
+// (the item's job role when it names one) while it is scheduled, else ''. store is data/after-apply.json as read.
+export function interviewerItem({ batch, args = {}, store }) {
+  const listed = batch?.items?.[(args.item ?? 0) - 1];
+  if (!listed || String(listed.interviewer) !== '1' || !args.target || !args.company) return null;
+  if (lower(listed.target) !== lower(args.target) || companyKey(listed.company) !== companyKey(args.company)) return null;
+  const recorded = (store?.interviews ?? []).filter((iv) => companyKey(iv.company) === companyKey(args.company) && (iv.interviewers ?? []).some((r) => lower(r.name) === lower(args.target)));
+  if (!recorded.length) return null;
+  const round = recorded.find((iv) => listed.job == null || lower(iv.role ?? '') === lower(listed.job)) ?? null;
+  return { action: listed.action ?? null, roundAt: round?.state === 'scheduled' ? (round.at ?? '') : '' };
+}
+
+function readStore(dataDir) {
+  try {
+    return JSON.parse(readFileSync(join(dataDir, 'after-apply.json'), 'utf8'));
+  } catch {
+    return null;
+  }
+}
+const interviewerOf = (paths, flags, args) => (flags.batchId && Number.isInteger(flags.item) ? interviewerItem({ batch: readBatch(paths.dataDir, flags.batchId), args, store: readStore(paths.dataDir) }) : null);
 
 function companyCap(rows, args, limit, cap) {
   if (!args.company) return null;
@@ -852,7 +902,8 @@ async function cmdCheckLog(env) {
 
   const { rows: contacts } = await readTsv(join(paths.dataDir, 'contacts.tsv'));
   const batch = command === 'check' && SEND_KINDS.includes(action) && flags.batchId ? readBatch(paths.dataDir, flags.batchId) : null;
-  const res = evaluateCheck({ action, args: argsFrom(flags, command === 'log'), history: all, contacts, config, session, now, batch, batchOf: (id) => (id ? readBatch(paths.dataDir, id) : null) });
+  const checkArgs = argsFrom(flags, command === 'log');
+  const res = evaluateCheck({ action, args: checkArgs, history: all, contacts, config, session, now, batch, batchOf: (id) => (id ? readBatch(paths.dataDir, id) : null), interviewer: SEND_KINDS.includes(action) ? interviewerOf(paths, flags, checkArgs) : null });
   if (res.status === 'refused' && !res.repeat && !res.unlogged) {
     const scope = res.scope ?? action;
     await write([mkRow('budget.refusal', { target: scope, detail: `period=${res.period ?? 'day'};reason=${res.reason}` })]);
@@ -910,7 +961,8 @@ function logGmailPending(env) {
   const { flags, paths, config, session, clock } = env;
   const check = async (rows) => {
     const { rows: contacts } = await readTsv(join(paths.dataDir, 'contacts.tsv'));
-    const res = evaluate({ action: 'gmail.send', args: argsFrom(flags, true), history: rows, contacts, config, session, now: clock.now() });
+    const args = argsFrom(flags, true);
+    const res = evaluate({ action: 'gmail.send', args, history: rows, contacts, config, session, now: clock.now(), interviewer: interviewerOf(paths, flags, args) });
     return res.status === 'ok' ? null : res;
   };
   return logPendingRow(env, 'gmail.pending', check, [`batch=${flags.batchId}`, `item=${flags.item}`, flags.email && `email=${flags.email}`, flags.nudge && 'nudge=1', flags.followup && 'followup=1']);
@@ -924,7 +976,8 @@ function logLinkedInPending(env) {
   if (!LINKEDIN_SENDS.includes(flags.kind)) throw new UsageError(`linkedin.pending needs --kind, one of ${LINKEDIN_SENDS.join(', ')}`);
   const check = async (rows) => {
     const { rows: contacts } = await readTsv(join(paths.dataDir, 'contacts.tsv'));
-    const res = evaluateCheck({ action: flags.kind, args: argsFrom(flags), history: rows, contacts, config, session, now: clock.now(), batch: readBatch(paths.dataDir, flags.batchId), batchOf: (id) => (id ? readBatch(paths.dataDir, id) : null) });
+    const args = argsFrom(flags);
+    const res = evaluateCheck({ action: flags.kind, args, history: rows, contacts, config, session, now: clock.now(), batch: readBatch(paths.dataDir, flags.batchId), batchOf: (id) => (id ? readBatch(paths.dataDir, id) : null), interviewer: interviewerOf(paths, flags, args) });
     return res.status === 'ok' ? null : res;
   };
   const note = flags.kind === 'linkedin.connect' && flags.length > 0 ? `note=${flags.length}` : '';

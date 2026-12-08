@@ -35,9 +35,13 @@ When setup has recorded `chrome_in_schedule`, each scheduled run ends with `scri
 
 `node student/scripts/schedule.mjs pause` stops scheduled runs without removing the installed jobs; `node student/scripts/schedule.mjs resume` turns them back on (and says so when no schedule is installed). Runs missed while the computer slept are not replayed one by one: the next run runs once and the digest names the missed dates (at most 7, then a count). Days paused on purpose are not missed runs, and a run whose every step failed counts as missed.
 
+## Calendar
+
+The daily run writes data/calendar/pending.json and one `.ics` file per event: OA deadlines, interviews, thank-you and follow-up due days, offer decisions and the closing dates of postings you have not applied to yet. In a session with the Google Calendar connector connected, take each event in pending.json and look for an existing calendar event with the same iCalUID: update that event when it exists, otherwise add it, with its reminders exactly as listed. Then run `node student/scripts/after-apply.mjs calendar --mark-added <iCalUID>` for each one; an event already added is not offered again until it changes. When data/calendar/remove.json lists iCalUIDs (events that no longer apply, such as a closing date after you applied), delete the event with that iCalUID and run `node student/scripts/after-apply.mjs calendar --mark-removed <iCalUID>` for each one. Without the connector, point the user to the `.ics` files. Never send an invite to anyone.
+
 ## Digest
 
-The digest's Today section is built by code: applications sent, outreach sent this week, replies waiting, missed runs, steps waiting for Chrome and the day's token estimate. On Sundays it adds the skill gaps: requirements seen in 3 or more matched postings this week that your resume does not show, with what to learn or build.
+The digest's Today section is built by code. It opens with a `due today:` block when anything is due today (an OA deadline, an interview, a thank-you, a follow-up, an offer decision, a closing posting, a stale process or replies waiting), and when `outreach.ping` is `push` one push says how many items are due, with no names; a failed push is recorded in data/outreach/pings.md and the run still ends cleanly. Then: applications sent, outreach sent this week, replies waiting, missed runs, steps waiting for Chrome and the day's token estimate. On Sundays it adds the skill gaps: requirements seen in 3 or more matched postings this week that your resume does not show, with what to learn or build.
 
 Next: read today's digest
 Type: what ran today
