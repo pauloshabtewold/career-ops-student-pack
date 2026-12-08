@@ -27,6 +27,7 @@ import { LIMITS as LIST_LIMITS } from '../plugins/github-lists/_limits.mjs';
 import { parseSource } from '../plugins/github-lists/_parsers.mjs';
 import { rawUrl } from '../plugins/github-lists/index.mjs';
 import { DISCOVERY, buildQueries, searchRepos } from './discover-github-lists.mjs';
+import { blacklistDomainMatcher, blacklistMatcher } from './merge-post.mjs';
 
 // The documented keep rule for a list: fewer matched rows means the list does not fit this student's field.
 export const MIN_MATCHED_ROWS = 5;
@@ -210,8 +211,11 @@ async function loadContext({ paths, preset }) {
   const mergedRules = merged?.title_rules ?? {};
   const include = registry.rules?.include?.length ? registry.rules.include : mergedRules.include?.length ? mergedRules.include : wordRegex(archetypes);
   const portalsText = existsSync(paths.portalsFile) ? readFileSync(paths.portalsFile, 'utf8') : '';
+  const blacklistFile = join(paths.dataDir, 'blacklist.md');
+  const blacklistText = existsSync(blacklistFile) ? readFileSync(blacklistFile, 'utf8') : '';
   return {
     cycle,
+    blacklisted: { name: blacklistMatcher(blacklistText), domain: blacklistDomainMatcher(blacklistText) },
     registry,
     registryFile,
     merged,
@@ -283,7 +287,9 @@ async function auditSurvivors({ survivors, upstream, root, fetch, checker, sleep
 }
 
 // One board candidate through the cheap checks. Returns the survivor to audit, or null after recording why it was skipped.
-async function checkBoard(c, { known, checker, skip }) {
+// A company data/blacklist.md names, by company name or by board domain, is skipped before any request.
+async function checkBoard(c, { known, checker, skip, blacklisted }) {
+  if (blacklisted && (blacklisted.name(c.name) || blacklisted.domain(c.careers_url))) return skip(c.name, 'blacklisted in data/blacklist.md');
   const board = boardFromUrl(c.careers_url);
   if (!board) return skip(c.name, 'no supported public board, check by hand');
   const keys = [`${board.provider}:${board.slug}`, `name:${companyKey(c.name)}`];
@@ -301,7 +307,7 @@ async function vetBoards({ boards, ctx, checker, upstream, root, fetch, sleep, n
     if (i >= RESEARCH_LIMITS.max_boards) skip(c.name, 'cap reached');
     else if (now() >= deadline) skip(c.name, 'time limit reached');
     else {
-      const survivor = await checkBoard(c, { known: ctx.known, checker, skip });
+      const survivor = await checkBoard(c, { known: ctx.known, checker, skip, blacklisted: ctx.blacklisted });
       if (survivor) survivors.push(survivor);
     }
   }

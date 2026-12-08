@@ -13,7 +13,7 @@ import { parsePipeline, sectionRows } from '../lib/pipeline-md.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { effectiveTitleRules, loadMerged } from '../lib/presets.mjs';
 import { INTERN_TITLE, NEWGRAD_TITLE } from '../lib/title-patterns.mjs';
-import { locationMismatch } from '../lib/jd-rules.mjs';
+import { anyDealbreaker, locationMismatch } from '../lib/jd-rules.mjs';
 
 const ABOVE_ENTRY = [
   [/\b(senior|sr\.?|staff|principal|distinguished|director|manager|head of)\b/i, 'above entry level'],
@@ -27,6 +27,10 @@ const ABOVE_ENTRY = [
 // Nursing programs name the student's school year "senior" ("Senior Nursing Student Extern"); that is not seniority.
 // Nursing words are required so "Senior Student Success Manager" in other fields stays above entry level.
 const SENIOR_STUDENT = /\bsenior(?=\s+(?:nursing\s+student|student\s+nurse|nurse\s+(?:extern|intern))\b)/gi;
+// Level II without new-grad wording asks for experience; a ladder (I/II) is still open to entry level.
+const LEVEL_II = /\b(engineer|developer|analyst|scientist|level|grade)\s*(ii|2)\b|\bii\b/i;
+// "Intern II" or "Co-op II" is a second work term, still entry level.
+const STUDENT_TERM = /\b(intern(ship)?|co-?op|extern(ship)?|apprentice(ship)?)\b/i;
 const PHD = /\bph\.?d\b/i;
 const MS_OK = /\b(ms|m\.s\.|master'?s?)\b/i;
 const LADDER = /\b(i|1)\s*(\/|-|or|to)\s*(ii|2)\b/i;
@@ -70,6 +74,8 @@ export function prefilter({ pipelineText, applicationsText = '', preset: merged,
     const num = /^\|\s*(\d+)\s*\|/.exec(line)?.[1];
     if (num && /\|\s*(Applied|Responded|Assessment|Interview|Offer|Hired|Rejected)\s*\|/.test(line)) for (const id of jobIds(line)) appliedIds.set(id, `#${num}`);
   }
+  // A posting already in Processed (applied, skipped by the student, or done) is a duplicate under any URL spelling.
+  for (const { row } of sectionRows(doc, 'Processed')) for (const id of jobIds(row.url)) if (!appliedIds.has(id)) appliedIds.set(id, 'Processed');
   const pending = sectionRows(doc, 'Pending');
   const rules = effectiveTitleRules(merged, config);
   const keeper = new Map();
@@ -91,11 +97,12 @@ export function prefilter({ pipelineText, applicationsText = '', preset: merged,
       if (reason) break;
       if (re.test(title.replace(SENIOR_STUDENT, 'year')) && !(why === 'level III+' && ladder)) reason = why;
     }
+    if (!reason && !ladder && LEVEL_II.test(title) && !NEWGRAD_TITLE.test(title) && !STUDENT_TERM.test(title)) reason = 'level II without new-grad wording';
     if (!reason && PHD.test(title) && !MS_OK.test(title)) reason = 'PhD role';
     if (!reason) reason = newGradMismatch(title, config, cycle);
     // effectiveTitleRules leaves out the clearance and citizenship excludes for a student who is a US citizen.
     if (!reason && anyMatch(rules.exclude, title)) reason = 'excluded title';
-    if (!reason && anyMatch(config?.dealbreakers, `${title} ${row.company} ${row.location} ${(row.extra ?? []).join(' ')}`)) reason = 'dealbreaker';
+    if (!reason && anyDealbreaker(config?.dealbreakers, `${title} ${row.company} ${row.location} ${(row.extra ?? []).join(' ')}`)) reason = 'dealbreaker';
     // Row data only: a remote-only student with an on-site posting is a job-text matter and stays with triage.
     if (!reason && locationMismatch(row.location, '', config?.locations ?? []) === 'location') reason = 'location not in your list';
     if (!reason && merged?.early_career && !new RegExp(merged.early_career, 'i').test(title)) reason = 'not an early-career title';

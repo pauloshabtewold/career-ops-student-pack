@@ -14,7 +14,7 @@
 // easy_apply_hosts, contacts_format, metro_match and hold_on_pending_connect tune scoring and contact parsing (docs/usage.md).
 // Pending rows may carry a hold=YYYY-MM-DD note (held until that date; free text after the date is allowed) or a reserved-slot
 // note (free text after the key is allowed; the company's other Pending rows are blocked, not held).
-// A closes=YYYY-MM-DD note (on the row, or in the notes column of data/student-rows.tsv where the usajobs and nyc-jobs feeds
+// A closes=YYYY-MM-DD or deadline=YYYY-MM-DD note (on the row, or in the notes column of data/student-rows.tsv where the usajobs and nyc-jobs feeds
 // write it) is a posting deadline: a row closing today through 7 days out wins ties on score and says so in why; a row whose
 // date has passed is skipped and counted as closed.
 // Usage: rank-queue.mjs [--n N] [--json] [--root R] [--data-dir D] [--today YYYY-MM-DD]
@@ -68,12 +68,15 @@ const freshState = () => ({ referred: false, warm: false, connectOn: null, asked
 // Notes that withdraw a pending connection request: the contact accepted, or the student marked the contact off limits.
 const INVITE_CANCEL = /status:accepted|do-not-contact|do-not-ask|skipped/i;
 
-// contacts.tsv columns: date, company, name, stage (connect | accepted | referral-ask | referred).
+// A contact who declined or asked not to be contacted adds no referral, warm or pending state.
+const DECLINED = /status:declined|\bdeclined\b|do-not-contact/i;
+
+// contacts.tsv columns: date, company, name, stage (connect | accepted | referral-ask | referred | declined).
 function stageState(text, keyOf) {
   const state = new Map();
   for (const r of parseTsv(text).rows) {
     const key = keyOf(r.company);
-    if (!key) continue;
+    if (!key || r.stage === 'declined' || DECLINED.test(r.notes ?? '')) continue;
     const s = state.get(key) ?? freshState();
     if (r.stage === 'referred') s.referred = true;
     if (r.stage === 'accepted') s.warm = true;
@@ -113,6 +116,7 @@ function statusNotesState(text, keyOf, today) {
     const key = keyOf(cells[at.company] ?? '');
     if (!key) continue;
     const notes = cells[at.notes] ?? '';
+    if (DECLINED.test(notes)) continue;
     const s = state.get(key) ?? freshState();
     if (/status:referred/i.test(notes)) s.referred = true;
     if (/status:(?:warm|accepted)/i.test(notes)) s.warm = true;
@@ -186,9 +190,10 @@ function sidecarCloses(text) {
   return out;
 }
 
-// The posting's close date: the row's own closes= note first, else the feed sidecar; null when absent or not a real date.
+// The posting's close date: the row's own closes= (or deadline=, the triage reason's form) note first, else the feed
+// sidecar; null when absent or not a real date.
 function closeDate(row, fromSidecar) {
-  const own = CLOSES_DATE.exec(row.notes.get('closes') ?? '')?.[1];
+  const own = CLOSES_DATE.exec(row.notes.get('closes') ?? '')?.[1] ?? CLOSES_DATE.exec(row.notes.get('deadline') ?? '')?.[1];
   const date = own ?? fromSidecar.get(urlKey(row.url));
   return date && isRealDate(date) ? date : null;
 }
@@ -342,7 +347,7 @@ function scoreRow({ row, triage, key, age, state, closesIn }, { weights, marquee
   return {
     url: row.url, company: row.company, title: row.title, location: row.location, triage, likelihood: lh.value, score: weights.triage * lh.value, nudge,
     ageDays, reposts, referral, warm,
-    anomaly: /^ANOMALY/i.test(row.notes.get('reason') ?? ''), whyExtra: why, tiebreak, closesIn, key, applied: appliedBefore.has(key), track: isIntern(row.title) ? 'intern' : 'fulltime', roleType: `${roleFamily(row.title)}-${isIntern(row.title) ? 'intern' : 'fulltime'}`,
+    anomaly: [...row.notes.values()].some((v) => /\bANOMALY\b/.test(String(v))), whyExtra: why, tiebreak, closesIn, key, applied: appliedBefore.has(key), track: isIntern(row.title) ? 'intern' : 'fulltime', roleType: `${roleFamily(row.title)}-${isIntern(row.title) ? 'intern' : 'fulltime'}`,
   };
 }
 

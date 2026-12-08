@@ -85,6 +85,7 @@ rank:
   metro_match: word
   hold_on_pending_connect: true
 dealbreakers: []
+must_have: []
 judgment_keywords: []
 # Keys for the weekly second look at judgment FAIL rows.
 audit:
@@ -100,6 +101,7 @@ chrome_in_schedule: unset
 linkedin_searches: []
 # Open postings the first hourly fresh scan of a board adds to Pending, newest first; the rest are only marked seen.
 fresh_first_scan: 25
+fresh_multi_page_boards: 15
 # Weekly ATS sweep (scripts/ats-sweep.mjs): boards that pass the audit with 2 or more matches go into portals.yml on their own.
 ats_sweep:
   auto_add: true

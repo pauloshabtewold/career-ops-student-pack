@@ -47,6 +47,17 @@ import { startSweep } from './ats-sweep.mjs';
 export const BACKFILL_MARKER = 'student-backfill.json';
 export const BACKFILL_PROGRESS = 'student-backfill.progress.json';
 export const BACKFILL_DEFAULTS = Object.freeze({ first_scan: 200, alert_days: 30 });
+
+// The backfill caps from config (backfill.first_scan, backfill.alert_days) over BACKFILL_DEFAULTS. A cap set to anything
+// but a positive whole number is refused with a UsageError naming the key, so a typo never runs an unbounded or empty read.
+export function backfillCaps(config = {}) {
+  const set = config?.backfill && typeof config.backfill === 'object' ? config.backfill : {};
+  for (const key of Object.keys(BACKFILL_DEFAULTS)) {
+    if (set[key] === undefined || set[key] === null) continue;
+    if (!Number.isInteger(set[key]) || set[key] <= 0) throw new UsageError(`backfill.${key} in config/student.yml expects a positive whole number, not ${JSON.stringify(set[key])}`);
+  }
+  return { ...BACKFILL_DEFAULTS, ...set };
+}
 const REFUSED = /LinkedIn read (not allowed|paused)/;
 const STOPPED = /^fresh-scan: stopped/;
 const SEARCH_READ = /LinkedIn search .* read \(/;
@@ -130,14 +141,18 @@ export async function backfill({ paths, today, only = null, dryRun = false, deps
   const sweep = deps.sweep ?? startSweep;
   const config = (await loadStudentConfig({ root }).catch(() => null)) ?? {};
   const probe = deps.probe !== undefined ? deps.probe : readProbeRecord({ dataDir });
-  const caps = { ...BACKFILL_DEFAULTS, ...(config.backfill ?? {}) };
+  const caps = backfillCaps(config);
   const { feeds, searches } = backfillWork({ root, dataDir, config });
   const names = backfillSources(feeds);
   if (only && !names.includes(only)) throw new UsageError(`--only expects one of: ${names.join(', ')}`);
   const progressFile = join(dataDir, BACKFILL_PROGRESS);
   const pipelineFile = join(dataDir, 'pipeline.md');
   const readPipeline = () => (existsSync(pipelineFile) ? readFileSync(pipelineFile, 'utf8') : '');
-  const progress = only ? null : readJson(progressFile);
+  // Only a run cut short today or yesterday (a run past midnight, a first run the time limit stopped) resumes; an older
+  // progress file is a stale run whose staged sources would be skipped for no reason.
+  const saved = only ? null : readJson(progressFile);
+  const ageDays = (Date.parse(`${today}T00:00:00Z`) - Date.parse(`${saved?.date}T00:00:00Z`)) / 86400000;
+  const progress = ageDays >= 0 && ageDays <= 1 ? saved : null;
   // The sources an earlier, cut-short backfill staged; the merge is never skipped.
   const earlier = Object.fromEntries(Object.entries(progress?.sources ?? {}).filter(([name, status]) => status === 'staged' && names.includes(name) && name !== 'merge-post'));
   const wanted = (name) => (!only || only === name) && !earlier[name];

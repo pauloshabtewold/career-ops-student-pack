@@ -106,10 +106,26 @@ export function rotatedAts(sources, today) {
   return [...sources.slice(k), ...sources.slice(0, k)];
 }
 
-// The board families upstream scan-ats-full reads from a public directory (its SOURCES, as of compat.json's range). The
-// pack calls upstream only as a child process, so the list is kept here; docs/maintenance.md says to update it when
-// upstream adds a family, since a family missing here is not swept.
+// The board families upstream scan-ats-full reads from a public directory (its SOURCES, as of compat.json's range): the
+// fallback when the upstream checkout has no readable copy. docs/maintenance.md says to update it when upstream adds a
+// family.
 export const SWEEP_FAMILIES = Object.freeze(['greenhouse', 'lever', 'ashby', 'workday', 'icims', 'bamboohr', 'paylocity', 'join', 'workable']);
+
+// Upstream scan-ats-full's own directory families at root, read from the text of its `export const SOURCES = {` block
+// (each two-space-indented key), else SWEEP_FAMILIES. The pack runs upstream only as a child process and never imports
+// it, so the file is read, not loaded; a family upstream adds is then swept without a pack change (the personal sweep
+// reads the same SOURCES).
+export function upstreamFamilies(root) {
+  const file = join(root, 'scan-ats-full.mjs');
+  if (!existsSync(file)) return [...SWEEP_FAMILIES];
+  const text = readFileSync(file, 'utf8');
+  const start = text.search(/^export const SOURCES = \{\s*$/m);
+  if (start === -1) return [...SWEEP_FAMILIES];
+  const body = text.slice(start).split('\n').slice(1);
+  const end = body.findIndex((l) => /^\};?\s*$/.test(l));
+  const keys = (end === -1 ? [] : body.slice(0, end)).map((l) => /^ {2}([A-Za-z][\w-]*)\s*:/.exec(l)?.[1]).filter(Boolean);
+  return keys.length ? keys : [...SWEEP_FAMILIES];
+}
 
 /**
  * Adds the eligible proposals to the student-pack sweep_companies block of portals.yml and data/sweep-added.tsv
@@ -138,8 +154,14 @@ export async function robotsVetted(proposals, checker) {
       kept.push(p);
       continue;
     }
-    const verdict = await checker.check(robotsUrl(p));
-    if (verdict.allowed) kept.push(p);
+    let verdict;
+    try {
+      verdict = await checker.check(robotsUrl(p));
+    } catch (err) {
+      // An unread robots.txt is not a yes: the board stays out of portals.yml and the next boards are still checked.
+      verdict = { allowed: false, reason: `robots.txt not read (${String(err?.message ?? err).split('\n')[0]})` };
+    }
+    if (verdict?.allowed) kept.push(p);
     else lines.push(`ats-sweep: ${p.company} (${p.careers_url}) not added: ${verdict.reason}`);
   }
   return { proposals: kept, lines };
@@ -148,7 +170,7 @@ export async function robotsVetted(proposals, checker) {
 /**
  * One sweep. runner(cmd, args, opts) returns { code, stdout, stderr } (lib/run.mjs runResult); sources is the board
  * family list to rotate (default SWEEP_FAMILIES; an explicit ats is used as given). autoAdd is main's reading of config
- * ats_sweep.auto_add (true unless the student set it false); left out, the sweep only proposes. robots is the
+ * ats_sweep.auto_add (on unless false); left out, the sweep only proposes. robots is the
  * lib/robots.mjs checker for the auto-add robots.txt check; under node --test none is made unless a test passes one,
  * so a test sweep reads no robots.txt. Writes the report and the state file and returns { proposals, sweep, ok, partial,
  * added }.
@@ -160,7 +182,7 @@ export async function runSweep({ paths, today, runner = runResult, since = 7, at
   }
   try {
     writeFileSync(join(paths.dataDir, STATE_FILE), `${JSON.stringify({ ...(readJson(join(paths.dataDir, STATE_FILE)) ?? {}), lastStart: new Date().toISOString() })}\n`);
-    const order = ats ? null : rotatedAts(sources ?? SWEEP_FAMILIES, today);
+    const order = ats ? null : rotatedAts(sources ?? upstreamFamilies(paths.root), today);
     const atsArg = ats || (order ? order.join(',') : '');
     const args = [join(paths.root, 'scan-ats-full.mjs'), '--json', '--dry-run', '--since', String(since), ...(atsArg ? ['--ats', atsArg] : []), ...(limit ? ['--limit', String(limit)] : [])];
     const res = await runner(process.execPath, args, { cwd: paths.root, timeout: SWEEP_TIMEOUT_MS, maxBuffer: 256 * 1024 * 1024 });
@@ -200,10 +222,14 @@ export async function runSweep({ paths, today, runner = runResult, since = 7, at
     const head = sweep ? '' : `The sweep did not finish (exit ${res.code}${res.error?.killed ? ', stopped at the time limit' : ''}); no proposals this week.\n\n`;
     const report = proposalsMarkdown({ date: today, proposals, sweep: sweep ?? {}, autoAdd, added });
     const robotsNote = robotsLines.length ? `\n${robotsLines.map((l) => `- ${l.replace(/^ats-sweep: /, '')}`).join('\n')}\n` : '';
-    writeFileSync(join(paths.dataDir, REPORT_FILE), `${head}${report}${auditNote ? `\n${auditNote}\n` : ''}${robotsNote}`);
-    writeFileSync(join(paths.dataDir, STATE_FILE), `${JSON.stringify({ ...(readJson(join(paths.dataDir, STATE_FILE)) ?? {}), lastEnd: new Date().toISOString(), lastDate: today, ok: Boolean(sweep), partial, companiesScanned: sweep?.companiesScanned ?? null, companiesAvailable: sweep?.companiesAvailable ?? null, ats: atsArg || null, proposals: proposals.length, ...(added.length ? { added: added.map((p) => p.company), addedCount: added.length, addedAt: today } : {}), ...(robotsLines.length ? { robotsSkipped: robotsLines.map((l) => l.replace(/^ats-sweep: /, '')), robotsSkippedAt: today } : {}) })}\n`);
+    // scan-ats-full counts a board it could not fetch as scanned, so an all-unreachable week reads like a healthy empty
+    // one unless the unreachable count is listed.
+    const unreachable = Number(sweep?.unreachableBoards ?? 0);
+    const unreachableNote = unreachable > 0 ? `\n${unreachable} of the boards read were unreachable (their postings were not read).\n` : '';
+    writeFileSync(join(paths.dataDir, REPORT_FILE), `${head}${report}${unreachableNote}${auditNote ? `\n${auditNote}\n` : ''}${robotsNote}`);
+    writeFileSync(join(paths.dataDir, STATE_FILE), `${JSON.stringify({ ...(readJson(join(paths.dataDir, STATE_FILE)) ?? {}), lastEnd: new Date().toISOString(), lastDate: today, ok: Boolean(sweep), partial, companiesScanned: sweep?.companiesScanned ?? null, companiesAvailable: sweep?.companiesAvailable ?? null, unreachableBoards: sweep ? unreachable : null, ats: atsArg || null, proposals: proposals.length, ...(added.length ? { added: added.map((p) => p.company), addedCount: added.length, addedAt: today } : {}), ...(robotsLines.length ? { robotsSkipped: robotsLines.map((l) => l.replace(/^ats-sweep: /, '')), robotsSkippedAt: today } : {}) })}\n`);
     await appendLedger(paths.dataDir, zeroRow({ date: today, step: 'ats-sweep', feature: 'U1', rows: proposals.length }));
-    say(sweep ? `ats-sweep: ${sweep.companiesScanned ?? '?'}${partial ? ` of ${sweep.companiesAvailable ?? '?'}` : ''} boards read${partial ? ' (partial: stopped early)' : ''}, ${sweep.postingsKept ?? 0} matching postings, ${proposals.length} board proposal(s) in data/${REPORT_FILE}` : `ats-sweep: scan-ats-full did not finish (exit ${res.code}); see data/${REPORT_FILE}`);
+    say(sweep ? `ats-sweep: ${sweep.companiesScanned ?? '?'}${partial ? ` of ${sweep.companiesAvailable ?? '?'}` : ''} boards read${partial ? ' (partial: stopped early)' : ''}${unreachable > 0 ? ` (${unreachable} unreachable)` : ''}, ${sweep.postingsKept ?? 0} matching postings, ${proposals.length} board proposal(s) in data/${REPORT_FILE}` : `ats-sweep: scan-ats-full did not finish (exit ${res.code}); see data/${REPORT_FILE}`);
     return { proposals, sweep, ok: Boolean(sweep), partial, added };
   } finally {
     rmSync(join(paths.dataDir, LOCK_FILE), { force: true });
@@ -259,6 +285,7 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
   const today = createClock({ today: flags.today, timezone: config?.timezone }).today();
   const say = deps.say ?? ((l) => console.log(l));
   // A config.yml that fails to load cannot say whether the student turned auto_add off, so the sweep only proposes.
+  // loadStudentConfig types auto_add as a boolean, so a text yes, no or a typo stops the load naming the key.
   const autoAdd = config ? config.ats_sweep?.auto_add !== false : false;
   if (!config) say('ats-sweep: config/student.yml not read; boards are only proposed this week');
   const res = await runSweep({ paths, today, runner: deps.runner ?? runResult, since: flags.since ?? 7, ats: flags.ats ?? '', limit: flags.limit ?? 0, autoAdd, titleOk: sweepTitleOk(config), say });
