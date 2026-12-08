@@ -225,3 +225,41 @@ test('a salary question takes the comp part for the row track: hourly for an int
     const plan = await planRow(unknown, { ...ctx, comp, form: { url: unknown.url, fields } });
     assert.equal(salary(plan), undefined, 'no track: asked, not filled');
   }));
+
+// M-004: a batch item carries the top 3 missing requirements from its pipeline row's missing= note, the batch page shows
+// them, and --replan is gone (an unknown flag exits 2).
+test('M-004 fill-plan items carry the top missing requirements from the row note, and --replan is refused as an unknown flag', async () => {
+  const { fillPlans } = await import('../../scripts/fill-plan.mjs');
+  const { readBatch } = await import('../../lib/batch-file.mjs');
+  const { line, pipelineText } = await import('../helpers/script-harness.mjs');
+  const { echoReply } = await import('../helpers/tailor-stubs.mjs');
+  await withRoot(async ({ root, dataDir }) => {
+    writeFileSync(join(root, 'config', 'profile.yml'), 'candidate:\n  full_name: "Jordan Testwell"\n  email: "jordan.testwell@example.com"\n');
+    writeFileSync(join(root, 'cv.md'), CV);
+    writeFileSync(join(dataDir, 'pipeline.md'), pipelineText({ pending: [line(GH_URL, 'Example Robotics', 'Software Engineering Intern', 'Remote', 'triage=3.8; missing=Kubernetes / Go / Rust / Scala')] }));
+    const deps = {
+      fieldsFor: () => ({ url: GH_URL, fields: NO_COVER_FIELDS.filter((f) => f.name !== 'question_fav') }),
+      fetchJob: async () => JOB_TEXT,
+      headless: async (opts) => (opts.step === 'tailor-resume' ? { text: echoReply(opts.prompt), usage: null, model: 'sonnet' } : opts.step === 'review' ? { text: 'VERDICT: CLEAN', usage: null, model: 'sonnet' } : { text: '' }),
+      buildResume: async (o) => {
+        mkdirSync(o.outDir, { recursive: true });
+        writeFileSync(join(o.outDir, 'resume.html'), '<html><body>Jordan Testwell</body></html>');
+        writeFileSync(join(o.outDir, 'resume.pdf'), '%PDF-1.4\n%%EOF\n');
+        return { code: 0, html: join(o.outDir, 'resume.html'), pdf: join(o.outDir, 'resume.pdf') };
+      },
+      atsCheck: async () => ({ ok: true, problems: [] }),
+    };
+    const row = { url: GH_URL, company: 'Example Robotics', title: 'Software Engineering Intern', score: 41, triage: 3.8, track: 'intern', jobText: JOB_TEXT };
+    const said = [];
+    const res = await fillPlans({ paths: { root, dataDir, packRoot: PACK_ROOT }, rows: [row], today: '2026-12-07', deps, say: (l) => said.push(l) });
+    assert.equal(res.ids.length, 1, said.join('\n'));
+    assert.deepEqual(readBatch(dataDir, res.ids[0]).items[0].missing, ['Kubernetes', 'Go', 'Rust']);
+    assert.match(readFileSync(join(dataDir, 'batches', `${res.ids[0]}.md`), 'utf8'), /^ {3}missing: Kubernetes \/ Go \/ Rust$/m);
+  });
+  const { spawnSync } = await import('node:child_process');
+  await withRoot(async ({ root, dataDir }) => {
+    const out = spawnSync(process.execPath, [join(PACK_ROOT, 'scripts', 'fill-plan.mjs'), '--replan', '--batch-id', '2026-12-07-apply-1', '--item', '1', '--root', root, '--data-dir', dataDir], { cwd: PACK_ROOT, encoding: 'utf8' });
+    assert.equal(out.status, 2, out.stdout + out.stderr);
+    assert.match(out.stdout + out.stderr, /--replan/);
+  });
+});

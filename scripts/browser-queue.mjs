@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // The browser queue: every piece of browser work waiting for a live session in the student's own Chrome (Claude in
-// Chrome, or the Codex Chrome plugin), in one fixed order: the LinkedIn guard, reply reads, approved applications ready
-// to fill, approved sends, forms to read, then catch-up reads (the ones the schedule skipped or that are due, and up to
+// Chrome, or the Codex Chrome plugin), in one fixed order: the LinkedIn guard, reply reads, applications to fill (every
+// unsubmitted, unblocked apply item; no approval), approved sends, forms to read, then catch-up reads (the ones the schedule skipped or that are due, and up to
 // FLAGGED_MAX rows of the pipeline's Flagged section waiting for an employer URL or a browser read). It only
 // lists and orders work and gates LinkedIn page reads: it never clicks, fills, submits or sends. Each item names the
 // gate that does the work (modes/run.md, modes/browser-queue.md). A LinkedIn read spends its budget at begin, before the
@@ -29,7 +29,7 @@ import { readTsv } from '../lib/tsv.mjs';
 import { NOTHING_WAITING, TOKEN_TTL_MS, linkedinAction, listableSkip, orderItems, renderQueue } from '../lib/shared/browser-queue.mjs';
 import { ackGiven, guardMode, guardRefusal } from '../lib/shared/linkedin-guard.mjs';
 import { CAPTURE_SCRIPT, parseCapture, readOutputFromCapture } from '../lib/shared/page-capture.mjs';
-import { approvedUnsent, submittedLinks } from './autopilot.mjs';
+import { submittedLinks, unsubmittedApply } from './autopilot.mjs';
 import { CEILINGS, approvedItem, evaluate } from './budget.mjs';
 import { dueCompanies, peopleSearchUrl } from './contact-search.mjs';
 import { FOUND_FILE, loadQueue } from './outreach-day.mjs';
@@ -48,9 +48,9 @@ const SESSION = 'browser-queue';
 export const fillGate = (batchId, item, tabUrl) => [
   `modes/run.md 'apply to N' or 'fill batch B': open a new tab in the Claude tab group straight to the ATS apply URL in plan.url (${tabUrl || 'the ATS apply URL'}), never a short link;`,
   `the session process is modes/apply-loop.md step 5: the code fill first (node student/scripts/session-fill.mjs page-script ${batchId} ${item}, the script it prints run once in the form's tab with javascript_tool), then Claude for the rest, recording each value with session-fill.mjs answer --input FILE; upload plan.resume with file_upload on the hidden file input;`,
-  `after the resume upload read every field back with the script session-fill.mjs read-script --batch-id ${batchId} --item ${item} prints, run apply-gate.mjs record --batch-id ${batchId} --item ${item} --read FILE --shot PNG and show the student the table and a screenshot; the student clicks Submit themselves;`,
-  `or they say 'submit it' and the session reads the form again into a file and runs apply-gate.mjs record --batch-id ${batchId} --item ${item} --read FILE --submit --words '<their words>' (it refuses when the page differs from the table they were shown and otherwise runs the budget check and logs apply.pending) and clicks Submit only after it exits 0, then reads the confirmation page;`,
-  `a refusal or no confirmation stops the session and the student clicks; then the submitted command applied.mjs --batch-id ${batchId} --item ${item}`,
+  `ask every blank required field in one message (session-fill.mjs leftovers --batch-id ${batchId} --item ${item}); after the resume upload read every field back with the script session-fill.mjs read-script --batch-id ${batchId} --item ${item} prints, run apply-gate.mjs record --batch-id ${batchId} --item ${item} --read FILE --shot PNG and show the student the table and the summary, which ends with Submit?;`,
+  `if the student clicks Submit themselves and says submitted, run applied.mjs --batch-id ${batchId} --item ${item}; when they say submit (for example 'submit it') the session reads the form again into a file and runs apply-gate.mjs record --batch-id ${batchId} --item ${item} --read FILE --submit --words '<their words>' (it refuses words without submit, a page that differs from the summary and a reached cap, and otherwise logs apply.pending) and clicks Submit only after it exits 0, then reads the confirmation page and runs applied.mjs --batch-id ${batchId} --item ${item};`,
+  `if the site refuses the click or no confirmation shows: apply-gate.mjs blocked --batch-id ${batchId} --item ${item} --reason '<what the page showed>', and tell the student to check first whether the application went through (a confirmation page or email) and only if it did not, to click Submit themselves in that tab or come back to it later`,
 ].join(' ');
 
 const readJson = (file, fallback) => {
@@ -115,13 +115,13 @@ async function applyItems(dataDir, rows) {
   const done = submittedLinks(dataDir, rows);
   const fill = [];
   const forms = [];
-  for (const it of await approvedUnsent(dataDir)) {
-    if (it.finish || done.has(String(it.link).toLowerCase())) continue;
+  for (const it of await unsubmittedApply(dataDir)) {
+    if (done.has(String(it.link).toLowerCase())) continue;
     const plan = readJson(planFileOf(dataDir, it), null);
     if (Array.isArray(plan?.fields) && plan.fields.length) {
       fill.push({ id: `fill:${it.batchId}:${it.item}`, kind: 'fill', target: `${it.company} (batch ${it.batchId} item ${it.item})`, gate: fillGate(it.batchId, it.item, plan?.url) });
     } else if (it.link) {
-      forms.push({ id: formId(it.link), kind: 'form', target: `${it.company} ${it.link}`, gate: `open ${it.link} in a Claude tab, read the form with the session form read (modes/run.md), then fill-plan.mjs --replan for batch ${it.batchId} item ${it.item}` });
+      forms.push({ id: formId(it.link), kind: 'form', target: `${it.company} ${it.link}`, gate: `open ${it.link} in a Claude tab, read the form with the session form read (modes/run.md), then fill it in the session with session-fill.mjs for batch ${it.batchId} item ${it.item} (modes/apply-loop.md)` });
     }
   }
   return { fill, forms };
@@ -131,7 +131,7 @@ function formRows(dataDir) {
   const dir = join(dataDir, FIELDS_DIR);
   const rows = readJson(join(dataDir, FORMS_FILE), []);
   return (Array.isArray(rows) ? rows : []).filter((r) => /^https:\/\//.test(String(r?.url ?? '')) && !existsSync(formFieldsFile(dir, r.url))).map((r) => ({
-    id: formId(r.url), kind: 'form', target: `${r.company ?? ''} ${r.url}`.trim(), gate: `open ${r.url} in a Claude tab, read the form with the session form read (modes/run.md), then fill-plan.mjs --replan`,
+    id: formId(r.url), kind: 'form', target: `${r.company ?? ''} ${r.url}`.trim(), gate: `open ${r.url} in a Claude tab, read the form with the session form read (modes/run.md), then session-fill.mjs import-read saves it for the next fill plan`,
   }));
 }
 

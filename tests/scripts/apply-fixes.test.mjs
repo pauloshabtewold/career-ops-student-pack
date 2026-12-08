@@ -164,17 +164,19 @@ test('S5 setup-flow reads config/levers.yml: T15 off writes no profile cache, on
   assert.equal(await run('T15: off\n'), false, 'the student turned T15 off');
 });
 
-test('N4 a second approval adds items to the batch instead of replacing the first', async () => {
+test('N4 batch approve on an apply batch exits 3 with the one line and logs nothing', async () => {
   const r = scratch();
   try {
     const [id] = writeBatches(r.dataDir, { date: TODAY, kind: 'apply', items: [1, 2, 3].map((n) => ({ company: `Example Co ${n}`, role: 'Data Intern', score: 4.1, preview: 'Fake.', link: row(n).url })) });
     const logged = [];
-    const runner = (_node, args) => (logged.push(args[args.indexOf('--items') + 1]), { code: 0, stdout: '', stderr: '' });
+    const said = [];
+    const runner = (_node, args) => (logged.push(args), { code: 0, stdout: '', stderr: '' });
     const argv = (words) => ['approve', id, words, '--root', r.root, '--data-dir', r.dataDir, '--today', TODAY];
-    assert.equal(await batchMain(argv('submit 1'), { runner, say: () => {} }), 0);
-    assert.equal(await batchMain(argv('submit 3'), { runner, say: () => {} }), 0);
-    assert.deepEqual(logged, ['1', '3']);
-    assert.deepEqual(readBatch(r.dataDir, id).approved.items, [1, 3]);
+    assert.equal(await batchMain(argv('submit 1'), { runner, say: (l) => said.push(l) }), 3);
+    assert.deepEqual(logged, [], 'nothing logged');
+    assert.equal(said.length, 1, said.join('\n'));
+    assert.match(said[0], /applications need no batch approval/);
+    assert.equal(readBatch(r.dataDir, id).approved, null);
   } finally {
     r.cleanup();
   }
@@ -188,7 +190,7 @@ test('NIT apply.pending rechecks the daily submit cap under the lock: the pendin
     const items = Array.from({ length: 10 }, (_, i) => i + 1);
     assert.equal(budget(['log', 'batch.approve', '--batch-id', 'b-caps-1', '--items', items.join(','), '--approval', 'approve all']).status, 0);
     assert.equal(budget(['log', 'batch.approve', '--batch-id', 'b-caps-2', '--items', '1', '--approval', 'approve all']).status, 0);
-    const pending = (id, n, co) => budget(['log', 'apply.pending', '--batch-id', id, '--item', String(n), '--company', `Example Co ${co}`, '--target', `https://example.com/jobs/${co}`]);
+    const pending = (id, n, co) => budget(['log', 'apply.pending', '--batch-id', id, '--item', String(n), '--company', `Example Co ${co}`, '--target', `https://example.com/jobs/${co}`, '--approval', 'submit it']);
     for (const n of items) assert.equal(pending('b-caps-1', n, n).status, 0, `item ${n}`);
     const last = pending('b-caps-2', 1, 11);
     assert.equal(last.status, 3, last.stdout + last.stderr);

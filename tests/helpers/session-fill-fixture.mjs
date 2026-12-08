@@ -27,7 +27,7 @@ export const PLAN = (dir) => ({
   fields: [
     { selector: '#first_name', label: 'First Name', type: 'text', key: 'candidate.first_name', value: 'Jordan' },
     { selector: '#question_1', label: 'Are you authorized to work in the US?', type: 'combobox', options: ['Yes', 'No'], required: true },
-    { selector: '#question_2', label: 'Do you have relatives employed at Example Robotics?', type: 'combobox', options: ['Yes', 'No'] },
+    { selector: '#question_2', label: 'Do you have relatives employed at Example Robotics?', type: 'combobox', options: ['Yes', 'No'], required: true },
     { selector: '#question_3', label: 'Which programming language do you like best?', type: 'text' },
     { selector: '#question_4', label: 'Citizenship Status', type: 'combobox', options: ['U.S. Citizen', 'Permanent Resident', 'Other'], required: true },
     { selector: '#school', label: 'School', type: 'text' },

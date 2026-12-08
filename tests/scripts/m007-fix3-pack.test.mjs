@@ -1,8 +1,8 @@
-// M-007 fix round 3: jd-store saveIfAbsent never replaces saved job text (N3-1a), and fill-plan --replan is handled
-// before the rank-queue rows are read (N3-10). Fake data only.
+// M-007 fix round 3: jd-store saveIfAbsent never replaces saved job text (N3-1a). The fill-plan --replan case (N3-10)
+// went with --replan in M-004. Fake data only.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { runInNewContext } from 'node:vm';
@@ -79,9 +79,3 @@ test('M-007-fix3-N3-1a jd-store saveIfAbsent never replaces saved job text and s
   }
 });
 
-test('M-007-fix3-N3-10 fill-plan --replan is handled before the rank-queue rows are read', () => {
-  const src = readFileSync(join(PACK_ROOT, 'scripts', 'fill-plan.mjs'), 'utf8');
-  const main = src.slice(src.indexOf('async function main()'));
-  assert.ok(main.indexOf('if (flags.replan)') >= 0 && main.indexOf('if (flags.replan)') < main.indexOf('defaultRows(paths'), 'the replan branch comes first');
-  assert.ok(existsSync(join(PACK_ROOT, 'scripts', 'fill-plan.mjs')));
-});

@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 // applied.mjs: the step a session runs once a form went out: the student says "submitted" after clicking Submit in their own
 // Chrome, or the session clicked Submit on their instruction ("submit it") and the page shows the confirmation. For a
-// batch item it logs budget.mjs apply.pending and then apply.submit (apply.easy_apply with --kind
-// easy-apply), both with --batch-id, --item, --target and --company, then writes the Applied tracker row: a headed TSV
+// batch item it logs budget.mjs apply.pending (approval 'user clicked submit', no batch approval needed) and then
+// apply.submit (apply.easy_apply with --kind easy-apply), both with --batch-id, --item, --target and --company, then writes the Applied tracker row: a headed TSV
 // in batch/tracker-additions/ with the employer URL, merged by upstream merge-tracker.mjs, or set-status.mjs for a row
 // already tracked (see lib/shared/applied-row.mjs). Nobody edits data/applications.md by hand. An item whose submit is
-// already logged skips the two budget logs. A refused budget log still writes the tracker row, because the application
+// already logged skips the two budget logs, and one with a live pending row (the session's own click) logs only the
+// submit; a pending row apply-gate.mjs blocked released (the student clicked Submit themselves after the site refused
+// the session's click) gets a fresh pending row first. A refused budget log still writes the tracker row, because the application
 // went out, and exits 1 with the refusal. A job with no batch item (--company/--role/--url) gets only the tracker row.
 // Usage (from the career-ops dir):
 //   node student/scripts/applied.mjs --batch-id ID --item N [--kind apply|easy-apply] [--url U]   (--url when the plan
@@ -21,6 +23,7 @@ import { detailValue, readActionLog } from '../lib/action-log.mjs';
 import { markSent } from '../lib/shared/app-package.mjs';
 import { appliedLine, recordApplied } from '../lib/shared/applied-row.mjs';
 import { isShortLink } from '../lib/shared/short-links.mjs';
+import { releasedPending } from './budget.mjs';
 
 const KINDS = { apply: 'apply.submit', 'easy-apply': 'apply.easy_apply' };
 const SENDS = Object.values(KINDS);
@@ -59,8 +62,10 @@ export async function logSubmit({ plan, paths, batchId, item, kind = 'apply', de
   }
   const run = deps.runner ?? runResult;
   const common = ['--company', String(plan.company ?? ''), '--batch-id', batchId, '--item', String(item), '--root', paths.root, '--data-dir', paths.dataDir, '--target', String(plan.url ?? '')];
+  const released = releasedPending(rows);
+  // The student clicked Submit themselves: their click is the approval of the pending row.
   const steps = [
-    ...(mine.some((r) => r.action === 'apply.pending') ? [] : [['apply.pending']]),
+    ...(mine.some((r) => r.action === 'apply.pending' && !released.has(r)) ? [] : [['apply.pending', '--kind', action, '--approval', 'user clicked submit', '--user-clicked']]),
     [action, ...(plan.track ? ['--track', plan.track] : [])],
   ];
   for (const [step, ...extra] of steps) {

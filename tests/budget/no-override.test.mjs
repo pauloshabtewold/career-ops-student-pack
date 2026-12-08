@@ -81,13 +81,11 @@ test('M-002-S20 log of a non-send action needs no approval', async () => {
   }
 });
 
-test('a submit check with a logged approved item passes and the same item after its submit refuses', async () => {
+test('M-004 a submit check needs no batch approval and the same item after its submit refuses', async () => {
   const p = await makePack();
   try {
     const check = ['check', 'apply.submit', '--company', 'Example Robotics', '--track', 'swe-intern', '--score', '4.2', '--batch', '1', '--batch-id', 'b2', '--item', '1'];
-    assert.equal(run(p, check).code, 3, 'no approval logged yet');
-    assert.equal(run(p, ['log', 'batch.approve', '--batch-id', 'b2', '--items', '1', '--approval', 'approve all']).code, 0);
-    assert.equal(run(p, check).code, 0);
+    assert.equal(run(p, check).code, 0, 'an application item needs no logged batch approval');
     assert.equal(run(p, ['log', 'apply.submit', '--target', 'ex-b2', '--company', 'Example Robotics', '--track', 'swe-intern', '--batch-id', 'b2', '--item', '1']).code, 0);
     assert.equal(run(p, check).code, 3, 'the item was already used');
   } finally {
@@ -106,16 +104,16 @@ test('a LinkedIn send logged with the approval words but no approved batch item 
   }
 });
 
-// Batch approval gate: the CLI check of apply.submit (evaluateCheck) needs an unused, logged batch.approve item, while
-// evaluate() alone stays the ceiling decision.
+// Item gate: the CLI check of apply.submit (evaluateCheck) needs a batch item not yet submitted or mid-submit, with no
+// batch approval, while evaluate() alone stays the ceiling decision.
 test('M-002 evaluateCheck refuses apply.submit without --batch-id and --item, for an unlisted item and for a used item, unlogged', async () => {
   const { evaluate, evaluateCheck } = await import('../../scripts/budget.mjs');
   const { DAY, at, row, shiftDate, baseConfig } = await import('../helpers/budget-harness.mjs');
   const seasoned = row({ ts: at(shiftDate(DAY, -60), 12, 0), action: 'apply.submit', target: 'ex-old', company: 'Old Example Co', session: 's0', detail: 'track=swe-intern' });
-  const approval = row({ ts: at(DAY, 8, 0), action: 'batch.approve', approval: 'approve all', detail: 'batch=b1;items=1,2' });
   const args = { target: 'ex-new', company: 'Example Robotics', track: 'swe-intern', score: 4.2, batch: 1, batchId: 'b1', item: 1 };
-  const ev = (a, history) => evaluateCheck({ action: 'apply.submit', args: a, history, config: baseConfig(), session: 's1', now: at(DAY, 15, 0) });
-  const history = [seasoned, approval];
+  const batch = { items: [{ company: 'Example Robotics' }, { company: 'Example Co 2' }] };
+  const ev = (a, history) => evaluateCheck({ action: 'apply.submit', args: a, history, batch, config: baseConfig(), session: 's1', now: at(DAY, 15, 0) });
+  const history = [seasoned];
 
   const missing = ev({ ...args, batchId: undefined, item: undefined }, history);
   assert.equal(missing.status, 'refused');
@@ -139,9 +137,9 @@ test('M-002 log apply.submit without --batch-id and --item exits 2 and logs noth
   }
 });
 
-// apply.pending is a compare-and-set under the action-log lock: it refuses an unapproved item and an item already used,
-// and of two concurrent pending logs for one item exactly one is written.
-const pendingArgs = (item, id = 'b-cas') => ['log', 'apply.pending', '--batch-id', id, '--item', String(item), '--target', 'ex-cas', '--company', 'Example Robotics'];
+// apply.pending is a compare-and-set under the action-log lock: it refuses a log without the user's submit words and an
+// item already used, and of two concurrent pending logs for one item exactly one is written.
+const pendingArgs = (item, id = 'b-cas', words = 'submit it') => ['log', 'apply.pending', '--batch-id', id, '--item', String(item), '--target', 'ex-cas', '--company', 'Example Robotics', ...(words ? ['--approval', words] : [])];
 
 function runAsync(p, argv) {
   return new Promise((resolve) => {
@@ -153,16 +151,15 @@ function runAsync(p, argv) {
   });
 }
 
-test('M-002 log apply.pending refuses an unapproved item and a used item with exit 3 and writes nothing', async () => {
+test('M-002 log apply.pending refuses a log without submit words and a used item with exit 3 and writes nothing', async () => {
   const p = await makePack();
   try {
-    assert.equal(run(p, pendingArgs(1)).code, 3, 'no approval logged');
+    assert.equal(run(p, pendingArgs(1, 'b-cas', '')).code, 3, 'no submit words');
+    assert.equal(run(p, pendingArgs(1, 'b-cas', 'approve all')).code, 3, 'batch approval words are not submit words');
     assert.equal((await readLog(p)).filter((r) => r.action === 'apply.pending').length, 0);
-    assert.equal(run(p, ['log', 'batch.approve', '--batch-id', 'b-cas', '--items', '1,2', '--approval', 'approve all']).code, 0);
     assert.equal(run(p, pendingArgs(1)).code, 0);
     const again = run(p, pendingArgs(1));
     assert.equal(again.code, 3, again.stdout + again.stderr);
-    assert.equal(run(p, pendingArgs(3)).code, 3, 'item outside the approval');
     const rows = (await readLog(p)).filter((r) => r.action === 'apply.pending');
     assert.equal(rows.length, 1);
     assert.match(rows[0].detail, /batch=b-cas;item=1/);
@@ -171,13 +168,11 @@ test('M-002 log apply.pending refuses an unapproved item and a used item with ex
   }
 });
 
-test('M-002 two concurrent apply.pending logs for one approved item: exactly one succeeds', async () => {
+test('M-002 two concurrent apply.pending logs for one item: exactly one succeeds', async () => {
   const p = await makePack();
   try {
-    assert.equal(run(p, ['log', 'batch.approve', '--batch-id', 'b-cas', '--items', '1', '--approval', 'approve all']).code, 0);
     for (let round = 0; round < 3; round++) {
       const id = `b-race-${round}`;
-      assert.equal(run(p, ['log', 'batch.approve', '--batch-id', id, '--items', '1', '--approval', 'approve all']).code, 0);
       const codes = (await Promise.all([runAsync(p, pendingArgs(1, id)), runAsync(p, pendingArgs(1, id)), runAsync(p, pendingArgs(1, id))])).map((r) => r.code).sort();
       assert.deepEqual(codes, [0, 3, 3], `round ${round}`);
       assert.equal((await readLog(p)).filter((r) => r.action === 'apply.pending' && r.detail.includes(`batch=${id};`)).length, 1);

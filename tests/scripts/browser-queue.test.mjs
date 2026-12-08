@@ -81,6 +81,28 @@ test('M-002-S1 list prints guard, replies, fill, sends, forms, then reads, and t
   }
 });
 
+// M-004-S12
+test('M-004-S12 list offers every unsubmitted, unblocked application item with no approval and leaves out finish-yourself, blocked and submitted items', async () => {
+  const r = setup({ apply: false, outreach: false });
+  try {
+    const items = [1, 2, 3, 4].map((n) => ({ company: `Example Co ${n}`, role: 'Intern', link: `https://jobs.lever.co/example${n}/abc`, plan: '' }));
+    const [id] = writeBatches(r.data, { date: '2026-12-06', kind: 'apply', items, finishYourself: [{ company: 'Example Co 4', role: 'Intern', link: items[3].link, reason: 'CAPTCHA' }] });
+    mkdirSync(join(r.data, 'fill-plans', id), { recursive: true });
+    for (const n of [1, 2, 3]) writeFileSync(join(r.data, 'fill-plans', id, `${n}.json`), JSON.stringify({ fields: [{ label: 'First name' }], url: `${items[n - 1].link}/apply` }));
+    writeFileSync(join(r.data, 'action-log.tsv'), serializeTsv(HEADER, [
+      row({ action: 'apply.submit', company: 'Example Co 2', detail: `batch=${id};item=2` }),
+      row({ action: 'apply.pending', company: 'Example Co 3', approval: 'submit it', detail: `batch=${id};item=3` }),
+      row({ action: 'apply.blocked', ts: '2026-12-07T15:05:00.000Z', company: 'Example Co 3', approval: 'site refused the click', detail: `batch=${id};item=3` }),
+    ]));
+    const list = JSON.parse((await run(r, ['list', '--json'])).out);
+    assert.deepEqual(list.filter((i) => i.kind === 'fill').map((i) => i.id), [`fill:${id}:1`]);
+    assert.ok(!list.some((i) => /Example Co [234]/.test(i.target ?? '')), JSON.stringify(list));
+    assert.doesNotMatch(actions(r), /batch\.approve/);
+  } finally {
+    r.cleanup();
+  }
+});
+
 test('M-002-S2 without a current acknowledgement LinkedIn reads are held; outside the window fresh and contacts are held; a budget wait names its time; an empty queue says so', async () => {
   const old = setup({ config: 'outreach:\n  linkedin_risk_ack: "2026-12-03"\n' });
   try {

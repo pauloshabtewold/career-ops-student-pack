@@ -75,3 +75,24 @@ test('W-023-A5-7 flags from a named spec, a multi-line spec and common: false ar
   assert.equal(scanCommands('x.md', 'node student/interview/detect-field.mjs cv.md --root /x').length, 1, 'detect-field takes no common --root');
   assert.deepEqual(scanCommands('x.md', 'node student/interview/detect-field.mjs - --json'), []);
 });
+
+// M-004-S13, M-004-S18: the one gate replaced fill-plan --replan and the refresh step; apply-gate blocked is a declared
+// command, and the Codex upload note sits in the apply doc with its owner row. docs/live-test.md keeps the records of past
+// live runs as they happened, so it is the one file left out of the --replan scan.
+test('M-004-S13 no script, lib file, mode doc or user doc names fill-plan --replan or refresh-fields, and apply-gate blocked is declared', async () => {
+  const { readdirSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const { PACK_ROOT } = await import('../helpers/script-harness.mjs');
+  const list = (dir, ext) => readdirSync(join(PACK_ROOT, dir)).filter((f) => f.endsWith(ext)).map((f) => `${dir}/${f}`);
+  const files = [...list('scripts', '.mjs'), ...list('lib', '.mjs'), ...list('lib/shared', '.mjs'), ...list('modes', '.md'), ...list('docs', '.md').filter((f) => f !== 'docs/live-test.md'), 'README.md', 'AGENTS.student.md'];
+  const hits = files.filter((f) => /--replan|refresh-fields|replanItem/.test(readDoc(f)));
+  assert.deepEqual(hits, []);
+  assert.deepEqual(scanCommands('x.md', "node student/scripts/apply-gate.mjs blocked --batch-id 2026-11-20-apply-1 --item 2 --reason 'the page showed an error'"), []);
+  assert.ok(scanCommands('x.md', 'node student/scripts/fill-plan.mjs --replan').some((p) => p.includes('does not declare --replan')), '--replan is not a declared flag');
+  assert.match(readDoc('modes/apply-loop.md'), /apply-gate\.mjs blocked --batch-id <batch-id> --item <n> --reason/);
+});
+
+test('M-004-S18 apply-loop.md says Codex Chrome file upload is unverified and the student attaches the file when it fails; live-test.md lists the owner row', () => {
+  assert.match(readDoc('modes/apply-loop.md'), /Codex: file upload through the Codex Chrome plugin is unverified; when an upload fails, ask the student to attach the file themselves/);
+  assert.match(readDoc('docs/live-test.md'), /\| Codex Chrome file upload \|/);
+});

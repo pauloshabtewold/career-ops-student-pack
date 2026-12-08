@@ -172,7 +172,7 @@ test('P3-W5 fillPlans lists account sites for one sitting and the batch page poi
   assert.ok(existsSync(join(r.dataDir, 'account-sitting.md')));
   assert.match(readFileSync(join(r.dataDir, 'account-sitting.md'), 'utf8'), /myworkdayjobs/);
   const md = readFileSync(join(r.dataDir, 'batches', `${res.ids[0]}.md`), 'utf8');
-  assert.match(md, /read in full before approving: .*full\.md/);
+  assert.match(md, /read in full before you say submit: .*full\.md/);
   assert.ok(readBatch(r.dataDir, res.ids[0]).items[0].account);
   assert.ok(said.some((l) => /your base letter \(shown once/.test(l)));
 });

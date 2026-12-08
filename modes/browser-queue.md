@@ -15,7 +15,7 @@ Read this when the student says 'run my browser queue', or when the digest or `m
 1. Run `node student/scripts/browser-queue.mjs list` and work the items top to bottom. The order is fixed: the LinkedIn guard first, replies before any send, then fills, sends, form reads and reads.
 2. Guard and LinkedIn reads (`linkedin-messages`, `linkedin-accepted`, `linkedin-fresh`, `contacts:<company>`): run `browser-queue.mjs begin <item-id>`. It spends the LinkedIn budget first and prints the URL and a single-use token. Open the URL in a Claude tab, run the output of `browser-queue.mjs script` there with javascript_tool, save the result to a file, then run `browser-queue.mjs done <item-id> --token T --page FILE`. A token is good for one hour and one done. If done says LinkedIn showed a checkpoint or sign-in page, stop all LinkedIn work and tell the student.
 3. Replies: run the Gmail search the item names with the Gmail read tools only, then classify through the reply-watch step it names.
-4. Fill items: follow the standard fill path below. The fill item's own text in the list names the plan's tab URL, the batch and the item.
+4. Fill items: every application not yet submitted or blocked, with no approval needed. Follow the standard fill path below. The fill item's own text in the list names the plan's tab URL, the batch and the item.
 5. Sends: send one at a time, through `linkedin-send` for a LinkedIn item and `mail-send` for an email item, each under its own approval gate. Never send anything the student did not approve.
 6. Form reads: open the form in a Claude tab and run the session form read the item names; do not fill anything.
 7. Reads: work each read the scheduled run skipped, as the item says.
@@ -28,13 +28,13 @@ Prepare stays as it is. Then:
 1. Open a new tab in the Claude tab group straight to the ATS apply URL in `plan.url` (for example `jobs.lever.co/.../apply`), and never the short link.
 2. Fill from the plan only, as step 5 of `modes/apply-loop.md` says: the code fill first (`node student/scripts/session-fill.mjs page-script B N`, the script it prints run once in the form's tab with javascript_tool), then Claude for the rest, recording each value with `session-fill.mjs answer --input <file>`. Find each remaining field with find or read_page refs and set text, checkboxes and selects with form_input. Custom pickers (school, location autocomplete) are click, type, then click the matching option.
 3. Upload `plan.resume` with file_upload on the hidden file input, and never click the attach button (it opens a native dialog).
-4. A field not in the plan stays blank when optional and is asked about when required.
+4. A field not in the plan stays blank when optional; every blank required field is asked in one message (`node student/scripts/session-fill.mjs leftovers --batch-id B --item N`).
 5. Ignore the Simplify extension panel.
 6. Then read every field back with the script `node student/scripts/session-fill.mjs read-script --batch-id B --item N` prints, run once with javascript_tool, and compare it with the plan: after the resume upload, Lever re-parses the resume and can overwrite fields. Check URL fields with booleans such as `endsWith`, because the tool blocks output that contains URLs.
-7. Save a screenshot, stop before Submit and show the student a table of the read-back values.
-8. Never use Playwright or a separate browser profile for a real application.
+7. Save a screenshot, run `node student/scripts/apply-gate.mjs record --batch-id B --item N --read FILE --shot PNG`, stop before Submit and show the student the table and the summary it prints, which end with "Submit?".
+8. Never use Playwright, a CDP connection, an automation Chrome or a separate browser profile for a real application.
 
-The student clicks Submit themselves. For an item already approved in a batch the student still clicks unless they say 'submit it' in this session. On 'submit it', read the form again into a file and run `node student/scripts/apply-gate.mjs record --batch-id B --item N --read FILE --submit --words '<their words>'` and click Submit only after it exits 0, then check the confirmation page. A refusal or no confirmation stops the session and the student clicks. After either path, run the submitted step: `node student/scripts/applied.mjs --batch-id B --item N`.
+The path ends at the summary and the student's submit. The student clicks Submit themselves and says "submitted", or says submit ("submit it"). When they say submit, read the form again into a file and run `node student/scripts/apply-gate.mjs record --batch-id B --item N --read FILE --submit --words '<their words>'` and click Submit only after it exits 0, then check the confirmation page and run the submitted step: `node student/scripts/applied.mjs --batch-id B --item N`. If the site refuses the click or no confirmation shows, run `node student/scripts/apply-gate.mjs blocked --batch-id B --item N --reason '<what the page showed>'` and tell the student to check first whether the application went through (a confirmation page or a confirmation email) before clicking Submit themselves in that tab, or to come back to it later; when they say "submitted", run the same applied.mjs step.
 
 See `modes/run.md` for the other session phrases.
 

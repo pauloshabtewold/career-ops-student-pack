@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 // The daily autopilot, run by scheduled.mjs after the daily steps: ranks today's rows, prepares fill plans and cover
 // letters (fill-plan.mjs), the day's outreach (outreach-day.mjs), outreach drafts and due follow-ups (outreach-drafts.mjs) as one-page batches, and nothing goes
-// out until the student approves a batch. Rows and contacts already in a batch that waits for approval are not prepared
-// again. While the read gate is open for forms (lib/shared/read-runner-core.mjs readGateOpen: chrome_in_schedule yes and
+// out until the student says submit at an application's summary in a session, or approves an outreach batch. Rows and
+// contacts already on a waiting batch are not prepared again. While the read gate is open for forms (lib/shared/read-runner-core.mjs readGateOpen: chrome_in_schedule yes and
 // a pass read probe with its form task) it reads each ranked posting's form through the read runner (lib/read-runner.mjs
 // readForm, Claude in Chrome in the student's own Chrome) into data/form-fields before the fill plans are built; a form
 // it could not read goes to data/forms-to-read.json for the browser queue. While the gate is open for Gmail it reads
 // outcome mail through readGmail into inbox.mjs; while it is closed that read is recorded as skipped. Nothing scheduled
-// fills, submits or sends: approved items wait for the student's session ('run my browser queue', modes/run.md). On the
+// fills, submits or sends: application items wait for the student's session ('run my browser queue', modes/run.md). On the
 // weekly lessons day it runs the outreach lessons step (lib/outreach-lessons.mjs).
 // A failing step becomes one digest line; the section ends with the guided footer; the run always exits 0.
 // --hourly (started by scheduled.mjs --fresh every hour) reads outreach replies (reply-watch.mjs gmail, then linkedin),
@@ -24,7 +24,7 @@ import { join } from 'node:path';
 import { isMain, parseArgs, runCli } from '../lib/args.mjs';
 import { detailValue, readActionLog } from '../lib/action-log.mjs';
 import { EMPTY_READ_TRIES, FIELDS_DIR, atsOf, formFieldsFile, formGaveUp } from '../lib/ats-fields.mjs';
-import { listBatches, readBatch, writeBatches } from '../lib/batch-file.mjs';
+import { listBatches, readBatch, unsubmittedItems, writeBatches } from '../lib/batch-file.mjs';
 import { createClock } from '../lib/clock.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { footerLines, waitingCounts } from '../lib/digest.mjs';
@@ -39,7 +39,7 @@ import { appendDigestLines } from '../lib/triage-budget.mjs';
 import { readTsv, writeAtomic } from '../lib/tsv.mjs';
 import { FINISH_REPLY, KEPT_OUT_OFFER, NO_JOB_TEXT, NO_SUBMIT_REASONS, finishGuide, keptOutCount, keptOutReason } from '../lib/kept-out.mjs';
 import { append as appendLedger, zeroRow } from '../lib/usage-ledger.mjs';
-import { CEILINGS, approvedItem } from './budget.mjs';
+import { CEILINGS } from './budget.mjs';
 import { dailyCap } from './rank-queue.mjs';
 import { fitScore } from './fill-plan.mjs';
 import { replyQuery } from './reply-watch.mjs';
@@ -70,21 +70,18 @@ const SPENT_ACTIONS = new Set(['apply.submit', 'apply.easy_apply', 'apply.pendin
 // A finish-yourself item is offered with FINISH_REPLY (mapped in AGENTS.student.md to modes/apply-loop.md).
 export { FINISH_REPLY };
 
-// Approved apply items not yet submitted, in batch order: the same rule budget.mjs checks (a logged batch.approve lists
-// the item and no send or pending row spent it yet). kind is apply or easy-apply; plan is the item's fill plan file;
-// finish is the reason of the batch's finish these yourself entry for the item's link, or null, and finishAdded the date
-// that entry was added (the batch date for an entry saved without one).
-export async function approvedUnsent(dataDir) {
+// Application items still to fill in a session, in batch order: every apply batch item with no submit, pending or blocked
+// row and not on the finish-these-yourself list (lib/batch-file.mjs unsubmittedItems). No approval is needed: the
+// student's own "submit" at the summary is the one gate. kind is apply or easy-apply; plan is the item's fill plan file.
+export async function unsubmittedApply(dataDir) {
   const rows = await readActionLog(join(dataDir, 'action-log.tsv'));
   const out = [];
   for (const id of listBatches(dataDir)) {
     const b = readBatch(dataDir, id);
-    if (b?.kind !== 'apply') continue;
-    const finish = new Map((b.finishYourself ?? []).map((f) => [f.link, f]));
-    b.items.forEach((it, i) => {
-      const f = finish.get(it.link);
-      if (approvedItem(rows, id, i + 1)) out.push({ batchId: id, item: i + 1, company: it.company, link: it.link ?? '', plan: it.plan ?? '', kind: it.kind === 'easy-apply' ? 'easy-apply' : 'apply', finish: f ? f.reason ?? 'CAPTCHA' : null, finishAdded: f ? f.added ?? b.date ?? null : null });
-    });
+    for (const n of unsubmittedItems(b, rows)) {
+      const it = b.items[n - 1];
+      out.push({ batchId: id, item: n, company: it.company, link: it.link ?? '', plan: it.plan ?? '', kind: it.kind === 'easy-apply' ? 'easy-apply' : 'apply' });
+    }
   }
   return out;
 }
@@ -285,8 +282,9 @@ function contactSearchStep({ child, dataDir, local, env }) {
   return childLines(child, 'contact-search.mjs', ['due'], 'contact-search', env).slice(-1);
 }
 
-// Approved applications that wait for the student's session (finish-yourself items are the student's own).
-const approvedWaitingCount = async (dataDir) => (await approvedUnsent(dataDir)).filter((it) => !it.finish).length;
+// Applications that wait to be filled in the student's session (finish-yourself items are the student's own).
+const fillWaitingCount = async (dataDir) => (await unsubmittedApply(dataDir)).length;
+export const fillWaitingLine = (n) => `${n} application(s) wait to be filled in a session; each goes only after you say submit at its summary`;
 
 /**
  * The hourly job: the reply watch (Gmail, then LinkedIn) and the daily contact search, all reads through the read runner.
@@ -348,8 +346,8 @@ export async function hourly({ paths, today, deps = {} }) {
       if (has(CONTACTS_ID)) await step('contact search', () => contactSearchStep({ child, dataDir: paths.dataDir, local, env }));
     }
   }
-  const approved = await approvedWaitingCount(paths.dataDir).catch(() => 0);
-  if (approved) lines.push(`${approved} approved item(s) wait for the browser queue`);
+  const toFill = await fillWaitingCount(paths.dataDir).catch(() => 0);
+  if (toFill) lines.push(fillWaitingLine(toFill));
   try {
     appendDigestLines({ dataDir: paths.dataDir, today, heading: 'Hourly', lines });
   } catch (err) {
@@ -426,8 +424,8 @@ export async function autopilot({ paths, today, deps = {} }) {
   const forms = readJsonFile(join(paths.dataDir, FORMS_FILE), []);
   const formsWaiting = (Array.isArray(forms) ? forms : []).filter((r) => r?.url && !existsSync(formFieldsFile(join(paths.dataDir, FIELDS_DIR), r.url))).length;
   if (formsWaiting) waiting.push(`reading ${formsWaiting} form(s)`);
-  const approved = await approvedWaitingCount(paths.dataDir);
-  if (approved) lines.push(`${approved} approved item(s) wait for the browser queue`);
+  const toFill = await fillWaitingCount(paths.dataDir);
+  if (toFill) lines.push(fillWaitingLine(toFill));
   if (waiting.length) lines.push(`browser steps waiting: ${waiting.join(', ')}; say "run my browser queue" in a session`);
   if (!ackGiven(config.outreach?.linkedin_risk_ack)) lines.push(LINKEDIN_ACK_LINE);
   let footer = [];
@@ -443,11 +441,11 @@ export async function autopilot({ paths, today, deps = {} }) {
 }
 
 // The guided footer that ends the autopilot section, from the same state the digest summary takes (lib/digest.mjs): the
-// waiting browser steps and the approved applications that wait for a session.
+// waiting browser steps and the applications that wait to be filled in a session.
 async function sectionFooter({ paths, waiting }) {
-  const counts = waitingCounts(listBatches(paths.dataDir).map((id) => readBatch(paths.dataDir, id)));
-  const approvedWaiting = await approvedWaitingCount(paths.dataDir);
-  return footerLines({ waitingChrome: waiting, approvedWaiting, ...counts });
+  const rows = await readActionLog(join(paths.dataDir, 'action-log.tsv'));
+  const counts = waitingCounts(listBatches(paths.dataDir).map((id) => readBatch(paths.dataDir, id)), rows);
+  return footerLines({ waitingChrome: waiting, ...counts });
 }
 
 async function main() {

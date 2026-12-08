@@ -13,7 +13,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { shownPath, staleness } from '../lib/ats-read.mjs';
 import { isMain, parseArgs, runCli } from '../lib/args.mjs';
-import { listBatches, readBatch } from '../lib/batch-file.mjs';
+import { listBatches, readBatch, unsubmittedItems } from '../lib/batch-file.mjs';
 import { createClock } from '../lib/clock.mjs';
 import { loadStudentConfig, writeConfigKey } from '../lib/config.mjs';
 import { isOn, readOverrides } from '../lib/levers.mjs';
@@ -68,16 +68,19 @@ export function cachedProfile({ root, dataDir, cacheOn = true }) {
   return { ...facts, fromCache: false };
 }
 
-// The pipeline half of the next-step state: batches waiting with their job and message counts, unknown questions (the
-// count and the questions as asked), finish-yourself items.
-// Unknown questions are read from the fill plans of batches still waiting for approval; with answers given, a question
-// the answer bank now covers no longer counts.
+// The pipeline half of the next-step state: outreach batches waiting for approval with their message counts, the
+// application items still to fill in a session (no approval: each goes only after the student says submit at its
+// summary), unknown questions (the count and the questions as asked), finish-yourself items.
+// Unknown questions are read from the fill plans of the items still to fill; with answers given, a question the answer
+// bank now covers no longer counts.
 export function pipelineState(dataDir, { answers = null } = {}) {
   const batches = listBatches(dataDir).map((id) => readBatch(dataDir, id)).filter(Boolean);
-  const waiting = batches.filter((b) => !b.approved && b.items.length);
+  const rows = actionRowsSync(dataDir);
+  const waiting = batches.filter((b) => b.kind !== 'apply' && !b.approved && b.items.length);
+  const toFill = batches.flatMap((b) => unsubmittedItems(b, rows).map((n) => b.items[n - 1]));
   // Normalized question -> the question as the form asked it, for the guided line.
   const unknown = new Map();
-  for (const it of waiting.flatMap((b) => b.items)) {
+  for (const it of [...toFill, ...waiting.flatMap((b) => b.items)]) {
     if (!it.plan || !existsSync(it.plan)) continue;
     try {
       for (const q of JSON.parse(readFileSync(it.plan, 'utf8')).unknown ?? []) {
@@ -87,11 +90,19 @@ export function pipelineState(dataDir, { answers = null } = {}) {
       // an unreadable plan adds no question
     }
   }
-  const items = (kind) => waiting.filter((b) => (kind === 'apply' ? b.kind === 'apply' : b.kind !== 'apply')).reduce((n, b) => n + b.items.length, 0);
   return {
-    batchesWaiting: waiting.length, jobsWaiting: items('apply'), messagesWaiting: items('outreach'), unknownQuestions: unknown.size, questions: [...unknown.values()],
+    batchesWaiting: waiting.length, jobsWaiting: toFill.length, messagesWaiting: waiting.reduce((n, b) => n + b.items.length, 0), unknownQuestions: unknown.size, questions: [...unknown.values()],
     finishYourself: batches.reduce((n, b) => n + (b.finishYourself?.length ?? 0), 0),
   };
+}
+
+// The action log rows (action and detail are all pipelineState reads), read synchronously; [] when there is no log.
+function actionRowsSync(dataDir) {
+  const file = join(dataDir, 'action-log.tsv');
+  if (!existsSync(file)) return [];
+  const [head = '', ...lines] = readFileSync(file, 'utf8').split('\n').filter(Boolean);
+  const cols = head.split('\t');
+  return lines.map((line) => Object.fromEntries(line.split('\t').map((v, i) => [cols[i], v])));
 }
 
 export const setupComplete = (state) => Boolean(state.installed && state.interview && state.resume && state.chrome && state.schedule && SIGN_IN_SITES.every((s) => state.signins?.[s]));

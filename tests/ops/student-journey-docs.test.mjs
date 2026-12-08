@@ -267,5 +267,5 @@ test('M-003-S12 apply-loop.md names the student\'s click, "submit it" after appl
   assert.match(text, /"submit it"/);
   assert.match(text, /apply-gate\.mjs record --submit --words/);
   assert.match(text, /applied\.mjs --batch-id \S+ --item/);
-  assert.match(text, /approv[a-z]* [^\n]*allows the fill|allows the fill/);
+  assert.match(text, /Never ask approval to fill a form; fill it/);
 });

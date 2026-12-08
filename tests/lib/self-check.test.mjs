@@ -60,3 +60,12 @@ test('M-002-S36-osdr with T8 off and reviewer on every batch item reaches the re
     await checkAndReview(planWith(dir, 'Contoso Analytics', 'gated.txt'), { reviewerOn: true, t8On: true, review: async (p) => (gated.push(p), { ok: true }) });
     assert.equal(gated.length, 0, 'with T8 on an item failing the deterministic checks skips the review');
   }));
+
+// M-004: a required field the code could not answer is asked in the session, so it is a note and the item stays in.
+test('M-004 a required field still blank is a note, not a flag, so the item reaches the batch', async () => {
+  const { check } = await import('../../lib/self-check.mjs');
+  const res = check({ company: 'Example Robotics', role: 'Data Intern', fields: [{ label: 'Email', value: 'jordan.testwell@example.com', required: true }, { label: 'Earliest start date', value: '', required: true }, { label: 'Nickname', value: '' }] });
+  assert.equal(res.ok, true);
+  assert.deepEqual(res.flags, []);
+  assert.deepEqual(res.notes, ['required field empty: Earliest start date; asked in the session before the summary']);
+});
