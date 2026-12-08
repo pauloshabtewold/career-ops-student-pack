@@ -6,7 +6,9 @@
 //    keeps only title, url, company, location and salary
 // 3. drops company+title duplicates already in applications.md or earlier in Pending
 // 4. skips Workday reposts of a requisition already known
-// 5. moves needs-url and aggregator-host rows to Flagged
+// 5. moves needs-url and aggregator-host rows to Flagged, except a job-alert row (src=linkedin-alert, handshake-alert,
+//    indeed-alert or glassdoor-alert): that one goes to Pending with check=employer-url, so the employer board is
+//    looked up for it the way the personal merge-staging step does
 // 6. stores a staged short link (lib/shared/short-links.mjs, go.vansh.nyc) as the employer posting it points to, with
 //    the short link kept as orig=; a short link that cannot be expanded, or points at an aggregator, stays as it is with
 //    check=url. Expanding here keeps url-key dedupe, liveness and triage on the employer address, and the expansion is
@@ -22,6 +24,7 @@ import { LockTimeoutError, withLock } from '../lib/dir-lock.mjs';
 import { appendLines, ensureSections, formatRow, getSection, parsePipeline, parseRow, serializePipeline } from '../lib/pipeline-md.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { politeFetch } from '../lib/robots.mjs';
+import { blacklistDomains } from '../lib/shared/board-proposals.mjs';
 import { expandShortLink, isShortLink } from '../lib/shared/short-links.mjs';
 import { loadSidecar, lookup } from '../lib/sidecar.mjs';
 import { escapeCell } from '../lib/tsv.mjs';
@@ -77,6 +80,16 @@ export function blacklistMatcher(text) {
   return (company) => entries.some((b) => b.cmp === compact(company) || tokens(company).startsWith(`${b.tok} `));
 }
 
+// url -> true when its host is, or is under, a domain-scope row of data/blacklist.md (lib/shared/board-proposals.mjs
+// blacklistDomains), so a company blacklisted by board domain is matched whatever name a posting gives it.
+export function blacklistDomainMatcher(text) {
+  const domains = blacklistDomains(text);
+  return (url) => {
+    const host = hostOf(url).replace(/\.$/, '');
+    return Boolean(host) && domains.some((d) => host === d || host.endsWith(`.${d}`));
+  };
+}
+
 // parseRow only accepts http(s) first fields; a needs-url placeholder row is read by swapping in a stand-in url.
 function parseLoose(line) {
   const m = /^((?:- )?(?:\[[ xX]\] )?)(needs-url[^|]*?)( \| .*)$/.exec(line);
@@ -87,6 +100,10 @@ function parseLoose(line) {
 }
 
 const isPlaceholder = (url) => url.startsWith('needs-url');
+const ALERT_SRC = /^(linkedin|handshake|indeed|glassdoor)-alert$/;
+// A job-alert row with no employer address yet: kept in Pending and marked check=employer-url.
+const isAlertRow = (row) => ALERT_SRC.test(row.notes.get('src') ?? '');
+const needsEmployer = (row) => isPlaceholder(row.url) || isAggregator(hostOf(row.url));
 
 function parseStaging(text) {
   const rows = [];
@@ -106,9 +123,14 @@ function reviewPending(doc, sidecar, known, stats, changes, today) {
   pending.lines = pending.lines.flatMap((line) => {
     const row = parseLoose(line);
     if (!row || row.checkbox === null) return [line];
-    const changed = joinSidecar(row, sidecar, stats);
-    const placeholder = isPlaceholder(row.url) || isAggregator(hostOf(row.url));
-    if (!placeholder && known.ct.has(ctKey(row.company, row.title))) {
+    let changed = joinSidecar(row, sidecar, stats);
+    const alertNeedsUrl = needsEmployer(row) && isAlertRow(row);
+    if (alertNeedsUrl && row.notes.get('check') !== 'employer-url') {
+      row.notes.set('check', 'employer-url');
+      changed = true;
+    }
+    const placeholder = needsEmployer(row) && !alertNeedsUrl;
+    if (!placeholder && !alertNeedsUrl && known.ct.has(ctKey(row.company, row.title))) {
       stats.dropped++;
       changes.push(`drop duplicate ${row.company} | ${row.title}`);
       return [];
@@ -216,7 +238,11 @@ export function plan({ doc, stagingText, applicationsText, blacklistText, sideca
       continue;
     }
     known.remember(row);
-    if (isPlaceholder(row.url) || isAggregator(hostOf(row.url))) {
+    if (needsEmployer(row) && isAlertRow(row)) {
+      row.notes.set('check', 'employer-url');
+      added.push(formatRow(row));
+      stats.added++;
+    } else if (needsEmployer(row)) {
       const flaggedRow = { ...row, checkbox: null, notes: new Map([['flag', 'needs-url'], ...row.notes, ...(today && !row.notes.has('flagged') ? [['flagged', today]] : [])]) };
       flagged.push(formatRow(flaggedRow));
       stats.flagged++;

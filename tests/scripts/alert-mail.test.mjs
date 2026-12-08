@@ -90,11 +90,14 @@ test('P6 error: twenty LinkedIn invitations and messages newer than the alert do
     const deps = { ...OPEN, read: mailbox([...flood, ALERTS[0]]), now: () => NOW, say: (l) => lines.push(l), inboxDeps: { findAtEmployer: async () => ({ url: null }), now: () => NOW.getTime() } };
     const res = await alertMail({ paths, today: TODAY, dryRun: true, deps });
     assert.equal(res.alerts, 1, lines.join('\n'));
-    // A cap that is reached says so, so a loss the exclusions miss still shows.
+    // A cap that is reached says so, so a loss the exclusions miss still shows. ISS-15: a cap above the Gmail read cap
+    // (GMAIL_CAP, 10) is held to it, so cap 50 reads 10 messages; the old assertion pinned a 50-message read.
     const many = Array.from({ length: 60 }, (_, i) => ({ ...ALERTS[0], id: `a-${i}` }));
     const capped = await alertMail({ paths, today: TODAY, dryRun: true, cap: 50, deps: { ...deps, read: mailbox(many) } });
-    assert.equal(capped.read, 50);
-    assert.ok(lines.some((l) => /read cap of 50 reached/.test(l)), lines.join('\n'));
+    assert.equal(capped.read, 10);
+    assert.ok(lines.some((l) => /read cap of 10 reached/.test(l)), lines.join('\n'));
+    const small = await alertMail({ paths, today: TODAY, dryRun: true, cap: 5, deps: { ...deps, read: mailbox(many) } });
+    assert.equal(small.read, 5, 'a cap below the Gmail cap is kept');
     const mixed = await alertMail({ paths, today: TODAY, dryRun: true, deps: { ...deps, read: async () => found([...ALERTS, { id: 'x', from: 'jobs-noreply@linkedin.com', subject: 'x', text: 'no jobs here', links: [] }]) } });
     assert.equal(mixed.dropped, 1);
     assert.ok(lines.some((l) => /1 without a parsed job/.test(l)), lines.join('\n'));

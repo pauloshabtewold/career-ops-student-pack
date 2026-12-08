@@ -27,6 +27,8 @@ const ABOVE_ENTRY = [
 // Nursing programs name the student's school year "senior" ("Senior Nursing Student Extern"); that is not seniority.
 // Nursing words are required so "Senior Student Success Manager" in other fields stays above entry level.
 const SENIOR_STUDENT = /\bsenior(?=\s+(?:nursing\s+student|student\s+nurse|nurse\s+(?:extern|intern))\b)/gi;
+// Level II without new-grad wording asks for experience; a ladder (I/II) is still open to entry level.
+const LEVEL_II = /\b(engineer|developer|analyst|scientist|level|grade)\s*(ii|2)\b|\bii\b/i;
 const PHD = /\bph\.?d\b/i;
 const MS_OK = /\b(ms|m\.s\.|master'?s?)\b/i;
 const LADDER = /\b(i|1)\s*(\/|-|or|to)\s*(ii|2)\b/i;
@@ -70,6 +72,8 @@ export function prefilter({ pipelineText, applicationsText = '', preset: merged,
     const num = /^\|\s*(\d+)\s*\|/.exec(line)?.[1];
     if (num && /\|\s*(Applied|Responded|Assessment|Interview|Offer|Hired|Rejected)\s*\|/.test(line)) for (const id of jobIds(line)) appliedIds.set(id, `#${num}`);
   }
+  // A posting already in Processed (applied, skipped by the student, or done) is a duplicate under any URL spelling.
+  for (const { row } of sectionRows(doc, 'Processed')) for (const id of jobIds(row.url)) if (!appliedIds.has(id)) appliedIds.set(id, 'Processed');
   const pending = sectionRows(doc, 'Pending');
   const rules = effectiveTitleRules(merged, config);
   const keeper = new Map();
@@ -91,6 +95,7 @@ export function prefilter({ pipelineText, applicationsText = '', preset: merged,
       if (reason) break;
       if (re.test(title.replace(SENIOR_STUDENT, 'year')) && !(why === 'level III+' && ladder)) reason = why;
     }
+    if (!reason && !ladder && LEVEL_II.test(title) && !NEWGRAD_TITLE.test(title)) reason = 'level II without new-grad wording';
     if (!reason && PHD.test(title) && !MS_OK.test(title)) reason = 'PhD role';
     if (!reason) reason = newGradMismatch(title, config, cycle);
     // effectiveTitleRules leaves out the clearance and citizenship excludes for a student who is a US citizen.

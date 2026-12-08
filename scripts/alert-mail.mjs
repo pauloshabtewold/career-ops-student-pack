@@ -3,7 +3,9 @@
 // student's own Chrome): searches Gmail for alert mail from LinkedIn, Indeed, Handshake and Glassdoor, reads each alert's
 // body text and link targets as text (never opening a link), parses the jobs with lib/shared/alert-parsers.mjs and hands the messages that carried jobs to the inbox step
 // (scripts/inbox.mjs, connector backend, --resolve), so the rows are staged, deduped and resolved to the employer's
-// board exactly as connector mail is. Messages with no parsed job are left alone, so LinkedIn's other mail never stages a
+// board exactly as connector mail is; every alert job lands in Pending with check=employer-url in its notes (never in
+// Flagged), so triage still sees it and the apply session finds the employer posting first. At most GMAIL_CAP (10)
+// conversations are read per run, the shared read cap, and the read's ledger row carries the step name alert-mail. Messages with no parsed job are left alone, so LinkedIn's other mail never stages a
 // row. The inbox step's seen-ids file keeps a message from being staged twice.
 // While the read gate is closed for Gmail (readGateOpen with the gmail task) the read is skipped with one line and a
 // recorded skip the browser queue lists; the scheduled inbox pass (Gmail connector) still reads alert mail that day.
@@ -17,14 +19,15 @@ import { createClock } from '../lib/clock.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { readGmail, readProbeRecord, recordSkip } from '../lib/read-runner.mjs';
-import { readGateOpen } from '../lib/shared/read-runner-core.mjs';
+import { GMAIL_CAP, readGateOpen } from '../lib/shared/read-runner-core.mjs';
 import { alertSearchQuery, parseAlertEmail } from '../lib/shared/alert-parsers.mjs';
 import { withTempDir } from '../lib/temp-dir.mjs';
 import { runInbox } from './inbox.mjs';
 
 export const DEFAULT_DAYS = 2;
-// One Gmail result page. A reached cap is reported, because older alert mail past it is not read that day.
-export const DEFAULT_CAP = 50;
+// The shared read cap (lib/shared/read-runner-core.mjs GMAIL_CAP). A reached cap is reported, because older alert mail
+// past it is not read that day; --cap can only lower it.
+export const DEFAULT_CAP = GMAIL_CAP;
 
 // One Gmail search for every alert sender, newer than `days` days, without LinkedIn's message and invitation senders.
 export const alertQuery = (days = DEFAULT_DAYS) => alertSearchQuery(days);
@@ -54,7 +57,8 @@ export async function alertMail({ paths, today, days = DEFAULT_DAYS, cap = DEFAU
     await recordSkip(paths, { id: ALERTS_ID, kind: 'read', query, reason: 'scheduled-reads-off', at: new Date().toISOString() });
     return { read: 0, alerts: 0, dropped: 0, jobs: 0, skipped: 'scheduled-reads-off' };
   }
-  const res = await (deps.read ?? readGmail)({ paths, id: ALERTS_ID, query, cap, today, say, mode: 'alerts' });
+  const limit = Math.min(cap, GMAIL_CAP);
+  const res = await (deps.read ?? readGmail)({ paths, id: ALERTS_ID, step: 'alert-mail', query, cap: limit, today, say });
   if (!res?.ok) {
     say(`alert-mail: skipped: Gmail read ${res?.reason ?? 'failed'}; alert mail is left to the inbox pass today`);
     return { read: 0, alerts: 0, dropped: 0, jobs: 0, skipped: res?.reason ?? 'read' };
@@ -65,7 +69,7 @@ export async function alertMail({ paths, today, days = DEFAULT_DAYS, cap = DEFAU
   const jobs = alerts.reduce((n, m) => n + parseAlertEmail(m).jobs.length, 0);
   const dropped = messages.length - alerts.length;
   say(`alert-mail: ${messages.length} alert message(s) read, ${alerts.length} with jobs, ${dropped} without a parsed job, ${jobs} job(s) parsed`);
-  if (messages.length >= cap) say(`alert-mail: read cap of ${cap} reached; older alert mail in the last ${days} day(s) was not read (raise --cap)`);
+  if (messages.length >= limit) say(`alert-mail: read cap of ${limit} reached; older alert mail in the last ${days} day(s) was not read (the inbox pass reads alert mail too)`);
   if (!alerts.length) return { read: messages.length, alerts: 0, dropped, jobs: 0, skipped: null };
   await withTempDir('alert-mail-', async (tmp) => {
     const file = join(tmp, 'alerts.json');

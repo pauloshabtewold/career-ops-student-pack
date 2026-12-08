@@ -71,10 +71,16 @@ test('levers on: T10 swaps the instructions, T11 adds its tested limit, T12 lowe
   assert.equal(t5Opener({ action: 'warm-opener', contact: { company: 'Example Co', role: '' } }, true), '', 'unknown contact type keeps the off path');
 });
 
+// DIF-043: the trim now follows the personal rule (heading lines mark sections and are not output, perks are dropped, a
+// body under MIN_BODY_WORDS falls back, the fallback scales with the word budget and is cut at it). The old assertion
+// pinned bare-word headings kept in the output.
 test('jd_trim keeps the requirement and location sections and falls back to the first characters', () => {
-  const text = 'About us\nWe make robots.\nRequirements\nPython and SQL coursework.\nLocation\nRemote, US.\nPerks\nSnacks.';
-  assert.equal(trimJobText(text), 'Requirements\nPython and SQL coursework.\nLocation\nRemote, US.');
+  const text = 'About us:\nWe make robots.\nRequirements:\nPython and SQL coursework, data structures and one internship or project in software.\nLocation:\nRemote, US.\nPerks:\nSnacks.';
+  assert.equal(trimJobText(text), 'Python and SQL coursework, data structures and one internship or project in software. Remote, US.');
   assert.equal(trimJobText('no headings here at all', { fallbackChars: 9 }), 'no headin');
+  assert.equal(trimJobText('Requirements:\nPython.\nAbout us:\nWe make robots for farms.', { words: 300 }), 'Requirements:\nPython.\nAbout us:\nWe make robots for farms.', 'a body under 15 words falls back to the text');
+  assert.equal(trimJobText('one two three four five', { words: 3 }), 'one two three', 'the fallback is cut at the word budget');
+  assert.equal(trimJobText('x'.repeat(5000), { words: 10 }).length, 80, 'the fallback scales with the word budget (8 characters a word)');
 });
 
 // Fix round 1 (review r1): judge noise, vacuous arms, stacked gating, stop wordings, strict judge, loss ranking.

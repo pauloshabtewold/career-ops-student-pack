@@ -8,7 +8,7 @@
 // fresh-location, fresh-age), so the weekly filter report counts them. The location and age filters are upstream scan.mjs's own buildLocationFilter and
 // buildPostingAgeFilter, loaded in a child process so the hourly and the daily scan filter alike; an upstream without
 // one of them stages rows without that filter and says so in one digest note. Workday and SmartRecruiters boards answer
-// page by page, so at most MULTI_PAGE_CAP of them are read per run, in turn (data/fresh-board-rotation.json). A board
+// page by page, so at most fresh_multi_page_boards (default MULTI_PAGE_CAP, 15) of them are read per run, in turn (data/fresh-board-rotation.json). A board
 // row that names a closing day gets a closes= note. While the
 // read gate is open (lib/shared/read-runner-core.mjs readGateOpen: chrome_in_schedule yes and a pass read probe), it also
 // reads one LinkedIn saved-search page (the search whose turn it is, looking back to that search's last read) through the
@@ -83,6 +83,8 @@ const SECTIONS = ['Pending', 'Flagged', 'Skipped', 'Processed'];
 // Multi-page boards read per run; a Workday board costs one POST per page, and an hourly run must end well inside its
 // 0 to 10 minute jitter window even with dozens of hospital boards tracked.
 export const MULTI_PAGE_CAP = 15;
+// config fresh_multi_page_boards (0 or more) when set, else MULTI_PAGE_CAP: the multi-page boards one run reads.
+export const multiPageCap = (config) => (Number.isInteger(config?.fresh_multi_page_boards) && config.fresh_multi_page_boards >= 0 ? config.fresh_multi_page_boards : MULTI_PAGE_CAP);
 // The multi-page board the next run starts at, so every tracked board is read in turn.
 export const BOARD_ROTATION_FILE = 'fresh-board-rotation.json';
 
@@ -194,7 +196,7 @@ export function withHistory(jobs, seenRows, today = '') {
 
 const cell = (s) => String(s ?? '').replace(/[|;\n]/g, ',').trim();
 const historyNotes = (j) =>
-  [j.posted && `posted=${j.posted}`, j.reposts > 0 && `reposts=${j.reposts}`, j.reposts > 0 && j.titleSince && `title_since=${j.titleSince}`, isDay(j.closes) && `closes=${j.closes}`]
+  [j.posted && `posted=${j.posted}`, j.reposts > 0 && `reposts=${j.reposts}`, j.reposts > 0 && j.titleSince && `title_since=${j.titleSince}`, isDay(j.closes) && `closes=${j.closes}`, j.check === 'location' && 'check=location']
     .filter(Boolean)
     .map((n) => `; ${n}`)
     .join('');
@@ -637,7 +639,7 @@ export async function freshScan({ paths, today, deps = {}, linkedinOnly = false,
   const portalsDoc = portalsText.trim() ? yaml.load(portalsText) : {};
   const scanned = linkedinOnly ? { boards: [], unsupported: [] } : boardScan(portalsText);
   const rotationFile = join(paths.dataDir, BOARD_ROTATION_FILE);
-  const pick = pickBoards(scanned.boards, { next: readJsonFile(rotationFile).next ?? null });
+  const pick = pickBoards(scanned.boards, { next: readJsonFile(rotationFile).next ?? null, cap: multiPageCap(config) });
   const boards = pick.boards;
   const notes = [];
   // Named once a day, on the day's first run, so an hourly digest does not repeat the same list 24 times.

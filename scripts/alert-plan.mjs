@@ -40,7 +40,7 @@ export function freshSearchUrl({ config, archetypes }) {
 
 export const INSTANT_ALERT_STEPS = Object.freeze([
   'open the past-hour search above in your own Chrome (run my browser queue)',
-  'press Set alert, then choose Daily or Instant and Email',
+  'press Set alert, then choose Instant (not Daily) and Email, so a new posting arrives within the hour',
   'the inbox step reads the alert mail; nothing else on LinkedIn changes',
 ]);
 

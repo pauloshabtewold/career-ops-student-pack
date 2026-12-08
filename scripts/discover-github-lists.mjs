@@ -5,13 +5,14 @@
 // Usage: discover-github-lists.mjs [--data-dir D] [--today YYYY-MM-DD] [--dry-run] [--no-search] [--max-add N] [--json]
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { parseArgs, runCli, isMain } from '../lib/args.mjs';
+import { UsageError, parseArgs, runCli, isMain } from '../lib/args.mjs';
 import { createClock } from '../lib/clock.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { readCycle } from '../lib/cycle-file.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { loadMerged } from '../lib/presets.mjs';
 import { readTsv, writeAtomic } from '../lib/tsv.mjs';
+import { urlKey } from '../lib/url-key.mjs';
 import { isEligible } from '../plugins/github-lists/_eligibility.mjs';
 import { parseSource } from '../plugins/github-lists/_parsers.mjs';
 import { rawUrl } from '../plugins/github-lists/index.mjs';
@@ -26,15 +27,21 @@ function readRegistry(file) {
   return JSON.parse(readFileSync(file, 'utf8'));
 }
 
-export async function searchRepos({ fetchImpl, sleep, queries, cutoff }) {
+// A failed search call (rate limit, network, a bad answer) is reported through onError and the next query still runs,
+// so one error never drops the lists the other queries find.
+export async function searchRepos({ fetchImpl, sleep, queries, cutoff, onError = () => {} }) {
   const found = new Map();
   for (const [i, q] of queries.entries()) {
     if (i > 0) await sleep(DISCOVERY.search_gap_ms);
     const url = `https://api.github.com/search/repositories?q=${encodeURIComponent(`${q} pushed:>=${cutoff}`)}&sort=updated&per_page=20`;
-    const res = await fetchImpl(url, { headers: { 'User-Agent': 'career-ops-student-pack', Accept: 'application/vnd.github+json' } });
-    if (!res.ok) throw new Error(`GitHub search returned HTTP ${res.status}`);
-    for (const item of (await res.json()).items ?? []) {
-      if (item.pushed_at && item.pushed_at.slice(0, 10) >= cutoff) found.set(item.full_name, item);
+    try {
+      const res = await fetchImpl(url, { headers: { 'User-Agent': 'career-ops-student-pack', Accept: 'application/vnd.github+json' } });
+      if (!res.ok) throw new Error(`GitHub search returned HTTP ${res.status}`);
+      for (const item of (await res.json()).items ?? []) {
+        if (item.pushed_at && item.pushed_at.slice(0, 10) >= cutoff) found.set(item.full_name, item);
+      }
+    } catch (err) {
+      onError(q, String(err?.message ?? err).split('\n')[0]);
     }
   }
   return [...found.values()];
@@ -51,7 +58,7 @@ async function probe({ fetchImpl, sleep, repo, cycle, rules, knownKeys, today })
   const { rows } = parseSource(text, { format: source.format, kind: source.kind, today });
   const unique = rows.filter((r) => {
     const ok = isEligible(r, { cycle, titleRules: rules, earlyCareer: rules.early_career }).ok;
-    return ok && !knownKeys.has(r.url);
+    return ok && !knownKeys.has(urlKey(r.url) ?? r.url);
   });
   return unique.length ? { source, unique: unique.length, pushed: repo.pushed_at.slice(0, 10) } : null;
 }
@@ -64,9 +71,11 @@ function digest({ today, events, added, queries }) {
   return `${lines.join('\n')}\n`;
 }
 
-export async function discover({ dataDir, root, preset, today, dryRun = false, noSearch = false, maxAdd = DISCOVERY.max_new_trials, fetchImpl = globalThis.fetch, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
+// With no data/student-cycle.json the existing lists are still maintained and the search is skipped with a line saying
+// so, since the cycle's years are what the queries and the eligibility check need.
+export async function discover({ dataDir, root, preset, today, dryRun = false, noSearch = false, maxAdd = DISCOVERY.max_new_trials, fetchImpl = globalThis.fetch, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), say = (l) => console.log(l) }) {
   const cycle = readCycle(join(dataDir, 'student-cycle.json'));
-  if (!cycle) throw new Error('data/student-cycle.json is missing: run scripts/cycle.mjs first');
+  if (!cycle && !noSearch) say('discover: data/student-cycle.json is missing, so no search ran; run scripts/cycle.mjs first. The existing lists were still maintained.');
   const registryFile = join(dataDir, 'student-github-sources.json');
   const registry = readRegistry(registryFile);
   const events = maintain(registry, today);
@@ -74,14 +83,19 @@ export async function discover({ dataDir, root, preset, today, dryRun = false, n
   let added = [];
   let queries = [];
   let searched = false;
-  if (!noSearch) {
+  const errors = [];
+  if (!noSearch && cycle) {
     const merged = preset ?? loadMerged((await loadStudentConfig({ root }))?.presets ?? [], { root }) ?? { search_terms: [], title_rules: {}, early_career: '' };
     const rules = { ...merged.title_rules, early_career: merged.early_career };
     queries = buildQueries({ searchTerms: merged.search_terms, cycle });
     const have = new Set(registry.sources.map((s) => s.repo.toLowerCase()));
-    const candidates = (await searchRepos({ fetchImpl, sleep, queries, cutoff: addDays(today, -DISCOVERY.push_window_days) })).filter((r) => !have.has(r.full_name.toLowerCase()));
+    const onError = (q, message) => {
+      errors.push(`${q}: ${message}`);
+      say(`discover: search "${q}" failed (${message}); the next search still runs`);
+    };
+    const candidates = (await searchRepos({ fetchImpl, sleep, queries, cutoff: addDays(today, -DISCOVERY.push_window_days), onError })).filter((r) => !have.has(r.full_name.toLowerCase()));
     searched = true;
-    const knownKeys = new Set((await readTsv(join(dataDir, 'student-rows.tsv'))).rows.map((r) => r.url));
+    const knownKeys = new Set((await readTsv(join(dataDir, 'student-rows.tsv'))).rows.map((r) => urlKey(r.url) ?? r.url));
     const probed = [];
     for (const repo of candidates.slice(0, DISCOVERY.max_search_calls)) {
       const hit = await probe({ fetchImpl, sleep, repo, cycle, rules, knownKeys, today });
@@ -96,11 +110,12 @@ export async function discover({ dataDir, root, preset, today, dryRun = false, n
     writeAtomic(registryFile, `${JSON.stringify(registry, null, 2)}\n`);
     if (searched) writeAtomic(join(dataDir, `digest-github-sources-${today.slice(0, 7)}.md`), digest({ today, events, added, queries }));
   }
-  return { events, added: added.map((a) => a.source.repo), searched };
+  return { events, added: added.map((a) => a.source.repo), searched, errors, noCycle: !cycle };
 }
 
 export async function main(argv = process.argv.slice(2), deps = {}) {
   const { flags } = parseArgs(argv, { flags: { 'no-search': 'boolean', 'max-add': 'int' } });
+  if (flags.maxAdd !== undefined && !(Number.isInteger(flags.maxAdd) && flags.maxAdd > 0)) throw new UsageError('--max-add expects a positive whole number');
   const paths = resolvePaths({ root: flags.root, dataDir: flags.dataDir });
   // The student's own calendar day: a UTC slice would roll to tomorrow every evening west of Greenwich.
   const today = flags.today ?? createClock({ timezone: (await loadStudentConfig({ root: paths.root }))?.timezone, nowFn: deps.now }).today();
