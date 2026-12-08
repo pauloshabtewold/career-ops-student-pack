@@ -808,9 +808,10 @@ export function draftItems(requests = [], { contactRows = [] } = {}) {
   return { items, needsAddress, flagged };
 }
 
-// An interviewer item's key: company, job role, person, action and round (the intro's round start, the thank-you and
-// connect round's date). One of each per person per round, so a moved round or a later round is queued again.
-const interviewerKey = (it) => [companyKey(it.company), lower(it.job ?? ''), lower(it.target), it.action, it.round ?? ''].join('|');
+// An interviewer item's key: company, job role, person, action and round (the intro's round start, the thank-you's
+// round date). One intro and one thank-you per person per round, so a moved round or a later round is queued again; a
+// connect request is one per person ever (budget.mjs never invites the same person twice), so its key has no round.
+const interviewerKey = (it) => [companyKey(it.company), lower(it.job ?? ''), lower(it.target), it.action, it.action === 'connect' ? '' : (it.round ?? '')].join('|');
 
 // Keys of interviewer items on any outreach batch, approved or not.
 function interviewerKeys(dataDir) {

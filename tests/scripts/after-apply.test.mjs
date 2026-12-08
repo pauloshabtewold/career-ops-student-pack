@@ -325,10 +325,14 @@ test('M-003 re-review nit N4 a remove.json entry stays until it is marked remove
   const id = uid('closing-tailspin-toys.data-intern-2026-12-15');
   await runAt(s, ['calendar', '--mark-added', id], '2026-12-10T16:05:00Z');
   tracker('Applied');
-  for (const iso of ['2026-12-11T16:00:00Z', '2026-12-14T16:00:00Z', '2026-12-15T20:00:00Z']) {
+  for (const iso of ['2026-12-11T16:00:00Z', '2026-12-14T16:00:00Z']) {
     await runAt(s, ['due'], iso);
     assert.deepEqual(calJson(s, 'remove.json', []), [id], iso);
   }
+  // T2: on its own day the event has started, so it is no longer listed; it leaves added.json once it has ended.
+  await runAt(s, ['due'], '2026-12-15T20:00:00Z');
+  assert.deepEqual(calJson(s, 'remove.json', []), []);
+  assert.ok(calJson(s, 'added.json', {})[id]);
   await runAt(s, ['due'], '2026-12-16T16:00:00Z');
   assert.deepEqual(calJson(s, 'remove.json', []), []);
   assert.deepEqual(calJson(s, 'added.json', {}), {});
@@ -363,4 +367,44 @@ test('M-003 re-review nit N5 an unchanged intro draft is written once, not again
   const config = { timezone: 'America/Los_Angeles', switches: { outreach: 'drafts' } };
   for (const iso of ['2026-12-03T18:00:00Z', '2026-12-04T18:00:00Z', '2026-12-05T18:00:00Z']) await runAt(s, argv, iso, { config });
   assert.deepEqual(readdirSync(join(s.data, 'drafts', 'after-apply')).filter((f) => /-intro-/.test(f)), ['2026-12-03-northwind-robotics-intro-ana-ruiz.md']);
+});
+
+// ---- M-003 third review ----
+
+test('M-003 third review T2 an interview recorded as held before its booked end is not listed for removal', async (t) => {
+  const s = setup(t);
+  writeFileSync(join(s.data, 'applications.md'), asInterview());
+  await runAt(s, ['interview', '--company', 'Northwind Robotics', '--at', '2026-12-09T10:00'], '2026-12-03T18:00:00Z');
+  const id = uid('interview.northwind-robotics.software-engineer-intern');
+  await runAt(s, ['calendar', '--mark-added', id], '2026-12-03T18:05:00Z');
+  await runAt(s, ['interviewed', '--company', 'Northwind Robotics', '--date', '2026-12-09'], '2026-12-09T18:30:00Z');
+  await runAt(s, ['due'], '2026-12-09T18:35:00Z');
+  assert.deepEqual(calJson(s, 'remove.json', []), []);
+});
+
+test('M-003 third review T4 an ended event still emitted stays marked added and is not offered again', async (t) => {
+  const s = setup(t);
+  writeFileSync(join(s.data, 'applications.md'), asInterview());
+  await runAt(s, ['interview', '--company', 'Northwind Robotics', '--at', '2026-12-09T10:00'], '2026-12-03T18:00:00Z');
+  const id = uid('interview.northwind-robotics.software-engineer-intern');
+  await runAt(s, ['calendar', '--mark-added', id], '2026-12-03T18:05:00Z');
+  for (const iso of ['2026-12-09T19:00:00Z', '2026-12-09T21:00:00Z']) {
+    const r = await runAt(s, ['due'], iso);
+    assert.ok(!calJson(s, 'pending.json', []).some((e) => e.iCalUID === id), `${iso}: ${r.lines.join(' | ')}`);
+    assert.ok(calJson(s, 'added.json', {})[id], iso);
+  }
+});
+
+test('M-003 third review T3 a person met again in a later round gets no second connect request', async (t) => {
+  const s = setup(t);
+  writeFileSync(join(s.data, 'applications.md'), asInterview());
+  writeFileSync(join(s.data, 'contacts.tsv'), 'date\tcompany\tname\tstage\temail\n2026-11-01\tNorthwind Robotics\tAna Ruiz\taccepted\tana.ruiz@example.com\n');
+  const iv = ['interview', '--company', 'Northwind Robotics', '--interviewer', 'Ana Ruiz'];
+  await runAt(s, [...iv, '--at', '2026-12-09T10:00'], '2026-12-03T18:00:00Z');
+  await runAt(s, ['interviewed', '--company', 'Northwind Robotics', '--date', '2026-12-09'], '2026-12-09T20:00:00Z');
+  await runAt(s, [...iv, '--at', '2026-12-16T10:00'], '2026-12-10T18:00:00Z');
+  await runAt(s, ['interviewed', '--company', 'Northwind Robotics', '--date', '2026-12-16'], '2026-12-16T20:00:00Z');
+  const items = outreachItems(s.data);
+  assert.deepEqual(items.filter((i) => i.action === 'connect').map((i) => i.target), ['Ana Ruiz']);
+  assert.equal(items.filter((i) => i.action === 'thanks').length, 2, 'the thank-you is still once per round');
 });

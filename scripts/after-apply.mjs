@@ -297,23 +297,27 @@ function unchangedIntro(dir, d) {
 }
 
 const fingerprint = (event) => createHash('sha256').update(JSON.stringify(event)).digest('hex').slice(0, 16);
-// added.json holds '<fingerprint>|<local start day>|<end ms>' per uid: the day in the user's time zone and the instant
+// added.json holds '<fingerprint>|<local start day>|<end ms>|<start ms>' per uid: the day in the user's time zone and the instant
 // the event ends (an all-day event ends at local midnight after its last day). Older values carry only a fingerprint,
 // or a fingerprint and a day.
 const addedFp = (v) => String(v ?? '').split('|')[0];
 const addedDay = (v) => String(v ?? '').split('|')[1] ?? '';
 const addedEnd = (v) => Number(String(v ?? '').split('|')[2] ?? NaN);
+const addedStart = (v) => Number(String(v ?? '').split('|')[3] ?? NaN);
 const eventSpan = (e, tz) => (e.end?.dateTime
-  ? { day: localParts(Date.parse(e.start.dateTime), tz).date, endMs: Date.parse(e.end.dateTime) }
-  : { day: e.start?.date ?? '', endMs: zonedMs(e.end?.date ?? e.start?.date, '00:00', tz) });
+  ? { day: localParts(Date.parse(e.start.dateTime), tz).date, startMs: Date.parse(e.start.dateTime), endMs: Date.parse(e.end.dateTime) }
+  : { day: e.start?.date ?? '', startMs: zonedMs(e.start?.date, '00:00', tz), endMs: zonedMs(e.end?.date ?? e.start?.date, '00:00', tz) });
 const addedValue = (e, tz) => {
-  const { day, endMs } = eventSpan(e, tz);
-  return `${fingerprint(e)}|${day}|${endMs}`;
+  const { day, startMs, endMs } = eventSpan(e, tz);
+  return `${fingerprint(e)}|${day}|${endMs}|${startMs}`;
 };
 // Still ahead: the event has not ended (or, for an older value with no end, its day is not past). A bare fingerprint
 // has no date at all: it is kept in added.json and never listed for removal.
 const undated = (v) => !String(v ?? '').includes('|');
 const stillAhead = (v, nowMs, today) => undated(v) || (Number.isFinite(addedEnd(v)) ? addedEnd(v) > nowMs : addedDay(v) >= today);
+// Removable: the event has not started yet. One already under way (an interview recorded before its booked end) or
+// over stays in the calendar. A value with no start falls back to stillAhead.
+const notStarted = (v, nowMs, today) => (Number.isFinite(addedStart(v)) ? addedStart(v) > nowMs : stillAhead(v, nowMs, today));
 const eventDay = (e, tz) => eventSpan(e, tz).day;
 // OA work blocks come from plan, not due, so a due run keeps them while they lie ahead.
 const KEPT_OUTSIDE_DUE = /^oa-block\./;
@@ -324,9 +328,9 @@ const KEPT_OUTSIDE_DUE = /^oa-block\./;
  * fingerprint) is left out until it changes, and then it is offered again under the same uid for an update. With prune
  * (the daily due run, which emits every reminder that still applies), pending.json keeps only this run's events and OA
  * work blocks still ahead, so a moved follow-up, an applied posting's closing date or a past day drops out; remove.json
- * lists the added events that no longer apply and have not ended yet, for the session to delete by iCalUID (an event
- * already over, such as an interview just held, is never listed, so the user's record of it stays), and added.json drops
- * events that have ended. Days are the user's local days (tz).
+ * lists the added events that no longer apply and have not started yet, for the session to delete by iCalUID (an event
+ * already under way or over, such as an interview just held, is never listed, so the user's record of it stays), and added.json drops
+ * events that have ended and are no longer emitted. Days are the user's local days (tz).
  * Returns the .ics files written.
  */
 export function writeCalendar(dataDir, inputs, nowMs, { prune = false, today = '', tz } = {}) {
@@ -348,9 +352,11 @@ export function writeCalendar(dataDir, inputs, nowMs, { prune = false, today = '
   }
   if (events.length || pending.length !== before.length) writeAtomic(pendingFile, `${JSON.stringify(pending, null, 2)}\n`);
   if (prune) {
-    const ahead = Object.fromEntries(Object.entries(added).filter(([, v]) => stillAhead(v, nowMs, today)));
+    // An entry leaves added.json once its event has ended and this run no longer emits it (an ended event still emitted,
+    // such as an interview not yet recorded as held, stays marked added so it is not offered again).
+    const ahead = Object.fromEntries(Object.entries(added).filter(([u, v]) => emitted.has(u) || stillAhead(v, nowMs, today)));
     if (Object.keys(ahead).length !== Object.keys(added).length) writeAtomic(join(dir, 'added.json'), `${JSON.stringify(ahead, null, 2)}\n`);
-    const removals = Object.keys(ahead).filter((u) => !emitted.has(u) && !KEPT_OUTSIDE_DUE.test(u) && !undated(ahead[u])).sort();
+    const removals = Object.keys(ahead).filter((u) => !emitted.has(u) && !KEPT_OUTSIDE_DUE.test(u) && !undated(ahead[u]) && notStarted(ahead[u], nowMs, today)).sort();
     if (removals.length || existsSync(join(dir, 'remove.json'))) writeAtomic(join(dir, 'remove.json'), `${JSON.stringify(removals, null, 2)}\n`);
   }
   return written;

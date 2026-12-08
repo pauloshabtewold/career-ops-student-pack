@@ -480,3 +480,17 @@ test('M-003 re-review nit N3 a record keyed before the slug change (a company wi
   assert.equal(done.store.interviews[0].state, 'done');
   assert.equal(done.store.interviews[0].roundEnd, new Date(zonedMs('2026-12-09', '10:45', TZ)).toISOString());
 });
+
+test('M-003 third review T1 a thank-you tagged with its round counts even when sent before the booked end', () => {
+  const r = scheduled({ interviewers: ['Ana Ruiz'] }, zonedMs('2026-12-03', '09:00', TZ));
+  const done = afterApply('interviewed', { store: r.store, input: { company: 'Northwind Robotics', role: 'SWE Intern', date: '2026-12-09' }, nowMs: zonedMs('2026-12-09', '10:30', TZ), tz: TZ, name: 'Riley' });
+  assert.equal(done.store.interviews[0].roundEnd, new Date(zonedMs('2026-12-09', '10:45', TZ)).toISOString());
+  const at = new Date(zonedMs('2026-12-09', '10:38', TZ)).toISOString();
+  const tagged = afterApply('due', { store: done.store, nowMs: zonedMs('2026-12-10', '08:00', TZ), tz: TZ, thanksSent: [{ company: 'Northwind Robotics', role: 'SWE Intern', target: 'Ana Ruiz', at, round: '2026-12-09' }] });
+  assert.equal(tagged.store.interviews[0].interviewers[0].thanks, 'sent');
+  assert.ok(!tagged.lines.some((l) => l.startsWith('today: thank-you')), tagged.lines.join('\n'));
+  // An untagged send before the round ended still does not count.
+  const untagged = afterApply('due', { store: done.store, nowMs: zonedMs('2026-12-10', '08:00', TZ), tz: TZ, thanksSent: [{ company: 'Northwind Robotics', role: 'SWE Intern', target: 'Ana Ruiz', at }] });
+  assert.equal(untagged.store.interviews[0].interviewers[0].thanks, 'drafted');
+});
+
