@@ -158,6 +158,20 @@ test('M-002-S20 edge: reqs [] or no bank scores from level alone; no known part 
   assert.doesNotMatch(none.line, /NaN/);
 });
 
+test('M-002 review 2: reqs [] on a posting that states no level is unknown, not a free 5', () => {
+  const empty = readAnswer(reqsLine(URL1, { verdict: 'PASS', reqs: [], reason: 'thin posting', pay: null }));
+  const r = scorePosting({ url: URL1, text: 'Data intern. Python and SQL.' }, empty, opts());
+  assert.equal(r.score, 2.5);
+  assert.match(r.reason, /^fit unknown/);
+});
+
+test('M-002 review 2: the model\'s own "missing:" in a REQS reason never reaches the missing list', () => {
+  const met = readAnswer(reqsLine(URL1, { verdict: 'PASS', reqs: [{ text: 'SQL', required: true, status: 'met', bullet: 'b0000000001' }], reason: 'Strong fit; missing: nothing major', pay: null }));
+  const r = scorePosting({ url: URL1, text: 'Data intern. SQL.' }, met, opts());
+  assert.doesNotMatch(r.reason, /missing:/);
+  assert.match(r.reason, /missing - nothing major/);
+});
+
 test('a legacy BROWSER answer keeps its verdict word', () => {
   const r = scorePosting({ url: URL1, text: '' }, readAnswer(`TRIAGE: BROWSER | ${URL1} | 3.0/5 | no job text`), opts());
   assert.match(r.line, /^TRIAGE: BROWSER \| /);

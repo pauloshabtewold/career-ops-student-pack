@@ -168,4 +168,11 @@ test('M-002 fix 2: work-auth ignores a sentence that says the clearance or citiz
   ]) assert.equal(ruleHit(row(`${text} Python and SQL.`), both), null, text);
   assert.equal(ruleHit(row('No prior experience needed. Must be a U.S. citizen.'), both)?.rule, 'work-auth', 'a negation in another sentence does not hide the requirement');
   assert.equal(ruleHit(row('Requires an active Secret clearance. No relocation needed.'), both)?.rule, 'work-auth');
+  // A negated clause in the same sentence does not hide the requirement beside it.
+  for (const text of [
+    'No visa sponsorship, US citizenship required.',
+    'This role requires an active security clearance and does not require relocation.',
+    'Must be a U.S. citizen, no prior experience needed.',
+    'Applicants must be US citizens and will not require visa sponsorship.',
+  ]) assert.equal(ruleHit(row(text), both)?.rule, 'work-auth', text);
 });

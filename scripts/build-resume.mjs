@@ -2,6 +2,8 @@
 // Builds the one ATS-safe resume from cv.md: a small markdown subset into templates/resume/resume.template.html, then a
 // one-page PDF through upstream generate-pdf.mjs as a child process (the pack never imports upstream code).
 // cv.md subset: "# Name", one contact line, "## Section", "### Title | Dates", "- bullet", plain paragraphs.
+// After a render the CLI reads the PDF back with pdf.js and prints the line checks; a pdf.js
+// problem fails the build. fill-plan's atsCheck runs the same read on every per-job render.
 // Usage: build-resume.mjs [--cv FILE] [--out DIR] [--order "Education,Experience,Projects,Skills"] [--html-only] [--root R]
 // The PDF render launches a headless browser, so the configured browser-slot command (BROWSER_SLOT_CMD, else
 // config browser.slot_cmd) runs first; any non-zero exit means no render is spawned this time.
@@ -14,6 +16,7 @@ import { loadStudentConfig } from '../lib/config.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { runResult } from '../lib/run.mjs';
 import { resolveSlotCommand, runSlotCommand } from '../lib/browser-slot.mjs';
+import { readReport, readResume } from '../lib/ats-read.mjs';
 
 const PACK_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 export const DEFAULT_ORDER = Object.freeze(['Education', 'Experience', 'Projects', 'Skills']);
@@ -196,7 +199,22 @@ async function main() {
   if (res.code === EXIT_WAIT) console.log(`build-resume: ${res.error}`);
   else console.log(res.code === 0 ? `build-resume: wrote ${res.pdf ?? res.html}` : `build-resume: PDF render failed: ${res.error}`);
   if (res.taggedError) console.log(`build-resume: kept the untagged PDF; the tagged pass failed: ${res.taggedError}`);
-  return res.code;
+  if (res.code !== 0 || !res.pdf) return res.code;
+  return reportRead({ pdf: res.pdf, html: res.html });
+}
+
+// The two-reader read of a fresh render (lib/ats-read.mjs), printed. A pdf.js problem means the render is wrong: exit 1.
+export async function reportRead({ pdf, html, read = readResume, say = console.log }) {
+  const r = await read({ pdf, html: readFileSync(html, 'utf8') });
+  for (const l of readReport(r, { withLines: true })) say(`build-resume: ${l}`);
+  // An unread PDF is not a pass: nothing then shows its reading order is right.
+  if (!r.pdfjs.ran) {
+    say(`build-resume: ATS read failed: pdf.js could not read the PDF (${r.pdfjs.note})`);
+    return 1;
+  }
+  if (!r.pdfjs.problems.length) return 0;
+  say(`build-resume: ATS read failed (pdf.js content order): ${r.pdfjs.problems[0]}`);
+  return 1;
 }
 
 if (isMain(import.meta.url)) await runCli(main);

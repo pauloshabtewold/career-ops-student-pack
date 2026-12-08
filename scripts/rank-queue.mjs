@@ -305,9 +305,6 @@ export function trackerApps(applicationsText) {
   }));
 }
 
-// The shared ranker's input for one row: the base score (weights.triage x triage), the repo's own nudges (marquee,
-// metro, effort and reply rate, in score points), the contact tier flags and the posting's real age. Closing soon wins
-// ties through tiebreak.
 // The history part's input for one row: the mean reply rate of its role family and source groups that have one (a group
 // under MIN_GROUP applications has none) against the student's base rate.
 export function historyInput(row, rates, base) {
