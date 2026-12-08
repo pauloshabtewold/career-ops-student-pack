@@ -170,7 +170,7 @@ test('real upstream: a new posting gets an Applied row, an Evaluated row moves t
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('real upstream: student/scripts/applied.mjs logs the two budget rows for an approved item, then its Applied row, once', { skip: UPSTREAM && existsSync(join(UPSTREAM, 'merge-tracker.mjs')) ? false : 'CAREER_OPS_UPSTREAM_DIR not set to a career-ops checkout' }, async () => {
+test('real upstream: student/scripts/applied.mjs logs the two budget rows for an item with no approval, then its Applied row, once', { skip: UPSTREAM && existsSync(join(UPSTREAM, 'merge-tracker.mjs')) ? false : 'CAREER_OPS_UPSTREAM_DIR not set to a career-ops checkout' }, async () => {
   const dir = root();
   try {
     const dataDir = join(dir, 'data');
@@ -196,7 +196,7 @@ test('real upstream: student/scripts/applied.mjs logs the two budget rows for an
       catch (err) { return { code: err.status, out: String(err.stdout) + String(err.stderr) }; }
     };
     const approve = node('batch.mjs', ['approve', id, 'approve 1']);
-    assert.equal(approve.code, 0, approve.out);
+    assert.equal(approve.code, 3, 'an application batch is never approved');
     const cli = (args) => node('applied.mjs', args);
     const first = cli(['--batch-id', id, '--item', '1']);
     assert.equal(first.code, 0, first.out);
@@ -211,10 +211,14 @@ test('real upstream: student/scripts/applied.mjs logs the two budget rows for an
     assert.equal(again.code, 0, again.out);
     assert.match(again.out, /already logged as submitted; no new budget rows/);
     assert.match(again.out, /kept at Applied/);
-    const unapproved = cli(['--batch-id', id, '--item', '2']);
-    assert.equal(unapproved.code, 1, unapproved.out);
-    assert.match(unapproved.out, /budget: log apply\.pending refused/);
-    assert.match(unapproved.out, /tracker: added #4 Hooli \u2014 QA Intern as Applied/);
+    const second = cli(['--batch-id', id, '--item', '2']);
+    assert.equal(second.code, 0, second.out);
+    assert.match(second.out, /budget: logged apply\.pending for item 2/);
+    assert.match(second.out, /budget: logged apply\.submit for item 2/);
+    assert.doesNotMatch(second.out, /refused/);
+    assert.match(second.out, /tracker: added #4 Hooli \u2014 QA Intern as Applied/);
+    const rows2 = readFileSync(join(dataDir, 'action-log.tsv'), 'utf8').split('\n').filter((l) => l.includes(`batch=${id};item=2`));
+    assert.ok(rows2.some((l) => l.includes('\tapply.pending\t') && l.includes('\tuser clicked submit\t')), rows2.join('\n'));
     const noUrl = cli(['--company', 'Acme Robotics', '--role', 'Software Engineer Intern']);
     assert.equal(noUrl.code, 1, 'no URL: refused, so a tracked posting never gets a second row');
     assert.match(noUrl.out, /names no posting URL/);

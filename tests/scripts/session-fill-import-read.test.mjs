@@ -1,6 +1,7 @@
 // session-fill import-read: a page read (the JSON the read script returns in the student's Chrome) is saved as the
-// posting's form read with its form, submit and submitText and none of the page's values, and fill-plan --replan builds
-// the plan's fields from it with no browser. A file that is not a page read saves nothing. Fake data only.
+// posting's form read with its form, submit and submitText and none of the page's values, and the next fill-plan run
+// builds the plan's fields from it with no browser; a plan already in a batch is filled in the session from the page.
+// A file that is not a page read saves nothing. Fake data only.
 //
 // Run:  node --test tests/scripts/session-fill-import-read.test.mjs
 
@@ -10,7 +11,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { FIELDS_DIR, formFieldsFile, readFields, readFormDoc } from '../../lib/ats-fields.mjs';
-import { fillPlans, replanItem } from '../../scripts/fill-plan.mjs';
+import { fillPlans } from '../../scripts/fill-plan.mjs';
 import { main as sessionMain } from '../../scripts/session-fill.mjs';
 import { PACK_ROOT } from '../helpers/script-harness.mjs';
 import { echoReply } from '../helpers/tailor-stubs.mjs';
@@ -50,10 +51,6 @@ const deps = (r, extra = {}) => ({
   ...extra,
 });
 const ROW = { url: LINK, company: 'Example Robotics', title: 'Software Engineering Intern', score: 41, triage: 3.8, track: 'intern', jobText: POSTING };
-async function planned(r) {
-  const res = await fillPlans({ paths: r.paths, rows: [ROW], today: TODAY, deps: deps(r), say: () => {} });
-  return res.ids[0];
-}
 const PAGE_READ = {
   url: LINK, submitText: 'Submit application', form: '#application-form', submit: '#application-form > div:nth-of-type(4) > button',
   fields: [
@@ -65,10 +62,9 @@ const PAGE_READ = {
 };
 const run = (r, argv, lines) => sessionMain([...argv, '--root', r.root, '--data-dir', r.dataDir], { say: (l) => lines.push(l) });
 
-test('import-read saves a page read as the form read and fill-plan --replan builds the fields from it', async () => {
+test('import-read saves a page read as the form read, names the session read, and the next fill-plan builds the fields from it', async () => {
   const r = scratch();
   try {
-    const id = await planned(r);
     const file = join(r.root, 'page-read.json');
     writeFileSync(file, JSON.stringify(PAGE_READ));
     const lines = [];
@@ -78,10 +74,12 @@ test('import-read saves a page read as the form read and fill-plan --replan buil
     assert.equal(raw.includes('Jordan_Testwell_resume.pdf'), false, 'nothing the page held is saved');
     const doc = readFormDoc(dir, LINK);
     assert.deepEqual([doc.form, doc.submit, doc.submitText, doc.fields.length], [PAGE_READ.form, PAGE_READ.submit, 'Submit application', 4]);
-    const res = await replanItem({ paths: r.paths, batchId: id, item: 1, today: TODAY, deps: deps(r, { fieldsFor: (row) => readFormDoc(dir, row.url) }) });
-    assert.equal(res.code, 0, res.reasons.join('; '));
-    assert.ok(res.plan.fields.some((f) => f.selector === '#question_2'));
-    assert.equal(res.plan.submitText, 'Submit application');
+    assert.ok(lines.some((l) => l.includes('a plan already in a batch is filled in the session from the page (session-fill.mjs answer)')), lines.join('\n'));
+    assert.ok(!lines.some((l) => /--replan|refresh-fields/.test(l)), lines.join('\n'));
+    const res = await fillPlans({ paths: r.paths, rows: [ROW], today: TODAY, deps: deps(r, { fieldsFor: (row) => readFormDoc(dir, row.url) }), say: () => {} });
+    const plan = JSON.parse(readFileSync(join(r.dataDir, 'fill-plans', res.ids[0], '1.json'), 'utf8'));
+    assert.ok(plan.fields.some((f) => f.selector === '#question_2'), JSON.stringify(plan.fields.map((f) => f.selector)));
+    assert.equal(plan.submitText, 'Submit application');
   } finally {
     r.cleanup();
   }

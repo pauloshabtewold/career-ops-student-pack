@@ -41,3 +41,11 @@ Run 2026-11-24 at pack commits b9cd223 and 23b3778 (fake student "Sam Placeholde
 | H5 skill-gap report | Sunday digest names a requirement seen in 3 matched postings | fake student in a temp career-ops folder, no browser; real `scheduled.mjs --today 2026-11-22` (Sunday) | 3 matched rows (triage 4.3) plus 1 unmatched (3.2) whose saved text asks for Docker and SQL; cv lists neither. Digest "Skill gaps this week": "docker (in 3 matched postings): containerize one of your projects" and "sql (in 3 matched postings): ...". The unmatched row did not count (4 postings carry the words, 3 reported) | ev-B/h5-skill-gap.log | PASS |
 
 `tests/e2e/live-mock.test.mjs` runs the setup, scheduled run, approval and submit part of this table on every CI run where Chrome exists; the rows above record the full manual pass.
+
+## Owner rows for the one gate (M-004, not run yet)
+
+| Row | What to check | Where |
+| --- | --- | --- |
+| One gate in real Chrome | Fill one real application in your own Chrome through Claude in Chrome; check the summary names company, role, `First_Last_resume.pdf`, letter, answer sources and unusual items, say "submit", and confirm the Applied tracker row | your own session, `modes/apply-loop.md` step 5 |
+| Blocked click | On a site that refuses the click, `apply-gate.mjs blocked` releases the item, you click Submit yourself and `applied.mjs` records it | same session |
+| Codex Chrome file upload | Upload the resume through the Codex Chrome plugin on one form; if it fails, attach it by hand and read the form back | a Codex session with Chrome |

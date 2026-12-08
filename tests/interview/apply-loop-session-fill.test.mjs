@@ -43,7 +43,8 @@ test('step 5 hands off to apply-gate record and applied.mjs: read-back, record, 
   const submit = step5.indexOf("record --submit --words '<their words>'");
   const applied = step5.indexOf('student/scripts/applied.mjs --batch-id <batch-id> --item <n>');
   assert.ok(read > 0 && record > read && submit > record && applied > submit, 'read, record, submit on request, applied');
-  assert.match(step5, /STOP with the table it prints: the student clicks Submit/);
+  assert.match(step5, /STOP with the table and the summary it prints, which end with "Submit\?"/);
+  assert.match(step5, /apply-gate\.mjs blocked --batch-id <batch-id> --item <n> --reason/);
   assert.match(step5, /exit 0 is the only "click Submit now"/);
   assert.match(step5, /adding the tab address from the tab list as `url`/);
   assert.doesNotMatch(step5, /budget\.mjs log apply\.(pending|submit) --company|merge-tracker/, 'applied.mjs does the logs and the tracker row');
@@ -55,11 +56,11 @@ test('a changed answer reruns the read-back and apply-gate record and shows the 
   const change = step5.slice(step5.indexOf('5. Change an answer'));
   assert.match(change, /read the form back with the read script, rerun `apply-gate\.mjs record` as below \(no `--submit`\) and show the student the new table/);
   const agents = readFileSync(join(PACK_ROOT, 'AGENTS.student.md'), 'utf8');
-  assert.match(agents, /`apply-gate\.mjs record --submit --words '<their words>'` exits 0; then `applied\.mjs --batch-id <id> --item <n>`/);
+  assert.match(agents, /`apply-gate\.mjs record --submit --words '<their words with submit>'` exits 0; then `applied\.mjs --batch-id <id> --item <n>`/);
 });
 
 test('step 5 saves answers by default, names the per-application questions, and asks once how to handle each kind', () => {
-  assert.match(step5, /Save the answer the student gives as the exact answer to that question without asking/);
+  assert.match(step5, /`saved` means a stable answer was saved as the exact answer to that question without asking/);
   assert.match(step5, /why-us and cover letter text, salary and compensation, start date and availability, location preference, relatives, previous employment and referral/);
   assert.match(step5, /`save` refuses them \(exit 2, nothing written\)/);
   assert.match(step5, /`saveDecision` in `lib\/shared\/answer-rules\.mjs`/);

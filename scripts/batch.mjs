@@ -1,11 +1,14 @@
 #!/usr/bin/env node
-// The student's one-page batches: list them, show one, record the approval in their own words, and see what went out.
-// approve parses the reply ("approve all", "all except 3, 7", "submit 1,3", "send all") and logs it through
-// budget.mjs log batch.approve, which every send kind checks before it acts.
-// Usage: batch.mjs list | show <id> | approve <id> "<words>" | status [<id>]   [--root R] [--data-dir D] [--today D]
+// The student's one-page batches: list them, show one, record an outreach approval in their own words, and see what went
+// out. approve parses the reply ("send all", "all except 3, 7", "send 1,3") and logs it through budget.mjs log
+// batch.approve, which every outreach send checks before it acts. An application batch needs no approval: each form is
+// filled in a session, and the student's own "submit" after its summary is the one gate (apply-gate.mjs), so approve
+// refuses an apply batch with one line and logs nothing.
+// Usage: batch.mjs list | show <id> | approve <outreach-id> "<words>" | status [<id>]   [--root R] [--data-dir D] [--today D]
 // status without an id shows every batch.
 // Exit codes follow the pack convention: 0 ok, 2 usage (including no such batch), 3 refused, 4 wait and 5 needs the user
 // (a reply the grammar cannot read, so the student is asked again); budget.mjs 3, 4 and 5 pass through unchanged.
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { UsageError, isMain, parseArgs, runCli } from '../lib/args.mjs';
 import { parse } from '../lib/approval-grammar.mjs';
@@ -15,11 +18,14 @@ import { readActionLog, detailValue } from '../lib/action-log.mjs';
 import { guidedFooter } from '../lib/next-step.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { runResult } from '../lib/run.mjs';
+import { releasedPending } from './budget.mjs';
 import { append, zeroRow } from '../lib/usage-ledger.mjs';
 
 const SEND_ACTIONS = new Set(['apply.submit', 'apply.easy_apply', 'linkedin.connect', 'linkedin.message', 'linkedin.nudge', 'gmail.send', 'apply.followup']);
 
 const NEEDS_USER = 5;
+const REFUSED = 3;
+export const APPLY_NO_APPROVAL = 'applications need no batch approval: each is filled in a session and goes only after you say submit at its summary; nothing was logged';
 const PASS_THROUGH = new Set([3, 4, 5]);
 
 // An unknown batch id is a usage error: the id came from the student or the agent, not from a refusal.
@@ -35,12 +41,11 @@ export function logApproval({ paths, id, items, words, runner = runResult }) {
   return runner(process.execPath, args, { cwd: paths.root });
 }
 
-// The footer after an approval: the approval is the submit (or send) decision, so it says what happens now and asks
-// nothing more; Type is only a way to check on it.
+// The footer after an outreach approval: the approval is the send decision, so it says what happens now and asks nothing
+// more; Type is only a way to check on it.
 export function afterApproval(batch, id, items) {
-  const doing = batch.kind === 'apply' ? 'submitting' : 'sending';
   return {
-    step: `I'm ${doing} items ${items.join(', ')} of ${id} now; nothing else goes out`,
+    step: `I'm sending items ${items.join(', ')} of ${id} now; nothing else goes out`,
     prompt: `show the status of ${id}`,
     why: `you approved them, so I go ahead without asking again; each is checked by budget.mjs first, and batch.mjs status ${id} shows what went out.`,
   };
@@ -50,6 +55,10 @@ async function cmdApprove({ paths, positionals, say, today, runner }) {
   const [id, words] = positionals;
   if (!id || !words) throw new UsageError('usage: batch.mjs approve <id> "<your words>"');
   const batch = mustRead(paths.dataDir, id);
+  if (batch.kind === 'apply') {
+    say(`batch: ${id}: ${APPLY_NO_APPROVAL}`);
+    return REFUSED;
+  }
   if (!approvable(batch).length) {
     say(`batch: ${id} has nothing to approve; nothing was logged`);
     return 0;
@@ -57,7 +66,7 @@ async function cmdApprove({ paths, positionals, say, today, runner }) {
   const res = parse(words, batch.items.length);
   if (res.error) {
     say(`batch: ${res.error}`);
-    for (const line of guidedFooter({ step: `say again which items of ${id} to approve`, prompt: batch.kind === 'apply' ? 'approve all, or all except 3' : 'send all, or all except 3', why: 'I could not read that reply, and nothing goes out without an approval I can read.' })) say(line);
+    for (const line of guidedFooter({ step: `say again which items of ${id} to approve`, prompt: 'send all, or all except 3', why: 'I could not read that reply, and nothing goes out without an approval I can read.' })) say(line);
     return NEEDS_USER;
   }
   const logged = logApproval({ paths, id, items: res.items, words, runner });
@@ -78,18 +87,29 @@ async function cmdApprove({ paths, positionals, say, today, runner }) {
 
 // One batch's items with their send state (submitted for applications, sent for outreach), then its finish-these-yourself
 // jobs with their direct links and reasons. An apply.pending, gmail.pending or linkedin.pending row with no send row is a
-// click the page never confirmed: the application, email or LinkedIn send may or may not have gone out.
-function sayBatchStatus(batch, id, rows, say) {
-  const itemsWith = (pred) => new Set(rows.filter((r) => pred(r) && detailValue(r.detail, 'batch') === id).map((r) => Number(detailValue(r.detail, 'item'))));
+// click the page never confirmed: the application, email or LinkedIn send may or may not have gone out. An application
+// item has no approval state: it is filled and waits for the student's submit (its summary was shown), waits to be
+// filled in a session, or is blocked (the site refused the click; the student clicks or comes back to it).
+function sayBatchStatus(batch, id, rows, say, dataDir) {
+  const mine = rows.filter((r) => detailValue(r.detail, 'batch') === id);
+  const itemsWith = (pred) => new Set(mine.filter(pred).map((r) => Number(detailValue(r.detail, 'item'))));
   const sent = itemsWith((r) => SEND_ACTIONS.has(r.action));
-  const pending = itemsWith((r) => ['apply.pending', 'gmail.pending', 'linkedin.pending'].includes(r.action));
-  const done = batch.kind === 'apply' ? 'submitted' : 'sent';
+  const released = releasedPending(mine);
+  const pending = itemsWith((r) => ['apply.pending', 'gmail.pending', 'linkedin.pending'].includes(r.action) && !released.has(r));
+  const blocked = itemsWith((r) => r.action === 'apply.blocked');
+  const apply = batch.kind === 'apply';
+  const done = apply ? 'submitted' : 'sent';
   const approved = new Set(batch.approved?.items ?? []);
   const finishReason = new Map((batch.finishYourself ?? []).map((f) => [f.link, f.reason]));
+  const waiting = (n) => {
+    if (!apply) return approved.has(n) ? 'approved, waiting' : batch.approved ? 'not approved' : 'waiting for approval';
+    if (blocked.has(n)) return 'blocked, user clicks or comes back';
+    return existsSync(join(dataDir, 'fill-plans', id, `${n}.shown.json`)) ? 'filled, waiting for submit' : 'to fill in a session';
+  };
   batch.items.forEach((it, i) => {
     const n = i + 1;
     const finish = finishReason.has(it.link) ? `on finish these yourself${finishReason.get(it.link) ? `: ${finishReason.get(it.link)}` : ''}` : null;
-    const state = sent.has(n) ? done : pending.has(n) ? `clicked, not confirmed: check ${it.link || (it.channel === 'linkedin' ? `${it.target}'s profile` : 'the Sent folder')}` : finish ?? (approved.has(n) ? 'approved, waiting' : batch.approved ? 'not approved' : 'waiting for approval');
+    const state = sent.has(n) ? done : pending.has(n) ? `clicked, not confirmed: check ${it.link || (it.channel === 'linkedin' ? `${it.target}'s profile` : 'the Sent folder')}` : finish ?? waiting(n);
     say(`${n}. ${it.company} | ${it.role} | ${state}`);
   });
   const finish = batch.finishYourself ?? [];
@@ -103,14 +123,14 @@ async function cmdStatus({ paths, positionals, say }) {
   const rows = await readActionLog(join(paths.dataDir, 'action-log.tsv'));
   const id = positionals[0];
   if (id) {
-    sayBatchStatus(mustRead(paths.dataDir, id), id, rows, say);
+    sayBatchStatus(mustRead(paths.dataDir, id), id, rows, say, paths.dataDir);
     return 0;
   }
   const ids = listBatches(paths.dataDir);
   if (!ids.length) say('batch: no batches yet');
   for (const each of ids) {
     say(`${each}:`);
-    sayBatchStatus(readBatch(paths.dataDir, each), each, rows, say);
+    sayBatchStatus(readBatch(paths.dataDir, each), each, rows, say, paths.dataDir);
   }
   return 0;
 }
@@ -125,7 +145,8 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     const ids = listBatches(paths.dataDir);
     for (const id of ids) {
       const b = readBatch(paths.dataDir, id);
-      say(`${id}: ${b.items.length} item(s), ${b.approved ? `approved ${b.approved.items.join(',')}` : approvable(b).length ? 'waiting for approval' : 'nothing to approve'}`);
+      const state = b.kind === 'apply' ? (approvable(b).length ? 'to fill in a session, each submitted after you say submit' : 'nothing to fill') : b.approved ? `approved ${b.approved.items.join(',')}` : approvable(b).length ? 'waiting for approval' : 'nothing to approve';
+      say(`${id}: ${b.items.length} item(s), ${state}`);
     }
     if (!ids.length) say('batch: no batches yet');
     return 0;

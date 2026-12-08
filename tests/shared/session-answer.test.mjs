@@ -58,7 +58,8 @@ test('M-001-S10 error: untraced sources, sensitive and protected fields, a missi
     assert.ok(got.reason.includes(JSON.stringify(field.label)), got.reason);
     assert.ok(!got.reason.includes(SECRET), got.reason);
   }
-  assert.ok(check({ label: 'Citizenship Status' }, 'x', 'saved:secret').reason.includes('refresh-fields --force'));
+  assert.ok(check({ label: 'Citizenship Status' }, 'x', 'saved:secret').reason.includes('An exact saved answer fills by code when the plan is built (fill-plan)'));
+  assert.ok(!check({ label: 'Citizenship Status' }, 'x', 'saved:secret').reason.includes('refresh-fields'));
 });
 
 test('cv grounds only a whole word or phrase of 4 or more characters, never a yes/no answer and never a trap question', () => {

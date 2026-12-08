@@ -10,20 +10,20 @@
 // Usage: fill-plan.mjs [--rows FILE] [--fields-dir DIR] [--n N] [--root R] [--data-dir D] [--today YYYY-MM-DD] [--unattended]
 //   --rows: JSON array of ranked rows (default: rank-queue.mjs --json); --fields-dir: the folder of <url-key-file>.json
 //   form fields per row (default data/form-fields, written by the form read), each a list of fields or
-//   { ats, url, fields }.
-//        fill-plan.mjs --replan --batch-id ID --item N   rebuilds one approved item's plan from its form read since
-//   (replanItem); exit 3 when it was not rebuilt (the printed reason goes back to the student, nothing is submitted).
+//   { ats, url, fields }. A posting whose form was not read yet gets a plan with no fields: the session reads and fills
+//   that form in the student's Chrome (session-fill.mjs), and the one gate is apply-gate.mjs. Each batch item carries
+//   the top missing requirements from its pipeline row's missing= note.
 // Exit 0 for a finished run (flags are printed); 4 when the browser slot refused a resume render (the run stops there
 // and writes no batch, so a scheduled caller retries later); 2 usage.
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as yaml from 'js-yaml';
-import { UsageError, isMain, parseArgs, runCli } from '../lib/args.mjs';
+import { isMain, parseArgs, runCli } from '../lib/args.mjs';
 import { atsTextProblems, htmlSections } from '../lib/ats-text.mjs';
 import { EMPTY_READ_TRIES, FIELDS_DIR, SALARY_KEY, SENSITIVE_KEY, atsOf, formGaveUp, mapField, mapForm, readFormDoc } from '../lib/ats-fields.mjs';
 import { loadOrSync } from '../lib/bank-store.mjs';
-import { readBatch, writeBatches, updateBatch } from '../lib/batch-file.mjs';
+import { writeBatches, updateBatch } from '../lib/batch-file.mjs';
 import { createClock } from '../lib/clock.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { withLock } from '../lib/dir-lock.mjs';
@@ -911,37 +911,23 @@ async function planContext(paths, today, deps) {
   };
 }
 
-/**
- * Rebuilds the plan of one approved batch item from its form read since (data/form-fields): fields, the cover letter when
- * the form has a slot, and the uploads, in the item's own plan file with the same batch id, item number and link, so the
- * approval still binds it. A rebuilt plan that fails the resume, letter or self-check gate is not written and the reason
- * is returned. deps as fillPlans (fieldsFor, fetchJob, headless, writeCover, buildResume, atsCheck).
- * Returns { code, plan?, reasons }: 0 rebuilt, 3 not rebuilt (no plan or batch line, no form read, a failed gate), 4 the
- * browser slot refused the resume render.
- */
-export async function replanItem({ paths, batchId, item, today, deps = {} }) {
-  const file = join(paths.dataDir, 'fill-plans', batchId, `${item}.json`);
-  const line = readBatch(paths.dataDir, batchId)?.items?.[item - 1];
-  if (!line?.link || !existsSync(file)) return { code: 3, reasons: [`no fill plan or batch line for item ${item} of ${batchId}`] };
-  const old = JSON.parse(readFileSync(file, 'utf8'));
-  const row = { url: line.link, company: old.company ?? line.company, role: old.role ?? line.role, track: old.track, ...(old.rank !== undefined ? { triage: old.score, score: old.rank } : { score: old.score }) };
-  const read = formRead(await (deps.fieldsFor ?? (() => []))(row));
-  if (!read.fields.length) return { code: 3, reasons: [`the form of ${line.link} has not been read (the browser queue lists it under forms to read: run my browser queue)`] };
-  const ctx = await planContext(paths, today, deps);
-  for (const problem of ruleProblems(ctx.answers)) (deps.say ?? console.log)(`fill-plan: profile rule skipped: ${problem}`);
-  const plan = await planRow(row, { ...ctx, form: { ...read, url: row.url }, batchId, item, outDir: join(paths.dataDir, 'fill-plans', `${batchId}-work`, String(item)) });
-  if (plan.wait) return { code: EXIT_WAIT, reasons: plan.flags };
-  if (plan.held) return { code: 3, reasons: [`held: ${plan.reason}`] };
-  if (plan.finish) return { code: 3, reasons: [`finish these yourself: ${plan.finish}`] };
-  const reasons = [...plan.flags, ...plan.selfCheck.flags];
-  if (!plan.inBatch || !plan.selfCheck.ok) return { code: 3, reasons: reasons.length ? reasons : ['the rebuilt plan did not pass the self-check'] };
-  const next = { ...plan, batchId, item, link: line.link };
-  writeAtomic(file, `${JSON.stringify(next, null, 2)}\n`);
-  return { code: 0, plan: next, reasons: [] };
-}
-
 // What deps.fieldsFor gave: a raw field list, or a saved read { fields, form?, submit? } (lib/ats-fields.mjs readFormDoc).
 const formRead = (got) => (Array.isArray(got) ? { fields: got } : { ...(got ?? {}), fields: Array.isArray(got?.fields) ? got.fields : [] });
+
+// The missing= notes of the pipeline's Pending rows (requirements daily triage found the bullet bank does not back), by
+// posting key: up to MISSING_SHOWN of them go on each batch line and into the summary before submit.
+const MISSING_SHOWN = 3;
+function missingByUrl(dataDir) {
+  const file = join(dataDir, 'pipeline.md');
+  const out = new Map();
+  if (!existsSync(file)) return out;
+  for (const { row } of sectionRows(parsePipeline(readFileSync(file, 'utf8')), 'Pending')) {
+    const list = String(row.notes.get('missing') ?? '').split(/\s+\/\s+/).map((t) => t.trim()).filter(Boolean).slice(0, MISSING_SHOWN);
+    if (list.length && row.url) out.set(urlKey(row.url) ?? row.url, list);
+  }
+  return out;
+}
+const missingOf = (map, link) => map.get(urlKey(link) ?? link) ?? null;
 
 // A held job keeps its Pending row (pipeline.md is not touched), so it keeps its rank for the next run.
 function logHeld(dataDir, label, reason) {
@@ -1044,7 +1030,7 @@ export async function fillPlans({ paths, rows, today, limit = Infinity, deps = {
       markBaseShown(paths.dataDir, today);
       baseShown = true;
     }
-    if (plan.full) say(`fill-plan: ${label}: one of your first ${SHOW_FULL_FIRST} applications; read it in full before approving: ${plan.full}`);
+    if (plan.full) say(`fill-plan: ${label}: one of your first ${SHOW_FULL_FIRST} applications; read it in full before you say submit: ${plan.full}`);
     if (plan.inBatch && plan.selfCheck.ok) ready.push(plan);
   }
   // Sites that need an account first (Workday, iCIMS and the like) are done in one sitting, listed together.
@@ -1054,7 +1040,8 @@ export async function fillPlans({ paths, rows, today, limit = Infinity, deps = {
     writeAtomic(file, [`# Account sites for ${today}`, '', 'These forms ask you to sign in or make an account first. Do them in one sitting: make or open each account yourself, then run the fill.', '', ...accounts.map((p) => `- ${p.company} | ${p.role} | ${p.link}`), ''].join('\n'));
     say(`fill-plan: ${accounts.length} application(s) need an account; do them in one sitting (${file})`);
   }
-  const ids = writeBatches(paths.dataDir, { date: today, kind: 'apply', items: ready.map((p) => ({ company: p.company, role: p.role, score: p.score, preview: previewOf(p), link: p.link, ...(p.full ? { full: p.full } : {}), ...(p.account ? { account: true } : {}) })) });
+  const missing = missingByUrl(paths.dataDir);
+  const ids = writeBatches(paths.dataDir, { date: today, kind: 'apply', items: ready.map((p) => ({ company: p.company, role: p.role, score: p.score, preview: previewOf(p), link: p.link, ...(missingOf(missing, p.link) ? { missing: missingOf(missing, p.link) } : {}), ...(p.full ? { full: p.full } : {}), ...(p.account ? { account: true } : {}) })) });
   let offset = 0;
   for (const id of ids) {
     updateBatch(paths.dataDir, id, (b) => {
@@ -1082,7 +1069,7 @@ async function main() {
 
 // deps (tests): fillPlans dependencies that replace the defaults (fetchJob, isLive, closeRow, buildResume, ...) and say.
 export async function runMain(argv, deps = {}) {
-  const { flags } = parseArgs(argv, { flags: { rows: 'string', 'fields-dir': 'string', n: 'int', replan: 'boolean', 'batch-id': 'string', item: 'int', unattended: 'boolean' } });
+  const { flags } = parseArgs(argv, { flags: { rows: 'string', 'fields-dir': 'string', n: 'int', unattended: 'boolean' } });
   const paths = resolvePaths({ root: flags.root, dataDir: flags.dataDir });
   const config = (await loadStudentConfig({ root: paths.root })) ?? {};
   const today = createClock({ today: flags.today, timezone: config.timezone }).today();
@@ -1092,13 +1079,6 @@ export async function runMain(argv, deps = {}) {
   const fetch = defaultFetch(paths, config, mayFetch);
   const { expand, moved } = defaultExpand(config, mayFetch);
   const fetchJob = (row) => jobTextFor({ paths, url: row.url, fetch, expand, moved });
-  if (flags.replan) {
-    if (!flags.batchId || !Number.isInteger(flags.item)) throw new UsageError('--replan needs --batch-id ID --item N');
-    const res = await replanItem({ paths, batchId: flags.batchId, item: flags.item, today, deps: { fieldsFor, fetchJob } });
-    if (res.code === 0) console.log(`fill-plan: item ${flags.item} of ${flags.batchId} rebuilt from its read form (${res.plan.fields.length} field(s)${res.plan.cover ? ', cover letter' : ''})`);
-    else console.log(`fill-plan: item ${flags.item} of ${flags.batchId} not rebuilt and not submitted: ${res.reasons.join('; ')}`);
-    return res.code;
-  }
   // daily_target, capped by submit_per_day: the count the student was told about and can lower.
   const n = flags.n ?? dailyCap(config);
   const rows = flags.rows ? JSON.parse(readFileSync(flags.rows, 'utf8')) : defaultRows(paths, n);

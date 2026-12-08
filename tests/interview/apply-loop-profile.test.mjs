@@ -25,7 +25,8 @@ test('M-003-S15-cdel apply-loop runs profile-answers show, fills from saved answ
   assert.match(filling, /filled batch/i, 'shown with the filled batch');
   assert.match(md, /EEO values never go into reports, digests, logs, notes or messages/);
   assert.match(md, /application_answers/, 'fact gate names application_answers');
-  assert.match(md, /"submit all" or "submit 1,3"/);
+  assert.match(md, /Applications have one human gate/);
+  assert.match(md, /An application batch is never approved: `batch\.mjs approve` refuses it with one line and logs nothing/);
 });
 
 test('apply-loop matches fields by the question asked, not a keyword, and never guesses an uncovered field', () => {

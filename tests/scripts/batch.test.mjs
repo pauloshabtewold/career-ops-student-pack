@@ -1,5 +1,7 @@
-// scripts/batch.mjs approve through the CLI in a scratch root: the reply is parsed by lib/approval-grammar.mjs and logged
-// as budget.mjs batch.approve; budget check apply.submit then passes for an approved item. Fake companies only.
+// scripts/batch.mjs approve through the CLI in a scratch root: an outreach reply is parsed by lib/approval-grammar.mjs and
+// logged as budget.mjs batch.approve; an application batch is refused with one line and nothing logged, and budget check
+// apply.submit passes for its item with no approval (M-004: the student's "submit" at the summary is the one gate).
+// Fake companies only.
 // Batch items (ruling): { company, role, score, preview, link }; the batch id comes from listBatches(dataDir).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -16,13 +18,13 @@ function batchCli(r, args) {
   return { code: out.status, stdout: out.stdout ?? '', stderr: out.stderr ?? '', text: `${out.stdout ?? ''}${out.stderr ?? ''}` };
 }
 
-async function withBatch(n, fn) {
+async function withBatch(n, fn, kind = 'apply') {
   const { writeBatches, listBatches } = await import('../../lib/batch-file.mjs');
   const r = makeRoot();
   try {
     writeBatches(r.data, {
       date: LOCAL_TODAY,
-      kind: 'apply',
+      kind,
       items: Array.from({ length: n }, (_, i) => ({ company: `Example Co ${i + 1}`, role: 'Software Engineering Intern', score: 4.2, preview: `Fake letter preview ${i + 1}.`, link: `https://boards.greenhouse.io/exampleco${i + 1}/jobs/${100 + i}` })),
     });
     const ids = listBatches(r.data).map((b) => (typeof b === 'string' ? b : b.id));
@@ -35,15 +37,14 @@ async function withBatch(n, fn) {
 
 const pack = (r) => ({ root: r.root, dataDir: r.data, logFile: join(r.data, 'action-log.tsv') });
 
-// M-002-S6-osdr
-test('M-002-S6-osdr approve all logs batch.approve and budget check apply.submit then passes for item 2 of that batch', () =>
+// M-002-S6-osdr, M-004-S4
+test('M-004-S4 approve on an application batch exits 3 with one line and logs nothing; budget check apply.submit passes for item 2 with no approval', () =>
   withBatch(3, async (r, id) => {
     const res = batchCli(r, ['approve', id, 'approve all']);
-    assert.equal(res.code, 0, res.text);
-    const rows = await readLog(pack(r));
-    const approvals = rows.filter((x) => x.action === 'batch.approve');
-    assert.equal(approvals.length, 1, JSON.stringify(rows));
-    assert.equal(approvals[0].approval, 'approve all');
+    assert.equal(res.code, 3, res.text);
+    assert.equal(res.text.trim().split('\n').length, 1, res.text);
+    assert.match(res.text, /applications need no batch approval/);
+    assert.equal((await readLog(pack(r))).length, 0, 'nothing logged');
 
     const submit = ['check', 'apply.submit', '--target', 'ex-2', '--company', 'Example Co 2', '--track', 'swe-intern', '--score', '4.2', '--batch', '1'];
     const ok = runBudget(pack(r), [...submit, '--batch-id', id, '--item', '2'], { today: LOCAL_TODAY });
@@ -51,6 +52,17 @@ test('M-002-S6-osdr approve all logs batch.approve and budget check apply.submit
     const outside = runBudget(pack(r), [...submit, '--batch-id', id, '--item', '4'], { today: LOCAL_TODAY });
     assert.equal(outside.code, 3, 'item 4 is not part of the three-item batch');
   }));
+
+// M-002-S41-osdr
+test('M-004-S4 approve all on an outreach batch logs batch.approve as before', () =>
+  withBatch(2, async (r, id) => {
+    const res = batchCli(r, ['approve', id, 'send all']);
+    assert.equal(res.code, 0, res.text);
+    const approvals = (await readLog(pack(r))).filter((x) => x.action === 'batch.approve');
+    assert.equal(approvals.length, 1);
+    assert.equal(approvals[0].approval, 'send all');
+    assert.match(approvals[0].detail, new RegExp(`batch=${id};items=1,2`));
+  }, 'outreach'));
 
 // M-002-S41-osdr
 test('M-002-S41-osdr batch.mjs approve with an unknown batch id exits 2 and with an unreadable reply exits 5', () =>
@@ -62,11 +74,12 @@ test('M-002-S41-osdr batch.mjs approve with an unknown batch id exits 2 and with
     const unreadable = batchCli(r, ['approve', id, 'maybe the blue ones later']);
     assert.equal(unreadable.code, 5, unreadable.text);
     assert.equal((await readLog(pack(r))).length, 0, 'nothing logged for an unreadable reply');
-  }));
+  }, 'outreach'));
 
 // apply-gate.mjs record: step 4 of the standard fill path. The session's javascript_tool read is a JSON file; no browser
-// runs here. The student clicks Submit, or on "submit it" record --submit spends the item through budget.mjs first.
-test('apply-gate record: read-back table, radio flip, other form, stale table, and the submit-it gate', () =>
+// runs here. The student clicks Submit, or on their words with submit record --submit spends the item through budget.mjs
+// first; no batch approval is involved.
+test('apply-gate record: read-back table, radio flip, other form, stale table, and the submit gate', () =>
   withBatch(1, async (r, id) => {
     const link = 'https://boards.greenhouse.io/exampleco1/jobs/100';
     const planPath = join(r.data, 'fill-plans', id, '1.json');
@@ -108,14 +121,20 @@ test('apply-gate record: read-back table, radio flip, other form, stale table, a
     assert.match(ok.text, /\| Portfolio URL \| ok \| \(checked as a boolean\) \| matches \|/);
     assert.match(ok.text, /\| Gender \| ok \| \(hidden\) \| \(hidden\) \|/);
     assert.match(ok.text, /\| Why Example Co\? \| not in plan \| {2}\| Synthetic answer\. \|/);
-    assert.match(ok.text, /they click Submit themselves/);
+    assert.match(ok.text, /they clicked Submit themselves/);
+    assert.match(ok.text, /Submit\?$/m);
     assert.match(ok.text, /student\/scripts\/applied\.mjs --batch-id/);
     assert.doesNotMatch(ok.text, /example\.com\/jordan/);
     assert.equal(readFileSync(planPath, 'utf8'), planText, 'record never writes the plan');
     const SUB = ['--submit', '--words', 'submit it'];
     assert.match(gate(['--submit']).text, /needs the student's own words/);
-    assert.notEqual(gate(SUB).code, 0, 'no approval, no click');
-    assert.equal(batchCli(r, ['approve', id, 'approve all']).code, 0);
+    for (const words of ['ok go', 'submit later', 'do not submit', 'approve all']) {
+      const no = gate(['--submit', '--words', words]);
+      assert.equal(no.code, 3, `${words}: ${no.text}`);
+      assert.ok(no.text.includes(JSON.stringify(words)), `the words are quoted: ${no.text}`);
+    }
+    assert.equal(batchCli(r, ['approve', id, 'approve all']).code, 3, 'an application batch is never approved');
+    assert.equal((await readLog(pack(r))).length, 0, 'no refused submit and no batch approval logged anything');
     read({ why: 'Edited after they looked.' });
     assert.match(gate(SUB).text, /changed since the student saw it/);
     read({ name: 'Parsed From Resume' });
@@ -129,5 +148,63 @@ test('apply-gate record: read-back table, radio flip, other form, stale table, a
     const rows = (await readLog(pack(r))).filter((x) => x.action === 'apply.pending');
     assert.equal(rows.length, 1);
     assert.equal(rows[0].company, 'Example Co 1');
-    assert.match(gate(SUB).text, /do not click Submit/, 'one approval, one click');
+    assert.equal(rows[0].approval, 'submit it');
+    assert.equal((await readLog(pack(r))).filter((x) => x.action === 'batch.approve').length, 0, 'no batch.approve row');
+    assert.match(gate(SUB).text, /do not click Submit/, 'one submit, one click');
+  }));
+
+// One item's plan and a read file of its filled form, for the M-004 cases below.
+function gateFixture(r, id, n = 1) {
+  const link = `https://boards.greenhouse.io/exampleco${n}/jobs/${99 + n}`;
+  mkdirSync(join(r.data, 'fill-plans', id), { recursive: true });
+  writeFileSync(join(r.data, 'fill-plans', id, `${n}.json`), JSON.stringify({ url: link, link, company: `Example Co ${n}`, role: 'Software Engineering Intern', score: 4.2, tab: { url: link }, fields: [{ selector: '#name', label: 'Full name', kind: 'text', value: 'Jordan Testwell' }] }));
+  const readFile = join(r.root, `read-${n}.json`);
+  const read = (why = 'Synthetic answer.') => writeFileSync(readFile, JSON.stringify({ url: link, fields: [{ selector: '#name', label: 'Full name', type: 'text', required: true, value: 'Jordan Testwell' }, { selector: '#why', label: 'Why us?', type: 'textarea', value: why }] }));
+  const gate = (args) => {
+    const out = spawnSync(process.execPath, [join(PACK_ROOT, 'scripts', 'apply-gate.mjs'), ...args, '--batch-id', id, '--item', String(n), '--root', r.root, '--data-dir', r.data], { cwd: PACK_ROOT, encoding: 'utf8', timeout: 60000, env: { ...process.env, CAREER_OPS_SCHEDULED: '', CAREER_OPS_HEADLESS: '' } });
+    return { code: out.status, text: `${out.stdout ?? ''}${out.stderr ?? ''}` };
+  };
+  return { link, read, record: (extra = []) => gate(['record', '--read', readFile, ...extra]), blocked: (reason) => gate(['blocked', '--reason', reason]) };
+}
+
+// M-004-S10
+test('M-004-S10 a form changed after the summary, or a reached submit cap, refuses the submit with exit 3 or 4 and logs no apply.pending', () =>
+  withBatch(2, async (r, id) => {
+    const one = gateFixture(r, id, 1);
+    one.read();
+    assert.equal(one.record().code, 0);
+    one.read('Edited after the student saw the summary.');
+    const changed = one.record(['--submit', '--words', 'submit it']);
+    assert.equal(changed.code, 3, changed.text);
+    assert.match(changed.text, /the form changed since the student saw it/);
+    assert.equal((await readLog(pack(r))).filter((x) => x.action === 'apply.pending').length, 0);
+    one.read();
+    assert.equal(one.record().code, 0);
+    assert.equal(one.record(['--submit', '--words', 'submit it']).code, 0);
+    r.write('config/student.yml', 'timezone: America/Chicago\nlimits:\n  submit_per_day: 1\n');
+    const two = gateFixture(r, id, 2);
+    two.read();
+    assert.equal(two.record().code, 0);
+    const capped = two.record(['--submit', '--words', 'submit it']);
+    assert.ok([3, 4].includes(capped.code), capped.text);
+    assert.match(capped.text, /submits today: 1 of 1/);
+    const pending = (await readLog(pack(r))).filter((x) => x.action === 'apply.pending');
+    assert.deepEqual(pending.map((x) => x.detail.match(/item=(\d+)/)[1]), ['1'], 'no pending row for the capped item');
+  }));
+
+// M-004-S7
+test('M-004-S7 applied.mjs for an item whose pending row apply.blocked released logs a fresh apply.pending and apply.submit', () =>
+  withBatch(1, async (r, id) => {
+    const one = gateFixture(r, id, 1);
+    one.read();
+    one.record();
+    assert.equal(one.record(['--submit', '--words', 'submit it']).code, 0);
+    assert.equal(one.blocked('no confirmation page showed').code, 0);
+    const out = spawnSync(process.execPath, [join(PACK_ROOT, 'scripts', 'applied.mjs'), '--batch-id', id, '--item', '1', '--root', r.root, '--data-dir', r.data], { cwd: PACK_ROOT, encoding: 'utf8', timeout: 60000 });
+    const text = `${out.stdout}${out.stderr}`;
+    assert.match(text, /budget: logged apply\.pending for item 1/);
+    assert.match(text, /budget: logged apply\.submit for item 1/);
+    assert.match(text, /tracker: /, 'the tracker step runs through the shared recordApplied');
+    const mine = (await readLog(pack(r))).filter((x) => x.detail.includes(`batch=${id};item=1`)).map((x) => x.action);
+    assert.deepEqual(mine, ['apply.pending', 'apply.blocked', 'apply.pending', 'apply.submit']);
   }));

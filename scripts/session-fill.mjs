@@ -14,12 +14,16 @@
 //   location_preference, relatives, previously_employed, referral, how_heard): a fixed answer code fills (source
 //   handling:<category>; salary, start_date, location_preference, how_heard), an instruction the session follows
 //   (why_us, salary, start_date, location_preference) or "ask" (relatives, previously_employed, referral: ask each time).
-//   save keeps a stable answer and refuses a per-application one (shared saveDecision, exit 2); answer with source user
-//   prints the decision for that answer (saved, ask-handling, this-only).
+//   save keeps a stable answer and refuses a per-application one (shared saveDecision, exit 2). answer with source user
+//   follows saveDecision for that answer: a stable answer is saved as the exact answer with no question asked, a
+//   per-application kind with no saved handling asks the student once how to handle that kind (saved with handle), and
+//   one whose handling is saved is for this form only. A protected or never-stored answer is for the form only. When
+//   lib/shared/answer-rules.mjs exports no saveDecision, one notice line names it and save, rule and change are offered.
 //        session-fill.mjs letter --batch-id ID --item N | resume --batch-id ID --item N | draft --batch-id ID --item N
-//   leftovers lists, per item, the fields with no value and the open questions (kind, required, options as quoted data,
-//   protected or trap flag, rule category and whether that rule is saved) and each cover slot with no letter; never a
-//   value. answer records one value after the grounding check (source saved:<key>, profile:<key>, cv, rule:<category>
+//   leftovers lists, per item, the required fields still blank (kind, options as quoted data, protected or trap flag,
+//   rule category and whether that rule is saved, and what happens to the answer: saved, a handling to ask once, this
+//   application only, or form only) and each cover slot with no letter, in one message the session asks all at once;
+//   never a value. answer records one value after the grounding check (source saved:<key>, profile:<key>, cv, rule:<category>
 //   or user); a selector the plan does not hold is added with --label (and --kind, default text). save keeps an exact
 //   answer for one question; rule saves a general answer for a category, only after the student said yes to it (--yes).
 //   letter writes a missing cover letter through cover.mjs, resume names the upload First_Last_resume.pdf, draft writes
@@ -30,8 +34,8 @@
 //   only click is on a checkbox or radio input whose state must change, never a file or a picker); change applies a new answer the user gave to the plan, and with --save to the saved
 //   answer or rule.
 //   read-script prints the page script the session runs in the user's Chrome to read the open form (read only);
-//   import-read saves its JSON output as the posting's form read, which fill-plan (and fill-plan --replan for an
-//   approved item) builds the plan's fields from.
+//   import-read saves its JSON output as the posting's form read, which fill-plan builds the plan's fields from; a plan
+//   prepared before its form was read is filled in the session from the page and session-fill answer.
 //   answer, save, rule, handle and change also take --input FILE: a JSON object with label, question, value, how and field, read in
 //   place of those flags (rule takes its value from it), so text from a page never has to go into a shell command.
 // The first session write of a plan keeps a copy as <item>.json.bak-session, never overwritten afterwards.
@@ -50,7 +54,7 @@ import { load as loadJd } from '../lib/jd-store.mjs';
 import { ProfileAnswerError, ProfileParseError, isSensitive, learn, learnHandling, learnRule, matchQuestion, mergeProfileAnswers, readProfileAnswers, valueAt } from '../lib/profile-answers.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { writeAtomic } from '../lib/tsv.mjs';
-import { HANDLING_CATEGORIES, RULE_CATEGORIES, handlingCategoryOf, readHandling, saveDecision, readRules, ruleAnswer, ruleCategoryOf, ruleProblems } from '../lib/shared/answer-rules.mjs';
+import * as answerRules from '../lib/shared/answer-rules.mjs';
 import { commonPhrases } from '../lib/shared/application-writing.mjs';
 import { addMatches, eeoKey, isProtectedQuestion, questionKind, readLimit, resumeFileName } from '../lib/shared/form-answers.mjs';
 import { canReuseProtected } from '../lib/shared/protected-answer.mjs';
@@ -60,7 +64,16 @@ import { remainingCalls } from '../lib/shared/usage-cap.mjs';
 import { ensureBaseLetter, personalTies, writeCover } from './cover.mjs';
 import { namesCompany, previousLetters, referralFor, sessionDraft } from './fill-plan.mjs';
 
+const { HANDLING_CATEGORIES, RULE_CATEGORIES, handlingCategoryOf, readHandling, readRules, ruleAnswer, ruleCategoryOf, ruleProblems } = answerRules;
+
 export const EXIT = Object.freeze({ ok: 0, missing: 1, usage: 2, refused: 3, held: 4 });
+// The one line shown when the shared answer-rules module exports no saveDecision (the guided-fill thread owns it).
+export const NO_SAVE_DECISION = 'saveDecision not exported by lib/shared/answer-rules.mjs: use session-fill save, rule or change';
+// saveDecision from the shared module, or from deps.answerRules (a test stub); null when it is not exported.
+const saveDecisionOf = (deps = {}) => {
+  const fn = (deps.answerRules ?? answerRules).saveDecision;
+  return typeof fn === 'function' ? fn : null;
+};
 export const BACKUP_SUFFIX = '.bak-session';
 const OPTIONS_SHOWN = 10;
 const OPTION_CHARS = 60;
@@ -132,8 +145,18 @@ function flagOf(field, eeo) {
   return questionKind(field) === 'trap' ? 'trap: only you answer it' : null;
 }
 
+// What happens to the student's answer to one leftover, with no value: 'saved' (a stable answer, saved when given),
+// 'ask-handling' (ask once how to handle its kind), 'this-only' (its saved handling applies), 'form-only' (a protected
+// or never-stored question: never saved), or 'save-rule-change' when saveDecision is not exported.
+function offerOf(field, flag, { company, handling, decide }) {
+  if (flag?.startsWith('protected') || isSensitive({ label: field.label, name: field.name, type: field.type })) return { offer: 'form-only' };
+  if (!decide) return { offer: 'save-rule-change' };
+  const d = decide({ label: field.label, type: field.type, value: 'answer', company, handling });
+  return d.action === 'refused' ? { offer: 'form-only' } : { offer: d.action, ...(d.category ? { offerCategory: d.category } : {}) };
+}
+
 // One leftover line's data: what the session must still answer, with no value.
-function leftoverOf(field, rules, company, handling = {}) {
+function leftoverOf(field, rules, company, handling = {}, decide = null) {
   const eeo = eeoOf(field);
   const options = (Array.isArray(field.options) ? field.options : []).map((o) => flat(typeof o === 'object' && o ? (o.text ?? o.label ?? o.value) : o, OPTION_CHARS));
   const match = ruleCategoryOf(field.label, { type: field.type, eeo, options: field.options, company });
@@ -143,6 +166,7 @@ function leftoverOf(field, rules, company, handling = {}) {
     label: flat(field.label || field.selector), selector: field.selector ?? null, kind: field.type ?? 'text', required: Boolean(field.required), optionCount: options.length, options: options.slice(0, OPTIONS_SHOWN),
     flag: flagOf(field, eeo), rule: rule?.category ?? null, ruleSaved: Boolean(rule && rules[rule.category]),
     ...handlingOf(field, handling, rule),
+    ...offerOf(field, flagOf(field, eeo), { company, handling, decide }),
   };
 }
 
@@ -155,17 +179,30 @@ function handlingOf(field, handling, rule = null) {
   return { handling: category, handlingSaved: entry ? (entry.ask ? 'ask' : entry.how ? 'how' : 'value') : null };
 }
 
-export function leftoversOf(plan, rules = {}, handling = {}) {
-  const fields = (plan.fields ?? []).filter((f) => !f.slot && f.key !== SENSITIVE_KEY && empty(f.value) && (f.label || f.selector));
-  const rows = fields.map((f) => leftoverOf(f, rules, plan.company, handling));
-  const labels = new Set(fields.map((f) => f.label));
-  for (const label of plan.unknown ?? []) if (!labels.has(label)) rows.push(leftoverOf({ label }, rules, plan.company, handling));
+// The required fields still blank (never an optional one, never a sensitive one), each plan.unknown question with no
+// field of its own, and the cover slot with no letter.
+// decide is saveDecision, or null when the shared module does not export it.
+export function leftoversOf(plan, rules = {}, handling = {}, decide = null) {
+  const fields = (plan.fields ?? []).filter((f) => !f.slot && f.key !== SENSITIVE_KEY && f.required && empty(f.value) && (f.label || f.selector));
+  const rows = fields.map((f) => leftoverOf(f, rules, plan.company, handling, decide));
+  // A plan.unknown question with no field of its own has no required flag to read, so it is asked rather than missed;
+  // a label that belongs to an optional field stays blank.
+  const labels = new Set((plan.fields ?? []).map((f) => f.label));
+  for (const label of plan.unknown ?? []) if (!labels.has(label)) rows.push(leftoverOf({ label }, rules, plan.company, handling, decide));
   const slot = coverSlot(plan);
   const cover = slot && !slotHoldsLetter(plan, slot) ? { label: flat(slot.label || slot.selector), kind: slot.slot === 'cover' ? 'file upload' : 'text box', required: Boolean(slot.required) } : null;
   return { rows, cover };
 }
 
-function leftovers({ paths, flags, say }) {
+const OFFER_TEXT = {
+  saved: 'saved when you answer (a stable answer)',
+  'ask-handling': 'I ask once how to handle this kind of question, then save that',
+  'this-only': 'this application only (your saved handling applies)',
+  'form-only': 'this form only; never saved',
+  'save-rule-change': 'offer session-fill save, rule or change',
+};
+
+function leftovers({ paths, flags, say, deps }) {
   const batch = readBatch(paths.dataDir, flags.batchId);
   if (!batch) {
     say(`session-fill: no batch ${flags.batchId}`);
@@ -174,6 +211,7 @@ function leftovers({ paths, flags, say }) {
   const answers = readProfileAnswers(paths.root) ?? {};
   const rules = readRules(answers);
   const handling = readHandling(answers);
+  const decide = saveDecisionOf(deps);
   const items = flags.item ? [flags.item] : batch.items.map((_, i) => i + 1);
   const out = [];
   for (const item of items) {
@@ -182,19 +220,22 @@ function leftovers({ paths, flags, say }) {
       say(`session-fill: no plan for item ${item} of ${flags.batchId}`);
       return EXIT.missing;
     }
-    out.push({ item, company: got.plan.company, role: got.plan.role, ...leftoversOf(got.plan, rules, handling) });
+    out.push({ item, company: got.plan.company, role: got.plan.role, ...leftoversOf(got.plan, rules, handling, decide) });
   }
   if (flags.json) {
-    say(JSON.stringify(out));
+    say(JSON.stringify(decide ? out : { notice: NO_SAVE_DECISION, items: out }));
     return EXIT.ok;
   }
+  if (!decide) say(`session-fill: ${NO_SAVE_DECISION}`);
+  say('session-fill: ask the student every blank required field below in one message; optional fields stay blank');
   for (const it of out) {
-    say(`item ${it.item} (${flat(it.company)} | ${flat(it.role)}): ${it.rows.length} field(s) to answer${it.cover ? ', 1 cover letter' : ''}`);
+    say(`item ${it.item} (${flat(it.company)} | ${flat(it.role)}): ${it.rows.length} required field(s) to answer${it.cover ? ', 1 cover letter' : ''}`);
     for (const r of it.rows) {
       const opts = r.optionCount ? `; ${r.optionCount} option(s): ${r.options.map((o) => JSON.stringify(o)).join(', ')}${r.optionCount > r.options.length ? ', ...' : ''}` : '';
       const rule = r.rule ? `; rule ${r.rule} ${r.ruleSaved ? 'saved' : 'not saved'}` : '';
       const handled = r.handling ? `; handling ${r.handling} ${r.handlingSaved === 'how' ? 'saved (instruction)' : r.handlingSaved === 'ask' ? 'saved (ask each time)' : r.handlingSaved === 'value' ? 'saved' : 'not saved'}` : '';
-      say(`  ${JSON.stringify(r.label)}${r.selector ? ` [${r.selector}]` : ''}: ${r.kind}, ${r.required ? 'required' : 'optional'}${opts}${r.flag ? `; ${r.flag}` : ''}${rule}${handled}`);
+      const offer = `; answer: ${OFFER_TEXT[r.offer]}${r.offerCategory ? ` (${r.offerCategory})` : ''}`;
+      say(`  ${JSON.stringify(r.label)}${r.selector ? ` [${r.selector}]` : ''}: ${r.kind}, ${r.required ? 'required' : 'optional'}${opts}${r.flag ? `; ${r.flag}` : ''}${rule}${handled}${offer}`);
     }
     if (it.cover) say(`  cover letter: ${JSON.stringify(it.cover.label)} (${it.cover.kind}, ${it.cover.required ? 'required' : 'optional'}): session-fill.mjs letter --batch-id ${flags.batchId} --item ${it.item}`);
   }
@@ -226,18 +267,40 @@ function lookupFor({ paths, plan, answers, config }) {
   };
 }
 
-// What happens next to an answer the user gave (shared saveDecision), as one line with no value: save it, ask once how
-// to handle its kind, or keep it for this form only.
-function sayDecision(say, field, value, plan, answers) {
-  const d = saveDecision({ label: field.label, type: field.type, value, company: plan.company, handling: readHandling(answers ?? {}) });
-  const what = { saved: 'save it as the exact answer (session-fill.mjs save)', 'ask-handling': `ask once how to handle ${d.category} questions (session-fill.mjs handle ${d.category})`, 'this-only': 'this form only', refused: 'not saved' }[d.action];
-  say(`session-fill: next: ${d.action}: ${what}; ${d.reason}`);
+// What happens to an answer the student gave (shared saveDecision), said with no value. A stable answer is saved as the
+// exact answer with no question asked; a per-application kind with no saved handling asks once how to handle that kind
+// (asked records it in the plan, so one form asks it once); one whose handling is saved is for this form only. A
+// protected or sensitive answer is never saved. Returns the category asked about, or null.
+function afterUserAnswer({ paths, deps, say }, field, value, plan, asked = []) {
+  const eeo = eeoOf(field);
+  if (eeo || isProtectedQuestion(field.label) || isSensitive({ label: field.label, name: field.name, type: field.type })) {
+    say('session-fill: next: form only: a protected or sensitive answer is never saved');
+    return null;
+  }
+  const decide = saveDecisionOf(deps);
+  if (!decide) {
+    say(`session-fill: ${NO_SAVE_DECISION}`);
+    return null;
+  }
+  const d = decide({ label: field.label, type: field.type, value, company: plan.company, handling: readHandling(readProfileAnswers(paths.root) ?? {}) });
+  if (d.action === 'saved') {
+    say(`session-fill: next: saved: ${d.reason}`);
+    saveAnswer({ paths, flags: { question: field.label, value }, say, deps });
+    return null;
+  }
+  if (d.action === 'ask-handling' && !asked.includes(d.category)) {
+    say(`session-fill: next: ask-handling: ask once how to handle ${d.category} questions; ask the student how they want ${d.category} questions (${HANDLING_CATEGORIES[d.category]?.about ?? d.category}) handled from now on and save the reply with session-fill.mjs handle ${d.category} (--value V | --how H) --yes; this answer is for this application only`);
+    return d.category;
+  }
+  const what = d.action === 'refused' ? 'not saved' : 'this application only';
+  say(`session-fill: next: ${d.action === 'ask-handling' ? 'this-only' : d.action}: ${what}; ${d.reason}`);
+  return null;
 }
 
 // The grounding check of one answer for one plan field, writing nothing.
 const checkAnswer = ({ paths, config }, plan, field, value, source) => checkSessionAnswer({ field, value, source, lookup: lookupFor({ paths, plan, answers: readProfileAnswers(paths.root) ?? {}, config }), eeo: eeoOf(field) });
 
-export function answerItem({ paths, flags, config, now = () => new Date().toISOString(), say }) {
+export function answerItem({ paths, flags, config, deps = {}, now = () => new Date().toISOString(), say }) {
   for (const k of ['batchId', 'field', 'value', 'source']) if (flags[k] === undefined) throw new UsageError(`answer needs --batch-id, --item, --field, --value and --source (missing --${k.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)})`);
   if (!Number.isInteger(flags.item)) throw new UsageError('answer needs --item N');
   const got = loadItem(paths, flags.batchId, flags.item);
@@ -270,7 +333,11 @@ export function answerItem({ paths, flags, config, now = () => new Date().toISOS
   next = markSession(next, [field.label], now());
   writePlan(file, next);
   say(`session-fill: item ${flags.item}: ${JSON.stringify(field.label)} recorded from ${source}`);
-  if (parseSource(source).kind === 'user') sayDecision(say, field, res.value, plan, readProfileAnswers(paths.root) ?? {});
+  // change --save already saved the answer the way the student chose, so nothing more is saved here.
+  if (parseSource(source).kind === 'user' && !flags.saved) {
+    const asked = afterUserAnswer({ paths, deps, say }, field, res.value, next, next.handlingAsked ?? []);
+    if (asked) writePlan(file, { ...next, handlingAsked: [...(next.handlingAsked ?? []), asked] });
+  }
   // A saved question used for another wording waits for one confirmation, as fill-plan's reworded matches do.
   const src = parseSource(source);
   if (src.kind === 'saved' && src.key.startsWith('questions.') && !isProtectedQuestion(field.label) && flat(src.key.slice(10)).toLowerCase() !== flat(field.label).toLowerCase()) {
@@ -287,11 +354,12 @@ function profileFile(paths, say) {
   return null;
 }
 
-function saveAnswer({ paths, flags, say }) {
+function saveAnswer({ paths, flags, say, deps = {} }) {
   if (!flags.question || flags.value === undefined) throw new UsageError('save needs --question Q --value V');
   // saveDecision: a stable answer is saved; a per-application one never is (its handling is asked once, or it is for
-  // this form only). Every refused save exits 2 and writes nothing.
-  const decision = saveDecision({ label: flags.question, value: flags.value, handling: readHandling(readProfileAnswers(paths.root) ?? {}) });
+  // this form only). Every refused save exits 2 and writes nothing. Without saveDecision, learn refuses those itself.
+  const decide = saveDecisionOf(deps);
+  const decision = decide ? decide({ label: flags.question, value: flags.value, handling: readHandling(readProfileAnswers(paths.root) ?? {}) }) : { action: 'saved' };
   if (decision.action === 'ask-handling' || decision.action === 'this-only') {
     say(`session-fill: not saved: ${JSON.stringify(flat(flags.question))} is answered for each application (${decision.reason})`);
     return EXIT.usage;
@@ -629,7 +697,7 @@ function changeAnswer(ctx) {
     const code = saveHandling({ ...ctx, positionals: [flags.category], flags: { ...flags, how: undefined } });
     if (code !== EXIT.ok) return code;
   }
-  return answerItem({ ...ctx, flags: { ...flags, batchId, item, field: field.selector, source: 'user' } });
+  return answerItem({ ...ctx, flags: { ...flags, batchId, item, field: field.selector, source: 'user', saved: flags.save !== undefined } });
 }
 
 // The page script the session runs in the student's Chrome with the browser's JavaScript tool to read the open form.
@@ -670,7 +738,7 @@ function importRead({ paths, flags, say }) {
   if (!read) return EXIT.usage;
   const file = formFieldsFile(join(paths.dataDir, FIELDS_DIR), url);
   writeAtomic(file, `${JSON.stringify({ ats: atsOf(read.url || url), url, ...(read.url && read.url !== url ? { pageUrl: read.url } : {}), form: read.form, submit: read.submit, ...(read.submitText ? { submitText: read.submitText } : {}), fields: read.fields }, null, 2)}\n`);
-  say(`session-fill: saved the page read of ${read.fields.length} field(s) as the form read of ${url}${read.submit ? '' : ' (no submit button found)'}; fill-plan builds the plan's fields from it (for an approved item: node student/scripts/fill-plan.mjs --replan --batch-id ID --item N)`);
+  say(`session-fill: saved the page read of ${read.fields.length} field(s) as the form read of ${url}${read.submit ? '' : ' (no submit button found)'}; fill-plan builds the plan's fields from it; a plan already in a batch is filled in the session from the page (session-fill.mjs answer)`);
   return EXIT.ok;
 }
 

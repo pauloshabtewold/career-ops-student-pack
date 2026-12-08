@@ -224,7 +224,7 @@ async function digestSummary({ root, dataDir, today, nowMs, config, limits, dueT
       flagged: flaggedCount(readIf(join(dataDir, 'pipeline.md'))),
       appliedBySource: isSunday(today) ? appliedBySource({ dataDir, today }) : null,
       filterReport: isSunday(today) ? (await weeklyFilterReport({ dataDir, today })).lines : null,
-      ...waitingCounts(listBatches(dataDir).map((id) => readBatch(dataDir, id))),
+      ...waitingCounts(listBatches(dataDir).map((id) => readBatch(dataDir, id)), actions),
     }) };
   } catch (err) {
     return { skillMade: false, lines: ['## Today', `- summary not built (${oneLine(err.message)})`, ''] };
