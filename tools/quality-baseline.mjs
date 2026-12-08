@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Quality and token baseline of the shipped pack, captured before any product change so every later token lever is
-// judged against what students run today. Runs the shipped prompts (daily-triage buildPrompt as shipped; letters,
+// judged against what students run today. Runs the shipped prompts (daily-triage buildPrompt as shipped, its reply turned
+// into TRIAGE lines by triageLinesFromReply; letters,
 // outreach first messages, reply suggestions and form-field mapping from the shipped mode text) on five fake profiles and
 // a fixed posting sample through claude -p --output-format json and codex exec --json, then repeats the whole capture
 // once as an A/A arm so the noise between two identical runs is known.
@@ -20,7 +21,8 @@ import { withTempDir } from '../lib/temp-dir.mjs';
 import { CHUNK_ROWS } from '../lib/triage-budget.mjs';
 import { VERDICT_RE } from '../lib/triage-verdict.mjs';
 import { MEASURED } from '../lib/usage-cost.mjs';
-import { buildPrompt } from '../scripts/daily-triage.mjs';
+import { activeBullets, bankFromCv } from '../lib/shared/bullet-bank.mjs';
+import { buildPrompt, triageLinesFromReply } from '../scripts/daily-triage.mjs';
 
 const PACK_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 export const FIXTURES = join('tests', 'fixtures', 'quality');
@@ -253,8 +255,13 @@ export function planCalls({ root, profiles = PROFILES }) {
   for (const profile of profiles) {
     const read = (f) => readFileSync(fx('profiles', profile, f), 'utf8');
     const brief = read('brief.md');
+    // The profile's resume is its bullet bank, as daily triage builds one from cv.md when no bank file exists.
+    const bank = activeBullets(bankFromCv(read(RESUME)));
     for (let i = 0; i * CHUNK_ROWS < postings.length; i++) {
-      calls.push({ profile, step: 'triage', n: i + 1, prompt: buildPrompt({ brief, postings: postings.slice(i * CHUNK_ROWS, (i + 1) * CHUNK_ROWS), nonce: 'baseline' }) });
+      const chunk = postings.slice(i * CHUNK_ROWS, (i + 1) * CHUNK_ROWS);
+      // convert: what triageLinesFromReply needs to turn the reply into the TRIAGE lines daily triage writes.
+      const convert = { open: chunk.map((p) => ({ row: { url: p.url, company: p.company, title: p.title, location: p.location }, text: p.text ?? '' })), bank, bankIds: bank.map((b) => b.id) };
+      calls.push({ profile, step: 'triage', n: i + 1, prompt: buildPrompt({ brief, bullets: bank, postings: chunk, nonce: 'baseline' }), convert });
     }
     for (const d of DRAFT_STEPS) {
       const modeText = readFileSync(join(root, 'modes', d.mode), 'utf8');
@@ -358,7 +365,9 @@ function runArm({ arm, agent, agentPath, calls, runner, meter, out, done }) {
     streak = 0;
     const dir = join(out, arm, agent, c.profile);
     mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, `${c.step}-${c.n}.txt`), res.text);
+    // A triage reply is stored as the TRIAGE lines the shipped flow writes (daily-triage triageLinesFromReply), so every
+    // reader below measures what students get.
+    writeFileSync(join(dir, `${c.step}-${c.n}.txt`), c.convert ? triageLinesFromReply(res.text, c.convert) : res.text);
     const u = res.usage;
     appendRow(dir, [arm, agent, c.profile, c.step, c.n, res.model, u.input, u.cache_read, u.cache_write, u.output]);
   }

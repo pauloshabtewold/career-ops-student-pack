@@ -15,6 +15,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import {
+  activeBullets,
   addSuggestions,
   addUserBullet,
   approve,
@@ -222,4 +223,20 @@ test('M-002-S9-vuak bankQuestions asks for coursework when Education has none an
   const text = JSON.stringify(q?.questions ?? null);
   assert.match(text, /coursework/i);
   assert.match(text, /project/i);
+});
+
+// M-002 (likelihood evidence recency): a bullet of a current entry carries current: true into the bank; a bank written
+// before the field existed still loads and syncs, its bullets reading as not current.
+test('M-002 current flag: bullets of a current entry are marked current, older banks without the field still load', () => {
+  const cv = ['# Sam Sample', '', '## Experience', '', '### Fabrikam Labs', 'Data Intern | Jun 2026 - Present', '- Built a dashboard used by 12 analysts', '', '### Contoso', 'Tutor | 2024 - 2025', '- Tutored 30 students in algebra', ''].join('\n');
+  const bank = bankFromCv(cv);
+  const byText = (b, t) => b.bullets.find((x) => x.text.startsWith(t));
+  assert.equal(byText(bank, 'Built').current, true);
+  assert.equal('current' in byText(bank, 'Tutored'), false, 'a past entry carries no current field');
+  const old = { ...bank, cv_sha256: 'stale', bullets: bank.bullets.map((b) => Object.fromEntries(Object.entries(b).filter(([k]) => k !== 'current'))) };
+  assert.equal(activeBullets(old).length, 2, 'a bank without the field loads');
+  const synced = syncBank(old, cv).bank;
+  assert.equal(byText(synced, 'Built').current, true, 'sync adds the flag');
+  const later = syncBank(synced, cv.replace('Jun 2026 - Present', 'Jun 2026 - Aug 2026')).bank;
+  assert.equal('current' in byText(later, 'Built'), false, 'sync drops the flag when the entry ends');
 });

@@ -2,7 +2,9 @@
 // The skill, build and resume-addition list (lib/shared/skill-list.mjs), on request ("skill list" in AGENTS.student.md).
 // The daily run makes the same list on its own every 50 submitted applications; both read the postings ranked into the queue (pipeline.md Pending and
 // Processed rows with a triage of 3.5 or more and saved job text) since the last list, with applied ones counted double,
-// and both need at least 15 such postings. No model call.
+// and both need at least 15 such postings. No model call. The request also prints a 'missing in postings' section: the
+// MISSING_TOP requirement texts daily triage found missing from the bullet bank most often (the missing= notes of Pending
+// rows and of Processed rows, where applied rows go). It only reads: cv.md and the bank are never written.
 // Usage: skill-list.mjs [--root R] [--data-dir D] [--today YYYY-MM-DD]
 // Exit 0 (a list too small to make says why and still exits 0).
 import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
@@ -22,7 +24,9 @@ import { urlKey } from '../lib/url-key.mjs';
 
 export const STATE_FILE = 'skill-list.json';
 const SEND_ACTIONS = new Set(['apply.submit', 'apply.easy_apply']);
-const QUEUE_MIN = 3.5;
+// On the interview-likelihood scale, as before it: 3.5 or more is worth queueing.
+export const QUEUE_MIN = 3.5;
+export const MISSING_TOP = 10;
 
 const readIf = (f) => (existsSync(f) ? readFileSync(f, 'utf8') : '');
 
@@ -52,6 +56,29 @@ export function queuePostings(dataDir, appliedKeys = new Set()) {
     out.push({ text: readFileSync(file, 'utf8'), applied: appliedKeys.has(key), date: new Date(at).toISOString().slice(0, 10), key });
   }
   return out;
+}
+
+/**
+ * missingInPostings(dataDir) -> [{ text, count }]: the MISSING_TOP most frequent requirement texts in the missing= notes of
+ * Pending and Processed rows, most frequent first (ties alphabetical). Texts compare case-blind; the first spelling is kept.
+ */
+export function missingInPostings(dataDir) {
+  const doc = parsePipeline(readIf(join(dataDir, 'pipeline.md')) || '# Pipeline\n');
+  const counts = new Map();
+  for (const { row } of [...sectionRows(doc, 'Pending'), ...sectionRows(doc, 'Processed')]) {
+    for (const text of String(row.notes.get('missing') ?? '').split(/\s+\/\s+/).map((t) => t.trim()).filter(Boolean)) {
+      const key = text.toLowerCase();
+      const c = counts.get(key) ?? { text, count: 0 };
+      c.count++;
+      counts.set(key, c);
+    }
+  }
+  return [...counts.values()].sort((a, b) => b.count - a.count || a.text.localeCompare(b.text)).slice(0, MISSING_TOP);
+}
+
+export function missingLines(items) {
+  if (!items.length) return [];
+  return ['Missing in postings (requirements your bullet bank does not back, most frequent first):', ...items.map((m) => `  - ${m.text} (${m.count} posting${m.count === 1 ? '' : 's'})`)];
 }
 
 const listInput = (root, dataDir, postings) => {
@@ -85,7 +112,7 @@ export async function skillList({ root, dataDir, today, trigger = 'request' }) {
   const list = buildSkillList(listInput(root, dataDir, postings));
   // A due list still short of postings is retried each day; the digest says nothing until it can be made.
   if (trigger === 'auto' && !list.ok) return { made: false, lines: [], list, submitted };
-  const lines = renderSkillList(list, { trigger: trigger === 'auto' ? `${submitted} submitted applications` : 'on request' });
+  const lines = [...renderSkillList(list, { trigger: trigger === 'auto' ? `${submitted} submitted applications` : 'on request' }), ...missingLines(missingInPostings(dataDir))];
   // Every queue posting is recorded, not only the eligible ones: a state from before counted keys judged the rest by
   // date, and without their keys the next list would count them again.
   if (list.ok) writeState(dataDir, nextState({ submitted, date: today, counted: queue.map((p) => p.key), state }));

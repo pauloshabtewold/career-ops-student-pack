@@ -129,7 +129,7 @@ export function callReviewer({ agent, agentPath, prompt, premium = false, packRo
     });
   }
   const settings = join(packRoot, 'templates', 'triage-claude-settings.json');
-  const args = ['-p', '--tools', shell ? '""' : '', '--setting-sources', 'project', '--strict-mcp-config', '--settings', quoteIf(shell, settings), '--model', premium ? 'opus' : 'sonnet'];
+  const args = ['-p', '--tools', shell ? '""' : '', '--setting-sources', 'project', '--strict-mcp-config', '--settings', quoteIf(shell, settings), '--model', 'sonnet'];
   return withTempDir('review-app-claude-', (tmp) => runner(quoteIf(shell, agentPath), args, callOptions({ cwd: tmp, prompt, shell })));
 }
 
@@ -168,7 +168,7 @@ async function main() {
   try {
     const res = await runHeadless({
       agent, agentPath, prompt, packRoot: paths.packRoot, dataDir: paths.dataDir, step: 'review', feature: 'H2',
-      model: premium ? 'opus' : 'sonnet', effort: premium ? 'high' : 'medium', allowTop: premium, source: 'session',
+      model: 'sonnet', effort: premium ? 'high' : 'medium', source: 'session',
     });
     if (agent === 'codex' && !res.text.trim()) throw new Error('codex wrote no answer');
     process.stdout.write(`${res.text.trimEnd()}\n`);

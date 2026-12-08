@@ -4,8 +4,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
-import { dailyTriage } from '../../scripts/daily-triage.mjs';
-import { PLUS, args, jobUrl, line, makeRunner, makeTriageRoot, readLedger, sentUrls, untriaged, verdict, BRIEF_MARKER, TODAY, digestFile, claudeArgs, CLAUDE_SETTINGS } from '../helpers/triage-harness.mjs';
+import { RECHECK_REFUSAL, dailyTriage, recheckPosting, triageBank, unattended } from '../../scripts/daily-triage.mjs';
+import { loadCache } from '../../lib/triage-cache.mjs';
+import { urlKey } from '../../lib/url-key.mjs';
+import { PROMPT_VERSION, bankFingerprint } from '../../lib/shared/job-score.mjs';
+import { PLUS, args, jobUrl, line, makeRunner, makeTriageRoot, readLedger, sentUrls, untriaged, verdict, reqs, bankIdsIn, BRIEF_MARKER, TODAY, digestFile, claudeArgs, CLAUDE_SETTINGS } from '../helpers/triage-harness.mjs';
 import { rowsOf, urlsOf } from '../helpers/script-harness.mjs';
 
 const countIs = (digest, word, n) => new RegExp(`${word}\\D{0,8}\\b${n}\\b|\\b${n}\\s+${word}`, 'i').test(digest);
@@ -188,7 +191,7 @@ test('legacy-M-002-S25 M-002-S2 claude starts from the --claude path in an empty
     const c = calls.claude[0];
     assert.equal(c.cmd, '/opt/sample bin/claude');
     assert.notEqual(c.opts.cwd, r.root);
-    assert.deepEqual(c.args, claudeArgs('opus'));
+    assert.deepEqual(c.args, claudeArgs('sonnet'), 'premium runs on sonnet: unattended triage never uses opus');
     assert.equal(c.opts.timeout, 15 * 60 * 1000);
     assert.match(c.opts.input, /Posting body for https:\/\/example\.com\/jobs\/1/);
     assert.ok(c.opts.input.includes(BRIEF_MARKER), 'prompt carries the triage rules from modes/_brief.md');
@@ -356,3 +359,98 @@ test('M-003-S15-osdr the claude triage call carries --output-format json and its
       );
     },
   ));
+
+// A CV with one current Experience bullet, so the bank has one id the prompt lists as '- [<id>] <text>'.
+const CV = '# Sample Student\n\n## Experience\n\n### Example Co, Remote\n**Data Intern**\n2025 - Present\n\n- Built a Python tool used by 40 people\n';
+const PLAIN = (url) => `Plain posting for ${url}. Open to current students.`;
+
+// M-002-S5
+test('M-002-S5 error: neither line holds the row with no cache row; a TRIAGE-only reply is accepted and cached; REQS beats TRIAGE', () =>
+  withRoot({ pending: untriaged(3) }, async (r) => {
+    r.write('cv.md', CV);
+    const claude = (_a, opts) => [
+      'I could not read the first posting.',
+      `REQS: ${jobUrl(1)} | {"verdict":"PASS","reqs":[`,
+      verdict('PASS', jobUrl(2), '4.0', 'solid data fit'),
+      verdict('PASS', jobUrl(3), '4.9', 'the legacy line loses'),
+      reqs(jobUrl(3), { prompt: opts.input, reason: 'strong Python fit' }),
+    ].join('\n');
+    const { runner, calls } = makeRunner(r, { claude, fetch: PLAIN });
+    await dailyTriage({ ...args(r), runner });
+    assert.equal(bankIdsIn(calls.claude[0].opts.input).length, 1, 'the prompt lists the bank bullet with its id');
+    const pend = rowsOf(r.read('data/pipeline.md'), 'Pending');
+    const row = (n) => pend.find((x) => x.url === jobUrl(n));
+    assert.equal(row(1).notes.has('triage'), false, 'an unreadable REQS line and no TRIAGE line leave the row untriaged');
+    assert.equal(row(2).notes.get('triage'), '4.0', 'no level facts: exactly the TRIAGE fit');
+    assert.equal(row(2).notes.get('reason'), 'solid data fit');
+    assert.equal(row(2).notes.has('missing'), false);
+    // coverage (2 x met + 1 x missing) / 3 x 5 = 3.33, evidence 5 (a number, a shipped verb, a current entry):
+    // (0.35 x 3.33 + 0.15 x 5) / 0.5 = 3.8
+    assert.equal(row(3).notes.get('triage'), '3.8', 'the REQS line decides');
+    assert.equal(row(3).notes.get('reason'), 'strong Python fit');
+    assert.equal(row(3).notes.get('missing'), 'Tableau');
+    const cache = await loadCache(r.data);
+    assert.equal(cache.has(urlKey(jobUrl(1))), false, 'no cache row for the held posting');
+    assert.match(cache.get(urlKey(jobUrl(2))).verdict, /^TRIAGE: PASS \| .* \| 4\.0\/5 \| solid data fit$/);
+    assert.match(cache.get(urlKey(jobUrl(3))).verdict, /\| 3\.8\/5 \| strong Python fit missing: Tableau$/);
+    assert.ok(countIs(r.read(digestFile(r)), 'ignored', 1), r.read(digestFile(r)));
+  }));
+
+// M-002-S8
+test('M-002-S8 normal: the triage cache fingerprint changes with profile years, grad date and PROMPT_VERSION', () => {
+  const r = makeTriageRoot();
+  try {
+    r.write('cv.md', CV);
+    const fp = (level) => triageBank(r.root, r.data, {}, level).fingerprint;
+    const base = fp({ years: 0, grad: '2027-05' });
+    assert.notEqual(fp({ years: 1, grad: '2027-05' }), base, 'years');
+    assert.notEqual(fp({ years: 0, grad: '2027-12' }), base, 'grad date');
+    assert.equal(fp({ years: 0, grad: '2027-05' }), base, 'same inputs, same fingerprint');
+    const bank = triageBank(r.root, r.data, {}, { years: 0, grad: '2027-05' });
+    const inputs = (prompt) => [...bank.bullets, `prefs ${JSON.stringify({ t: null, g: null, l: [] })}`, 'years 0', 'grad 2027-05', `prompt ${prompt}`];
+    assert.equal(bankFingerprint(inputs(PROMPT_VERSION)), base, 'the fingerprint carries PROMPT_VERSION');
+    assert.notEqual(bankFingerprint(inputs(`${PROMPT_VERSION}-next`)), base, 'a new PROMPT_VERSION gives a new fingerprint');
+  } finally {
+    r.cleanup();
+  }
+});
+
+test('M-002-S8 a cached verdict is resent after experience_years changes', () =>
+  withRoot({ pending: untriaged(1) }, async (r) => {
+    const first = makeRunner(r, { fetch: PLAIN });
+    await dailyTriage({ ...args(r), runner: first.runner });
+    assert.equal(first.calls.claude.length, 1);
+    r.write('data/pipeline.md', r.read('data/pipeline.md').replace(/; ?triage=[^;|\n]*/, '').replace(/triage=[^;|\n]*;? ?/, ''));
+    r.write('config/student.yml', `${r.read('config/student.yml')}experience_years: 2\n`);
+    const second = makeRunner(r, { fetch: PLAIN });
+    await dailyTriage({ ...args(r), runner: second.runner });
+    assert.equal(second.calls.claude.length, 1, 'the cached verdict reads as stale once years change');
+  }));
+
+// M-002-S18
+test('M-002-S18 normal: --recheck URL --model opus re-scores one posting on opus in a session; scheduled or headless runs are refused with no call', async () => {
+  const r = makeTriageRoot({ pending: untriaged(2) });
+  try {
+    const { runner, calls } = makeRunner(r, { fetch: PLAIN });
+    const say = [];
+    const env = {};
+    const res = await recheckPosting({ ...args(r), url: jobUrl(1), model: 'opus', env, runner, agent: 'claude', agentPath: '/opt/sample/bin/claude', say: (m) => say.push(m) });
+    assert.equal(res.ran, true, say.join('\n'));
+    assert.equal(calls.claude.length, 1);
+    assert.equal(calls.claude[0].args[calls.claude[0].args.indexOf('--model') + 1], 'opus');
+    assert.equal(sentUrls(calls.claude[0].opts.input).size, 1, 'one posting only');
+    assert.ok(rowsOf(r.read('data/pipeline.md'), 'Pending').find((x) => x.url === jobUrl(1)).notes.has('triage'));
+    for (const unattendedEnv of [{ CAREER_OPS_SCHEDULED: '1' }, { CAREER_OPS_HEADLESS: '1' }, { CLAUDE_CODE_ENTRYPOINT: 'sdk-cli' }]) {
+      assert.equal(unattended(unattendedEnv), true);
+      const refused = makeRunner(r, { fetch: PLAIN });
+      const lines = [];
+      const out = await recheckPosting({ ...args(r), url: jobUrl(2), model: 'opus', env: unattendedEnv, runner: refused.runner, agent: 'claude', agentPath: '/opt/sample/bin/claude', say: (m) => lines.push(m) });
+      assert.deepEqual(out, { ran: false, reason: 'unattended' }, JSON.stringify(unattendedEnv));
+      assert.equal(refused.calls.claude.length + refused.calls.fetch.length, 0, 'no fetch and no call');
+      assert.deepEqual(lines, [RECHECK_REFUSAL]);
+    }
+    assert.equal(unattended({ CLAUDE_CODE_ENTRYPOINT: 'cli' }), false, 'an interactive session is not unattended');
+  } finally {
+    r.cleanup();
+  }
+});

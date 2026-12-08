@@ -36,7 +36,9 @@ test('the score prompt carries an Education section, or says the cv has none', (
   const posting = { url: jobUrl(1), company: 'Example Health', title: 'RN Resident', text: 'BSN required.' };
   const p = buildScorePrompt({ bullets: ['Took vitals'], education: ['Bachelor of Science in Nursing (BSN)'], postings: [posting], nonce: 'n1' });
   assert.match(p, /## Education and credentials\nBachelor of Science in Nursing \(BSN\)\n/);
-  assert.match(p, /never call one missing when it is listed there/);
+  // M-002: the REQS prompt leaves a listed credential out of the requirement list instead of calling it missing.
+  assert.match(p, /list it as missing only when the section lacks it/);
+  assert.match(p, /^REQS: <url> \| /m);
   assert.ok(p.indexOf('## Education and credentials') < p.indexOf('## Postings'), 'education sits outside the posting fences');
   assert.match(buildScorePrompt({ bullets: [], postings: [posting], nonce: 'n1' }), /## Education and credentials\n\(no Education section in the CV\)/);
   assert.match(buildPrompt({ brief: 'rules', education: ['BSN, expected May 2027'], postings: [posting], nonce: 'n2' }), /## Education and credentials\nBSN, expected May 2027\n/);

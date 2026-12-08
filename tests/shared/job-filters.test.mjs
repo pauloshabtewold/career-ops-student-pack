@@ -140,3 +140,16 @@ test('applied on another board uses the repo company key: "Acme Corp" matches a 
   const res = filterRows([row(1, 'Acme Corp', 'Data Intern')], { index: idx, keyOf });
   assert.equal(res.dropped[0]?.rule, 'applied');
 });
+
+// M-002-S16
+test('M-002-S16 normal: work-auth drops a posting that requires a clearance or US citizenship the profile cannot meet; unset keeps it', () => {
+  const row = (text) => ({ url: 'https://x.example/1', company: 'Fabrikam', title: 'Data Intern', location: 'Remote', text });
+  const clearance = row('Requirements: an active Secret clearance. Python.');
+  const citizen = row('Applicants must be U.S. citizens. SQL.');
+  assert.deepEqual(ruleHit(clearance, { clearance: false }), { rule: 'work-auth', reason: 'requires a security clearance you cannot get' });
+  assert.deepEqual(ruleHit(citizen, { citizen: false }), { rule: 'work-auth', reason: 'requires US citizenship' });
+  assert.equal(ruleHit(clearance, {}), null, 'unset keeps the row');
+  assert.equal(ruleHit(citizen, { citizen: true }), null, 'a citizen meets it');
+  assert.equal(ruleHit(citizen, { clearance: false }), null, 'clearance false alone does not judge citizenship');
+  assert.equal(ruleHit(row('Security clearance preferred. Python.'), { clearance: false }), null, 'a preferred clearance is no requirement');
+});

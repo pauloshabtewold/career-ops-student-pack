@@ -4,8 +4,11 @@
 // stage (connect | referral-ask). Posting age comes from a posted~<N>d token. Connections.csv is optional.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { makeRoot, runScript, line, pipelineText, jobUrl } from '../helpers/script-harness.mjs';
+import { makeRoot, runScript, line, pipelineText, jobUrl, TODAY } from '../helpers/script-harness.mjs';
+import { shiftDate } from '../helpers/budget-harness.mjs';
 import { serializeTsv } from '../../lib/tsv.mjs';
+import { parsePipeline } from '../../lib/pipeline-md.mjs';
+import { rankQueue } from '../../scripts/rank-queue.mjs';
 
 const CONFIG = 'daily_target: 10\nscore_floor: 3.0\nrank:\n  weights:\n    triage: 1\n    marquee: 5\n  marquee:\n    - Marquee Co\n';
 const row = (n, company, score, extra = '') => line(jobUrl(n), company, `Intern ${n}`, 'Remote', `triage=${score}${extra ? `; ${extra}` : ''}`);
@@ -91,4 +94,44 @@ test('M-004-S11 rank-queue is read-only', () => {
   } finally {
     r.cleanup();
   }
+});
+
+// M-002-S7: the row score is the interview likelihood (the triage fit plus freshness, network and history at rank
+// time); pay and location only break ties; job_prefs.soft reaches the shared ranker.
+const rankIn = (pending, config, extra = {}) => rankQueue({ doc: parsePipeline(pipelineText({ pending })), config: { daily_target: 10, ...config }, today: TODAY, ...extra });
+const picked = (res) => res.picks.map((p) => p.url);
+
+test('M-002-S7 normal: a fresh posting outranks a higher fit that is reposted, and the score is the likelihood', () => {
+  const res = rankIn([row(1, 'Alpha Co', '4.4', 'reposts=3'), row(2, 'Beta Co', '4.0', `posted=${shiftDate(TODAY, -1)}`), row(3, 'Gamma Co', '4.2')], {});
+  assert.deepEqual(picked(res), [jobUrl(3), jobUrl(2), jobUrl(1)]);
+  const byUrl = new Map(res.picks.map((p) => [p.url, p]));
+  // fit 4.0 (weight 0.70) with freshness 5 (posted a day ago, weight 0.10): (0.7 x 4 + 0.1 x 5) / 0.8 = 4.1
+  assert.equal(byUrl.get(jobUrl(2)).likelihood, 4.1);
+  assert.equal(byUrl.get(jobUrl(2)).score, 4.1);
+  assert.equal(byUrl.get(jobUrl(2)).triage, 4, 'triage stays the 0-5 fit');
+  // No posted date and no reposts: freshness unknown, so the likelihood is the fit.
+  assert.equal(byUrl.get(jobUrl(3)).likelihood, 4.2);
+  // Three reposts (-1.5) and a likely ghost (-1) from an undated 3: freshness 0.5, (0.7 x 4.4 + 0.1 x 0.5) / 0.8 = 3.9
+  assert.equal(byUrl.get(jobUrl(1)).likelihood, 3.9);
+});
+
+test('M-002-S7 normal: pay and location only break ties between equal likelihoods', () => {
+  const jd = { [jobUrl(1)]: 'Pay: $18 - $20 per hour.', [jobUrl(2)]: 'Pay: $30 - $34 per hour.' };
+  const config = { job_prefs: { target_hourly: 25 }, locations: ['Austin, TX'] };
+  const tied = [line(jobUrl(1), 'Alpha Co', 'Intern 1', 'Austin, TX', 'triage=4.0'), line(jobUrl(2), 'Beta Co', 'Intern 2', 'Austin, TX', 'triage=4.0')];
+  assert.deepEqual(picked(rankIn(tied, config, { jdText: (u) => jd[u] ?? '' })), [jobUrl(2), jobUrl(1)], 'better pay first at equal likelihood');
+  const place = [line(jobUrl(3), 'Alpha Co', 'Intern 3', 'Boston, MA', 'triage=4.0'), line(jobUrl(4), 'Beta Co', 'Intern 4', 'Austin, TX', 'triage=4.0')];
+  assert.deepEqual(picked(rankIn(place, config)), [jobUrl(4), jobUrl(3)], 'a listed location first at equal likelihood');
+  const higher = [line(jobUrl(5), 'Alpha Co', 'Intern 5', 'Austin, TX', 'triage=3.9'), line(jobUrl(6), 'Beta Co', 'Intern 6', 'Boston, MA', 'triage=4.0')];
+  const res = rankIn(higher, config, { jdText: (u) => (u === jobUrl(5) ? 'Pay: $40 per hour.' : '') });
+  assert.deepEqual(picked(res), [jobUrl(6), jobUrl(5)], 'pay and location never lift a lower likelihood');
+  assert.deepEqual(res.picks.map((p) => p.score), [4, 3.9]);
+});
+
+test('M-002-S7 normal: job_prefs.soft reaches the shared ranker', () => {
+  const pending = [row(1, 'Alpha Co', '4.0'), line(jobUrl(2), 'Beta Co', 'Data Intern', 'Remote', 'triage=3.9')];
+  assert.deepEqual(picked(rankIn(pending, {})), [jobUrl(1), jobUrl(2)]);
+  const res = rankIn(pending, { job_prefs: { soft: [{ match: 'data', weight: 0.3, label: 'data roles' }] } });
+  assert.deepEqual(picked(res), [jobUrl(2), jobUrl(1)]);
+  assert.match(res.picks[0].why, /prefers data roles/);
 });

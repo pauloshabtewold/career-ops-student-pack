@@ -7,10 +7,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { main as skillMain, readState, skillList } from '../../scripts/skill-list.mjs';
+import { MISSING_TOP, QUEUE_MIN, main as skillMain, queuePostings, readState, skillList } from '../../scripts/skill-list.mjs';
 import { main as healthMain, writeHealth } from '../../scripts/health-line.mjs';
 import { jobUrl, line, makeRoot, pipelineText } from '../helpers/script-harness.mjs';
-import { saveBank } from '../../lib/bank-store.mjs';
+import { bankFile as bankPath, saveBank } from '../../lib/bank-store.mjs';
 import { bankFromCv } from '../../lib/shared/bullet-bank.mjs';
 
 const TODAY = '2026-12-03';
@@ -128,6 +128,50 @@ test('P1X-L auto: a due list short of postings prints nothing; a send logged twi
     assert.equal(due.submitted, 50);
     assert.deepEqual(due.lines, [], 'due but only 3 postings: no digest line');
     assert.equal(due.made, false);
+  } finally {
+    r.cleanup();
+  }
+});
+
+// M-002-S17
+test('M-002-S17 normal: the skill list prints the missing in postings section from missing= notes and writes nothing to cv.md or the bank', async () => {
+  const r = makeRoot();
+  try {
+    const cv = '# Sam Placeholder\n\n## Skills\n\n- SQL\n';
+    r.write('cv.md', cv);
+    saveBank(r.data, bankFromCv(cv));
+    const bankFile = bankPath(r.data);
+    const bankBefore = readFileSync(bankFile, 'utf8');
+    seedQueue(r, 15);
+    const notes = (i) => (i < 9 ? 'missing=Tableau / Spark' : i < 12 ? 'missing=tableau' : `missing=Skill ${i}`);
+    const pending = Array.from({ length: 15 }, (_, i) => line(jobUrl(i), `Company ${i}`, 'Analyst Intern', 'Remote', `triage=4.0; jd=jd${i}.txt; ${notes(i)}`));
+    const processed = [line(jobUrl(99), 'Applied Co', 'Analyst Intern', 'Remote', 'triage=4.2; missing=Spark / Go')];
+    writeFileSync(join(r.data, 'pipeline.md'), pipelineText({ pending, processed }));
+    const res = await skillList({ root: r.root, dataDir: r.data, today: TODAY });
+    const at = res.lines.findIndex((l) => /^Missing in postings/.test(l));
+    assert.ok(at >= 0, res.lines.join('\n'));
+    const section = res.lines.slice(at + 1).filter((l) => /^ {2}- /.test(l));
+    assert.equal(MISSING_TOP, 10);
+    assert.equal(section.length, 6, 'Tableau, Spark, Go and the three single skills fit under the top 10');
+    assert.deepEqual(section.slice(0, 3), ['  - Tableau (12 postings)', '  - Spark (10 postings)', '  - Go (1 posting)']);
+    assert.equal(readFileSync(join(r.root, 'cv.md'), 'utf8'), cv, 'cv.md unchanged');
+    assert.equal(readFileSync(bankFile, 'utf8'), bankBefore, 'bullet bank unchanged');
+  } finally {
+    r.cleanup();
+  }
+});
+
+// M-002-S21
+test('M-002-S21 keep: a row with triage=3.5 is queued and one with triage=3.4 is not', () => {
+  const r = makeRoot();
+  try {
+    assert.equal(QUEUE_MIN, 3.5);
+    mkdirSync(join(r.data, 'jds'), { recursive: true });
+    for (const n of [1, 2]) writeFileSync(join(r.data, 'jds', `jd${n}.txt`), 'Requirements:\n- SQL\n');
+    writeFileSync(join(r.data, 'pipeline.md'), pipelineText({ pending: [line(jobUrl(1), 'Alpha Co', 'Analyst Intern', 'Remote', 'triage=3.5; jd=jd1.txt'), line(jobUrl(2), 'Beta Co', 'Analyst Intern', 'Remote', 'triage=3.4; jd=jd2.txt')] }));
+    const queued = queuePostings(r.data);
+    assert.equal(queued.length, 1);
+    assert.match(queued[0].key, /jobs\/1$/);
   } finally {
     r.cleanup();
   }

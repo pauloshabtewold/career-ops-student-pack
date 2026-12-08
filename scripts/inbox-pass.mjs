@@ -203,7 +203,7 @@ function callAgent({ agent, agentPath, prompt, config, packRoot, runner, platfor
     const out = join(tmp, 'last.txt');
     const args = agent === 'codex'
       ? buildCodexArgs({ tmp, out, effort: premium ? 'high' : 'medium', shell })
-      : buildClaudeArgs({ model: premium ? 'opus' : 'sonnet', settings: join(packRoot, 'templates', 'triage-claude-settings.json'), shell });
+      : buildClaudeArgs({ model: 'sonnet', settings: join(packRoot, 'templates', 'triage-claude-settings.json'), shell });
     let stdout = '';
     let failure = null;
     try {
