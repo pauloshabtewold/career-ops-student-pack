@@ -185,6 +185,10 @@ test('a bullet that opens with a later row\'s name ("Google\'s ...") is not take
     'Google Jun 2024 - Aug 2024', '• Built a dashboard',
   ];
   assert.deepEqual(lineProblems(lines, htmlStructure(html)), { problems: [], warnings: [] });
+  // Nor a bullet that opens with the name and a space ("Google Cloud ...").
+  const spaced = lines.map((l) => l.replace("Google's Cloud", 'Google Cloud'));
+  const spacedHtml = renderHtml(parseCv('# Casey Placeholder\ncasey.placeholder@example.edu\n\n## Experience\n### Data Intern | Example Co | Jan 2025 - May 2025\n- Google Cloud team adopted the report\n- Wrote tests\n### Google | Jun 2024 - Aug 2024\n- Built a dashboard\n'));
+  assert.deepEqual(lineProblems(spaced, htmlStructure(spacedHtml)), { problems: [], warnings: [] });
   // The same row with its dates moved away still fails.
   const moved = [...lines.slice(0, 6), 'Google', '• Built a dashboard', 'Jun 2024 - Aug 2024'];
   assert.match(lineProblems(moved, htmlStructure(html)).problems.join('\n'), /^date-attached: "Jun 2024 - Aug 2024" is not on the line of "Google"/);
