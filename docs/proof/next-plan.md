@@ -4,7 +4,7 @@ Cloud run on fake fixture data only (M-001 to M-004 in the pack). A temp student
 at a fake company goes through every step with the real scripts: daily triage (`scripts/daily-triage.mjs`
 `dailyTriage()` with a fake model reply, so no model call), the real `rank-queue.mjs` CLI, `fill-plan.mjs` `fillPlans()`
 with fake resume render and writing steps, then the one gate with the real CLIs: `session-fill.mjs` (resume, leftovers,
-answer, handle), `apply-gate.mjs record` (table and summary), `record --submit` on the student's words, `applied.mjs`
+answer, handle), `apply-gate.mjs record` (table and summary), `record --submit` on the student's reply as judged by the session (`--go`), `applied.mjs`
 (budget rows and the Applied tracker row through upstream `merge-tracker.mjs`), the blocked-click path
 (`apply-gate.mjs blocked`), a scheduled-run refusal and `after-apply.mjs due`. No browser, no site, no model call and no
 network: the read-back of each filled form is a fixture JSON file, and nothing is sent.
@@ -26,11 +26,13 @@ What the run shows:
   the reply, and on the second form the same kind is `this-only`.
 - `apply-gate record` prints the table and the summary: company, role, resume file, letter, answers from saved files and
   from the student, unusual items, the consent box ticked, uploads and the top 3 missing requirements, ending "Submit?".
-- `record --submit --words 'wait, submit'` exits 3 quoting the words; `--words 'submit it'` exits 0 and logs
-  `apply.pending` with the words as its approval; `applied.mjs` logs `apply.submit` and adds the Applied row.
+- The session judges the reply: `record --submit --words 'should I submit?'` with no `--go` (a question, not a
+  go-ahead) exits 3 telling the session to judge the reply; `--words "don't submit" --go` exits 3 on the code backstop
+  for a go the words contradict; `--words 'go ahead' --go` exits 0 and logs `apply.pending` with the reply verbatim as
+  its approval and `go=1` in its detail; `applied.mjs` logs `apply.submit` and adds the Applied row.
 - Item 2: the click is refused, `apply-gate blocked` logs `apply.blocked` and tells the student to check first whether
   the application went through (a confirmation page or email), and only if it did not, to click Submit in that tab or
-  come back later; a second `record --submit` exits 3; `batch.mjs status` shows "blocked, user clicks or comes
+  come back later; a second `record --submit ... --go` exits 3; `batch.mjs status` shows "blocked, user clicks or comes
   back"; after the student's own click `applied.mjs` logs a fresh `apply.pending` ("user clicked submit") and
   `apply.submit` and adds the second Applied row.
 - With `CAREER_OPS_SCHEDULED=1` the gate refuses and records nothing. `after-apply.mjs due` 46 days later proposes the
@@ -177,7 +179,7 @@ apply-gate: item 1 of 2026-10-27-apply-1: Example Robotics Software Engineer Int
 | upload Jordan_Testwell_resume.pdf | ok | Jordan_Testwell_resume.pdf | Jordan_Testwell_resume.pdf |
 | I agree to the privacy policy | not in plan |  | Yes |
 apply-gate: the tab is ready: show the student this table and the summary below, then wait for their answer
-apply-gate: when they say submit: read the form again, then node student/scripts/apply-gate.mjs record --batch-id '2026-10-27-apply-1' --item 1 --read FILE --submit --words '<their words, single-quoted>'
+apply-gate: when their reply is a clear, unconditional go-ahead for this application (judge it; a question, a condition or a no is not): read the form again, then node student/scripts/apply-gate.mjs record --batch-id '2026-10-27-apply-1' --item 1 --read FILE --submit --words '<their reply verbatim, single-quoted>' --go
 apply-gate: when they say "submitted" (they clicked Submit themselves): node student/scripts/applied.mjs --batch-id '2026-10-27-apply-1' --item 1
 Summary:
 - company: Example Robotics
@@ -193,8 +195,9 @@ Summary:
 Submit?
 [exit 0]
 
-## 7. The student says "submit it": record --submit, the click, then applied.mjs writes the budget rows and the Applied row
-$ node scripts/apply-gate.mjs record --batch-id 2026-10-27-apply-1 --item 1 --read <root>/read-1.json --submit --words 'wait, submit'
+## 7. The session judges the student's reply: a question gets no --go, a go the words contradict is refused, then "go ahead" with --go; the click, then applied.mjs writes the budget rows and the Applied row
+(the student asks "should I submit?": a question, not a go-ahead, so the session answers it and passes no --go)
+$ node scripts/apply-gate.mjs record --batch-id 2026-10-27-apply-1 --item 1 --read <root>/read-1.json --submit --words 'should I submit?'
 apply-gate: item 1 of 2026-10-27-apply-1: Example Robotics Software Engineer Intern
 | Field | Status | Plan | Page |
 |---|---|---|---|
@@ -205,10 +208,26 @@ apply-gate: item 1 of 2026-10-27-apply-1: Example Robotics Software Engineer Int
 | Earliest start date | ok | May 2027 | May 2027 |
 | upload Jordan_Testwell_resume.pdf | ok | Jordan_Testwell_resume.pdf | Jordan_Testwell_resume.pdf |
 | I agree to the privacy policy | not in plan |  | Yes |
-apply-gate: --submit needs the student's own words saying submit (--words): the words "wait, submit" hold the submit back ("wait"); ask again after the summary; do not click Submit
+apply-gate: --submit needs the student's reply (--words) judged a clear go-ahead (--go): the reply "should I submit?" was not judged a go-ahead (no --go); judge the user's reply in context and pass --go only when it is a clear, unconditional go-ahead for this application, otherwise answer them or ask again; do not click Submit
 [exit 3]
 
-$ node scripts/apply-gate.mjs record --batch-id 2026-10-27-apply-1 --item 1 --read <root>/read-1.json --submit --words 'submit it'
+(a misjudged go: the reply says "don't submit" and the code backstop refuses the --go)
+$ node scripts/apply-gate.mjs record --batch-id 2026-10-27-apply-1 --item 1 --read <root>/read-1.json --submit --words 'don'\''t submit' --go
+apply-gate: item 1 of 2026-10-27-apply-1: Example Robotics Software Engineer Intern
+| Field | Status | Plan | Page |
+|---|---|---|---|
+| First Name | ok | Jordan | Jordan |
+| Last Name | ok | Testwell | Testwell |
+| Email | ok | jordan.testwell@example.com | jordan.testwell@example.com |
+| Which programming language do you like best? | ok | Python | Python |
+| Earliest start date | ok | May 2027 | May 2027 |
+| upload Jordan_Testwell_resume.pdf | ok | Jordan_Testwell_resume.pdf | Jordan_Testwell_resume.pdf |
+| I agree to the privacy policy | not in plan |  | Yes |
+apply-gate: --submit needs the student's reply (--words) judged a clear go-ahead (--go): the reply "don't submit" says not to submit now ("don't submit") even though --go was passed; ask again after the summary; do not click Submit
+[exit 3]
+
+(the student says "go ahead": the session judges it a clear go-ahead for this application)
+$ node scripts/apply-gate.mjs record --batch-id 2026-10-27-apply-1 --item 1 --read <root>/read-1.json --submit --words 'go ahead' --go
 apply-gate: item 1 of 2026-10-27-apply-1: Example Robotics Software Engineer Intern
 | Field | Status | Plan | Page |
 |---|---|---|---|
@@ -256,7 +275,7 @@ apply-gate: item 2 of 2026-10-27-apply-1: Example Robotics Data Intern
 | upload Jordan_Testwell_resume.pdf | ok | Jordan_Testwell_resume.pdf | Jordan_Testwell_resume.pdf |
 | I agree to the privacy policy | not in plan |  | Yes |
 apply-gate: the tab is ready: show the student this table and the summary below, then wait for their answer
-apply-gate: when they say submit: read the form again, then node student/scripts/apply-gate.mjs record --batch-id '2026-10-27-apply-1' --item 2 --read FILE --submit --words '<their words, single-quoted>'
+apply-gate: when their reply is a clear, unconditional go-ahead for this application (judge it; a question, a condition or a no is not): read the form again, then node student/scripts/apply-gate.mjs record --batch-id '2026-10-27-apply-1' --item 2 --read FILE --submit --words '<their reply verbatim, single-quoted>' --go
 apply-gate: when they say "submitted" (they clicked Submit themselves): node student/scripts/applied.mjs --batch-id '2026-10-27-apply-1' --item 2
 Summary:
 - company: Example Robotics
@@ -272,7 +291,7 @@ Summary:
 Submit?
 [exit 0]
 
-$ node scripts/apply-gate.mjs record --batch-id 2026-10-27-apply-1 --item 2 --read <root>/read-2.json --submit --words Submit.
+$ node scripts/apply-gate.mjs record --batch-id 2026-10-27-apply-1 --item 2 --read <root>/read-2.json --submit --words 'send it' --go
 apply-gate: item 2 of 2026-10-27-apply-1: Example Robotics Data Intern
 | Field | Status | Plan | Page |
 |---|---|---|---|
@@ -292,7 +311,7 @@ apply-gate: item 2 of 2026-10-27-apply-1 (Example Robotics) is marked blocked: t
 apply-gate: tell the student: check first whether the application went through (a confirmation page in that tab or a confirmation email) and say "submitted" if it did; otherwise click Submit yourself in that tab, or come back to it later; when you have clicked it, say "submitted" (node student/scripts/applied.mjs --batch-id '2026-10-27-apply-1' --item 2)
 [exit 0]
 
-$ node scripts/apply-gate.mjs record --batch-id 2026-10-27-apply-1 --item 2 --read <root>/read-2.json --submit --words 'submit it'
+$ node scripts/apply-gate.mjs record --batch-id 2026-10-27-apply-1 --item 2 --read <root>/read-2.json --submit --words 'submit it' --go
 apply-gate: item 2 of 2026-10-27-apply-1 is blocked: the site refused the submit click, so the session does not click it again; the student checks first whether the application went through (a confirmation page in that tab or a confirmation email) and says "submitted" if it did; otherwise the student clicks Submit themselves in that tab and says "submitted" (node student/scripts/applied.mjs --batch-id '2026-10-27-apply-1' --item 2); do not click Submit
 [exit 3]
 
@@ -309,7 +328,7 @@ tracker: added #2 Example Robotics: Data Intern as Applied
 [exit 0]
 
 ## 9. In a scheduled run the gate refuses
-$ CAREER_OPS_SCHEDULED=1 node scripts/apply-gate.mjs record --batch-id 2026-10-27-apply-1 --item 1 --read <root>/read-1.json --submit --words 'submit it'
+$ CAREER_OPS_SCHEDULED=1 node scripts/apply-gate.mjs record --batch-id 2026-10-27-apply-1 --item 1 --read <root>/read-1.json --submit --words 'submit it' --go
 apply-gate: refused: apply-gate.mjs record never runs inside the scheduled run or a headless batch; applications are submitted only in your own session after you say submit; nothing was recorded
 [exit 3]
 
@@ -327,9 +346,9 @@ today: stale Example Robotics Applied 46 days
 
 data/action-log.tsv (action, company, approval, detail):
 action	company	approval	detail
-apply.pending	Example Robotics	submit it	track=intern;batch=2026-10-27-apply-1;item=1;kind=apply.submit
+apply.pending	Example Robotics	go ahead	track=intern;batch=2026-10-27-apply-1;item=1;kind=apply.submit;go=1
 apply.submit	Example Robotics		track=intern;batch=2026-10-27-apply-1;item=1
-apply.pending	Example Robotics	Submit.	track=intern;batch=2026-10-27-apply-1;item=2;kind=apply.submit
+apply.pending	Example Robotics	send it	track=intern;batch=2026-10-27-apply-1;item=2;kind=apply.submit;go=1
 apply.blocked	Example Robotics	the page showed "Something went wrong" after the click	batch=2026-10-27-apply-1;item=2
 apply.pending	Example Robotics	user clicked submit	batch=2026-10-27-apply-1;item=2;kind=apply.submit
 apply.submit	Example Robotics		track=intern;batch=2026-10-27-apply-1;item=2

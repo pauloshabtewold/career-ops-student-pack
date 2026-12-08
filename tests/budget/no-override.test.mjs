@@ -139,7 +139,7 @@ test('M-002 log apply.submit without --batch-id and --item exits 2 and logs noth
 
 // apply.pending is a compare-and-set under the action-log lock: it refuses a log without the user's submit words and an
 // item already used, and of two concurrent pending logs for one item exactly one is written.
-const pendingArgs = (item, id = 'b-cas', words = 'submit it') => ['log', 'apply.pending', '--batch-id', id, '--item', String(item), '--target', 'ex-cas', '--company', 'Example Robotics', ...(words ? ['--approval', words] : [])];
+const pendingArgs = (item, id = 'b-cas', words = 'submit it', go = true) => ['log', 'apply.pending', '--batch-id', id, '--item', String(item), '--target', 'ex-cas', '--company', 'Example Robotics', ...(words ? ['--approval', words] : []), ...(go ? ['--go'] : [])];
 
 function runAsync(p, argv) {
   return new Promise((resolve) => {
@@ -155,7 +155,8 @@ test('M-002 log apply.pending refuses a log without submit words and a used item
   const p = await makePack();
   try {
     assert.equal(run(p, pendingArgs(1, 'b-cas', '')).code, 3, 'no submit words');
-    assert.equal(run(p, pendingArgs(1, 'b-cas', 'approve all')).code, 3, 'batch approval words are not submit words');
+    assert.equal(run(p, pendingArgs(1, 'b-cas', 'approve all', false)).code, 3, 'batch approval words were not judged a go');
+    assert.equal(run(p, pendingArgs(1, 'b-cas', 'submit it', false)).code, 3, 'no --go: the model did not judge the reply a go');
     assert.equal((await readLog(p)).filter((r) => r.action === 'apply.pending').length, 0);
     assert.equal(run(p, pendingArgs(1)).code, 0);
     const again = run(p, pendingArgs(1));

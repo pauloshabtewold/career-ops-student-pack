@@ -16,8 +16,8 @@ const items = (n) => Array.from({ length: n }, (_, i) => i + 1).join(',');
 const approve = (p, list, { id = BATCH, words = 'approve all' } = {}) =>
   run(p, ['log', 'batch.approve', '--batch-id', id, '--items', list, '--approval', words], { today: TODAY });
 const check = (p, item, { id = BATCH } = {}) => run(p, ['check', 'apply.submit', ...SUBMIT, '--batch-id', id, '--item', String(item)], { today: TODAY });
-const pending = (p, item, { id = BATCH, words = 'submit it' } = {}) =>
-  run(p, ['log', 'apply.pending', '--kind', 'apply.submit', '--approval', words, '--batch-id', id, '--item', String(item), '--target', 'ex-new', '--company', 'Example Robotics'], { today: TODAY });
+const pending = (p, item, { id = BATCH, words = 'submit it', go = true } = {}) =>
+  run(p, ['log', 'apply.pending', '--kind', 'apply.submit', '--approval', words, ...(go ? ['--go'] : []), '--batch-id', id, '--item', String(item), '--target', 'ex-new', '--company', 'Example Robotics'], { today: TODAY });
 const out = (r) => r.stdout + r.stderr;
 
 test('M-002-S28-osdr a batch.approve listing 11 items exits 3 naming approval_batch_max and logs nothing while a 10-item approval logs', async () => {
@@ -106,15 +106,15 @@ test('M-004-S3 linkedin.connect, linkedin.message, linkedin.nudge, gmail.send an
   }
 });
 
-// M-004-S20: apply.pending for an apply kind needs the student's submit words; no batch.approve is involved.
-test('M-004-S20 log apply.pending with --approval "ok go" or "submit later" is refused with the words quoted and logs nothing; "submit it" logs with no batch.approve', async () => {
+// M-004-S20: apply.pending for an apply kind needs the student's reply judged a go (--go); no batch.approve is involved.
+test('M-004-S20 log apply.pending without --go, or with --go and "submit later" or "do not submit", is refused with the words quoted and logs nothing; "submit it" --go logs go=1 with no batch.approve', async () => {
   const p = await makePack();
   try {
-    for (const words of ['ok go', 'submit later', 'do not submit', 'wait, submit']) {
-      const res = pending(p, 1, { words });
+    for (const [words, go] of [['ok go', false], ['submit it', false], ['should I submit?', false], ['submit later', true], ['do not submit', true], ['send it later', true], ['', true]]) {
+      const res = pending(p, 1, { words, go });
       assert.equal(res.code, 3, `${words}: ${out(res)}`);
       assert.match(out(res), /blocked-on-user/);
-      assert.ok(out(res).includes(JSON.stringify(words)), `the refusal quotes ${words}: ${out(res)}`);
+      if (words) assert.ok(out(res).includes(JSON.stringify(words)), `the refusal quotes ${words}: ${out(res)}`);
       assert.equal((await readLog(p)).length, 0, words);
     }
     const ok = pending(p, 1);
@@ -122,7 +122,7 @@ test('M-004-S20 log apply.pending with --approval "ok go" or "submit later" is r
     const rows = await readLog(p);
     assert.deepEqual(rows.map((r) => r.action), ['apply.pending']);
     assert.equal(rows[0].approval, 'submit it');
-    assert.match(rows[0].detail, /kind=apply\.submit/);
+    assert.match(rows[0].detail, /kind=apply\.submit;go=1$/);
     const twice = pending(p, 1);
     assert.equal(twice.code, 3, 'one item is spent once');
   } finally {

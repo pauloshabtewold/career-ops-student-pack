@@ -6,16 +6,18 @@
 // the student reads before they decide: company, role, the resume file (First_Last_resume.pdf), whether a letter is
 // attached, which answers came from rules or saved files and which from the student, the unusual items (an account
 // created, demographic boxes, salary given), the consent boxes the session ticked, the uploads and the top 3 missing
-// requirements from the batch line, ending with "Submit?". When the student says "submit" the session reads the form
-// again and runs record --submit --words '<their words>'; exit 0 is the only "click Submit now".
+// requirements from the batch line, ending with "Submit?". The session's model judges the student's reply; when it is a
+// clear, unconditional go-ahead for this application the session reads the form again and runs record --submit --words
+// '<their reply verbatim>' --go; exit 0 is the only "click Submit now".
 //
-//   node student/scripts/apply-gate.mjs record --batch-id B --item N --read read.json [--shot png] [--submit --words W]
+//   node student/scripts/apply-gate.mjs record --batch-id B --item N --read read.json [--shot png] [--submit --words W --go]
 //   node student/scripts/apply-gate.mjs blocked --batch-id B --item N --reason TEXT
 //
 // A clean record saves the table it printed (fill-plans/<batch>/<n>.shown.json): that is what the student was shown.
-// record --submit needs the student's own words holding the word submit and none of no, not, don't, wait, hold, stop,
-// cancel or later (shared submitWordsRefusal); the fresh table must equal the shown one; then budget.mjs log apply.pending
-// --kind apply.submit --approval '<their words>' runs the ceiling checks and marks the item spent before the click. No
+// record --submit needs the student's reply verbatim and --go, the model's judgment that the reply is a go-ahead, and
+// refuses a go the words plainly contradict (shared submitApprovalRefusal); the fresh table must equal the shown one;
+// then budget.mjs log apply.pending --kind apply.submit --approval '<their reply>' --go runs the ceiling checks and marks
+// the item spent before the click. No
 // batch approval is involved. After the click the session reads the page: on a confirmation page it runs applied.mjs,
 // which logs apply.submit and adds the Applied tracker row. When the site refuses the click or no confirmation shows,
 // blocked logs apply.blocked (the item stops counting against the daily caps) and the student is told to check first
@@ -28,8 +30,8 @@
 // every answerable field of the form, empty ones included; a radio group is one entry per option, with its name. url is the tab address (from the tab list; javascript_tool output
 // cannot hold URLs). A URL field is read as matches: true|false, the session's own check against the plan value (for
 // example el.value.endsWith(tail)), never as its value. Exit codes: 0 every planned value read back (or the item was
-// released), 2 usage, 3 refused (a mismatch, another site, a form changed since they saw it, words that do not say
-// submit, a blocked item, a budget refusal, the scheduled run), 4 budget.mjs says wait, 5 a required field is empty and
+// released), 2 usage, 3 refused (a mismatch, another site, a form changed since they saw it, a reply not judged a
+// go or one that contradicts the go, a blocked item, a budget refusal, the scheduled run), 4 budget.mjs says wait, 5 a required field is empty and
 // only the student can answer it. Never writes the plan.
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -43,7 +45,7 @@ import { resolvePaths } from '../lib/paths.mjs';
 import { isSensitive as isSensitiveField } from '../lib/profile-answers.mjs';
 import { writeAtomic } from '../lib/tsv.mjs';
 import { isProtectedQuestion } from '../lib/shared/form-answers.mjs';
-import { submitWordsRefusal } from '../lib/shared/submit-words.mjs';
+import { submitApprovalRefusal } from '../lib/shared/submit-words.mjs';
 
 export const EXIT = Object.freeze({ ok: 0, usage: 2, refused: 3, wait: 4, needsUser: 5 });
 
@@ -250,9 +252,9 @@ async function cmdRecord({ paths, flags, deps, say }) {
   const pageState = read.fields.filter((f) => f && typeof f === 'object').map((f) => [f.selector ?? f.label ?? '', typeof f.matches === 'boolean' ? f.matches : pageValue(f), Boolean(f.checked)]);
   const tableHash = createHash('sha256').update(JSON.stringify(pageState)).digest('hex').slice(0, 16);
   if (flags.submit) {
-    const words = submitWordsRefusal(flags.words);
+    const words = submitApprovalRefusal(flags.words, { go: Boolean(flags.go) });
     if (words) {
-      say(`apply-gate: --submit needs the student's own words saying submit (--words): ${words}; do not click Submit`);
+      say(`apply-gate: --submit needs the student's reply (--words) judged a clear go-ahead (--go): ${words}; do not click Submit`);
       return EXIT.refused;
     }
     return submitCheck({ paths, flags, found, tableHash, say });
@@ -260,7 +262,7 @@ async function cmdRecord({ paths, flags, deps, say }) {
   writeAtomic(found.shownFile, `${JSON.stringify({ hash: tableHash, at: new Date().toISOString(), shot }, null, 2)}\n`);
   say(`apply-gate: the tab is ready: show the student this table${shot ? ` and the screenshot ${shot}` : ''} and the summary below, then wait for their answer`);
   if (blocked) say(blockedLine);
-  else say(`apply-gate: when they say submit: read the form again, then ${ME} record --batch-id ${shellQuote(batchId)} --item ${item} --read FILE --submit --words '<their words, single-quoted>'`);
+  else say(`apply-gate: when their reply is a clear, unconditional go-ahead for this application (judge it; a question, a condition or a no is not): read the form again, then ${ME} record --batch-id ${shellQuote(batchId)} --item ${item} --read FILE --submit --words '<their reply verbatim, single-quoted>' --go`);
   // Step 6 belongs to applied.mjs: budget.mjs apply.pending then apply.submit, then the Applied tracker row.
   say(`apply-gate: when they say "submitted" (they clicked Submit themselves): node student/scripts/applied.mjs --batch-id ${shellQuote(batchId)} --item ${item}`);
   for (const line of summaryLines({ plan, read, line: found.line })) say(line);
@@ -349,7 +351,7 @@ function submitCheck({ paths, flags, found, tableHash, say }) {
     say(`apply-gate: budget.mjs refused the submit of item ${item} (${firstLine(check)}); do not click Submit`);
     return exitOf(check);
   }
-  const res = budget([BUDGET, 'log', 'apply.pending', '--kind', 'apply.submit', '--approval', squash(flags.words), '--batch-id', batchId, '--item', String(item), '--target', String(plan.url ?? found.link), '--company', String(plan.company ?? ''), '--root', paths.root, '--data-dir', paths.dataDir, ...(plan.track ? ['--track', String(plan.track)] : [])]);
+  const res = budget([BUDGET, 'log', 'apply.pending', '--kind', 'apply.submit', '--approval', squash(flags.words), '--go', '--batch-id', batchId, '--item', String(item), '--target', String(plan.url ?? found.link), '--company', String(plan.company ?? ''), '--root', paths.root, '--data-dir', paths.dataDir, ...(plan.track ? ['--track', String(plan.track)] : [])]);
   if (res.status !== 0) {
     say(`apply-gate: budget.mjs refused the submit of item ${item} (${firstLine(res)}); do not click Submit`);
     return exitOf(res);
@@ -385,7 +387,7 @@ async function cmdBlocked({ paths, flags, deps, say }) {
 }
 
 export const HANDLERS = { record: cmdRecord, blocked: cmdBlocked };
-const FLAGS = { 'batch-id': 'string', item: 'int', read: 'string', shot: 'string', submit: 'boolean', words: 'string', reason: 'string' };
+const FLAGS = { 'batch-id': 'string', item: 'int', read: 'string', shot: 'string', submit: 'boolean', words: 'string', go: 'boolean', reason: 'string' };
 
 export async function main(argv = process.argv.slice(2), deps = {}) {
   const { command, flags } = parseArgs(argv, { commands: Object.keys(HANDLERS), flags: FLAGS });

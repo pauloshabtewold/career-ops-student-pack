@@ -56,7 +56,7 @@ test('a changed answer reruns the read-back and apply-gate record and shows the 
   const change = step5.slice(step5.indexOf('5. Change an answer'));
   assert.match(change, /read the form back with the read script, rerun `apply-gate\.mjs record` as below \(no `--submit`\) and show the student the new table/);
   const agents = readFileSync(join(PACK_ROOT, 'AGENTS.student.md'), 'utf8');
-  assert.match(agents, /`apply-gate\.mjs record --submit --words '<their words with submit>'` exits 0; then `applied\.mjs --batch-id <id> --item <n>`/);
+  assert.match(agents, /`apply-gate\.mjs record --submit --words '<reply>' --go` \(you judge: clear go-ahead\) exits 0; then `applied\.mjs --batch-id <id> --item <n>`/);
 });
 
 test('step 5 saves answers by default, names the per-application questions, and asks once how to handle each kind', () => {

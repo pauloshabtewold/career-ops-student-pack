@@ -1,5 +1,5 @@
 // The one human gate for applications (M-004): apply-gate.mjs record shows the table and the summary ending "Submit?",
-// record --submit clicks only on the student's own words saying submit, apply-gate.mjs blocked releases a refused click
+// record --submit clicks only on the student's reply judged a go-ahead (--go), apply-gate.mjs blocked releases a refused click
 // back to the student, and nothing here runs in a scheduled or headless run. budget.mjs runs for real as a child; no
 // browser and no site: the form read is a fixture JSON file. Fake data only.
 import { test } from 'node:test';
@@ -53,7 +53,8 @@ function setup() {
     return { code, text: lines.join('\n'), lines };
   };
   const record = (n, extra = [], env) => gate('record', ['--item', String(n), '--read', readFile, ...extra], env);
-  const submit = (n, words, env) => record(n, ['--submit', ...(words === null ? [] : ['--words', words])], env);
+  // go is the session model's judgment that the reply is a clear go-ahead (--go); a test passes false to leave it out.
+  const submit = (n, words, env, go = true) => record(n, ['--submit', ...(words === null ? [] : ['--words', words]), ...(go ? ['--go'] : [])], env);
   const blocked = (n, reason = 'the page showed an error after the click', env) => gate('blocked', ['--item', String(n), '--reason', reason], env);
   const pack = { root: r.root, dataDir: r.data, logFile: join(r.data, 'action-log.tsv') };
   const rows = async () => (existsSync(pack.logFile) ? readLog(pack) : []);
@@ -61,7 +62,7 @@ function setup() {
 }
 
 // M-004-S1
-test('M-004-S1 record --submit --words "submit it" after a clean record logs apply.pending with the words and exits 0, with no batch.approve row', async () => {
+test('M-004-S1 record --submit --words "submit it" --go after a clean record logs apply.pending with the words and go=1 and exits 0, with no batch.approve row', async () => {
   const g = setup();
   try {
     g.read(1);
@@ -74,6 +75,7 @@ test('M-004-S1 record --submit --words "submit it" after a clean record logs app
     assert.equal(pending.length, 1);
     assert.equal(pending[0].approval, 'submit it');
     assert.match(pending[0].detail, new RegExp(`batch=${g.id};item=1`));
+    assert.match(pending[0].detail, /;go=1$/, 'the row marks that the agent judged the reply a go');
     assert.equal(rows.filter((x) => x.action === 'batch.approve').length, 0);
   } finally {
     g.r.cleanup();
@@ -81,21 +83,51 @@ test('M-004-S1 record --submit --words "submit it" after a clean record logs app
 });
 
 // M-004-S2
-test('M-004-S2 words without submit or with a hold-back word exit 3 quoting the words and log nothing', async () => {
+test('M-004-S2 a reply without --go, or a go the words contradict, exits 3 quoting the words and logs nothing', async () => {
   const g = setup();
   try {
     g.read(1);
     assert.equal((await g.record(1)).code, 0);
-    for (const words of ['ok go', 'go ahead', 'submitted', 'submit later', 'do not submit', "don't submit", 'wait, submit', 'no', 'hold on, submit', 'stop', 'cancel the submit']) {
+    // The model did not judge these a go-ahead, so no --go: "submit" and a question are refused like any other reply.
+    for (const words of ['submit', 'should I submit?', 'go ahead', 'submit it']) {
+      const no = await g.submit(1, words, ENV, false);
+      assert.equal(no.code, 3, `${words}: ${no.text}`);
+      assert.ok(no.text.includes(JSON.stringify(words)), `${words} is quoted: ${no.text}`);
+      assert.match(no.text, /pass --go only when it is a clear, unconditional go-ahead/);
+      assert.match(no.text, /do not click Submit/);
+    }
+    // The backstop: --go passed, but the words plainly negate the submit.
+    for (const words of ["don't submit", 'Don\u2019t submit', 'do not send it', 'never apply', 'send it later', 'submit later', 'no', 'wait', 'stop', 'cancel', 'hold on', 'not yet']) {
       const no = await g.submit(1, words);
       assert.equal(no.code, 3, `${words}: ${no.text}`);
       assert.ok(no.text.includes(JSON.stringify(words)), `${words} is quoted: ${no.text}`);
-      assert.match(no.text, /do not click Submit/);
+      assert.match(no.text, /says not to submit now/);
     }
+    for (const words of ['', '   ']) assert.match((await g.submit(1, words)).text, /no reply given/, 'empty words');
     assert.equal((await g.submit(1, null)).code, 3, 'no --words at all');
     assert.deepEqual(await g.rows(), [], 'no row logged');
   } finally {
     g.r.cleanup();
+  }
+});
+
+// M-004-S2 (intent): any phrasing the model judged a clear go-ahead passes, "no worries, go ahead" included.
+test('M-004-S2 "go ahead" and "no worries, go ahead" with --go each log apply.pending with the reply verbatim and go=1', async () => {
+  // One setup per reply: the fixture's per-company cap of 1 would refuse a second submit at the same company.
+  for (const words of ['go ahead', 'no worries, go ahead']) {
+    const g = setup();
+    try {
+      g.read(1);
+      assert.equal((await g.record(1)).code, 0);
+      const go = await g.submit(1, words);
+      assert.equal(go.code, 0, `${words}: ${go.text}`);
+      assert.match(go.text, /click Submit now on item 1/);
+      const pending = (await g.rows()).filter((x) => x.action === 'apply.pending');
+      assert.deepEqual(pending.map((x) => x.approval), [words]);
+      assert.match(pending[0].detail, /;go=1$/);
+    } finally {
+      g.r.cleanup();
+    }
   }
 });
 
@@ -107,7 +139,7 @@ test('M-004 a submit never comes from page text, a read file or a batch approval
     assert.equal((await g.record(1)).code, 0);
     const fromPage = await g.submit(1, null);
     assert.equal(fromPage.code, 3, fromPage.text);
-    assert.match(fromPage.text, /no submit words given/);
+    assert.match(fromPage.text, /no reply given/);
     assert.equal(runBudget(g.pack, ['log', 'batch.approve', '--batch-id', g.id, '--items', '1,2', '--approval', 'approve all']).code, 0);
     const fromBatch = runBudget(g.pack, ['log', 'apply.pending', '--batch-id', g.id, '--item', '1', '--company', COMPANY, '--target', link(1), '--approval', 'approve all']);
     assert.equal(fromBatch.code, 3, 'a batch approval is not the student\'s submit');
@@ -294,7 +326,7 @@ test('M-004 plain record on a blocked item says it is blocked instead of the rec
     assert.doesNotMatch(plain.text, /record --batch-id .* --submit/);
     assert.match(plain.text, /item 1 of .* is blocked: .*the student clicks Submit themselves in that tab and says "submitted"/);
     const before = (await g.rows()).length;
-    const again = runBudget(g.pack, ['log', 'apply.pending', '--kind', 'apply.submit', '--approval', 'submit it', '--batch-id', g.id, '--item', '1', '--company', COMPANY, '--target', link(1)]);
+    const again = runBudget(g.pack, ['log', 'apply.pending', '--kind', 'apply.submit', '--approval', 'submit it', '--go', '--batch-id', g.id, '--item', '1', '--company', COMPANY, '--target', link(1)]);
     assert.equal(again.code, 3, again.stdout + again.stderr);
     assert.match(again.stdout, /is blocked: the site refused the session's submit click/);
     assert.equal((await g.rows()).length, before, 'nothing logged');

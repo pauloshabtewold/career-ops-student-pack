@@ -190,7 +190,7 @@ test('NIT apply.pending rechecks the daily submit cap under the lock: the pendin
     const items = Array.from({ length: 10 }, (_, i) => i + 1);
     assert.equal(budget(['log', 'batch.approve', '--batch-id', 'b-caps-1', '--items', items.join(','), '--approval', 'approve all']).status, 0);
     assert.equal(budget(['log', 'batch.approve', '--batch-id', 'b-caps-2', '--items', '1', '--approval', 'approve all']).status, 0);
-    const pending = (id, n, co) => budget(['log', 'apply.pending', '--batch-id', id, '--item', String(n), '--company', `Example Co ${co}`, '--target', `https://example.com/jobs/${co}`, '--approval', 'submit it']);
+    const pending = (id, n, co) => budget(['log', 'apply.pending', '--batch-id', id, '--item', String(n), '--company', `Example Co ${co}`, '--target', `https://example.com/jobs/${co}`, '--approval', 'submit it', '--go']);
     for (const n of items) assert.equal(pending('b-caps-1', n, n).status, 0, `item ${n}`);
     const last = pending('b-caps-2', 1, 11);
     assert.equal(last.status, 3, last.stdout + last.stderr);
