@@ -73,9 +73,10 @@ test('(a) Education dates at the end of the page fail date-attached', async (t) 
 });
 
 test('(b) the EDUCATION heading on the contact line fails heading-own-line', async (t) => {
-  const lines = edit(CLEAN, (l) => (l.splice(1, 2, `${l[1]} EDUCATION`), l));
+  // mini-pdf does not wrap, and pdf.js drops glyphs past the page edge, so the glued line is kept short.
+  const lines = edit(CLEAN, (l) => (l.splice(1, 2, `${l[1].split(" | ")[0]} EDUCATION`), l));
   const problems = await pdfjsProblems(t, lines);
-  assert.equal(problems.length, 1, problems.join('\n'));
+  assert.equal(problems.length, 1, problems.join("\n"));
   assert.match(problems[0], /^heading-own-line: heading "Education" does not start its own line/);
 });
 
@@ -93,7 +94,7 @@ test('(d) a first bullet on its role line fails block-not-merged', async (t) => 
 });
 
 test('build-resume reportRead exits 1 on a pdf.js problem and 0 on a clean read, printing both readers', async (t) => {
-  const bad = files(t, edit(CLEAN, (l) => (l.splice(1, 2, `${l[1]} EDUCATION`), l)));
+  const bad = files(t, edit(CLEAN, (l) => (l.splice(1, 2, `${l[1].split(" | ")[0]} EDUCATION`), l)));
   const said = [];
   assert.equal(await reportRead({ ...bad, say: (l) => said.push(l), read: (o) => readResume({ ...o, readers: { pdfkit: noMac } }) }), 1);
   assert.ok(said.some((l) => l.startsWith('build-resume: ATS read failed (pdf.js content order): heading-own-line')), said.join('\n'));
@@ -157,4 +158,21 @@ test('setup-flow rebuilds a resume older than cv.md instead of keeping it', asyn
   await setupFlow({ paths, flags: {}, today: '2026-12-08', deps });
   assert.equal(builds.length, 2, 'the stale resume was rebuilt');
   assert.ok(lines.some((l) => l.includes('setup: your resume is older than cv.md; rebuilding it')), lines.join('\n'));
+});
+
+// Review 2026-12-08: shapes a real Chrome render gave that the first version flagged on a clean read.
+test('a wrapped "Title | Place" entry with its date after both lines, and a short row name used in an earlier bullet, read clean', () => {
+  const html = renderHtml(parseCv('# Casey Placeholder\ncasey.placeholder@example.edu\n\n## Experience\n### Data Intern | Google | Jun 2024 - Aug 2024\n- Built a Google Sheets report\n### Undergraduate Research Assistant | Human-Computer Interaction Lab, Example State University, Department of Computing | Jan 2025 - Present\n- Ran user studies\n### Google | Jun 2023 - Aug 2023\n- Wrote tests\n'));
+  const lines = [
+    'Casey Placeholder', 'casey.placeholder@example.edu', 'EXPERIENCE',
+    'Data Intern | Google Jun 2024 - Aug 2024', '• Built a Google Sheets report',
+    'Undergraduate Research Assistant | Human-Computer Interaction Lab, Example State University,', 'Department of Computing', 'Jan 2025 - Present', '• Ran user studies',
+    'Google Jun 2023 - Aug 2023', '• Wrote tests',
+  ];
+  assert.deepEqual(lineProblems(lines, htmlStructure(html)), { problems: [], warnings: [] });
+});
+
+test('a heading the PDF writer rewrote is unchecked (a warning), never a blocking problem', () => {
+  const html = '<h2>Dean\u2019s List</h2><p>Fall 2025</p>';
+  assert.deepEqual(lineProblems(["DEAN'S LIST", 'Fall 2025'], htmlStructure(html)), { problems: [], warnings: ['unchecked: 1 row(s) or line(s) not found in the text, so their placement was not checked'] });
 });
