@@ -48,20 +48,20 @@ import { clean } from '../lib/clean-text.mjs';
 import { COMMON_WORDS } from '../lib/common-words.mjs';
 import { createClock } from '../lib/clock.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
-import { runHeadless } from '../lib/headless.mjs';
+import { MID, runHeadless } from '../lib/headless.mjs';
 import { isOn, leverOpts } from '../lib/levers.mjs';
 import { guidedFooter } from '../lib/next-step.mjs';
 import { readActiveStyles, readLessons, readStyles, recordStyles } from '../lib/outreach-lessons.mjs';
 import { closedStage, contactRecords, isAppFollowup, lower } from '../lib/outreach-state.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
-import { SECTION_ORDER, parsePipeline, sectionRows } from '../lib/pipeline-md.mjs';
+import { SECTION_ORDER, formatNotes, parsePipeline, sectionRows } from '../lib/pipeline-md.mjs';
 import { archiveMessage } from '../lib/thread-archive.mjs';
 import { readTsv } from '../lib/tsv.mjs';
-import { append as appendLedger, zeroRow } from '../lib/usage-ledger.mjs';
+import { append as appendLedger, ledgerRow, read as readLedger, runSource, zeroRow } from '../lib/usage-ledger.mjs';
 import { effectiveLimits } from './budget.mjs';
 import { outreachState } from './outreach-state.mjs';
-import { pickStyle } from '../lib/shared/outreach-plan.mjs';
-import { STYLE_IDS, checkEmail, hasFirstMessageAsk, styleGuidance } from '../lib/shared/outreach-text.mjs';
+import { jobIdOf, pickStyle } from '../lib/shared/outreach-plan.mjs';
+import { REFERRAL_ASK_INSTRUCTION, STYLE_IDS, checkEmail, hasFirstMessageAsk, referralAskCheck, referralAskFrame, styleGuidance } from '../lib/shared/outreach-text.mjs';
 import { companyKey } from '../lib/company-key.mjs';
 
 // T5 (off until its A/B verdict): a code-written base sentence per contact type opens a warm opener's body and the model
@@ -125,10 +125,12 @@ const isoParts = (iso) => {
 // the title or ''.
 const TITLE_MAX = 80;
 const TITLE_SHAPE = /^[\p{L}\p{N}][\p{L}\p{N} &/,()+#'.-]*$/u;
-const FIRST_PERSON = /\b(?:i|i'm|i've|me|my|mine|we|we're|our|ours|us)\b/i;
+// "I" counts only in lowercase or before a lowercase word ("I built"), so a level such as "Software Engineer I" stays;
+// "us" only in lowercase, so "US" (the country) stays.
+const FIRST_PERSON = [/\b(?:i'm|i've|me|my|mine|we|we're|our|ours)\b/i, /\bI\s+\p{Ll}/u, /\bi\b/, /\bus\b/];
 export function plainTitle(title) {
   const t = String(title ?? '').trim();
-  if (!t || t.length > TITLE_MAX || !TITLE_SHAPE.test(t) || FIRST_PERSON.test(t) || /\.\s|\.$/.test(t)) return '';
+  if (!t || t.length > TITLE_MAX || !TITLE_SHAPE.test(t) || FIRST_PERSON.some((re) => re.test(t)) || /\.\s|\.$/.test(t)) return '';
   return t;
 }
 
@@ -174,7 +176,8 @@ const ASK = {
   'warm-opener': 'A warm first LinkedIn message now that they accepted the connection: show real interest in them and their work, share one real thing about the student, and ask one easy question. Keep it under 250 characters. No referral or job ask.',
   'follow-up': 'A friendly, light follow-up to an earlier message that got no answer: a short nudge, one easy question, no pressure and no referral ask.',
   reply: 'A reply to their message below. Answer what they asked using only resume facts (when the resume does not hold the answer, say so honestly or leave it out), keep it warm, and keep the conversation going.',
-  'referral-ask': 'A short note after a good conversation: thank them for it, then ask whether they would be comfortable referring the student for an open role at {company}, and make it easy to say no.',
+  // The shared referral ask (lib/shared/outreach-text.mjs), the same task outreach-day gives.
+  'referral-ask': REFERRAL_ASK_INSTRUCTION,
   'application-follow-up': ({ hasTitle }) => `The body of a follow-up email on the application below. The code-written first line already says the student applied for the role and when, so do not repeat it: in a sentence or two say why the role fits, with one real resume fact in your own words, and offer to send anything else that would help.${hasTitle ? ' You may write {title} for the job title.' : ''}`,
 };
 
@@ -185,7 +188,7 @@ const LESSONS_LABEL = 'STYLE LESSONS (from the student\'s past outreach; style g
 // The contact, their message and the application are outside text, so each sits in its own fence after the task. A
 // conversation style adds one Style line after the Task line: the text before it is pinned byte for byte and is the
 // cached prefix of every draft in a round, so no style text goes there.
-export function draftPrompt({ action, cv, digest = '', contact, replyText = '', application = null, noteChars = 0, lessons = '', style = '', roundTag = fenceTag(), tag = fenceTag() }) {
+export function draftPrompt({ action, cv, digest = '', contact, replyText = '', application = null, noteChars = 0, lessons = '', style = '', roundTag = fenceTag(), tag = fenceTag(), jobId = '', title: postingTitle = '' }) {
   if (roundTag.toLowerCase() === tag.toLowerCase()) throw new FenceError('the round tag equals the call tag');
   const title = plainTitle(application?.title);
   const ask = typeof ASK[action] === 'function' ? ASK[action]({ noteChars, hasTitle: Boolean(title) }) : ASK[action];
@@ -205,8 +208,16 @@ export function draftPrompt({ action, cv, digest = '', contact, replyText = '', 
       ['CONTACT', data('CONTACT', 'Who the message goes to'), `Contact: ${contact.name} at ${contact.company}`],
       ...(replyText ? [['MESSAGE', data('MESSAGE', 'Their message'), replyText]] : []),
       ...(application ? [['APPLICATION', data('APPLICATION', 'The application'), `Application: ${title ? `${title} at ` : ''}${application.company}`]] : []),
+      ...postingFence({ action, contact, jobId, postingTitle, data }),
     ], tag, [roundTag, tag]),
   ].join('\n');
+}
+
+// A referral ask names the open posting it is for: its job id when known, else its title, else the company.
+function postingFence({ action, contact, jobId, postingTitle, data }) {
+  if (action !== 'referral-ask' || !(jobId || plainTitle(postingTitle))) return [];
+  const what = [plainTitle(postingTitle) ? `${plainTitle(postingTitle)} at ${contact.company}` : contact.company, jobId ? `job id ${jobId}` : ''].filter(Boolean).join(', ');
+  return [['POSTING', data('POSTING', 'The open posting the ask is for'), `Posting: ${what}`]];
 }
 
 // The model body, cleaned once before assembly: writing-rule cleanup (lib/clean-text.mjs), then the parts code writes
@@ -295,6 +306,7 @@ export function assembleDraft(body, job, { fill = false } = {}) {
   const frame = (s) => (fill ? fillPlaceholders(s, job) : s);
   const email = job.channel === 'email';
   if (job.action === 'connect') return `${frame('Hi {first_name}, ')}${lowerFirst(String(body).replace(/\s*\n+\s*/g, ' '), job)}`;
+  if (job.action === 'referral-ask') return frame(referralAskFrame({ first: '{first_name}', body }));
   const parts = [];
   if (job.action === 'application-follow-up') parts.push(frame(applicationOpening(job)));
   if (body) parts.push(body);
@@ -308,6 +320,8 @@ export function assembleDraft(body, job, { fill = false } = {}) {
 const OUTSIDE_KEYS = ['first_name', 'title'];
 export function frameSentences(job) {
   const filled = (s) => fillPlaceholders(s, job, { skip: OUTSIDE_KEYS }).normalize('NFKC');
+  // A referral ask's greeting is the one the shared referral-ask frame writes (lib/shared/outreach-text.mjs).
+  if (job.action === 'referral-ask') return [filled(referralAskFrame({ first: '{first_name}' }).trim())];
   if (job.action === 'connect') return [filled('Hi {first_name},')];
   const app = job.action === 'application-follow-up' ? [filled(applicationOpening(job))] : [];
   const tail = job.channel === 'email' ? [CLOSING, 'Best regards,', ...(job.signature ? [job.signature] : [])].map((t) => t.normalize('NFKC')) : [];
@@ -367,6 +381,7 @@ export function rails(final, job, { sources = '' } = {}) {
   if (job.action === 'connect' && text.length > job.noteChars) flags.push(`note of ${text.length} characters exceeds the ${job.noteChars} limit`);
   if (job.action === 'warm-opener' && text.length > OPENER_CHARS) flags.push(`opener of ${text.length} characters exceeds the ${OPENER_CHARS} limit`);
   if (asksBeforeReply(job, text)) flags.push('asks for a referral in a first message');
+  if (job.action === 'referral-ask') flags.push(...referralAskCheck(text, { jobId: job.jobId, role: job.application?.title ?? job.title, company: job.contact?.company }));
   const known = [sources, job.to, job.replyText, job.contact?.company, job.application?.company].map((t) => t ?? '').join('\n').toLowerCase();
   const links = [...text.matchAll(LINKS)].map((m) => m[0].replace(/[.,;:!?]+$/, '')).filter((l) => !known.includes(l.toLowerCase()));
   if (links.length) flags.push(`a link or email address your data does not hold: ${[...new Set(links)].join(', ')}`);
@@ -576,12 +591,22 @@ async function draftOne(job, ctx) {
 
 async function draftLoop(job, { cv, digest = '', sources = '', records = {}, lessons = '', roundTag = fenceTag(), agent, dataDir, date, headless, source, t5On = false, root = null }) {
   const call = async (prompt, step) => {
+    const before = dataDir ? (await readLedger(dataDir, { from: date, to: date })).length : 0;
     try {
       const instructions = step === 'outreach-verify' ? '' : DRAFT_STYLE_RULES;
       return (await headless({ agent, prompt, step, feature: FEATURE[job.action], dataDir, date, source, root, timeoutMs: OUTREACH_CALL_TIMEOUT_MS, ...(instructions ? { instructions } : {}) })).text;
     } catch (err) {
+      // lib/headless.mjs writes the row of a call that ran and failed; one refused before it started (agent missing, the
+      // usage cap) wrote none, so it gets a "(not started)" row with unmeasured tokens here. A ledger row that cannot be
+      // written is named in the hold reason and the other drafts go on.
+      let ledgerNote = '';
+      try {
+        if (dataDir && (await readLedger(dataDir, { from: date, to: date })).length === before) await appendLedger(dataDir, ledgerRow({ date, step, feature: FEATURE[job.action], agent, model: `${agent === 'claude' ? MID.claude : 'codex'} (not started)`, rows: 1, usage: null, source }));
+      } catch (ledgerErr) {
+        ledgerNote = `; its usage-ledger row could not be written (${String(ledgerErr?.message ?? ledgerErr).split('\n')[0]})`;
+      }
       const what = step === 'outreach-verify' ? 'the claim check call' : 'the drafting call';
-      throw new CallFailed(`${what} failed (${String(err?.message ?? err).split('\n')[0]}), so the draft is held and never sent unchecked`);
+      throw new CallFailed(`${what} failed (${String(err?.message ?? err).split('\n')[0]})${ledgerNote}, so the draft is held and never sent unchecked`);
     }
   };
   const held = (flags, claims) => ({ ...job, text: '', flags, ...(claims ? { claims } : {}) });
@@ -638,12 +663,18 @@ const emailOf = (to, subject) => ({ channel: 'email', to: to ?? '', subject });
 // The jobs to draft today. A due connect gets a note of up to noteChars while noteSlots last, then an empty note. A
 // contact's follow-up goes out on the channel of their last message. With T6 off every incoming reply gets an AI
 // suggestion, as in v0.4; with T6 on only needs-answer replies do. An application follow-up is always an email.
-export function draftJobs({ due, followups, replies = [], t6On, noteSlots = 0, noteChars = 0 }) {
+// postings (company key -> { title, jobId }, from the Pending rows of data/pipeline.md) gives a referral ask the open
+// posting it is for, so drafts and outreach-day hand referralAskCheck and the model the same job id and title.
+export function draftJobs({ due, followups, replies = [], t6On, noteSlots = 0, noteChars = 0, postings = new Map() }) {
   const jobs = [];
   let notesLeft = noteSlots;
   for (const d of due) {
     const contact = { name: d.name, company: d.company, ...(d.role || d.type ? { role: d.role ?? d.type } : {}) };
-    if (d.action === 'warm-opener' || d.action === 'referral-ask') jobs.push({ action: d.action, channel: 'linkedin', contact });
+    if (d.action === 'warm-opener') jobs.push({ action: d.action, channel: 'linkedin', contact });
+    if (d.action === 'referral-ask') {
+      const p = postings.get(companyKey(String(d.company ?? '')));
+      jobs.push({ action: d.action, channel: 'linkedin', contact, ...(p?.jobId ? { jobId: p.jobId } : {}), ...(p?.title ? { title: p.title } : {}) });
+    }
     if (d.action === 'connect') {
       const withNote = noteChars > 0 && notesLeft > 0;
       if (withNote) notesLeft -= 1;
@@ -725,6 +756,19 @@ function readCandidate(paths) {
   const file = join(paths.configDir, 'profile.yml');
   if (!existsSync(file)) return {};
   return yaml.load(readFileSync(file, 'utf8'))?.candidate ?? {};
+}
+
+// The open posting per company (company key -> { title, jobId }), from the Pending rows of data/pipeline.md, the rows
+// outreach-state reads as open postings; the first row of a company wins.
+export function openPostingsByCompany(dataDir) {
+  const file = join(dataDir, 'pipeline.md');
+  const out = new Map();
+  if (!existsSync(file)) return out;
+  for (const { row } of sectionRows(parsePipeline(readFileSync(file, 'utf8')), 'Pending')) {
+    const key = companyKey(String(row.company ?? ''));
+    if (key && !out.has(key)) out.set(key, { title: row.title ?? '', jobId: jobIdOf({ url: row.url, notes: row.notes ? formatNotes(row.notes) : '' }) });
+  }
+  return out;
 }
 
 // Job titles by application url (lowercase), from every data/pipeline.md section.
@@ -850,6 +894,41 @@ function writeDraftsFile(dataDir, today, drafts) {
 }
 
 // Keys (company, target, action) of items on outreach batches that still wait for approval.
+// The allowance group a draft counts against: connection requests, LinkedIn messages (openers, replies, referral asks
+// and nudges) or email (budget.mjs has no daily email cap).
+const groupOfDraft = (action, channel) => (action === 'connect' ? 'connect' : channel === 'email' ? 'email' : 'message');
+
+/**
+ * Today's drafting plan, so a round drafts only what budget.mjs would still let go out today: replies first (someone is
+ * waiting), then the due contacts in order, each taken while its group has room. Connection requests have
+ * connect_per_day and connect_per_rolling_7d less those logged today and in the 7 days before; LinkedIn messages have
+ * message_per_day less those logged today; each group also less the drafts already waiting in an unapproved outreach
+ * batch (waiting: [{ action, channel }]). Returns { due, replies, deferred }; a deferred contact stays due for a later day.
+ */
+export function planRound({ due = [], replies = [], actionRows = [], waiting = [], config = {}, today }) {
+  const { values: L } = effectiveLimits(config);
+  const weekStart = new Date(Date.parse(`${today}T00:00:00Z`) - 7 * DAY_MS).toISOString().slice(0, 10);
+  const connects = actionRows.filter((r) => r.action === 'linkedin.connect');
+  const room = {
+    connect: Math.min(L.connect_per_day - connects.filter((r) => r.date === today).length, L.connect_per_rolling_7d - connects.filter((r) => r.date >= weekStart && r.date <= today).length),
+    message: L.message_per_day - actionRows.filter((r) => (r.action === 'linkedin.message' || r.action === 'linkedin.nudge') && r.date === today).length,
+    email: Infinity,
+  };
+  for (const w of waiting) room[groupOfDraft(w.action, w.channel)] -= 1;
+  const out = { due: [], replies: [], deferred: 0 };
+  const take = (group) => (room[group] > 0 ? (room[group] -= 1, true) : (out.deferred += 1, false));
+  for (const rep of replies) if (take(groupOfDraft('reply', rep.channel))) out.replies.push(rep);
+  // A due reply is answered only from the session's --replies (draftJobs drafts no reply from due), so it takes no room
+  // here: charging it would hold openers and referral asks back for a draft that never comes.
+  for (const d of due) if (d.action !== 'reply' && take(groupOfDraft(d.action, d.channel))) out.due.push(d);
+  return out;
+}
+
+// Items waiting in unapproved outreach batches (not application follow-ups), for planRound's allowance.
+function waitingItems(dataDir) {
+  return listBatches(dataDir).map((id) => readBatch(dataDir, id)).filter((b) => b?.kind === 'outreach' && !b.approved).flatMap((b) => b.items ?? []).filter((it) => it.action !== 'application-follow-up');
+}
+
 function waitingKeys(dataDir) {
   const keys = new Set();
   for (const id of listBatches(dataDir)) {
@@ -888,7 +967,11 @@ export async function outreachDrafts({ paths, today, replies = [], deps = {}, sa
   // Interviewers are reached only through their after-apply items (draftItems), never as a cold due contact.
   const interviewers = new Set(contactRows.filter((r) => lower(r.type) === 'interviewer').map((r) => `${lower(r.name)}|${companyKey(r.company)}`));
   const due = (state.due ?? []).filter((d) => !interviewers.has(`${lower(d.name)}|${companyKey(d.company)}`)).map((d) => ({ ...d, role: d.role ?? roles.get(`${lower(d.name)}|${lower(d.company)}`) }));
-  const contactJobs = mode === 'off' ? [] : draftJobs({ due, followups: [], replies, t6On, ...notes });
+  // A round drafts only what budget.mjs would still let go out today (planRound), replies first; the rest stays due.
+  const answer = replies.filter((rep) => !sortedOut(replies, t6On).some((x) => x.name === rep.name && x.company === rep.company && x.text === rep.text));
+  const plan = mode === 'off' ? { due: [], replies: [], deferred: 0 } : planRound({ due, replies: answer, actionRows, waiting: waitingItems(paths.dataDir), config, today });
+  if (plan.deferred) say(`outreach-drafts: ${plan.deferred} more due contact(s) past today's send allowance; drafted on a later day`);
+  const contactJobs = mode === 'off' ? [] : draftJobs({ due: plan.due, followups: [], replies: plan.replies, t6On: false, postings: deps.postings ?? openPostingsByCompany(paths.dataDir), ...notes });
   const candidate = readCandidate(paths);
   const cv = readCv(paths.root);
   const signature = signatureOf(candidate, cv);
@@ -900,7 +983,7 @@ export async function outreachDrafts({ paths, today, replies = [], deps = {}, sa
   const sorted = mode === 'off' ? [] : sortedOut(replies, t6On);
   if (mode === 'off') say('outreach-drafts: outreach is off; no contact outreach drafted');
   const digest = readDigest(paths.root);
-  const ctx = { cv, digest, sources: sourcesOf(cv, digest, candidate), records: { actionRows, contactRows }, lessons: deps.lessons ?? readLessons(paths.dataDir), roundTag: fenceTag(), agent: config.agent ?? 'claude', dataDir: paths.dataDir, date: today, headless: deps.headless ?? runHeadless, source: deps.source ?? 'session', t5On, root: paths.root };
+  const ctx = { cv, digest, sources: sourcesOf(cv, digest, candidate), records: { actionRows, contactRows }, lessons: deps.lessons ?? readLessons(paths.dataDir), roundTag: fenceTag(), agent: config.agent ?? 'claude', dataDir: paths.dataDir, date: today, headless: deps.headless ?? runHeadless, source: deps.source ?? runSource(), t5On, root: paths.root };
   const drafts = [];
   for (const job of jobs) drafts.push(await draftOne(job, ctx));
   const ready = drafts.filter((d) => !d.flags.length);
@@ -968,11 +1051,13 @@ export async function addFollowupTo({ paths, today, which, email, deps = {}, say
   if (!f) throw new UsageError([`no application follow-up is due for ${which}`, ...guidedFooter({ step: 'pick an application whose follow-up is due', prompt: 'show my due outreach', why: 'an application gets its one follow-up 7 to 10 days after the submit.' })].join('\n'));
   const title = f.title || jobTitles(paths.dataDir).get(lower(f.target)) || '';
   const [job] = draftJobs({ due: [], followups: [{ ...f, title, email }], t6On: false });
+  // The application history, so the claim check can confirm what the follow-up says about it.
+  const records = { actionRows: await readActionLog(join(paths.dataDir, 'action-log.tsv')), contactRows: (await readTsv(join(paths.dataDir, 'contacts.tsv'))).rows };
   const candidate = readCandidate(paths);
   const cv = readCv(paths.root);
   const digest = readDigest(paths.root);
   job.signature = signatureOf(candidate, cv);
-  const d = await draftOne(job, { cv, digest, sources: sourcesOf(cv, digest, candidate), lessons: deps.lessons ?? readLessons(paths.dataDir), roundTag: fenceTag(), agent: config.agent ?? 'claude', dataDir: paths.dataDir, date: today, headless: deps.headless ?? runHeadless, source: deps.source ?? 'session', root: paths.root });
+  const d = await draftOne(job, { cv, digest, sources: sourcesOf(cv, digest, candidate), records, lessons: deps.lessons ?? readLessons(paths.dataDir), roundTag: fenceTag(), agent: config.agent ?? 'claude', dataDir: paths.dataDir, date: today, headless: deps.headless ?? runHeadless, source: deps.source ?? runSource(), root: paths.root });
   if (d.flags.length) {
     say(`outreach-drafts: ${f.company} follow-up flagged and kept out of the batch: ${d.flags.join('; ')}`);
     for (const line of guidedFooter({ step: `the ${f.company} follow-up was flagged and kept out of the batch; add a true fact it names to cv.md, then draft it again`, prompt: `follow up with ${f.company} at ${email}`, why: 'a draft that names something your cv.md does not hold is never sent.' })) say(line);

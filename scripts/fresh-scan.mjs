@@ -66,7 +66,7 @@ import { HOUR_S, linkedinSearchUrl, normalizeSearches } from '../lib/shared/sear
 import { readArchetypes, savedSearches } from './alert-plan.mjs';
 import { applyTriageFile, parseResults } from './apply-triage.mjs';
 import { CEILINGS, effectiveLimits } from './budget.mjs';
-import { currentMode, pauseForSignIn } from './linkedin-guard.mjs';
+import { currentMode, guardSkip } from './linkedin-guard.mjs';
 import { prefilter } from './prefilter.mjs';
 
 export const SEEN_FILE = 'fresh-seen.tsv';
@@ -413,7 +413,7 @@ async function linkedinFresh({ paths, config, runner, notes, nowFn, sleep, force
   const pick = explicit ? { url: explicit.url, at: at.toISOString() } : beginFresh({ paths, config, now: at });
   const read = await (deps.readPage ?? readPage)({ paths, id: FRESH_ID, url: pick.url, today, say: () => {} });
   if (!read?.ok) {
-    if (read?.reason === 'sign-in') await pauseForSignIn({ paths, config, url: pick.url, now: at, today });
+    await guardSkip({ paths, config, reason: read?.reason, url: pick.url, now: at, today });
     notes.push(`fresh scan: LinkedIn page not read (skipped: ${read?.reason ?? 'error'}; the browser queue lists it)`);
     return { pages: 0, jobs: [] };
   }

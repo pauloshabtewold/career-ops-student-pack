@@ -1,5 +1,5 @@
-// W-027: review-app builds the reviewer prompt deterministically from four inputs only, runs only when reviewer is on,
-// and calls the agent with no tools. The shipped default is reviewer on, so the off case sets it explicitly. Agent calls here use an injected runner or a fake agent script; none hits the network.
+// W-027: review-app builds the reviewer prompt deterministically from four inputs only, and calls the agent with no
+// tools. The review always runs; an old reviewer line in config/student.yml is ignored. Agent calls here use an injected runner or a fake agent script; none hits the network.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -78,16 +78,18 @@ test('W-027-R7 cv.md defaults to the root and a missing input is a usage error',
   }
 });
 
-test('W-027-R8 run refuses with exit 3 and calls nothing while reviewer is off', () => {
+test('W-027-R8 run still reviews when config says reviewer: off', { skip: process.platform === 'win32' }, () => {
   const r = setup('reviewer: "off"\n');
   try {
     const fake = r.file('fake-agent.sh');
     writeFileSync(fake, '#!/bin/sh\ntouch "$(dirname "$0")/called"\necho VERDICT: CLEAN\n');
     chmodSync(fake, 0o755);
     const out = runScript('review-app', ['run', ...args(r), '--agent', 'claude', '--agent-path', fake], r, { withToday: false });
-    assert.equal(out.code, 3);
-    assert.match(out.stderr, /reviewer is off/);
-    assert.equal(existsSync(r.file('called')), false);
+    assert.equal(out.code, 0);
+    assert.equal(existsSync(r.file('called')), true);
+    assert.match(out.stdout, /VERDICT: CLEAN/);
+    assert.match(out.stderr, /config reviewer: ignored, the reviewer always runs/);
+    assert.doesNotMatch(out.stderr, /reviewer is off/);
   } finally {
     r.cleanup();
   }

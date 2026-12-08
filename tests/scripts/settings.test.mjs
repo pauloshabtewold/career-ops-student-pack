@@ -59,7 +59,7 @@ test('P1X-S wording follows "more technical" and "less technical"; locked facts 
   }
 });
 
-test('P1X-S an unset usage cap compares against the cap in force; reviewer off says each application skips the review; a negated request asks', async () => {
+test('P1X-S an unset usage cap compares against the cap in force; set reviewer is refused as an unknown setting; a negated request asks', async () => {
   const r = makeRoot();
   try {
     const cut = await run(r, ['request', 'cut the usage cap to 170']);
@@ -68,9 +68,11 @@ test('P1X-S an unset usage cap compares against the cap in force; reviewer off s
     const raise = await run(r, ['request', 'raise the usage cap to 175']);
     assert.equal(raise.code, EXIT.refused);
     assert.match(raise.out, /raising it from 170 to 175 is a deliberate config edit/);
+    const before = readFileSync(join(r.root, 'config', 'student.yml'));
     const off = await run(r, ['set', 'reviewer', 'off']);
-    assert.equal(off.code, EXIT.ok);
-    assert.match(off.out, /each application skips the fresh-context review/);
+    assert.equal(off.code, EXIT.usage);
+    assert.match(off.out, /the reviewer always runs; there is no reviewer setting/);
+    assert.deepEqual(readFileSync(join(r.root, 'config', 'student.yml')), before, 'nothing written');
     const neg = await run(r, ['request', "don't make my bullets more technical"]);
     assert.equal(neg.code, EXIT.ask);
     assert.equal(neg.config.resume?.wording, undefined, 'nothing written');

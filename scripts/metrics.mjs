@@ -7,8 +7,9 @@
 // while no Worker URL is set (metrics.url, CAREER_OPS_METRICS_URL, or DEFAULT_METRICS_URL below, the
 // maintainer's deployed Worker). The notice comes first, in the first-run report or in the daily digest (every line);
 // the run that shows it sends nothing and sending starts on the next run, so the student sees what is sent first. Metrics never change a setting: a change they suggest waits for
-// the student's OK. "turn off metrics" in a session runs `metrics.mjs off`.
-// Usage: metrics.mjs log|send|status|on|off [--root R] [--data-dir D] [--today YYYY-MM-DD]
+// the student's OK. "turn off metrics" in a session runs `metrics.mjs off`. "metrics summary" runs `summary`, which prints the
+// logged totals over the last --days (default 30), as the personal repo's summary does; it reads the log only and sends nothing.
+// Usage: metrics.mjs log|send|summary|status|on|off [--days N] [--root R] [--data-dir D] [--today YYYY-MM-DD]
 // Exit 0 always for log and send (a failed send is one line, never a failed daily step); 2 usage.
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -19,7 +20,8 @@ import { loadStudentConfig, writeConfigKey } from '../lib/config.mjs';
 import { getSection, parsePipeline } from '../lib/pipeline-md.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { writeAtomic } from '../lib/tsv.mjs';
-import { countsFrom, METRIC_KEYS, validateCounts } from '../lib/shared/metrics-counts.mjs';
+import { addDays } from '../lib/shared/after-apply.mjs';
+import { countsFrom, METRIC_KEYS, sumCounts, validateCounts } from '../lib/shared/metrics-counts.mjs';
 import { STORE_FILE, trackerRows } from './after-apply.mjs';
 
 // Set by the maintainer after deploying tools/metrics-worker/ (a code change, reviewed like any other).
@@ -78,16 +80,18 @@ export function gather({ root, dataDir, day, previous }) {
   return { payload, dropTotals: allDrops };
 }
 
+const readLog = (dataDir) => readIf(join(metricsDir(dataDir), 'metrics.jsonl')).split('\n').filter(Boolean).flatMap((l) => {
+  try {
+    return [JSON.parse(l)];
+  } catch {
+    return [];
+  }
+});
+
 // Logs the day's counts to data/metrics/metrics.jsonl (one line per day, the latest run of a day wins).
 export function logDay({ root, dataDir, day }) {
   const file = join(metricsDir(dataDir), 'metrics.jsonl');
-  const lines = readIf(file).split('\n').filter(Boolean).flatMap((l) => {
-    try {
-      return [JSON.parse(l)];
-    } catch {
-      return [];
-    }
-  });
+  const lines = readLog(dataDir);
   const earlier = lines.filter((l) => l.day < day).at(-1) ?? null;
   const { payload, dropTotals } = gather({ root, dataDir, day, previous: earlier });
   const next = [...lines.filter((l) => l.day !== day), { ...payload, dropTotals }].sort((a, b) => (a.day < b.day ? -1 : 1));
@@ -145,9 +149,26 @@ export async function sendDay({ dataDir, config, payload, today, env = process.e
   return { status: 'sent' };
 }
 
+// Status and interview-source counts are totals on the day, so the summary shows the latest day's, not a sum.
+const ON_THE_DAY = /^(status_|interview_|oa_open|interviews_scheduled)/;
+
+// The summary lines over the logged days from today - days + 1 to today (the personal summary's fields).
+export function summaryLines({ dataDir, today, days = 30 }) {
+  const from = addDays(today, -(days - 1));
+  const logged = readLog(dataDir).filter((l) => l.day >= from && l.day <= today);
+  const daily = sumCounts(logged.map((d) => ({ counts: Object.fromEntries(Object.entries(d.counts).filter(([k]) => !ON_THE_DAY.test(k))) })));
+  const latest = logged.at(-1)?.counts ?? {};
+  return [
+    `metrics: ${logged.length} day(s) from ${from} to ${today}`,
+    ...Object.entries(daily).sort().map(([k, n]) => `  ${k}: ${n}`),
+    ...Object.entries(latest).filter(([k]) => ON_THE_DAY.test(k)).sort().map(([k, n]) => `  ${k} (now): ${n}`),
+  ];
+}
+
 export async function main(argv = process.argv.slice(2), deps = {}) {
-  const { command, flags } = parseArgs(argv, { flags: {} });
-  if (!['log', 'send', 'status', 'on', 'off'].includes(command)) throw new UsageError('usage: metrics.mjs log|send|status|on|off');
+  const { command, flags } = parseArgs(argv, { flags: { days: 'int' } });
+  if (!['log', 'send', 'summary', 'status', 'on', 'off'].includes(command)) throw new UsageError('usage: metrics.mjs log|send|summary|status|on|off [--days N]');
+  if (flags.days !== undefined && flags.days < 1) throw new UsageError('--days must be 1 or more');
   const paths = resolvePaths({ root: flags.root, dataDir: flags.dataDir });
   const say = deps.say ?? console.log;
   if (command === 'on' || command === 'off') {
@@ -162,6 +183,10 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     return 0;
   }
   const today = createClock({ today: flags.today, timezone: config?.timezone }).today();
+  if (command === 'summary') {
+    for (const l of summaryLines({ dataDir: paths.dataDir, today, days: flags.days ?? 30 })) say(l);
+    return 0;
+  }
   const payload = logDay({ root: paths.root, dataDir: paths.dataDir, day: today });
   const n = Object.values(payload.counts).reduce((a, b) => a + b, 0);
   say(`metrics: logged ${Object.keys(payload.counts).length} count name(s), total ${n}, for ${today} in data/metrics/metrics.jsonl`);

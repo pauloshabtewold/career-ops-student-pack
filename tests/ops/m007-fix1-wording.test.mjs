@@ -12,7 +12,8 @@ import { PACK_ROOT } from '../helpers/script-harness.mjs';
 
 test('S-6 the digest offers the browser queue phrase instead of handing over the command', () => {
   const text = summaryLines({ waitingChrome: ['reading outcome mail'] }).join('\n');
-  assert.match(text, /browser steps waiting: 1 \(reading outcome mail\); say "run my browser queue"/);
+  // ISS-14: the line carries the label lib/shared/health-line.mjs reads, so the health line counts the waiting steps.
+  assert.match(text, /- waiting for Chrome: 1 \(reading outcome mail\); browser steps waiting: say "run my browser queue"/);
   assert.ok(!/open it with node|automation Chrome/.test(text), text);
 });
 

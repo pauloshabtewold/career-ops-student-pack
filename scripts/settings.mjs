@@ -31,7 +31,8 @@ export const CATALOG = Object.freeze([
   { name: 'gpa_min', keys: ['resume.gpa_min'], type: 'number', min: 0, max: 4, aliases: ['gpa'], what: 'a GPA below this is noted as worth leaving off' },
   { name: 'max_drops', keys: ['resume.max_drops'], type: 'int', min: 0, max: 6, aliases: ['bullets left out', 'drop bullets', 'leave out'], what: 'most bullets the page fit may leave out' },
   { name: 'resume_links', keys: ['resume.links'], type: 'list', aliases: ['links', 'contact line'], what: 'hosts the contact line should show' },
-  { name: 'reviewer', keys: ['reviewer'], type: 'enum', values: ['off', 'on'], aliases: ['reviewer', 'review step'], what: 'the fresh-context review of each application' },
+  { name: 'easy_apply_per_day', keys: ['limits.easy_apply_per_day'], type: 'int', min: 0, safety: down('easy_apply_per_day'), aliases: ['easy apply', 'easy applies a day', 'easy apply a day'], what: 'LinkedIn Easy Apply submissions per day' },
+  { name: 'contacts_per_company', keys: ['limits.contacts_per_company'], type: 'int', min: 0, safety: down('contacts_per_company'), aliases: ['contacts per company', 'contacts at a company', 'people per company'], what: 'outreach contacts per company' },
 ]);
 
 const get = (obj, dotted) => dotted.split('.').reduce((n, k) => (n && typeof n === 'object' ? n[k] : undefined), obj);
@@ -52,7 +53,6 @@ function apply(paths, config, entry, value, say) {
   if (plan.action === 'refused') return EXIT.refused;
   if (plan.action === 'invalid') return EXIT.usage;
   if (plan.action === 'set') for (const key of entry.keys) writeConfigKey({ root: paths.root }, key, plan.value);
-  if (plan.action === 'set' && entry.name === 'reviewer' && plan.value === 'off') say('settings: with the reviewer off, each application skips the fresh-context review before it goes in your batch; turn it back on with: node student/scripts/settings.mjs set reviewer on');
   return EXIT.ok;
 }
 
@@ -69,6 +69,10 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
   }
   if (command === 'set') {
     const [name, ...rest] = positionals;
+    if (name === 'reviewer') {
+      say('settings: the reviewer always runs; there is no reviewer setting');
+      return EXIT.usage;
+    }
     const entry = CATALOG.find((e) => e.name === name);
     if (!entry || !rest.length) throw new UsageError(`usage: settings.mjs set <name> <value>; names: ${CATALOG.map((e) => e.name).join(', ')}`);
     return apply(paths, config, entry, rest.join(' '), say);

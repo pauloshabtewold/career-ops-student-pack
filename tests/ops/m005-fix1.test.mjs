@@ -184,9 +184,12 @@ test('M-5 missedSlots takes the object and the positional form, string inputs an
   assert.deepEqual(missedSlots({ lastSuccess: '2026-10-24', now: '2026-10-27T20:00:00.000Z', tz, skip: ['2026-10-25'] }).dates, ['2026-10-26'], 'paused days are skipped');
 });
 
-test('the empty digest template carries one estimated-tokens line labelled as an estimate', () => {
-  const lines = summaryLines({}).filter((l) => /estimate/i.test(l) && /\d[\d,.]*\s*k?\s*tokens/i.test(l));
+// DIF-096: an empty day has no estimate, so its one tokens line says so and carries no made-up number.
+test('the empty digest template carries one tokens line, not estimated yet and with no number', () => {
+  const lines = summaryLines({}).filter((l) => /tokens today/i.test(l));
   assert.equal(lines.length, 1, summaryLines({}).join('\n'));
+  assert.equal(lines[0], '- tokens today: not estimated yet');
+  assert.doesNotMatch(lines[0], /\d/);
   assert.equal(summaryLines({ estimate: { tokens: 12345, agent: 'claude' } }).filter((l) => /an estimate/.test(l)).length, 1);
 });
 

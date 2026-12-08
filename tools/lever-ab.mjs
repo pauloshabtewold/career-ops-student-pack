@@ -1725,7 +1725,7 @@ export const FEATURE_ROWS = Object.freeze([
   { id: 'G7', step: 'ATS check', noAi: 'the ATS text checks run by code', levers: [] },
   { id: 'G9', step: 'posting risk', noAi: 'posting-risk rules run by code (T16 moves them before the model)', levers: ['T16'] },
   { id: 'H2', step: 'self-check', noAi: 'the deterministic checks are code', levers: [] },
-  { id: 'H2', step: 'reviewer (optional, reviewer on)', baseline: null, levers: ['T8'] },
+  { id: 'H2', step: 'reviewer (always runs)', baseline: null, levers: ['T8'] },
   { id: 'H3', step: 'batch page', noAi: 'the batch page is a file', levers: [] },
   { id: 'H4', step: 'job text', noAi: 'job text is saved by code', levers: [] },
   { id: 'H5', step: 'skill gap', noAi: 'phrases are counted by code', levers: [] },

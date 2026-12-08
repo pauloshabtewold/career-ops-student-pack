@@ -35,8 +35,6 @@ job_prefs:
   needs_sponsorship: false
   estimate_gap_hourly: 20
   soft: []
-# "on" has a fresh-context reviewer check every planned application's tailored resume and letter before the batch is shown (modes/review.md): one call per application. "off" saves that call.
-reviewer: "on"
 # Days a company research note in data/research/ counts as fresh (scripts/research-cache.mjs).
 research_cache_days: 30
 # Daily safety net on model calls: a line in data/run-log.md at 80%, and model calls stop at the net until the next day.

@@ -837,7 +837,7 @@ export async function planRow(row, ctx) {
   const checkStep = await heldOn(() =>
     checkAndReview(
       { company: row.company, role, fields: fields.filter((f) => !f.slot && f.key !== SENSITIVE_KEY), cover: cover.path, resumeText: resume.text, jobText },
-      { reviewerOn: ctx.config?.reviewer === 'on', t8On: isOn('T8', { overrides }), review: reviewWith(ctx, { cv, agent, dataDir, date: today }) },
+      { reviewerOn: true, t8On: isOn('T8', { overrides }), review: reviewWith(ctx, { cv, agent, dataDir, date: today }) },
     ),
   );
   if (checkStep.held) return held(checkStep.held);

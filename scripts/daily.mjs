@@ -99,7 +99,7 @@ const MONTHLY_STEPS = ['cycle', 'discover-github-lists', 'audit-portals'];
 // Step names in run order. Monthly and Sunday steps are listed only on the days they run.
 export function plannedSteps({ today, markerText, hasConfig, feeds = [], alerts = false }) {
   if (!hasConfig) return ['config'];
-  return ['snapshot', ...(monthlyDue(today, markerText) ? MONTHLY_STEPS : []), ...ingestStepNames({ sweep: isSunday(today), feeds, alerts }), ...(isSunday(today) ? ['lookalike'] : []), ...AFTER_STEPS];
+  return ['snapshot', ...(monthlyDue(today, markerText) ? MONTHLY_STEPS : []), ...ingestStepNames({ sweep: isSunday(today), feeds, alerts }), ...(isSunday(today) ? ['lookalike'] : []), 'verify-pipeline', ...AFTER_STEPS];
 }
 
 // After the ingest: today's after-apply reminders, drafts and stale close-outs, then the anonymous metrics counts (sent
@@ -156,6 +156,8 @@ function runSteps({ root, dataDir, packRoot, today, config, limits, runner, resu
   ingestSteps({ root, dataDir, packRoot, today, runner, step, sweep: isSunday(today), feeds: feedsFor(root, config), flag: (line) => flags.push(line), alerts: alertsOn(config, dataDir), portalsGate });
   // Weekly look-alike suggestions (zero model calls); they are suggestions in data/lookalike-suggestions.md only.
   if (isSunday(today)) step('lookalike', () => pack('lookalike.mjs', ['--today', today]));
+  // Upstream's tracker health check; a failure (damaged tracker, broken report link) lands in the Failures section.
+  step('verify-pipeline', () => upstream('verify-pipeline.mjs'));
   step('after-apply', () => {
     const out = pack('after-apply.mjs', ['due', '--today', today, ...(Number.isInteger(repliesWaiting) ? ['--replies-waiting', String(repliesWaiting)] : [])]);
     dueToday.push(...todayItems(out));
@@ -205,26 +207,40 @@ async function autoSkillList({ root, dataDir, today }) {
   }
 }
 
-// The code-built summary (lib/digest.mjs). Any read failure becomes one line; the run never fails on it. Browser steps
-// waiting for a session are appended by the autopilot, which knows whether the read gate was open.
-async function digestSummary({ root, dataDir, today, nowMs, config, limits, dueToday = [] }) {
+// A fact that cannot be read becomes { error }, which the digest prints as 'not counted (<reason>)', never 0.
+async function factOf(fn) {
   try {
-    const actions = await readActionLog(join(dataDir, 'action-log.tsv'));
-    const state = await outreachState(dataDir, nowMs);
+    return await fn();
+  } catch (err) {
+    return { error: oneLine(err.message) };
+  }
+}
+
+// Feed-health lines that are warnings in the Today section: a feed with no rows against its usual yield, or EMPTY.
+export const feedWarnings = (lines) => lines.filter((l) => /: (EMPTY,|0 new rows today)/.test(l)).map((l) => `feed ${l.replace(/^- /, '')}`);
+
+// The code-built summary (lib/digest.mjs). Each read failure becomes that line's 'not counted'; the run never fails on
+// it. Browser steps waiting for a session are appended by the autopilot, which knows whether the read gate was open.
+async function digestSummary({ root, dataDir, today, nowMs, config, limits, dueToday = [], warnings = [] }) {
+  try {
+    const actions = await factOf(() => readActionLog(join(dataDir, 'action-log.tsv')));
+    const fromActions = (fn) => (actions.error ? actions : fn(actions));
+    const state = await factOf(() => outreachState(dataDir, nowMs));
     const skill = await autoSkillList({ root, dataDir, today });
     return { skillMade: skill.made, lines: summaryLines({
+      warnings,
       dueToday,
-      applied: appliedSinceLastDigest(actions, dataDir, today),
-      outreach: { ...weeklySentBy(actions, nowMs), connectLimit: limits.connect_per_rolling_7d },
-      replies: state.due.filter((d) => d.action === 'reply' || d.action === 'referral-ask').length,
+      applied: fromActions((a) => appliedSinceLastDigest(a, dataDir, today)),
+      outreach: fromActions((a) => ({ ...weeklySentBy(a, nowMs), connectLimit: limits.connect_per_rolling_7d })),
+      replies: state.error ? state : state.due.filter((d) => d.action === 'reply' || d.action === 'referral-ask').length,
       missed: readIf(join(dataDir, MISSED_FILE)).trim() || null,
-      // PD-028: the 7-day mean of the usage ledger once it holds measured days, else the constants; still an estimate.
+      // The 7-day mean of the usage ledger once it holds measured days (printed as measured), else the constants.
       estimate: perDayEstimate(config, { ledgerRows: await readLedger(dataDir).catch(() => []), today }),
       skillList: skill.lines,
-      flagged: flaggedCount(readIf(join(dataDir, 'pipeline.md'))),
+      flagged: await factOf(() => flaggedCount(readIf(join(dataDir, 'pipeline.md')))),
       appliedBySource: isSunday(today) ? appliedBySource({ dataDir, today }) : null,
       filterReport: isSunday(today) ? (await weeklyFilterReport({ dataDir, today })).lines : null,
-      ...waitingCounts(listBatches(dataDir).map((id) => readBatch(dataDir, id)), actions),
+      ...waitingCounts(listBatches(dataDir).map((id) => readBatch(dataDir, id)), actions.error ? [] : actions),
     }) };
   } catch (err) {
     return { skillMade: false, lines: ['## Today', `- summary not built (${oneLine(err.message)})`, ''] };
@@ -262,7 +278,7 @@ function sweepLines(dataDir, today) {
 }
 
 // Writes the digest and returns the number of failed steps.
-function writeDigest({ dataDir, today, results, notes, flags = [], summary = [], health = [], config = null }) {
+function writeDigest({ dataDir, today, results, notes, flags = [], summary = [], health = [], config = null, feedLines = healthLines({ dataDir, today, results }) }) {
   const pending = sectionRows(parsePipeline(readIf(join(dataDir, 'pipeline.md')) || '# Pipeline\n'), 'Pending').length;
   const failed = results.filter((r) => !r.ok);
   const digest = [
@@ -276,7 +292,7 @@ function writeDigest({ dataDir, today, results, notes, flags = [], summary = [],
     '',
     ...(notes.length ? ['## Notes', ...notes.map((n) => `- ${n}`), ''] : []),
     '## Feed health',
-    ...healthLines({ dataDir, today, results }),
+    ...feedLines,
     '',
     '## Pipeline',
     `- Pending rows: ${pending}`,
@@ -381,9 +397,10 @@ async function lockedRun({ root, dataDir, packRoot, today, now, config, limits, 
     portalsGate?.cleanup();
   }
   if (config) await expireFlagged(dataDir, today, notes);
-  const { lines: summary, skillMade } = config ? await digestSummary({ root, dataDir, today, nowMs: now().getTime(), config, limits, dueToday }) : { lines: [], skillMade: false };
+  const feedLines = healthLines({ dataDir, today, results });
+  const { lines: summary, skillMade } = config ? await digestSummary({ root, dataDir, today, nowMs: now().getTime(), config, limits, dueToday, warnings: feedWarnings(feedLines) }) : { lines: [], skillMade: false };
   const health = config ? await runHealthLines({ dataDir, config, nowMs: now().getTime() }) : [];
-  const failedCount = writeDigest({ dataDir, today, results, notes, flags, summary, health, config });
+  const failedCount = writeDigest({ dataDir, today, results, notes, flags, summary, health, config, feedLines });
   if (config) await sendDuePing({ dataDir, config, count: dueToday.length, fetchFn: pingFetch, env, now: now(), today });
   if (config) {
     const zero = (step, feature) => zeroRow({ date: today, step, feature, rows: 1 });

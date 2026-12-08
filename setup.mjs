@@ -177,7 +177,8 @@ export const RETIRED_ALLOW = [
   'Bash(node student/scripts/mail-send.mjs:*)',
 ];
 
-function claudeSettings({ root, packRoot, dryRun, lines }) {
+// Also run by setup-flow on every setup check, so permissions a pack update adds reach an existing file.
+export function claudeSettings({ root, packRoot, dryRun = false, lines }) {
   const dest = join(root, '.claude', 'settings.local.json');
   const want = JSON.parse(readFileSync(join(packRoot, CLAUDE_TEMPLATE), 'utf8'));
   const write = (obj) => {

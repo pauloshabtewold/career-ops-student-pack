@@ -38,7 +38,7 @@ Solo run status: solo run 2026-11-23 finished: 20 lever(s). Stacked run status: 
 | G7 | ATS check | 0 | 0 | 0 | 0 | not in the live verify | no ledger | no AI cost: the ATS text checks run by code | mechanical: zero agent calls |
 | G9 | posting risk | 0 | 0 | 0 | 0 | not in the live verify | no ledger | no AI cost: posting-risk rules run by code (T16 moves them before the model) | mechanical; T16 pass |
 | H2 | self-check | 0 | 0 | 0 | 0 | not in the live verify | no ledger | no AI cost: the deterministic checks are code | mechanical: zero agent calls |
-| H2 | reviewer (optional, reviewer on) | not measured | not measured | not measured | not measured | not in the live verify | no ledger | T8 | T8 pass |
+| H2 | reviewer (always runs) | not measured | not measured | not measured | not measured | not in the live verify | no ledger | T8 | T8 pass |
 | H3 | batch page | 0 | 0 | 0 | 0 | not in the live verify | no ledger | no AI cost: the batch page is a file | mechanical: zero agent calls |
 | H4 | job text | 0 | 0 | 0 | 0 | not in the live verify | no ledger | no AI cost: job text is saved by code | mechanical: zero agent calls |
 | H5 | skill gap | 0 | 0 | 0 | 0 | not in the live verify | no ledger | no AI cost: phrases are counted by code | mechanical: zero agent calls |

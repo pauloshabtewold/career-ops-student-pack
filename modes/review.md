@@ -1,6 +1,6 @@
 # Fresh-context review
 
-Read this by rule, with no phrase to say, when `reviewer` is `on` in config/student.yml (the default) and the tailored resume and cover letter of a planned application are drafted, before the batch is shown. The review reads the tailored resume, the one that is uploaded. With `reviewer: off` nothing here runs and nothing is spent. The review costs model usage on every reviewed application; `docs/usage-cost.md` has the figure.
+Read this by rule, with no phrase to say, when the tailored resume and cover letter of a planned application are drafted, before the batch is shown. The review runs for every planned application. The review reads the tailored resume, the one that is uploaded. The review costs model usage on every reviewed application; `docs/usage-cost.md` has the figure.
 
 The reviewer is a second reader that has not seen this conversation, so it cannot be talked into agreeing with the drafts. It checks; you decide. The fact gate in `modes/apply-loop.md` still rules: nothing about the student goes into a draft unless `cv.md` or the student in this chat says it.
 
@@ -19,7 +19,7 @@ Do not give it the tracker, contacts, config, mail, other applications or any ot
 
 1. Save the posting text, the resume draft and the cover letter draft as files in a scratch folder. Write the student's chat answers for this application to `answers.md` there.
 2. Run the reviewer.
-   - Any agent: `node student/scripts/review-app.mjs run --posting posting.md --resume resume.md --cover cover.md --answers answers.md`. It builds the prompt, makes one call with no tools to the agent in `agent` (`claude -p --tools ''`, or a read-only `codex exec` with every tool feature disabled, both in an empty folder), and prints the reply. Exit 3 means `reviewer` is off; exit 4 means the call failed, so show the batch without the review and say so.
+   - Any agent: `node student/scripts/review-app.mjs run --posting posting.md --resume resume.md --cover cover.md --answers answers.md`. It builds the prompt, makes one call with no tools to the agent in `agent` (`claude -p --tools ''`, or a read-only `codex exec` with every tool feature disabled, both in an empty folder), and prints the reply. Exit 4 means the call failed, so show the batch without the review and say so.
    - Claude Code, alternative: run `node student/scripts/review-app.mjs prompt ...` with the same flags and hand its output as the whole prompt to a subagent (Task) started with no prior conversation and no tools.
    - Codex, alternative: pass the same prompt to a separate read-only `codex exec` with no tools.
 3. Read the reply. It uses these lines:

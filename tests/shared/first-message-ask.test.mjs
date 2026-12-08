@@ -70,6 +70,7 @@ test('outreach-drafts flags an ask in a warm opener with the shared detector, an
   const job = { action: 'warm-opener', channel: 'linkedin', contact: { name: 'Avery Example', company: 'Co2 Example' } };
   for (const t of ASKS) assert.ok(rails(`Hi Avery, ${t}`, job).includes('asks for a referral in a first message'), t);
   assert.deepEqual(rails('Hi Avery, I saw your referral program page. What do you enjoy most about the team?', job), []);
-  assert.deepEqual(rails('Hi Avery, Could you put in a word for me?', { ...job, action: 'referral-ask' }), []);
+  assert.ok(!rails('Hi Avery, Could you put in a word for me?', { ...job, action: 'referral-ask' }).includes('asks for a referral in a first message'), 'a referral ask comes after a reply');
+  assert.deepEqual(rails('Hi Avery, Could you put in a word for me at Co2 Example?', { ...job, action: 'referral-ask' }), [], 'a referral ask naming the company passes');
   assert.ok(rails('Hi Avery, Just following up. Could you put in a word for me?', { ...job, action: 'follow-up' }).includes('asks for a referral in a first message'), 'a follow-up comes before any reply');
 });
