@@ -24,7 +24,7 @@ import { urlKey } from '../lib/url-key.mjs';
 
 export const STATE_FILE = 'skill-list.json';
 const SEND_ACTIONS = new Set(['apply.submit', 'apply.easy_apply']);
-// On the interview-likelihood scale, as before it: 3.5 or more is worth queueing.
+// On the triage fit scale (the triage= note, 0-5), as before it: 3.5 or more is worth queueing.
 export const QUEUE_MIN = 3.5;
 export const MISSING_TOP = 10;
 

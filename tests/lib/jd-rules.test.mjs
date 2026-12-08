@@ -78,6 +78,16 @@ test('M-002-S15 normal: a posting city inside a listed metro passes, a remote po
   assert.equal(locationMismatch('Remote - Canada', '', ['Toronto, ON', 'Canada']), null, 'a listed country passes');
   assert.equal(locationMismatch('Remote', '', ['Austin, TX']), null, 'a remote posting naming no country passes');
   assert.equal(locationMismatch('Remote - Canada', '', ['Remote']), null, 'a list naming no country rules out no country');
+  // Fix 1: US state and region names and North America are not foreign countries; country names match whole tokens.
+  assert.equal(locationMismatch('Remote - New Mexico', '', ['Seattle, WA', 'Remote']), null, 'New Mexico is a US state');
+  assert.equal(locationMismatch('Remote - New England', '', ['Seattle, WA', 'Remote']), null, 'New England is a US region');
+  assert.equal(locationMismatch('Remote (North America)', '', ['Toronto, Canada', 'Remote']), null, 'North America covers Canada');
+  assert.equal(locationMismatch('Remote (North America)', '', ['Austin, TX', 'Remote']), null, 'and the United States');
+  assert.equal(locationMismatch('Remote, join us', '', ['Toronto, Canada', 'Remote']), null, 'a lowercase "us" names no country');
+  assert.equal(locationMismatch('Remote - Mexico', '', ['Austin, TX', 'Remote']), 'location', 'Mexico the country still fails');
+  assert.equal(locationMismatch('Remote - England', '', ['Austin, TX', 'Remote']), 'location');
+  // Metro matching reads full state names: Arlington, Virginia is in the Washington metro.
+  assert.equal(locationMismatch('Arlington, Virginia', '', ['Washington, DC']), null);
   assert.equal(jdRule({ text: 'Build tools.', location: 'Remote (UK)' }, studentFromConfig({ locations: ['Chicago, IL'] })), 'location');
   assert.equal(jdRule({ text: 'Build tools.', location: 'Hoboken, NJ' }, studentFromConfig({ locations: ['New York, NY'], metro_extra: {} })), null);
 });

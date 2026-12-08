@@ -185,3 +185,46 @@ test('readVerdicts: a url with more than one line is unreadable, a url with one 
   assert.deepEqual([...v.keys()], ['https://x.example/1']);
   assert.deepEqual(v.conflicts, ['https://x.example/2']);
 });
+
+// M-002 fixes 4, 5, 6 and 8: the code-built TRIAGE line from a REQS answer.
+test('M-002 fix 5: a cited id in brackets or with spaces still matches the bank, and partial reads as partly', () => {
+  const answer = readAnswer(reqsLine(URL1, { verdict: 'PASS', reqs: [
+    { text: 'Python', required: true, status: 'met', bullet: '[b0000000001]' },
+    { text: 'Robotics', required: true, status: 'partial', bullet: ' [ b0000000002 ] ' },
+    { text: 'Leadership', required: false, status: 'Partially met', bullet: 'b0000000002' },
+  ], reason: 'fit', pay: null }));
+  assert.deepEqual(answer.reqs.map((r) => [r.status, r.bullet]), [['met', 'b0000000001'], ['partly', 'b0000000002'], ['partly', 'b0000000002']]);
+  const r = scorePosting({ url: URL1, text: 'Posting text.' }, answer, opts());
+  assert.deepEqual(r.missing, [], 'no cited requirement counts missing');
+});
+
+test('M-002 fix 4: a REQS answer with an empty reason and nothing missing gets a reason, so the line stays readable', () => {
+  const answer = readAnswer(reqsLine(URL1, { verdict: 'PASS', reqs: [{ text: 'Python', required: true, status: 'met', bullet: 'b0000000001' }], reason: '', pay: null }));
+  const r = scorePosting({ url: URL1, text: 'Posting text.' }, answer, opts());
+  assert.equal(r.reason, 'no reason given');
+  assert.match(r.line, /\| no reason given$/);
+});
+
+test('M-002 fix 6: a long reason is cut so the three missing requirements stay whole', () => {
+  const long = (w) => `${w} data pipeline platform engineering skills`;
+  const reqs = ['Apache Spark', 'Apache Kafka', 'Apache Flink'].map((w) => ({ text: long(w), required: true, status: 'missing' }));
+  const answer = readAnswer(reqsLine(URL1, { verdict: 'PASS', reqs, reason: 'word '.repeat(40).trim(), pay: null }));
+  const r = scorePosting({ url: URL1, text: 'Posting text.' }, answer, opts());
+  const want = reqs.map((q) => q.text).join(' / ');
+  assert.ok(r.reason.endsWith(`missing: ${want}`), r.reason);
+  assert.ok(r.line.endsWith(`missing: ${want}`), r.line);
+  assert.ok(r.reason.length <= 240, `${r.reason.length}`);
+  assert.match(r.reason, /^(?:word )+missing: /, 'the reason is cut at a word boundary');
+});
+
+test('M-002 fix 8: a REQS answer on a posting that states no level scores level 5; a legacy answer keeps its fit exact', () => {
+  const answer = readAnswer(reqsLine(URL1, { verdict: 'PASS', reqs: [{ text: 'Python', required: true, status: 'met', bullet: 'b0000000001' }, { text: 'Go', required: true, status: 'missing' }], reason: 'fit', pay: null }));
+  // coverage 2.5, evidence 5 (number, built, current), level 5: (0.35 x 2.5 + 0.15 x 5 + 0.2 x 5) / 0.7 = 3.75
+  assert.equal(scorePosting({ url: URL1, text: 'Posting text.' }, answer, opts()).score, 3.8);
+  // with no posting text the level stays unknown: (0.35 x 2.5 + 0.15 x 5) / 0.5 = 3.25
+  assert.equal(scorePosting({ url: URL1, text: '' }, answer, opts()).score, 3.3);
+  const legacy = readAnswer(`TRIAGE: PASS | ${URL1} | 4.0/5 | solid fit`);
+  const l = scorePosting({ url: URL1, text: 'Posting text.' }, legacy, opts());
+  assert.equal(l.score, 4);
+  assert.equal(l.reason, 'solid fit');
+});

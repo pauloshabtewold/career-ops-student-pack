@@ -18,7 +18,8 @@ import { writeAtomic } from '../lib/tsv.mjs';
 
 const clean = (s) => s.replace(/[|;\n]/g, ',').trim();
 // The trailing ' missing: a / b / c' segment daily triage appends (the top 3 requirements the bullet bank does not back).
-const MISSING_SEGMENT = /(?:^|\s+)missing:\s*(.*)$/;
+// The last one is the code's: a 'missing:' inside the model's own reason stays in the reason.
+const MISSING_SEGMENT = /(?:^|\s+)missing:\s*((?:(?!missing:).)*)$/;
 
 // One verdict line's reason, split into the reason proper and the missing requirements (joined by ' / ', or '').
 export function splitMissing(reason) {

@@ -1,12 +1,11 @@
 // Assumed (M-005): scripts/rank-queue.mjs adds a reply-rate weight only for groups with MIN_GROUP (5) or more tracker
-// applications. trackerApps(applicationsText) turns data/applications.md into the apps replyRates and baseRate read, and
-// replyBoost(row, rates, base) is the number added to a row's score: 0 when every group of the row is under MIN_GROUP.
-// The row passed to replyBoost is a pending row as { url, company, title }. Fake companies only.
+// applications. trackerApps(applicationsText) turns data/applications.md into the apps replyRates and baseRate read.
+// Fake companies only.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { parsePipeline } from '../../lib/pipeline-md.mjs';
-import { MIN_GROUP, baseRate, replyRates } from '../../lib/reply-rates.mjs';
-import { rankQueue, replyBoost, trackerApps } from '../../scripts/rank-queue.mjs';
+import { MIN_GROUP, replyRates } from '../../lib/reply-rates.mjs';
+import { rankQueue, trackerApps } from '../../scripts/rank-queue.mjs';
 import { TODAY, jobUrl, line, pipelineText } from '../helpers/script-harness.mjs';
 
 const CONFIG = { daily_target: 10, score_floor: 3.0, rank: { weights: { triage: 1 } } };
@@ -33,7 +32,7 @@ const ranked = (applicationsText) => rankQueue({ doc: parsePipeline(pipelineText
 test('M-005-S8-osdr a reply-rate group with 4 applications leaves the ranked order identical', () => {
   assert.equal(MIN_GROUP, 5);
   const apps = trackerApps(APPS);
-  assert.equal(replyBoost({ url: jobUrl(2), company: 'Woodgrove Systems', title: 'Data Analyst Intern' }, replyRates(apps), baseRate(apps)), 0);
+  assert.deepEqual(Object.entries(replyRates(apps).family), [['data', null]], 'the 4-application data group has no rate');
   assert.deepEqual(ranked(APPS), ranked(''), 'the 4-application group changes no score and no order');
   assert.deepEqual(ranked(APPS).map(([url]) => url), [jobUrl(1), jobUrl(2), jobUrl(3)]);
 });

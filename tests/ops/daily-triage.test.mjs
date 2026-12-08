@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
-import { RECHECK_REFUSAL, dailyTriage, recheckPosting, triageBank, unattended } from '../../scripts/daily-triage.mjs';
+import { RECHECK_REFUSAL, dailyTriage, levelKey, recheckPosting, triageBank, unattended } from '../../scripts/daily-triage.mjs';
 import { loadCache } from '../../lib/triage-cache.mjs';
 import { urlKey } from '../../lib/url-key.mjs';
 import { PROMPT_VERSION, bankFingerprint } from '../../lib/shared/job-score.mjs';
@@ -384,20 +384,20 @@ test('M-002-S5 error: neither line holds the row with no cache row; a TRIAGE-onl
     assert.equal(row(2).notes.get('triage'), '4.0', 'no level facts: exactly the TRIAGE fit');
     assert.equal(row(2).notes.get('reason'), 'solid data fit');
     assert.equal(row(2).notes.has('missing'), false);
-    // coverage (2 x met + 1 x missing) / 3 x 5 = 3.33, evidence 5 (a number, a shipped verb, a current entry):
-    // (0.35 x 3.33 + 0.15 x 5) / 0.5 = 3.8
-    assert.equal(row(3).notes.get('triage'), '3.8', 'the REQS line decides');
+    // coverage (2 x met + 1 x missing) / 3 x 5 = 3.33, evidence 5 (a number, a shipped verb, a current entry), level 5
+    // (the posting states no years, degree or senior title): (0.35 x 3.33 + 0.15 x 5 + 0.2 x 5) / 0.7 = 4.2
+    assert.equal(row(3).notes.get('triage'), '4.2', 'the REQS line decides');
     assert.equal(row(3).notes.get('reason'), 'strong Python fit');
     assert.equal(row(3).notes.get('missing'), 'Tableau');
     const cache = await loadCache(r.data);
     assert.equal(cache.has(urlKey(jobUrl(1))), false, 'no cache row for the held posting');
     assert.match(cache.get(urlKey(jobUrl(2))).verdict, /^TRIAGE: PASS \| .* \| 4\.0\/5 \| solid data fit$/);
-    assert.match(cache.get(urlKey(jobUrl(3))).verdict, /\| 3\.8\/5 \| strong Python fit missing: Tableau$/);
+    assert.match(cache.get(urlKey(jobUrl(3))).verdict, /\| 4\.2\/5 \| strong Python fit missing: Tableau$/);
     assert.ok(countIs(r.read(digestFile(r)), 'ignored', 1), r.read(digestFile(r)));
   }));
 
 // M-002-S8
-test('M-002-S8 normal: the triage cache fingerprint changes with profile years, grad date and PROMPT_VERSION', () => {
+test('M-002-S8 normal: the triage cache fingerprint changes with profile years, grad date, degree, max_seniority and PROMPT_VERSION', () => {
   const r = makeTriageRoot();
   try {
     r.write('cv.md', CV);
@@ -405,11 +405,15 @@ test('M-002-S8 normal: the triage cache fingerprint changes with profile years, 
     const base = fp({ years: 0, grad: '2027-05' });
     assert.notEqual(fp({ years: 1, grad: '2027-05' }), base, 'years');
     assert.notEqual(fp({ years: 0, grad: '2027-12' }), base, 'grad date');
+    assert.notEqual(fp({ years: 0, grad: '2027-05', degree: 'bachelor' }), base, 'degree');
+    assert.notEqual(fp({ years: 0, grad: '2027-05', maxSeniority: 'mid' }), base, 'max_seniority');
     assert.equal(fp({ years: 0, grad: '2027-05' }), base, 'same inputs, same fingerprint');
     const bank = triageBank(r.root, r.data, {}, { years: 0, grad: '2027-05' });
-    const inputs = (prompt) => [...bank.bullets, `prefs ${JSON.stringify({ t: null, g: null, l: [] })}`, 'years 0', 'grad 2027-05', `prompt ${prompt}`];
+    const inputs = (prompt) => [...bank.bullets, `prefs ${JSON.stringify({ t: null, g: null, l: [] })}`, 'years 0', 'grad 2027-05', 'degree ', 'seniority ', `prompt ${prompt}`];
     assert.equal(bankFingerprint(inputs(PROMPT_VERSION)), base, 'the fingerprint carries PROMPT_VERSION');
     assert.notEqual(bankFingerprint(inputs(`${PROMPT_VERSION}-next`)), base, 'a new PROMPT_VERSION gives a new fingerprint');
+    const key = levelKey({ experience_years: 1, degree: 'bachelor', job_prefs: { max_seniority: 'mid' } });
+    assert.deepEqual([key.years, key.degree, key.maxSeniority], [1, 'bachelor', 'mid'], 'the run keys on config degree and job_prefs.max_seniority');
   } finally {
     r.cleanup();
   }

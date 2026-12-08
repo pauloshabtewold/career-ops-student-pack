@@ -141,3 +141,10 @@ test('M-002-S6 normal: a reason ending in missing: moves the requirements into a
     r.cleanup();
   }
 });
+
+test('M-002 fix 3: a "missing:" inside the model reason stays in reason=; only the last segment becomes missing=', async () => {
+  const { splitMissing } = await import('../../scripts/apply-triage.mjs');
+  assert.deepEqual(splitMissing('Good Python fit, missing: cloud experience missing: Kubernetes / Go'), { reason: 'Good Python fit, missing: cloud experience', missing: 'Kubernetes / Go' });
+  assert.deepEqual(splitMissing('fits missing: Tableau'), { reason: 'fits', missing: 'Tableau' });
+  assert.deepEqual(splitMissing('fits well'), { reason: 'fits well', missing: '' });
+});

@@ -153,3 +153,19 @@ test('M-002-S16 normal: work-auth drops a posting that requires a clearance or U
   assert.equal(ruleHit(citizen, { clearance: false }), null, 'clearance false alone does not judge citizenship');
   assert.equal(ruleHit(row('Security clearance preferred. Python.'), { clearance: false }), null, 'a preferred clearance is no requirement');
 });
+test('M-002 fix 2: work-auth ignores a sentence that says the clearance or citizenship is not needed', () => {
+  const row = (text) => ({ url: 'https://x.example/1', company: 'Fabrikam', title: 'Data Intern', location: 'Remote', text });
+  const both = { clearance: false, citizen: false };
+  for (const text of [
+    'This role does not require a security clearance.',
+    'This role doesn\'t require a security clearance.',
+    'No security clearance needed.',
+    'No security clearance is required for this internship.',
+    'A security clearance is not necessary.',
+    'You do not need to be a US citizen to apply.',
+    'Applicants do not need to be U.S. citizens.',
+    'We will not require U.S. citizenship.',
+  ]) assert.equal(ruleHit(row(`${text} Python and SQL.`), both), null, text);
+  assert.equal(ruleHit(row('No prior experience needed. Must be a U.S. citizen.'), both)?.rule, 'work-auth', 'a negation in another sentence does not hide the requirement');
+  assert.equal(ruleHit(row('Requires an active Secret clearance. No relocation needed.'), both)?.rule, 'work-auth');
+});

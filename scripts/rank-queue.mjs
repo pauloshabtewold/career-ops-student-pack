@@ -305,16 +305,6 @@ export function trackerApps(applicationsText) {
   }));
 }
 
-// Weight added for a group that replies more (or less) than the student's average; groups under MIN_GROUP applications
-// have a null rate and add 0, so a row whose groups are all small keeps its score.
-const REPLY_WEIGHT = 0.5;
-export function replyBoost(row, rates, base) {
-  if (base === null || base === undefined) return 0;
-  const src = row.notes?.get?.('src') ?? row.src ?? '';
-  const deltas = [rates.family[roleFamily(row.title)], rates.source[src]].filter((v) => typeof v === 'number').map((v) => v - base);
-  return deltas.length ? REPLY_WEIGHT * (deltas.reduce((a, b) => a + b, 0) / deltas.length) : 0;
-}
-
 // The shared ranker's input for one row: the base score (weights.triage x triage), the repo's own nudges (marquee,
 // metro, effort and reply rate, in score points), the contact tier flags and the posting's real age. Closing soon wins
 // ties through tiebreak.

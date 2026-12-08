@@ -112,9 +112,9 @@ export function buildPrompt({ brief, postings, bullets = [], education = [], non
 // The bank the requirements are checked against: data/bullet-bank.yml, else one built from cv.md in memory (nothing is
 // written here), plus cv.md's Education lines, which are never banked. Returns { bullets (active texts), records (the
 // active bank records, with ids, for the prompt and the evidence part), ids, education, fingerprint }. The fingerprint
-// also covers the education lines, the score preferences (pay target, gap, locations), the student's years and
-// graduation date (level fit reads them) and the job-score PROMPT_VERSION: a cached score was computed with them, so
-// changing one redoes the score. level: { years, grad }.
+// also covers the education lines, the score preferences (pay target, gap, locations), the student's years, graduation
+// date, degree and max_seniority (the level part reads them) and the job-score PROMPT_VERSION: a cached score was
+// computed with them, so changing one redoes the score. level: { years, grad, degree, maxSeniority } (levelKey below).
 export function triageBank(root, dataDir, scorePrefs = {}, level = {}) {
   let bank = null;
   try {
@@ -129,8 +129,14 @@ export function triageBank(root, dataDir, scorePrefs = {}, level = {}) {
   const education = cvEducation(cv);
   const prefs = `prefs ${JSON.stringify({ t: scorePrefs.targetHourly ?? null, g: scorePrefs.gapHourly ?? null, l: scorePrefs.locations ?? [] })}`;
   const edu = education.length ? [`education ${JSON.stringify(education)}`] : [];
-  const profile = [`years ${level.years ?? ''}`, `grad ${level.grad ?? ''}`, `prompt ${PROMPT_VERSION}`];
+  const profile = [`years ${level.years ?? ''}`, `grad ${level.grad ?? ''}`, `degree ${level.degree ?? ''}`, `seniority ${level.maxSeniority ?? ''}`, `prompt ${PROMPT_VERSION}`];
   return { bullets, records, ids: records.map((b) => b.id).filter(Boolean), education, fingerprint: bankFingerprint([...bullets, ...edu, prefs, ...profile]) };
+}
+
+// The level inputs of the triage cache key, from config/student.yml.
+export function levelKey(config, prefs = prefsFromConfig(config)) {
+  const student = studentFromConfig(config);
+  return { years: config.experience_years ?? 0, grad: prefs.profile.gradDate, degree: student.degree ?? null, maxSeniority: student.maxSeniority ?? null };
 }
 
 // The midpoint of a posting's listed hourly pay, or null.
@@ -148,17 +154,6 @@ function finalLine(f, answer, scorePrefs, { bank = [], bankIds = [], level = nul
   if (answer.legacy && answer.verdict !== 'PASS' && answer.verdict !== 'MARGINAL') return answer.line;
   const facts = typeof level === 'function' ? level(f) : level;
   return scorePosting({ url: f.row.url, location: f.row.location, text: f.text ?? '', listedHourly: listedHourly(f.text) }, answer, { ...scorePrefs, likelihood, bank, bankIds, level: facts }).line;
-}
-
-// Rewrites each kept line about a sent posting into its final line (finalLine above); a line about no sent posting
-// passes through unchanged.
-export function rescoreLines(lines, open, scorePrefs = {}, opts = {}) {
-  const byUrl = new Map(open.map((f) => [f.row.url, f]));
-  return lines.map((line) => {
-    const answer = readAnswer(line);
-    const f = answer && byUrl.get(answer.url);
-    return f ? finalLine(f, answer, scorePrefs, opts) : line;
-  });
 }
 
 /**
@@ -725,7 +720,7 @@ async function triageToday({ config, configured, file, note, root, dataDir, pack
   const chunks = Array.from({ length: Math.ceil(rows.length / size) }, (_, i) => rows.slice(i * size, (i + 1) * size));
   const recheck = new Set(rechecks.map((r) => r.url));
   const prefs = prefsFromConfig(config);
-  const bank = triageBank(root, dataDir, prefs.score, { years: config.experience_years ?? 0, grad: prefs.profile.gradDate });
+  const bank = triageBank(root, dataDir, prefs.score, levelKey(config, prefs));
   const run = await runChunks({ chunks, note, deadline, now, configured, file, config, root, dataDir, packRoot, today, runner, platform, mayFetch, cache, recheck, levers, bank });
   const { failure } = run;
   if (failure && failure.chunk === 1) {
@@ -786,7 +781,7 @@ export async function recheckPosting({ root, dataDir, packRoot, url, model = 'so
   const mayFetch = createFetchGate({ robots, sleep, now, gapMs: effectiveLimits(config).values.request_gap_ms });
   const fetched = { row, ...(await fetchPosting({ root, row, runner, mayFetch })) };
   const prefs = prefsFromConfig(config);
-  const bank = triageBank(root, dataDir, prefs.score, { years: config.experience_years ?? 0, grad: prefs.profile.gradDate });
+  const bank = triageBank(root, dataDir, prefs.score, levelKey(config, prefs));
   const student = studentFromConfig(config);
   const prompt = buildPrompt({ brief: readIf(join(root, 'modes', '_brief.md')), bullets: bank.records, education: bank.education, postings: [{ url: row.url, company: row.company, title: row.title, location: row.location, text: fetched.text }] });
   const opus = model === 'opus';

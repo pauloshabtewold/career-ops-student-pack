@@ -14,8 +14,9 @@ What the run shows:
 
 - Row 1 got only a REQS line that does not parse, so it stays untriaged in Pending with no score.
 - Row 2 got only a TRIAGE line. It is accepted, and its 4.0 fit stands in for coverage.
-- Row 3 got both lines, and the REQS line decides. Python is met by the bank bullet and Tableau is missing, so the score
-  is 3.8 and the row gets a `missing=Tableau` note.
+- Row 3 got both lines, and the REQS line decides. Python is met by the bank bullet and Tableau is missing, and the
+  posting states no years, degree or senior title (level 5), so the score is 4.2 and the row gets a `missing=Tableau`
+  note.
 - Row 4 got a legacy FAIL line, which passes through unchanged and moves the row to Skipped.
 - The one call ran on Sonnet.
 - The Opus re-check under `CAREER_OPS_SCHEDULED=1` was refused before any call.
@@ -46,7 +47,7 @@ data/pipeline.md after:
 
 - [ ] https://example.com/jobs/1 | Example Robotics | Data Intern | Remote | note: src=fixture
 - [ ] https://example.com/jobs/2 | Example Robotics | Analytics Intern | Remote | note: src=fixture; triage=4.0; reason=solid data fit
-- [ ] https://example.com/jobs/3 | Example Robotics | Software Engineer Intern | Remote | note: src=fixture; triage=3.8; reason=strong Python fit; missing=Tableau
+- [ ] https://example.com/jobs/3 | Example Robotics | Software Engineer Intern | Remote | note: src=fixture; triage=4.2; reason=strong Python fit; missing=Tableau
 
 ## Flagged
 
