@@ -12,7 +12,8 @@
 // (lib/shared/linkedin-guard.mjs over linkedin.guard rows): signed out pauses them, a checkpoint, captcha or restricted
 // page stops them until the owner clears it. Contact search and inbox reads also need the one-time LinkedIn risk
 // acknowledgement (outreach.linkedin_risk_ack) and keep their own hourly limits. An approved item scheduled for later
-// (not_before) waits (exit 4) until its time.
+// (not_before) waits (exit 4) until its time, and one past its expires time (an interviewer intro after the round
+// started) is refused.
 // Interviewers: an item whose batch line carries interviewer=1 and whose target is an interviewer recorded for that
 // company in data/after-apply.json skips contacts_per_company and the one-active-contact-per-company rule, so every member
 // of a panel gets a thank-you and a connect request; a thank-you to them also does not count their pre-interview intro as
@@ -530,6 +531,9 @@ function repeatAskRefusal({ listed, args, history, batchOf, refuse }) {
 // An item with a send window (not_before to not_after, a morning email) goes only inside that window on some day: before
 // it, or after it, the check waits for the next window start (the same clock time on a later weekday).
 function windowWait({ listed, args, now }) {
+  // An item with an absolute expiry (an interviewer intro expires at the round's start) is never sent after it.
+  const expires = Date.parse(listed.expires ?? '');
+  if (now && Number.isFinite(expires) && now.getTime() >= expires) return result('refused', `item ${args.item} of batch ${args.batchId} expired at ${listed.expires}; it no longer applies`, { period: 'day', unlogged: true });
   const at = Date.parse(listed.not_before ?? '');
   const until = Date.parse(listed.not_after ?? '');
   if (!now || !Number.isFinite(at)) return null;

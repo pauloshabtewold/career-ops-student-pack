@@ -14,12 +14,15 @@
 // data/calendar/pending.json, which an interactive Claude session adds through the Google Calendar connector and then
 // clears with `calendar --mark-added`. due writes events for closing dates (Pending rows in an apply batch not yet
 // submitted, and tracker Evaluated rows with closes= in Notes), OA deadlines, interviews, thank-yous, follow-ups and
-// offer deadlines; a uid is replaced on every run and an event already added (data/calendar/added.json) is not offered
-// again until it changes. due also prints 'today:' lines, the digest's due-today block. data/calendar/busy.json
+// offer deadlines; a uid is replaced on every run, an event already added (data/calendar/added.json) is not offered
+// again until it changes (then the session updates it by iCalUID), pending.json drops what no longer applies, and
+// data/calendar/remove.json lists added events to delete (cleared with `calendar --mark-removed`). due reads thank-yous
+// sent through mail-send (gmail.send rows on interviewer thanks items) and prints 'today:' lines, the digest's due-today
+// block. data/calendar/busy.json
 // ([{ start, end }] ISO times, written by that session from the connector) is the busy list for slots and the OA plan.
 // Usage: after-apply.mjs <command> [--company C] [--role R] [--text FILE] [--deadline YYYY-MM-DD] [--received ISO]
 //        [--at YYYY-MM-DDTHH:MM] [--minutes N] [--contact NAME] [--interviewer 'NAME[:ROLE]']... [--note 'NAME: line']...
-//        [--busy FILE] [--date YYYY-MM-DD] [--mark-added UID] [--replies-waiting N] [--root R] [--data-dir D] [--today D]
+//        [--busy FILE] [--date YYYY-MM-DD] [--mark-added UID] [--mark-removed UID] [--replies-waiting N] [--root R] [--data-dir D] [--today D]
 //   commands: oa, oa-done, plan, invite, interview, interviewed, followup-sent, offer, rejected, due, calendar
 // Exit 0 ok, 2 usage.
 import { createHash } from 'node:crypto';
@@ -39,7 +42,7 @@ import { withLock } from '../lib/dir-lock.mjs';
 import { parsePipeline, sectionRows } from '../lib/pipeline-md.mjs';
 import { parseTsv, writeAtomic, writeTsvAtomic } from '../lib/tsv.mjs';
 import { urlKey } from '../lib/url-key.mjs';
-import { afterApply, emptyStore, matchStories } from '../lib/shared/after-apply.mjs';
+import { afterApply, emptyStore, markQueued, matchStories } from '../lib/shared/after-apply.mjs';
 import { calendarEvent, toIcs } from '../lib/shared/calendar-ics.mjs';
 import { queueInterviewerItems } from './outreach-drafts.mjs';
 
@@ -101,12 +104,30 @@ export async function closingInputs(dataDir, tracker) {
   return out;
 }
 
+// Thank-yous the approved send path recorded: gmail.send rows (logged by mail-send.mjs done after the send) whose batch
+// item is an interviewer thanks item. -> [{ company, target }] for afterApply's thanksSent.
+export async function thanksSentFrom(dataDir) {
+  const rows = await readActionLog(join(dataDir, 'action-log.tsv')).catch(() => []);
+  const out = [];
+  const batches = new Map();
+  for (const r of rows.filter((x) => x.action === 'gmail.send')) {
+    const id = detailValue(r.detail, 'batch');
+    const n = Number(detailValue(r.detail, 'item'));
+    if (!id || !Number.isInteger(n)) continue;
+    if (!batches.has(id)) batches.set(id, readBatch(dataDir, id));
+    const it = batches.get(id)?.items?.[n - 1];
+    if (it && it.action === 'thanks' && String(it.interviewer) === '1') out.push({ company: it.company, target: it.target });
+  }
+  return out;
+}
+
 const CONTACT_COLUMNS = ['date', 'company', 'name', 'stage'];
 const lower = (v) => String(v ?? '').trim().toLowerCase();
 
-// Interviewers into data/contacts.tsv under its lock: a person already there (same name, same company key) gets type
-// interviewer (and the role when the row has none); anyone new gets one row with stage and type interviewer. Returns the
-// number of rows added.
+// Interviewers into data/contacts.tsv under its lock: a person already there (same name, same company key) keeps a type
+// they already have (a recruiter stays a recruiter, so the application follow-up still finds them) and gets type
+// interviewer only when the cell is empty, plus the role when the row has none; anyone new gets one row with stage and
+// type interviewer. The interview record in after-apply.json is what marks them an interviewer. Returns the rows added.
 export async function upsertInterviewerContacts(dataDir, contacts, today) {
   if (!contacts?.length) return 0;
   const file = join(dataDir, 'contacts.tsv');
@@ -119,7 +140,7 @@ export async function upsertInterviewerContacts(dataDir, contacts, today) {
     for (const c of contacts) {
       const mine = rows.filter((r) => lower(r.name) === lower(c.name) && companyKey(r.company) === companyKey(c.company));
       for (const r of mine) {
-        r.type = 'interviewer';
+        if (!String(r.type ?? '').trim()) r.type = 'interviewer';
         if (c.role && !r.role) r.role = c.role;
       }
       if (!mine.length) {
@@ -203,7 +224,8 @@ export async function runAfterApply(command, input, opts = {}) {
   const filled = { ...input, num: input.num ?? row?.num ?? null, role: input.role ?? row?.role ?? '' };
   if (command === 'interview') filled.prep = prepInputs(paths, config, filled.company, filled.role, clock.today());
   const closings = command === 'due' ? await closingInputs(paths.dataDir, tracker) : [];
-  const res = afterApply(command, { store: readJson(storeFile, emptyStore()), input: filled, settings: config?.after_apply ?? {}, nowMs, tz, name: firstName(paths.root), busy: Array.isArray(busy) ? busy : [], busyKnown: Array.isArray(busy), tracker, closings, repliesWaiting: opts.repliesWaiting });
+  const thanksSent = command === 'due' ? await thanksSentFrom(paths.dataDir) : [];
+  const res = afterApply(command, { store: readJson(storeFile, emptyStore()), input: filled, settings: config?.after_apply ?? {}, nowMs, tz, name: firstName(paths.root), busy: Array.isArray(busy) ? busy : [], busyKnown: Array.isArray(busy), tracker, closings, repliesWaiting: opts.repliesWaiting, thanksSent });
   const written = [];
   const notices = [];
   const today = clock.today();
@@ -216,6 +238,9 @@ export async function runAfterApply(command, input, opts = {}) {
     const contactRows = parseTsv(readIf(join(paths.dataDir, 'contacts.tsv'))).rows;
     queued = queueInterviewerItems(paths.dataDir, { today, requests: res.requests, contactRows, mode: config?.switches?.outreach ?? 'on' });
     res.lines.push(...queuedLines(queued, filled.company));
+    // An intro counts as queued only once it is on a batch (or already was); one a rail held stays 'none'.
+    const onBatch = [...queued.items, ...(queued.already ?? [])].filter((it) => it.action === 'intro').map((it) => it.target);
+    markQueued(res.store, filled.company, onBatch);
   }
   for (const d of res.drafts) {
     const file = join(paths.dataDir, 'drafts', 'after-apply', d.name);
@@ -228,9 +253,11 @@ export async function runAfterApply(command, input, opts = {}) {
     written.push(file);
   }
   // due runs every day: its calendar files are summed up in one line instead of one line per file.
-  const calendarFiles = res.events.length ? writeCalendar(paths.dataDir, res.events, nowMs) : [];
+  const calendarFiles = res.events.length || command === 'due' ? writeCalendar(paths.dataDir, res.events, nowMs, { prune: command === 'due', today }) : [];
   if (command === 'due') {
     if (calendarFiles.length) res.lines.push(`calendar: ${calendarFiles.length} event(s) written to ${join(paths.dataDir, 'calendar')} for the Google Calendar connector`);
+    const removals = readJson(join(paths.dataDir, 'calendar', 'remove.json'), []);
+    if (removals.length) res.lines.push(`calendar: ${removals.length} added event(s) no longer apply; delete them by iCalUID (data/calendar/remove.json), then calendar --mark-removed UID`);
   } else written.push(...calendarFiles);
   for (const ch of res.statusChanges) {
     const out = await runner(['set-status.mjs', String(ch.num), ch.status, '--note', ch.note], { cwd: paths.root });
@@ -260,17 +287,32 @@ function queuedLines(q, company) {
 }
 
 const fingerprint = (event) => createHash('sha256').update(JSON.stringify(event)).digest('hex').slice(0, 16);
+// added.json holds '<fingerprint>|<event day>' per uid (a bare fingerprint from before M-003's review fixes has no day).
+const addedFp = (v) => String(v ?? '').split('|')[0];
+const addedDay = (v) => String(v ?? '').split('|')[1] ?? '';
+const eventDay = (e) => e.start?.date ?? String(e.start?.dateTime ?? '').slice(0, 10);
+// OA work blocks come from plan, not due, so a due run keeps them while they lie ahead.
+const KEPT_OUTSIDE_DUE = /^oa-block\./;
 
-// One .ics per event plus the pending list for the Google Calendar connector. A uid already in pending.json is replaced,
-// so a second run on the same day leaves one entry per uid; an event marked added (added.json holds its uid and
-// fingerprint) is left out until it changes. Returns the .ics files written.
-export function writeCalendar(dataDir, inputs, nowMs) {
+/**
+ * One .ics per event plus the pending list for the Google Calendar connector. A uid already in pending.json is replaced,
+ * so a second run on the same day leaves one entry per uid; an event marked added (added.json holds its uid and
+ * fingerprint) is left out until it changes, and then it is offered again under the same uid for an update. With prune
+ * (the daily due run, which emits every reminder that still applies), pending.json keeps only this run's events and OA
+ * work blocks still ahead, so a moved follow-up, an applied posting's closing date or a past day drops out, and
+ * remove.json lists the added events dated today or later that no longer apply, for the session to delete by iCalUID.
+ * Returns the .ics files written.
+ */
+export function writeCalendar(dataDir, inputs, nowMs, { prune = false, today = '' } = {}) {
   const dir = join(dataDir, 'calendar');
   const pendingFile = join(dir, 'pending.json');
   const added = readJson(join(dir, 'added.json'), {});
-  const events = [...new Map(inputs.map((i) => [i.uid, calendarEvent(i)])).values()].filter((e) => added[e.iCalUID] !== fingerprint(e));
-  if (!events.length) return [];
-  const pending = readJson(pendingFile, []).filter((e) => !events.some((x) => x.iCalUID === e.iCalUID));
+  const all = [...new Map(inputs.map((i) => [i.uid, calendarEvent(i)])).values()];
+  const events = all.filter((e) => addedFp(added[e.iCalUID]) !== fingerprint(e));
+  const emitted = new Set(all.map((e) => e.iCalUID));
+  const kept = (e) => !events.some((x) => x.iCalUID === e.iCalUID) && (!prune || (KEPT_OUTSIDE_DUE.test(e.iCalUID) && eventDay(e) >= today));
+  const before = readJson(pendingFile, []);
+  const pending = before.filter(kept);
   const written = [];
   for (const event of events) {
     const file = join(dir, `${event.iCalUID.replace(/@.*$/, '')}.ics`);
@@ -278,7 +320,11 @@ export function writeCalendar(dataDir, inputs, nowMs) {
     written.push(file);
     pending.push(event);
   }
-  writeAtomic(pendingFile, `${JSON.stringify(pending, null, 2)}\n`);
+  if (events.length || pending.length !== before.length) writeAtomic(pendingFile, `${JSON.stringify(pending, null, 2)}\n`);
+  if (prune) {
+    const removals = Object.entries(added).filter(([u, v]) => !emitted.has(u) && !KEPT_OUTSIDE_DUE.test(u) && addedDay(v) >= today).map(([u]) => u).sort();
+    if (removals.length || existsSync(join(dir, 'remove.json'))) writeAtomic(join(dir, 'remove.json'), `${JSON.stringify(removals, null, 2)}\n`);
+  }
   return written;
 }
 
@@ -289,10 +335,22 @@ function calendarCommand(dataDir, flags, say) {
     const left = pending.filter((e) => e.iCalUID !== flags.markAdded);
     const addedFile = join(dataDir, 'calendar', 'added.json');
     const added = readJson(addedFile, {});
-    for (const e of pending.filter((x) => x.iCalUID === flags.markAdded)) added[e.iCalUID] = fingerprint(e);
+    for (const e of pending.filter((x) => x.iCalUID === flags.markAdded)) added[e.iCalUID] = `${fingerprint(e)}|${eventDay(e)}`;
     writeAtomic(addedFile, `${JSON.stringify(added, null, 2)}\n`);
     writeAtomic(file, `${JSON.stringify(left, null, 2)}\n`);
     say(`calendar: ${pending.length - left.length} marked added, ${left.length} pending`);
+    return;
+  }
+  if (flags.markRemoved) {
+    const addedFile = join(dataDir, 'calendar', 'added.json');
+    const removeFile = join(dataDir, 'calendar', 'remove.json');
+    const added = readJson(addedFile, {});
+    const had = flags.markRemoved in added;
+    delete added[flags.markRemoved];
+    const left = readJson(removeFile, []).filter((u) => u !== flags.markRemoved);
+    writeAtomic(addedFile, `${JSON.stringify(added, null, 2)}\n`);
+    writeAtomic(removeFile, `${JSON.stringify(left, null, 2)}\n`);
+    say(`calendar: ${had ? 1 : 0} marked removed, ${left.length} left to remove`);
     return;
   }
   say(JSON.stringify(pending, null, 2));
@@ -319,7 +377,7 @@ export function takeRepeated(argv, name) {
 export async function main(argv = process.argv.slice(2), deps = {}) {
   const iv = takeRepeated(argv, 'interviewer');
   const nt = takeRepeated(iv.rest, 'note');
-  const { command, flags } = parseArgs(nt.rest, { flags: { company: 'string', role: 'string', text: 'string', deadline: 'string', received: 'string', at: 'string', minutes: 'int', contact: 'string', busy: 'string', date: 'string', 'mark-added': 'string', 'replies-waiting': 'int', interviewer: 'string', note: 'string' } });
+  const { command, flags } = parseArgs(nt.rest, { flags: { company: 'string', role: 'string', text: 'string', deadline: 'string', received: 'string', at: 'string', minutes: 'int', contact: 'string', busy: 'string', date: 'string', 'mark-added': 'string', 'mark-removed': 'string', 'replies-waiting': 'int', interviewer: 'string', note: 'string' } });
   if (!COMMANDS.includes(command)) throw new UsageError(`usage: after-apply.mjs <${COMMANDS.join('|')}> [flags]`);
   const paths = resolvePaths({ root: flags.root, dataDir: flags.dataDir });
   const say = deps.say ?? console.log;

@@ -197,12 +197,12 @@ test('M-003-S6 due reads closing dates from unsubmitted apply batch rows and Eva
   const pending = JSON.parse(readFileSync(join(s.data, 'calendar', 'pending.json'), 'utf8'));
   const closing = pending.filter((e) => e.iCalUID.startsWith('closing-')).map((e) => [e.iCalUID, e.start.date, e.reminders.overrides.map((o) => o.minutes)]);
   assert.deepEqual(closing.sort(), [
-    [uid('closing-adatum-2026-12-18'), '2026-12-18', [2880, 1440]],
-    [uid('closing-tailspin-toys-2026-12-15'), '2026-12-15', [2880, 1440]],
+    [uid('closing-adatum.ops-intern-2026-12-18'), '2026-12-18', [2340, 900]],
+    [uid('closing-tailspin-toys.data-intern-2026-12-15'), '2026-12-15', [2340, 900]],
   ], 'the submitted batch item, the row in no batch and the Applied tracker row get no closing event');
   const ics = readdirSync(join(s.data, 'calendar')).filter((f) => f.endsWith('.ics'));
-  assert.ok(ics.includes('closing-adatum-2026-12-18.ics') && ics.includes('closing-tailspin-toys-2026-12-15.ics'), ics.join(', '));
-  assert.deepEqual(parseIcs(readFileSync(join(s.data, 'calendar', 'closing-adatum-2026-12-18.ics'), 'utf8'))[0].alarms, [2880, 1440]);
+  assert.ok(ics.includes('closing-adatum.ops-intern-2026-12-18.ics') && ics.includes('closing-tailspin-toys.data-intern-2026-12-15.ics'), ics.join(', '));
+  assert.deepEqual(parseIcs(readFileSync(join(s.data, 'calendar', 'closing-adatum.ops-intern-2026-12-18.ics'), 'utf8'))[0].alarms, [2340, 900]);
   assert.ok(r.lines.some((l) => /^calendar: 2 event\(s\) written/.test(l)), r.lines.join('\n'));
   assert.ok(!r.lines.some((l) => /^wrote .*\.ics$/.test(l)), 'due sums its calendar files up in one line');
 });
@@ -216,12 +216,74 @@ test('M-003-S7 due twice on one day leaves one pending.json entry per uid; an ev
   const pending = () => JSON.parse(readFileSync(join(s.data, 'calendar', 'pending.json'), 'utf8'));
   const uids = pending().map((e) => e.iCalUID);
   assert.equal(uids.length, new Set(uids).size, uids.join(', '));
-  assert.deepEqual(uids.sort(), [uid('closing-tailspin-toys-2026-12-15'), uid('oa.northwind-robotics.software-engineer-intern')]);
-  await run(s, ['calendar', '--mark-added', uid('closing-tailspin-toys-2026-12-15')]);
+  assert.deepEqual(uids.sort(), [uid('closing-tailspin-toys.data-intern-2026-12-15'), uid('oa.northwind-robotics.software-engineer-intern')]);
+  await run(s, ['calendar', '--mark-added', uid('closing-tailspin-toys.data-intern-2026-12-15')]);
   await run(s, ['due']);
   assert.deepEqual(pending().map((e) => e.iCalUID), [uid('oa.northwind-robotics.software-engineer-intern')]);
   // A changed closing date is a new uid and is offered again.
   writeFileSync(join(s.data, 'applications.md'), `${APPS.trimEnd()}\n| 4 | 2026-11-30 | Tailspin Toys | Data Intern | 4.1/5 | Evaluated | no | none | closes=2026-12-17 |\n`);
   await run(s, ['due']);
-  assert.ok(pending().some((e) => e.iCalUID === uid('closing-tailspin-toys-2026-12-17')));
+  assert.ok(pending().some((e) => e.iCalUID === uid('closing-tailspin-toys.data-intern-2026-12-17')));
+});
+
+// ---- M-003 review fixes ----
+
+test('M-003 fix S1 an intro a switch keeps off a batch stays offered and its text is a draft file; once on a batch it is queued', async (t) => {
+  const s = setup(t);
+  const store = () => JSON.parse(readFileSync(join(s.data, 'after-apply.json'), 'utf8'));
+  const argv = ['interview', '--company', 'Northwind Robotics', '--at', '2026-12-09T10:00', '--interviewer', 'Ana Ruiz'];
+  const nowMs = Date.parse('2026-12-03T18:00:00Z');
+  const off = await run(s, argv, { nowMs, config: { timezone: 'America/Los_Angeles', switches: { outreach: 'drafts' } } });
+  assert.deepEqual(outreachItems(s.data), []);
+  assert.equal(store().interviews[0].interviewers[0].intro, 'none');
+  const drafts = readdirSync(join(s.data, 'drafts', 'after-apply'));
+  assert.ok(drafts.includes('2026-12-03-northwind-robotics-intro-ana-ruiz.md'), drafts.join(', '));
+  assert.ok(off.lines.some((l) => /outreach is drafts/.test(l)), off.lines.join('\n'));
+  await run(s, argv, { nowMs, config: { timezone: 'America/Los_Angeles' } });
+  assert.deepEqual(outreachItems(s.data).map((i) => [i.action, i.target, i.expires]), [['intro', 'Ana Ruiz', '2026-12-09T18:00:00.000Z']]);
+  assert.equal(store().interviews[0].interviewers[0].intro, 'queued');
+});
+
+test('M-003 fix S8 the interviewer upsert keeps an existing contact type and role', async (t) => {
+  const s = setup(t);
+  writeFileSync(join(s.data, 'contacts.tsv'), 'date\tcompany\tname\tstage\ttype\trole\n2026-11-01\tNorthwind Robotics\tAna Ruiz\tasked\trecruiter\tRecruiter\n');
+  await run(s, ['interview', '--company', 'Northwind Robotics', '--at', '2026-12-09T10:00', '--interviewer', 'Ana Ruiz:Engineering Manager']);
+  const rows = readFileSync(join(s.data, 'contacts.tsv'), 'utf8').trim().split('\n');
+  assert.deepEqual(rows.slice(1), ['2026-11-01\tNorthwind Robotics\tAna Ruiz\tasked\trecruiter\tRecruiter']);
+});
+
+test('M-003 fix S2 a thank-you mail-send recorded (gmail.send on its interviewer item) drops out of due today', async (t) => {
+  const s = setup(t);
+  writeFileSync(join(s.data, 'applications.md'), APPS.replace('| Applied | no | none | |\n| 2 |', '| Interview | no | none | |\n| 2 |'));
+  writeFileSync(join(s.data, 'contacts.tsv'), 'date\tcompany\tname\tstage\temail\n2026-11-01\tNorthwind Robotics\tAna Ruiz\taccepted\tana.ruiz@example.com\n');
+  await run(s, ['interview', '--company', 'Northwind Robotics', '--at', '2026-12-09T10:00', '--interviewer', 'Ana Ruiz'], { nowMs: Date.parse('2026-12-03T18:00:00Z') });
+  await run(s, ['interviewed', '--company', 'Northwind Robotics', '--date', '2026-12-09', '--note', 'Ana Ruiz: thanks for the firmware tour'], { nowMs: Date.parse('2026-12-09T23:00:00Z') });
+  const before = await run(s, ['due'], { nowMs: Date.parse('2026-12-10T16:00:00Z') });
+  assert.ok(before.lines.some((l) => /^today: thank-you Northwind Robotics to Ana Ruiz/.test(l)), before.lines.join('\n'));
+  const id = listBatches(s.data).find((b) => readBatch(s.data, b).items.some((i) => i.action === 'thanks'));
+  const n = readBatch(s.data, id).items.findIndex((i) => i.action === 'thanks') + 1;
+  writeFileSync(join(s.data, 'action-log.tsv'), `ts\tdate\tsession\taction\ttarget\tcompany\tapproval\tdetail\n2026-12-10T17:00:00.000Z\t2026-12-10\ts1\tgmail.send\tAna Ruiz\tNorthwind Robotics\t\temail=ana.ruiz@example.com;batch=${id};item=${n}\n`);
+  const after = await run(s, ['due'], { nowMs: Date.parse('2026-12-10T18:00:00Z') });
+  assert.ok(!after.lines.some((l) => /^today: thank-you/.test(l)), after.lines.join('\n'));
+  const stored = JSON.parse(readFileSync(join(s.data, 'after-apply.json'), 'utf8'));
+  assert.equal(stored.interviews[0].interviewers[0].thanks, 'sent');
+});
+
+test('M-003 fix S3 due prunes pending.json of events that no longer apply and lists added ones to remove', async (t) => {
+  const s = setup(t);
+  const tracker = (status) => writeFileSync(join(s.data, 'applications.md'), `${APPS.trimEnd()}\n| 4 | 2026-11-30 | Tailspin Toys | Data Intern | 4.1/5 | ${status} | no | none | closes=2026-12-15 |\n| 5 | 2026-11-30 | Litware | QA Intern | 3.8/5 | Evaluated | no | none | closes=2026-12-16 |\n`);
+  tracker('Evaluated');
+  await run(s, ['due']);
+  const pending = () => JSON.parse(readFileSync(join(s.data, 'calendar', 'pending.json'), 'utf8')).map((e) => e.iCalUID).sort();
+  assert.deepEqual(pending(), [uid('closing-litware.qa-intern-2026-12-16'), uid('closing-tailspin-toys.data-intern-2026-12-15')]);
+  await run(s, ['calendar', '--mark-added', uid('closing-litware.qa-intern-2026-12-16')]);
+  // Both rows are applied to now: the unadded closing leaves pending.json, the added one is listed for removal.
+  writeFileSync(join(s.data, 'applications.md'), `${APPS.trimEnd()}\n| 4 | 2026-11-30 | Tailspin Toys | Data Intern | 4.1/5 | Applied | no | none | closes=2026-12-15 |\n| 5 | 2026-11-30 | Litware | QA Intern | 3.8/5 | Applied | no | none | closes=2026-12-16 |\n`);
+  const r = await run(s, ['due']);
+  assert.deepEqual(pending(), []);
+  assert.deepEqual(JSON.parse(readFileSync(join(s.data, 'calendar', 'remove.json'), 'utf8')), [uid('closing-litware.qa-intern-2026-12-16')]);
+  assert.ok(r.lines.some((l) => /1 added event\(s\) no longer apply; delete them by iCalUID/.test(l)), r.lines.join('\n'));
+  const cleared = await run(s, ['calendar', '--mark-removed', uid('closing-litware.qa-intern-2026-12-16')]);
+  assert.match(cleared.lines.at(-1), /1 marked removed, 0 left to remove/);
+  assert.deepEqual(JSON.parse(readFileSync(join(s.data, 'calendar', 'added.json'), 'utf8')), {});
 });

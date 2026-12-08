@@ -96,9 +96,10 @@ test('M-002-S21 compat-hash --write rewrites only budgetSha256, keeping key orde
 // applied.mjs and mail-send.mjs as the loggers of the pre-click rows instead of the deleted chrome.mjs and
 // gmail-chrome.mjs (was cd20af7942f894ad...). The interviewer exemption (next plan M-003, PD-018: an approved item with
 // interviewer=1 to an interviewer recorded in data/after-apply.json skips contacts_per_company and the one active contact
-// per company rule) moved it again (was afd0197d5c18eae8...).
+// per company rule) moved it again (was afd0197d5c18eae8...). The M-003 review fix refusing an item past its expires
+// time (an interviewer intro after the round started) moved it once more (was 216e90bdc88837f9...).
 test('M-001-S13-vuak keep: scripts/budget.mjs and compat.json budgetSha256 stay byte-identical', () => {
-  const PINNED = '216e90bdc88837f98fda1624027141909bfb238087a5833113c215bc840c598f';
+  const PINNED = '023c290730252e22b8617be28154bd17173d50e24b3e517d38fbd8c1cc39a94c';
   assert.equal(sha(join(PACK_ROOT, 'scripts', 'budget.mjs')), PINNED);
   assert.equal(JSON.parse(readFileSync(join(PACK_ROOT, 'compat.json'), 'utf8')).budgetSha256, PINNED);
 });

@@ -61,8 +61,10 @@ try {
   const calls = [];
   const res = await sendDuePing({ dataDir: data, config: { outreach: { ping: 'push', ping_push_url_env: 'PROOF_PUSH' } }, count: dueToday.length, env: { PROOF_PUSH: 'https://push.example.invalid/topic' }, fetchFn: async (url, opts) => { calls.push({ url, body: opts.body }); return { ok: true, status: 200 }; }, now: new Date('2026-12-10T15:00:00Z') });
   say(`sendDuePing -> ${JSON.stringify(res)}; recorded fetch: ${JSON.stringify(calls)}`);
-  const failed = await sendDuePing({ dataDir: data, config: { outreach: { ping: 'push', ping_push_url_env: 'PROOF_PUSH' } }, count: dueToday.length, env: { PROOF_PUSH: 'https://push.example.invalid/topic' }, fetchFn: async () => { throw new Error('offline'); }, now: new Date('2026-12-10T15:05:00Z') });
-  say(`sendDuePing with a failing fetch -> ${JSON.stringify(failed)}`);
+  const again = await sendDuePing({ dataDir: data, config: { outreach: { ping: 'push', ping_push_url_env: 'PROOF_PUSH' } }, count: dueToday.length, env: { PROOF_PUSH: 'https://push.example.invalid/topic' }, fetchFn: async (url, opts) => { calls.push({ url, body: opts.body }); return { ok: true, status: 200 }; }, now: new Date('2026-12-10T16:00:00Z') });
+  say(`sendDuePing again the same day -> ${JSON.stringify(again)}; fetch calls so far: ${calls.length}`);
+  const failed = await sendDuePing({ dataDir: data, config: { outreach: { ping: 'push', ping_push_url_env: 'PROOF_PUSH' } }, count: dueToday.length, env: { PROOF_PUSH: 'https://push.example.invalid/topic' }, fetchFn: async () => { throw new Error('offline'); }, now: new Date('2026-12-11T15:05:00Z') });
+  say(`sendDuePing the next day with a failing fetch -> ${JSON.stringify(failed)}`);
   say();
   const budget = (args) => {
     const r = spawnSync(process.execPath, [join(PACK_ROOT, 'scripts', 'budget.mjs'), ...args, '--root', root, '--data-dir', data, '--today', '2026-12-10'], { cwd: PACK_ROOT, encoding: 'utf8', env: { ...process.env, TZ: 'America/Los_Angeles' } });

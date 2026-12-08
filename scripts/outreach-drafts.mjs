@@ -773,11 +773,15 @@ function interviewerEmail(r, contactRows) {
   return rows.sort((a, b) => String(a.date ?? '').localeCompare(String(b.date ?? ''))).at(-1)?.email?.trim() ?? '';
 }
 
+// '2026-12-10 18:45 UTC' for a thank-you's due_by, shown on the batch page next to the item.
+const dueLabel = (iso) => (Number.isFinite(Date.parse(iso)) ? `${new Date(iso).toISOString().slice(0, 16).replace('T', ' ')} UTC` : String(iso));
+
 /**
  * draftItems(requests, { contactRows }) -> { items, needsAddress: [{ target, company }], flagged: [{ name, company, flags }] }
  * After-apply requests as outreach batch items, per interviewer: intro (a LinkedIn message under the first-message rail
  * and the opener length), thanks (an email of kind thanks, sent at once like every IMMEDIATE_EMAIL kind, to the address
- * contacts.tsv holds; none means it waits under needs an address) and connect (no note, not before the round's end).
+ * contacts.tsv holds; none means it waits under needs an address; its due_by shows in the item's role line) and connect
+ * (no note, not before the round's end). An intro carries expires (the round's start): budget.mjs refuses it after.
  * Every item carries interviewer=1 and the interviewer's name as target.
  */
 export function draftItems(requests = [], { contactRows = [] } = {}) {
@@ -790,13 +794,13 @@ export function draftItems(requests = [], { contactRows = [] } = {}) {
     if (r.kind === 'intro') {
       const flags = [...(hasFirstMessageAsk(r.text) ? ['a first message asks nothing beyond a conversation'] : []), ...(String(r.text).length > OPENER_CHARS ? [`longer than ${OPENER_CHARS} characters`] : [])];
       if (flags.length) flagged.push({ name: r.target, company: r.company, flags });
-      else items.push({ ...base, role: `${r.target} (intro before the interview)`, preview: r.text, message: r.text, action: 'intro', channel: 'linkedin' });
+      else items.push({ ...base, role: `${r.target} (intro before the interview)`, preview: r.text, message: r.text, action: 'intro', channel: 'linkedin', ...(r.expires ? { expires: r.expires } : {}) });
     } else if (r.kind === 'thanks') {
       const flags = checkEmail({ kind: 'thanks', subject: r.subject, body: r.text });
       const to = interviewerEmail(r, contactRows);
       if (flags.length) flagged.push({ name: r.target, company: r.company, flags });
       else if (!to) needsAddress.push({ target: r.target, company: r.company });
-      else items.push({ ...base, role: `${r.target} (thank-you, email to ${to})`, preview: r.text, message: r.text, action: 'thanks', channel: 'email', to, subject: r.subject, ...(r.dueBy ? { due_by: r.dueBy } : {}) });
+      else items.push({ ...base, role: `${r.target} (thank-you, email to ${to}${r.dueBy ? `, send by ${dueLabel(r.dueBy)}` : ''})`, preview: r.text, message: r.text, action: 'thanks', channel: 'email', to, subject: r.subject, ...(r.dueBy ? { due_by: r.dueBy } : {}) });
     } else if (r.kind === 'connect') {
       items.push({ ...base, role: `${r.target} (connect after the interview)`, preview: '(connection request, no note)', message: '', action: 'connect', channel: 'linkedin' });
     }
@@ -817,15 +821,16 @@ function interviewerKeys(dataDir) {
 
 /**
  * Puts the after-apply requests on a new outreach batch while switches.outreach is on; an item already on a batch is not
- * queued again. Returns { ids, items, needsAddress, flagged, skipped, mode }.
+ * queued again. Returns { ids, items (queued now), already (on a batch before), needsAddress, flagged, skipped, mode }.
  */
 export function queueInterviewerItems(dataDir, { today, requests = [], contactRows = [], mode = 'on' }) {
   const { items, needsAddress, flagged } = draftItems(requests, { contactRows });
   if (mode !== 'on') return { ids: [], items: [], needsAddress, flagged, skipped: items.length, mode };
   const seen = interviewerKeys(dataDir);
-  const fresh = items.filter((it) => !seen.has(`${companyKey(it.company)}|${lower(it.target)}|${it.action}`));
+  const isSeen = (it) => seen.has(`${companyKey(it.company)}|${lower(it.target)}|${it.action}`);
+  const fresh = items.filter((it) => !isSeen(it));
   const ids = fresh.length ? writeBatches(dataDir, { date: today, kind: 'outreach', items: fresh }) : [];
-  return { ids, items: fresh, needsAddress, flagged, skipped: items.length - fresh.length, mode };
+  return { ids, items: fresh, already: items.filter(isSeen), needsAddress, flagged, skipped: items.length - fresh.length, mode };
 }
 
 // Drafts mode: every draft, numbered with contact, company and character count, in data/outreach/drafts-<date>.md.
@@ -876,8 +881,8 @@ export async function outreachDrafts({ paths, today, replies = [], deps = {}, sa
   // Contact outreach is batched only while the switch is on, goes to the drafts file at drafts, and is skipped at off.
   const roles = contactRoles(contactRows);
   // Interviewers are reached only through their after-apply items (draftItems), never as a cold due contact.
-  const interviewers = new Set(contactRows.filter((r) => lower(r.type) === 'interviewer').map((r) => `${lower(r.name)}|${lower(r.company)}`));
-  const due = (state.due ?? []).filter((d) => !interviewers.has(`${lower(d.name)}|${lower(d.company)}`)).map((d) => ({ ...d, role: d.role ?? roles.get(`${lower(d.name)}|${lower(d.company)}`) }));
+  const interviewers = new Set(contactRows.filter((r) => lower(r.type) === 'interviewer').map((r) => `${lower(r.name)}|${companyKey(r.company)}`));
+  const due = (state.due ?? []).filter((d) => !interviewers.has(`${lower(d.name)}|${companyKey(d.company)}`)).map((d) => ({ ...d, role: d.role ?? roles.get(`${lower(d.name)}|${lower(d.company)}`) }));
   const contactJobs = mode === 'off' ? [] : draftJobs({ due, followups: [], replies, t6On, ...notes });
   const candidate = readCandidate(paths);
   const cv = readCv(paths.root);

@@ -37,7 +37,7 @@ When setup has recorded `chrome_in_schedule`, each scheduled run ends with `scri
 
 ## Calendar
 
-The daily run writes data/calendar/pending.json and one `.ics` file per event: OA deadlines, interviews, thank-you and follow-up due days, offer decisions and the closing dates of postings you have not applied to yet. In a session with the Google Calendar connector connected, add each event in pending.json with its reminders exactly as listed, then run `node student/scripts/after-apply.mjs calendar --mark-added <iCalUID>` for each one added; an event already added is not offered again until it changes. Without the connector, point the user to the `.ics` files. Never send an invite to anyone.
+The daily run writes data/calendar/pending.json and one `.ics` file per event: OA deadlines, interviews, thank-you and follow-up due days, offer decisions and the closing dates of postings you have not applied to yet. In a session with the Google Calendar connector connected, take each event in pending.json and look for an existing calendar event with the same iCalUID: update that event when it exists, otherwise add it, with its reminders exactly as listed. Then run `node student/scripts/after-apply.mjs calendar --mark-added <iCalUID>` for each one; an event already added is not offered again until it changes. When data/calendar/remove.json lists iCalUIDs (events that no longer apply, such as a closing date after you applied), delete the event with that iCalUID and run `node student/scripts/after-apply.mjs calendar --mark-removed <iCalUID>` for each one. Without the connector, point the user to the `.ics` files. Never send an invite to anyone.
 
 ## Digest
 

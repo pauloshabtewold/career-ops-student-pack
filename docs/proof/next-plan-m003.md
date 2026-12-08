@@ -14,14 +14,17 @@ node docs/proof/next-plan-m003/fixture-run.mjs
 
 What the run shows:
 
-- `interview` with two `--interviewer` flags records both people, marks them `interviewer` in data/contacts.tsv and puts
-  one intro per person on an outreach batch marked `interviewer=1`. The intros ask for nothing.
+- `interview` with two `--interviewer` flags records both people, keeps their contact type (`interviewer` when it was
+  empty), writes one intro draft per person to data/drafts/after-apply and puts each on an outreach batch marked
+  `interviewer=1`. The intros ask for nothing and expire at the round's start.
 - `interviewed` with one `--note` per person queues one thank-you email per person, due 24 hours after the round ends,
   plus one connection request each. The thank-you holds the code-written thanks sentence and the user's note verbatim,
   nothing else.
-- `due` on the next day puts `thank-you ... by 10:45` and `replies 2` in the due-today block and writes the thank-you,
-  follow-up and closing-date events (the Evaluated row's `closes=` date) to pending.json.
-- The push carries the count only. A failing push is kept in pings.md (`kept: true, pushed: false`) and does not throw.
+- `due` on the next day puts `thank-you ... by 10:45` and `replies 2` in the due-today block and writes the thank-you
+  (timed before the send-by time, alarm 1 hour before), follow-up and closing-date events (the Evaluated row's
+  `closes=` date) to pending.json, with uids built from company and role.
+- The push carries the count only and goes out at most once a day. A failing push is kept in pings.md
+  (`kept: true, pushed: false`) and does not throw.
 - budget.mjs refuses the thank-you until the batch is approved, then allows it.
 
 ## Transcript
@@ -31,6 +34,8 @@ $ after-apply.mjs interview --company 'Northwind Robotics' --at 2026-12-09T10:00
 interview: Northwind Robotics on Wednesday, December 9, 10:00 AM to 10:45 AM PST; reminders 1 day and 1 hour before; prep pack written; thank-you due 2026-12-10; interviewers Ana Ruiz, Li Wei, 2 intro(s) drafted for your OK
 contacts: 2 interviewer(s) in data/contacts.tsv (0 new)
 outreach: 2 interviewer item(s) in 2026-12-07-outreach-1; nothing is sent before you approve the batch
+wrote <root>/data/drafts/after-apply/2026-12-07-northwind-robotics-intro-ana-ruiz.md
+wrote <root>/data/drafts/after-apply/2026-12-07-northwind-robotics-intro-li-wei.md
 wrote <root>/data/prep/2026-12-09-northwind-robotics.md
 wrote <root>/data/calendar/interview.northwind-robotics.software-engineer-intern.ics
 [exit 0]
@@ -75,10 +80,9 @@ calendar: 3 event(s) written to <root>/data/calendar for the Google Calendar con
 [exit 0]
 
 data/calendar/pending.json events:
-- interview.northwind-robotics.software-engineer-intern: Interview: Northwind Robotics, Software Engineer Intern (2026-12-09T18:00:00.000Z) alarms 1440,60
-- thank-you-northwind-robotics-2026-12-10: Thank-you due: Northwind Robotics (2026-12-10) alarms 0
-- follow-up-northwind-robotics-2026-12-19: Follow-up due: Northwind Robotics (2026-12-19) alarms 0
-- closing-tailspin-toys-2026-12-11: Closes: Tailspin Toys, Data Intern (2026-12-11) alarms 2880,1440
+- thank-you-northwind-robotics.software-engineer-intern-2026-12-10: Thank-you due: Northwind Robotics (2026-12-10T18:15:00.000Z) alarms 60
+- follow-up-northwind-robotics.software-engineer-intern-2026-12-19: Follow-up due: Northwind Robotics (2026-12-19) alarms 900
+- closing-tailspin-toys.data-intern-2026-12-11: Closes: Tailspin Toys, Data Intern (2026-12-11) alarms 2340,900
 
 digest Today section (lib/digest.mjs summaryLines):
 ## Today
@@ -87,7 +91,8 @@ digest Today section (lib/digest.mjs summaryLines):
   - replies 2
 
 sendDuePing -> {"kept":true,"pushed":true}; recorded fetch: [{"url":"https://push.example.invalid/topic","body":"2 career-ops items are due today."}]
-sendDuePing with a failing fetch -> {"kept":true,"pushed":false}
+sendDuePing again the same day -> {"kept":false,"pushed":false,"skipped":"already pinged today"}; fetch calls so far: 1
+sendDuePing the next day with a failing fetch -> {"kept":true,"pushed":false}
 
 $ budget.mjs check gmail.send --target 'Ana Ruiz' --company 'Northwind Robotics' --email ana.ruiz@example.com --batch-id 2026-12-09-outreach-1 --item 1 --approval 'send all' --today 2026-12-10
 refused: item 1 of batch 2026-12-09-outreach-1 has no unused logged approval

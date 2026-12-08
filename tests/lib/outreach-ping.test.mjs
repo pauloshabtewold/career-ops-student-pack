@@ -51,18 +51,21 @@ test('M-003-S10 with outreach.ping push the due ping posts the count-only body t
 
 test('M-003-S11 a failed push is recorded in pings.md and never thrown; with ping off or email-self nothing is posted', async (t) => {
   const dir = scratch(t);
+  // Each call is its own day: the due ping goes out at most once a day (N3).
+  let day = 1;
+  const today = () => `2026-12-${String(day++).padStart(2, '0')}`;
   const failing = recorder(new Error('getaddrinfo ENOTFOUND push.example.invalid'));
-  const res = await sendDuePing({ dataDir: dir, config: PUSH, count: 2, fetchFn: failing.fn, env: ENV, now: NOW });
+  const res = await sendDuePing({ dataDir: dir, config: PUSH, count: 2, fetchFn: failing.fn, env: ENV, now: NOW, today: today() });
   assert.equal(res.pushed, false);
   assert.equal(failing.calls.length, 1, 'one attempt, no retry');
   const http = recorder({ ok: false, status: 503 });
-  await sendDuePing({ dataDir: dir, config: PUSH, count: 2, fetchFn: http.fn, env: ENV, now: NOW });
+  await sendDuePing({ dataDir: dir, config: PUSH, count: 2, fetchFn: http.fn, env: ENV, now: NOW, today: today() });
   const pings = readFileSync(join(dir, 'outreach', 'pings.md'), 'utf8');
   assert.match(pings, /push failed: getaddrinfo ENOTFOUND/);
   assert.match(pings, /push failed: HTTP 503/);
   for (const config of [{}, { outreach: { ping: 'off' } }, { outreach: { ping: 'email-self', ping_address: 'riley@example.com' } }]) {
     const quiet = recorder();
-    const out = await sendDuePing({ dataDir: dir, config, count: 2, fetchFn: quiet.fn, env: ENV, now: NOW });
+    const out = await sendDuePing({ dataDir: dir, config, count: 2, fetchFn: quiet.fn, env: ENV, now: NOW, today: today() });
     assert.deepEqual(out, { kept: true, pushed: false });
     assert.equal(quiet.calls.length, 0, JSON.stringify(config));
   }
@@ -93,4 +96,16 @@ test('M-003-S11 the daily run with a failing push still exits 0, keeps the ping 
   } finally {
     rmSync(up.root, { recursive: true, force: true });
   }
+});
+
+test('M-003 nit N3 the due ping goes out at most once a day', async (t) => {
+  const dir = scratch(t);
+  const f = recorder();
+  const first = await sendDuePing({ dataDir: dir, config: PUSH, count: 2, fetchFn: f.fn, env: ENV, now: NOW, today: '2026-12-09' });
+  assert.deepEqual(first, { kept: true, pushed: true });
+  const again = await sendDuePing({ dataDir: dir, config: PUSH, count: 3, fetchFn: f.fn, env: ENV, now: NOW, today: '2026-12-09' });
+  assert.equal(again.skipped, 'already pinged today');
+  assert.equal(f.calls.length, 1);
+  await sendDuePing({ dataDir: dir, config: PUSH, count: 1, fetchFn: f.fn, env: ENV, now: NOW, today: '2026-12-10' });
+  assert.equal(f.calls.length, 2, 'the next day pings again');
 });

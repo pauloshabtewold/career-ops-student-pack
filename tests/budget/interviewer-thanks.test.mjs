@@ -76,3 +76,17 @@ test('M-003-S5 interviewer=1 on a target the after-apply store does not hold get
   // A recorded interviewer on an item without interviewer=1 gets the rules as well.
   await withPack({ items: ITEMS.map(({ interviewer, ...it }) => it) }, async (p) => assert.equal(email(p, ANA, 'ana.ruiz@example.com', 1).code, 3));
 });
+
+test('M-003 fix S7 an interviewer intro is refused once its expires time (the round start) has passed', async () => {
+  const intro = (expires) => [{ company: ACME, role: `${ANA} (intro before the interview)`, action: 'intro', channel: 'linkedin', target: ANA, message: 'Hi Ana, I am looking forward to meeting you.', interviewer: 1, expires }];
+  const message = (p) => run(p, ['check', 'linkedin.message', '--target', ANA, '--company', ACME, '--length', '44', '--batch-id', OB, '--item', '1', '--approval', 'send all']);
+  await withPack({ items: intro(at(shiftDate(DAY, -1), 12, 0)) }, async (p) => {
+    const late = message(p);
+    assert.equal(late.code, 3, out(late));
+    assert.match(out(late), /expired at .*; it no longer applies/);
+  });
+  await withPack({ items: intro(at(shiftDate(DAY, 1), 12, 0)) }, async (p) => {
+    const early = message(p);
+    assert.doesNotMatch(out(early), /expired/, out(early));
+  });
+});

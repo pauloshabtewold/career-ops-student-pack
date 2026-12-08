@@ -339,12 +339,21 @@ async function scanGate(root, dataDir, config, notes, fetchFn) {
 }
 
 // The morning ping for the items due today: kind due, count only (lib/outreach-ping.mjs keeps it in pings.md, and posts
-// it only when outreach.ping is push). Nothing to send when nothing is due; a failure is recorded, never thrown, so the
-// daily run still exits 0.
-export async function sendDuePing({ dataDir, config, count, fetchFn = globalThis.fetch, env = process.env, now = new Date() }) {
+// it only when outreach.ping is push). Nothing to send when nothing is due, and at most one a day: data/outreach/
+// due-ping.json holds the day of the last one, so a re-run or a catch-up run the same day sends nothing more. A failure
+// is recorded, never thrown, so the daily run still exits 0.
+export async function sendDuePing({ dataDir, config, count, fetchFn = globalThis.fetch, env = process.env, now = new Date(), today = now.toISOString().slice(0, 10) }) {
   if (!(count > 0)) return null;
+  const mark = join(dataDir, 'outreach', 'due-ping.json');
   try {
-    return await outreachPing({ dataDir, config: config ?? {}, kind: 'due', line: `${count} item(s) due today; see the due today block of the digest`, count, fetchFn, env, now });
+    if (existsSync(mark) && JSON.parse(readFileSync(mark, 'utf8'))?.date === today) return { kept: false, pushed: false, skipped: 'already pinged today' };
+  } catch {
+    // An unreadable mark is replaced below: one more ping beats none.
+  }
+  try {
+    const res = await outreachPing({ dataDir, config: config ?? {}, kind: 'due', line: `${count} item(s) due today; see the due today block of the digest`, count, fetchFn, env, now });
+    writeFileSync(mark, `${JSON.stringify({ date: today })}\n`);
+    return res;
   } catch (err) {
     return { kept: false, pushed: false, error: oneLine(err?.message ?? String(err)) };
   }
@@ -375,7 +384,7 @@ async function lockedRun({ root, dataDir, packRoot, today, now, config, limits, 
   const { lines: summary, skillMade } = config ? await digestSummary({ root, dataDir, today, nowMs: now().getTime(), config, limits, dueToday }) : { lines: [], skillMade: false };
   const health = config ? await runHealthLines({ dataDir, config, nowMs: now().getTime() }) : [];
   const failedCount = writeDigest({ dataDir, today, results, notes, flags, summary, health, config });
-  if (config) await sendDuePing({ dataDir, config, count: dueToday.length, fetchFn: pingFetch, env, now: now() });
+  if (config) await sendDuePing({ dataDir, config, count: dueToday.length, fetchFn: pingFetch, env, now: now(), today });
   if (config) {
     const zero = (step, feature) => zeroRow({ date: today, step, feature, rows: 1 });
     await appendLedger(dataDir, [zero('digest', 'U5'), zero('catch-up', 'G5'), zero('reply-rates', 'G4'), ...(skillMade ? [zero('skill-gap', 'H5')] : [])]);
