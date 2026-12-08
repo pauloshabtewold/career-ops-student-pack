@@ -2,7 +2,7 @@
 // End-to-end run of the next plan (M-001..M-004) in the pack on fixture data: find (fixture Pending rows), the real
 // daily triage with a fake model reply, the real rank-queue CLI, the real fillPlans() with fake writing and render steps,
 // then the one gate with the real CLIs: session-fill leftovers and answer, apply-gate record (table and summary),
-// record --submit on the student's "submit", applied.mjs (budget rows and the Applied tracker row through upstream
+// record --submit on the student's reply (refused without --go, refused on a contradicting go, then a go), applied.mjs (budget rows and the Applied tracker row through upstream
 // merge-tracker.mjs), the blocked-click path on a second item (apply-gate blocked, the refused re-submit, applied.mjs
 // after the student's own click), and after-apply.mjs due. No browser, no site, no model call and no network: the form
 // read is a fixture JSON file and nothing is sent. Everything stays in a temp root, removed at the end.
@@ -132,9 +132,13 @@ try {
   const read1 = readFor(1);
   cli('apply-gate.mjs', ['record', '--batch-id', id, '--item', '1', '--read', read1], { today: false });
 
-  say('## 7. The student says "submit it": record --submit, the click, then applied.mjs writes the budget rows and the Applied row');
-  cli('apply-gate.mjs', ['record', '--batch-id', id, '--item', '1', '--read', read1, '--submit', '--words', 'wait, submit'], { today: false });
-  cli('apply-gate.mjs', ['record', '--batch-id', id, '--item', '1', '--read', read1, '--submit', '--words', 'submit it'], { today: false });
+  say('## 7. The session judges the student\'s reply: a question gets no --go, a go the words contradict is refused, then "go ahead" with --go; the click, then applied.mjs writes the budget rows and the Applied row');
+  say('(the student asks "should I submit?": a question, not a go-ahead, so the session answers it and passes no --go)');
+  cli('apply-gate.mjs', ['record', '--batch-id', id, '--item', '1', '--read', read1, '--submit', '--words', 'should I submit?'], { today: false });
+  say('(a misjudged go: the reply says "don\'t submit" and the code backstop refuses the --go)');
+  cli('apply-gate.mjs', ['record', '--batch-id', id, '--item', '1', '--read', read1, '--submit', '--words', "don't submit", '--go'], { today: false });
+  say('(the student says "go ahead": the session judges it a clear go-ahead for this application)');
+  cli('apply-gate.mjs', ['record', '--batch-id', id, '--item', '1', '--read', read1, '--submit', '--words', 'go ahead', '--go'], { today: false });
   say('(the session clicks Submit here; the fixture form shows its confirmation page)');
   cli('applied.mjs', ['--batch-id', id, '--item', '1'], { today: false });
 
@@ -144,17 +148,17 @@ try {
   cli('session-fill.mjs', ['answer', '--batch-id', id, '--item', '2', '--field', '#start', '--value', 'May 2027', '--source', 'user'], { today: false });
   const read2 = readFor(2);
   cli('apply-gate.mjs', ['record', '--batch-id', id, '--item', '2', '--read', read2], { today: false });
-  cli('apply-gate.mjs', ['record', '--batch-id', id, '--item', '2', '--read', read2, '--submit', '--words', 'Submit.'], { today: false });
+  cli('apply-gate.mjs', ['record', '--batch-id', id, '--item', '2', '--read', read2, '--submit', '--words', 'send it', '--go'], { today: false });
   say('(the session clicks Submit; the fixture page shows an error and no confirmation)');
   cli('apply-gate.mjs', ['blocked', '--batch-id', id, '--item', '2', '--reason', 'the page showed "Something went wrong" after the click'], { today: false });
-  cli('apply-gate.mjs', ['record', '--batch-id', id, '--item', '2', '--read', read2, '--submit', '--words', 'submit it'], { today: false });
+  cli('apply-gate.mjs', ['record', '--batch-id', id, '--item', '2', '--read', read2, '--submit', '--words', 'submit it', '--go'], { today: false });
   cli('batch.mjs', ['status', id], { today: false });
   say('(the student clicks Submit in that tab themselves and says "submitted")');
   cli('applied.mjs', ['--batch-id', id, '--item', '2'], { today: false });
 
   say('## 9. In a scheduled run the gate refuses');
-  const sched = spawnSync(process.execPath, [join(PACK_ROOT, 'scripts', 'apply-gate.mjs'), 'record', '--batch-id', id, '--item', '1', '--read', read1, '--submit', '--words', 'submit it', '--root', r.root, '--data-dir', r.data], { cwd: PACK_ROOT, encoding: 'utf8', env: { ...ENV, CAREER_OPS_SCHEDULED: '1' } });
-  say(`$ CAREER_OPS_SCHEDULED=1 node scripts/apply-gate.mjs record --batch-id ${id} --item 1 --read <root>/read-1.json --submit --words 'submit it'`);
+  const sched = spawnSync(process.execPath, [join(PACK_ROOT, 'scripts', 'apply-gate.mjs'), 'record', '--batch-id', id, '--item', '1', '--read', read1, '--submit', '--words', 'submit it', '--go', '--root', r.root, '--data-dir', r.data], { cwd: PACK_ROOT, encoding: 'utf8', env: { ...ENV, CAREER_OPS_SCHEDULED: '1' } });
+  say(`$ CAREER_OPS_SCHEDULED=1 node scripts/apply-gate.mjs record --batch-id ${id} --item 1 --read <root>/read-1.json --submit --words 'submit it' --go`);
   say((sched.stdout + sched.stderr).trimEnd());
   say(`[exit ${sched.status}]`);
   say();

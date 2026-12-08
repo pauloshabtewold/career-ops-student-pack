@@ -102,8 +102,10 @@ test('M-002-S21 compat-hash --write rewrites only budgetSha256, keeping key orde
 // M-004's one-gate apply refusal (applyItemRefusal) merged with it moved it again (was bba0aa88c89fd4ec...).
 // The M-004 review fix refusing apply.pending for a blocked item unless applied.mjs passes --user-clicked moved it
 // again (was 094e5f26009a982b...).
+// The submit approval as the session model's judgment of the reply (owner decision 2026-12-08: log apply.pending takes
+// --go next to the reply, refuses a go the words contradict and marks the row go=1) moved it again (was 0492b535507196e6...).
 test('M-001-S13-vuak keep: scripts/budget.mjs and compat.json budgetSha256 stay byte-identical', () => {
-  const PINNED = '0492b535507196e65ba30beb396b5ec466944970ab9a8465f0bf66834e580628';
+  const PINNED = '3a32abaa415db8e15fb4cdd7f674bc6f725e370917b244cb6e1552e159852522';
   assert.equal(sha(join(PACK_ROOT, 'scripts', 'budget.mjs')), PINNED);
   assert.equal(JSON.parse(readFileSync(join(PACK_ROOT, 'compat.json'), 'utf8')).budgetSha256, PINNED);
 });

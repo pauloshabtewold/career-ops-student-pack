@@ -6,8 +6,9 @@
 // Every outreach send kind (LinkedIn sends, emails and application follow-ups) also needs its item in a batch the
 // student approved: `log batch.approve` records the approval in the student's words, and a check of an outreach send
 // passes only for a listed item not yet sent by any kind (approvedItem). Applications have one human gate instead: the
-// student's own submit words after the summary (apply-gate.mjs record --submit), which `log apply.pending` checks with
-// the shared submitWordsRefusal and records as the pending row's approval. `log apply.blocked` releases a pending row
+// student's reply after the summary, judged a go-ahead by the session's model (apply-gate.mjs record --submit --go),
+// which `log apply.pending` checks with the shared submitApprovalRefusal and records as the pending row's approval, with
+// go=1 in its detail. `log apply.blocked` releases a pending row
 // whose click the site refused or never confirmed: that item stops counting against the daily caps, and the student
 // clicks Submit themselves or comes back to it later (applied.mjs then logs a fresh pending row and the submit).
 // apply-gate.mjs, the only caller that leads to a click, refuses both inside the scheduled run or a headless batch. Outreach hygiene (one active contact per company, one
@@ -40,7 +41,7 @@ import { FOLLOWUP_MAX_DAYS, FOLLOWUP_MIN_DAYS, closedStage, contactRecords, isAp
 import { escapeCell, readTsv } from '../lib/tsv.mjs';
 import { companyKey } from '../lib/company-key.mjs';
 import { ackGiven, guardMode, guardRefusal } from '../lib/shared/linkedin-guard.mjs';
-import { submitWordsRefusal } from '../lib/shared/submit-words.mjs';
+import { submitApprovalRefusal } from '../lib/shared/submit-words.mjs';
 
 const entry = (value, unit, tighten, period) => ({ value, unit, tighten, period });
 const down = (value, unit, period) => entry(value, unit, 'down', period);
@@ -144,11 +145,11 @@ const OBSERVED = ['apply.form_ok', 'linkedin.accept', 'linkedin.reply', 'linkedi
 const PENDING = ['apply.pending', 'gmail.pending', 'linkedin.pending'];
 // Send kinds. The outreach ones need a logged, unused approved batch item; a follow-up is checked as apply.followup and
 // as its channel (gmail.send with --followup) with the same batch item, and both checks run before either is logged.
-// The apply ones need the student's submit words on the pending row instead (no batch approval).
+// The apply ones need the student's reply, judged a go (--go), on the pending row instead (no batch approval).
 const APPLY_SENDS = ['apply.submit', 'apply.easy_apply'];
 const SEND_KINDS = [...APPLY_SENDS, ...LINKEDIN_SENDS, 'gmail.send', 'apply.followup'];
 const APPROVAL_RE = /^(send|submit) (all|\d+(,\s*\d+)*)$/;
-// apply.submit carries --batch-id and --item instead of approval words; its approval is the pending row's submit words.
+// apply.submit carries --batch-id and --item instead of approval words; its approval is the pending row's go-ahead reply.
 const NEEDS_APPROVAL = [...LINKEDIN_SENDS];
 const EXIT = { ok: 0, refused: 3, wait: 4, 'needs-user': 5 };
 
@@ -571,7 +572,7 @@ function movedIntroRefusal({ listed, args, interviewer }) {
 }
 
 // An application item checked before its click: a batch item with no submit row and no live pending row. Its approval is
-// the student's submit words, checked when the pending row is logged, never a batch approval.
+// the student's go-ahead reply (--go), checked when the pending row is logged, never a batch approval.
 function applyItemRefusal({ action, args, history, batch, refuse }) {
   if (!args.batchId || !Number.isInteger(args.item)) return refuse(`${action} needs --batch-id and --item of a batch item`);
   if (batch && !batch.items?.[args.item - 1]) return refuse(`batch ${args.batchId} has no item ${args.item}`);
@@ -723,7 +724,7 @@ export const sameTrack = (track) => {
 // --batch is the integer fill-session size; --batch-id names an approval batch and --item its numbered line.
 // --email is the address of a gmail.send whose --target is the contact's name; --nudge marks that email as the contact's
 // follow-up; --followup marks it as an application's follow-up, with the application as --target.
-const FLAGS = { reply: 'string', target: 'string', company: 'string', approval: 'string', track: 'string', length: 'int', batch: 'int', score: 'string', search: 'string', pending: 'int', tier: 'string', kind: 'string', 'batch-id': 'string', item: 'int', items: 'string', email: 'string', nudge: 'boolean', followup: 'boolean', commit: 'string', reason: 'string', 'user-clicked': 'boolean' };
+const FLAGS = { reply: 'string', target: 'string', company: 'string', approval: 'string', track: 'string', length: 'int', batch: 'int', score: 'string', search: 'string', pending: 'int', tier: 'string', kind: 'string', 'batch-id': 'string', item: 'int', items: 'string', email: 'string', nudge: 'boolean', followup: 'boolean', commit: 'string', reason: 'string', 'user-clicked': 'boolean', go: 'boolean' };
 const COMMANDS = ['check', 'log', 'session-start', 'status', 'warning', 'due-withdrawals'];
 // Outreach sends name the person and the company, so the hygiene rules never run on half a key. An application
 // follow-up email (gmail.send --followup) names the application and needs no company.
@@ -989,16 +990,17 @@ async function logPendingRow({ flags, file, mkRow, clock }, action, check, detai
   });
 }
 
-// apply.pending, logged right before the submit click: the student's submit words (--approval) must pass the shared
-// submitWordsRefusal, the item must not be submitted or mid-submit already, and the daily submit ceiling must still
+// apply.pending, logged right before the submit click: the student's reply (--approval) and the model's judgment that it
+// is a go-ahead (--go) must pass the shared submitApprovalRefusal, the item must not be submitted or mid-submit already, and the daily submit ceiling must still
 // allow one more, so two submits of different items never both pass the last daily slot. --kind names the send kind
 // (apply.submit by default, apply.easy_apply for Easy Apply). An item with an apply.blocked row is refused: the session
-// never clicks it again, and only applied.mjs, after the student clicked Submit themselves, passes --user-clicked.
+// never clicks it again, and only applied.mjs, after the student clicked Submit themselves, passes --user-clicked; their
+// own click is the approval there, so --user-clicked needs no --go.
 function logPending(env) {
   const { flags, config, session, clock } = env;
   const kind = flags.kind ?? 'apply.submit';
   if (!APPLY_SENDS.includes(kind)) throw new UsageError(`apply.pending --kind must be one of ${APPLY_SENDS.join(', ')}`);
-  const words = submitWordsRefusal(flags.approval);
+  const words = submitApprovalRefusal(flags.approval, { go: Boolean(flags.go || flags.userClicked) });
   if (words) {
     console.log(`refused: blocked-on-user: apply.pending for item ${flags.item} of batch ${flags.batchId}: ${words}`);
     return EXIT.refused;
@@ -1013,7 +1015,7 @@ function logPending(env) {
     const ctx = makeContext({ action: 'apply.submit', args: argsFrom(flags, true), history: rows, config, session, now: clock.now() });
     return ctx.cap(ctx.L.submit_per_day, submitRows(ctx.rows, ctx.args).filter(ctx.isToday).length, 'submits today');
   };
-  return logPendingRow(env, 'apply.pending', check, [flags.track && `track=${flags.track}`, `batch=${flags.batchId}`, `item=${flags.item}`, `kind=${kind}`], { gate, approval: String(flags.approval).replace(/\s+/g, ' ').trim() });
+  return logPendingRow(env, 'apply.pending', check, [flags.track && `track=${flags.track}`, `batch=${flags.batchId}`, `item=${flags.item}`, `kind=${kind}`, flags.go && 'go=1'], { gate, approval: String(flags.approval).replace(/\s+/g, ' ').trim() });
 }
 
 // apply.blocked, logged by apply-gate.mjs blocked when the site refused the submit click or showed no confirmation: the

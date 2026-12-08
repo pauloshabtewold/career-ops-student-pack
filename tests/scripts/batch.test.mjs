@@ -126,10 +126,11 @@ test('apply-gate record: read-back table, radio flip, other form, stale table, a
     assert.match(ok.text, /student\/scripts\/applied\.mjs --batch-id/);
     assert.doesNotMatch(ok.text, /example\.com\/jordan/);
     assert.equal(readFileSync(planPath, 'utf8'), planText, 'record never writes the plan');
-    const SUB = ['--submit', '--words', 'submit it'];
-    assert.match(gate(['--submit']).text, /needs the student's own words/);
-    for (const words of ['ok go', 'submit later', 'do not submit', 'approve all']) {
-      const no = gate(['--submit', '--words', words]);
+    const SUB = ['--submit', '--words', 'submit it', '--go'];
+    assert.match(gate(['--submit', '--go']).text, /needs the student's reply \(--words\) judged a clear go-ahead/);
+    // Without --go no reply passes (the model did not judge it a go); with --go a plainly contradicting reply is refused.
+    for (const [words, go] of [['ok go', false], ['approve all', false], ['submit it', false], ['submit later', true], ['do not submit', true]]) {
+      const no = gate(['--submit', '--words', words, ...(go ? ['--go'] : [])]);
       assert.equal(no.code, 3, `${words}: ${no.text}`);
       assert.ok(no.text.includes(JSON.stringify(words)), `the words are quoted: ${no.text}`);
     }
@@ -174,18 +175,18 @@ test('M-004-S10 a form changed after the summary, or a reached submit cap, refus
     one.read();
     assert.equal(one.record().code, 0);
     one.read('Edited after the student saw the summary.');
-    const changed = one.record(['--submit', '--words', 'submit it']);
+    const changed = one.record(['--submit', '--words', 'submit it', '--go']);
     assert.equal(changed.code, 3, changed.text);
     assert.match(changed.text, /the form changed since the student saw it/);
     assert.equal((await readLog(pack(r))).filter((x) => x.action === 'apply.pending').length, 0);
     one.read();
     assert.equal(one.record().code, 0);
-    assert.equal(one.record(['--submit', '--words', 'submit it']).code, 0);
+    assert.equal(one.record(['--submit', '--words', 'submit it', '--go']).code, 0);
     r.write('config/student.yml', 'timezone: America/Chicago\nlimits:\n  submit_per_day: 1\n');
     const two = gateFixture(r, id, 2);
     two.read();
     assert.equal(two.record().code, 0);
-    const capped = two.record(['--submit', '--words', 'submit it']);
+    const capped = two.record(['--submit', '--words', 'submit it', '--go']);
     assert.ok([3, 4].includes(capped.code), capped.text);
     assert.match(capped.text, /submits today: 1 of 1/);
     const pending = (await readLog(pack(r))).filter((x) => x.action === 'apply.pending');
@@ -198,7 +199,7 @@ test('M-004-S7 applied.mjs for an item whose pending row apply.blocked released 
     const one = gateFixture(r, id, 1);
     one.read();
     one.record();
-    assert.equal(one.record(['--submit', '--words', 'submit it']).code, 0);
+    assert.equal(one.record(['--submit', '--words', 'submit it', '--go']).code, 0);
     assert.equal(one.blocked('no confirmation page showed').code, 0);
     const out = spawnSync(process.execPath, [join(PACK_ROOT, 'scripts', 'applied.mjs'), '--batch-id', id, '--item', '1', '--root', r.root, '--data-dir', r.data], { cwd: PACK_ROOT, encoding: 'utf8', timeout: 60000 });
     const text = `${out.stdout}${out.stderr}`;
