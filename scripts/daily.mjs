@@ -232,11 +232,11 @@ async function digestSummary({ root, dataDir, today, nowMs, config, limits, dueT
 }
 
 // The run ledger judged at nowMs, one line per problem. An empty ledger (a manual run, a new install) has nothing to judge.
-async function runHealthLines({ dataDir, config, nowMs }) {
+export async function runHealthLines({ dataDir, config, nowMs }) {
   try {
     const rows = await readRuns(dataDir);
     if (!rows.length) return ['- no scheduled run recorded yet'];
-    const labels = { runsFile: 'data/student-runs.tsv', freshJob: 'the hourly schedule entry, scheduled.mjs --fresh', dailyStart: 'at its scheduled time', timeZone: config?.timezone || 'UTC', machine: 'this computer' };
+    const labels = { runsFile: 'data/student-runs.tsv', freshJob: 'the hourly schedule entry, scheduled.mjs --fresh', dailyStart: 'at its scheduled time', timeZone: createClock({ timezone: config?.timezone }).timeZone, machine: 'this computer' };
     const problems = assessRuns(rows, nowMs, labels, { fresh: rows.some((r) => r.kind === 'fresh') });
     return problems.length ? problems.map((p) => `- ${p.text}`) : ['- no problem found'];
   } catch (err) {

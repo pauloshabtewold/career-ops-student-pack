@@ -49,6 +49,7 @@ import { pageFill, shortWrapLines, softChecks, FILL_MIN } from '../lib/shared/re
 import { fillCheck } from '../lib/shared/fill-check.mjs';
 import { SHOW_FULL_FIRST, savePackage } from '../lib/shared/app-package.mjs';
 import { answerShape, checkAnswer, checkLetter, commonPhrases, factProblems, letterShape, packageRecord, parseWritingReply, repeatedPhrases, writingPrompt, writingRepairPrompt, writingSection } from '../lib/shared/application-writing.mjs';
+import { formUrlOf } from '../lib/shared/form-url.mjs';
 import { addMatches, consistencyProblems, isProtectedQuestion, needsAccount, pickOption, postedRange, questionKind, readLimit, resumeFileName, salaryAnswer, sizeLimitBytes } from '../lib/shared/form-answers.mjs';
 import { applyRewrites, checkRewrites, dropIds, lengthenedIds, mergeRepair, namedIds, orderAndDrop, orderSkills, parseTailorReply, repairPrompt, restoreBullets, tailorPrompt } from '../lib/shared/resume-tailor.mjs';
 import { pageOverflow } from '../lib/page-overflow.mjs';
@@ -694,6 +695,9 @@ export async function planRow(row, ctx) {
   const jobText = guarded.text.slice(0, JD_CHARS);
   const overrides = readOverrides(root);
   const form = mapForm(ctx.form?.fields ?? [], { url: row.url, dataDir, learnedOn: isOn('T3', { overrides }) });
+  // The tab the session opens and the apply gate checks: a Lever or Ashby posting page holds no form, so the plan names
+  // the form route, never the posting link alone.
+  const tab = { url: formUrlOf(ctx.form?.url ?? row.url) };
   const rules = { rules: readRules(answers), handling: readHandling(answers), referral: referralFor(dataDir, row.company, ctx.config), cvNamesCompany: namesCompany(cv, row.company), company: row.company ?? '' };
   const resolved = resolveFields({ url: row.url, fields: form.fields }, { answers, candidate, comp: ctx.comp ?? {}, intern: row.track ? /intern/i.test(row.track) : undefined, posted: postedRange(jobText), ...rules });
   const { blocked } = resolved;
@@ -708,15 +712,15 @@ export async function planRow(row, ctx) {
   const why = planFinishReason(formRead);
   const finish = why && !formRead.submitSelector && typeof ctx.form?.submitRefusal === 'string' ? `${why} (${ctx.form.submitRefusal})` : why;
   if (finish) {
-    return { batchId: ctx.batchId ?? null, item: ctx.item ?? null, url: row.url, link: row.url, company: row.company, role, finish, flags, unknown, blocked, selfCheck: { ok: false, fixed: [], flags: [] }, inBatch: false };
+    return { batchId: ctx.batchId ?? null, item: ctx.item ?? null, url: row.url, link: row.url, tab, company: row.company, role, finish, flags, unknown, blocked, selfCheck: { ok: false, fixed: [], flags: [] }, inBatch: false };
   }
   // A row with no job text from any source (saved by triage or read-form, or fetched) cannot be checked against the
   // posting or given a letter written from it, so it is never batch-ready; it stops here, before any render or call.
   if (!jobText.trim()) {
-    return { batchId: ctx.batchId ?? null, item: ctx.item ?? null, url: row.url, link: row.url, company: row.company, role, flags: [`${NO_JOB_TEXT}: no saved, fetched or page text for ${row.url}; read the posting in a session`], unknown, blocked, selfCheck: { ok: false, fixed: [], flags: [] }, inBatch: false };
+    return { batchId: ctx.batchId ?? null, item: ctx.item ?? null, url: row.url, link: row.url, tab, company: row.company, role, flags: [`${NO_JOB_TEXT}: no saved, fetched or page text for ${row.url}; read the posting in a session`], unknown, blocked, selfCheck: { ok: false, fixed: [], flags: [] }, inBatch: false };
   }
   const fit = fitScore(row);
-  const held = (reason) => ({ batchId: ctx.batchId ?? null, item: ctx.item ?? null, url: row.url, link: row.url, company: row.company, role, held: true, reason, flags, unknown, blocked, selfCheck: { ok: false, fixed: [], flags: [] }, inBatch: false });
+  const held = (reason) => ({ batchId: ctx.batchId ?? null, item: ctx.item ?? null, url: row.url, link: row.url, tab, company: row.company, role, held: true, reason, flags, unknown, blocked, selfCheck: { ok: false, fixed: [], flags: [] }, inBatch: false });
   // A job needs up to three calls (write, repair, review); it starts only when the day's net still has them.
   const cap = await usageCapStatus({ dataDir, root, date: today });
   if (remainingCalls(cap) < JOB_RESERVE_CALLS) return held(`usage cap: ${remainingCalls(cap)} call(s) left today, a job needs ${JOB_RESERVE_CALLS}`);
@@ -732,7 +736,7 @@ export async function planRow(row, ctx) {
   if (resumeStep.held) return held(resumeStep.held);
   const resume = resumeStep.value;
   // A refused browser slot stops the run before any model call for the letter.
-  if (resume.wait) return { batchId: ctx.batchId ?? null, item: ctx.item ?? null, url: row.url, link: row.url, company: row.company, role, wait: true, flags: [...flags, ...resume.flags], unknown, blocked, selfCheck: { ok: false, fixed: [], flags: [] }, inBatch: false };
+  if (resume.wait) return { batchId: ctx.batchId ?? null, item: ctx.item ?? null, url: row.url, link: row.url, tab, company: row.company, role, wait: true, flags: [...flags, ...resume.flags], unknown, blocked, selfCheck: { ok: false, fixed: [], flags: [] }, inBatch: false };
   const facts = cvBullets(resume.text ?? cv).map((b) => b.text);
   let draft = resume.draft?.ok ? resume.draft : null;
   // A resume with no bank bullets made no tailoring call; the answers then get their own writing call (the letter is
@@ -838,7 +842,7 @@ export async function planRow(row, ctx) {
   flags.push(...pkg.problems);
   const uploads = fields.filter((f) => f.slot && f.selector).map((f) => ({ selector: f.selector, path: f.slot === 'resume' ? pkg.resume ?? resume.path : pkg.cover ?? cover.path })).filter((u) => u.path);
   return {
-    batchId: ctx.batchId ?? null, item: ctx.item ?? null, url: row.url, link: row.url, company: row.company, role, score: fit, ...(row.triage !== undefined ? { rank: row.score } : {}), track: row.track,
+    batchId: ctx.batchId ?? null, item: ctx.item ?? null, url: row.url, link: row.url, tab, company: row.company, role, score: fit, ...(row.triage !== undefined ? { rank: row.score } : {}), track: row.track,
     fields: check.plan.fields, ...formRead, unknown, blocked, uploads, cover: pkg.cover ?? cover.path, resume: pkg.resume ?? resume.path, resumeText: resume.text, resumeChecks: resume.checks, tailoring: resume.tailoring, jd,
     drafted, traps, notes, talk, package: pkg.manifest, ...(pkg.full ? { full: pkg.full } : {}), ...(base?.shownNow ? { baseLetter: { path: base.path, text: base.text } } : {}), ...(needsAccount(row.url) ? { account: true } : {}),
     writingCalls: counter.calls + (cover.calls ?? 0),

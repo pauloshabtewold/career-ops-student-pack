@@ -310,7 +310,10 @@ function itemOf(j, { sign, studentName, notBefore }) {
 
 export async function outreachDay({ paths, today, flags = {}, deps = {}, say = console.log }) {
   const config = (await loadStudentConfig({ root: paths.root })) ?? {};
-  const nowMs = deps.nowMs ?? createClock({ today, timezone: config.timezone }).now().getTime();
+  const clock = createClock({ today, timezone: config.timezone });
+  // The clock's zone (config, else profile, else machine; never UTC) spreads the sends over the student's own day.
+  const zone = clock.timeZone;
+  const nowMs = deps.nowMs ?? clock.now().getTime();
   const mode = config.switches?.outreach ?? 'on';
   if (mode === 'off') {
     say('outreach-day: outreach is off; nothing drafted');
@@ -368,9 +371,9 @@ export async function outreachDay({ paths, today, flags = {}, deps = {}, say = c
   }
   // LinkedIn sends spread through the day; emails on the recipient's weekday morning (thanks and invite replies go now).
   const li = done.filter((j) => j.channel === 'linkedin');
-  const slots = spreadTimes(li.length, { date: today, nowMs, timeZone: config.timezone || 'UTC', start: '09:00', end: '17:00' });
+  const slots = spreadTimes(li.length, { date: today, nowMs, timeZone: zone, start: '09:00', end: '17:00' });
   const notBefore = new Map(li.map((j, i) => [j, slots[i]]));
-  for (const j of done.filter((x) => x.channel === 'email')) notBefore.set(j, emailNotBefore({ nowMs, timeZone: j.contact.timezone || config.timezone || 'UTC', kind: j.kind }));
+  for (const j of done.filter((x) => x.channel === 'email')) notBefore.set(j, emailNotBefore({ nowMs, timeZone: j.contact.timezone || zone, kind: j.kind }));
   const items = done.map((j) => itemOf(j, { sign, studentName, notBefore: notBefore.get(j) }));
   let ids = [];
   let draftsFile;

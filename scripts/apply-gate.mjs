@@ -45,6 +45,7 @@ import { resolvePaths } from '../lib/paths.mjs';
 import { isSensitive as isSensitiveField } from '../lib/profile-answers.mjs';
 import { writeAtomic } from '../lib/tsv.mjs';
 import { isProtectedQuestion } from '../lib/shared/form-answers.mjs';
+import { formUrlOf } from '../lib/shared/form-url.mjs';
 import { submitApprovalRefusal } from '../lib/shared/submit-words.mjs';
 
 export const EXIT = Object.freeze({ ok: 0, usage: 2, refused: 3, wait: 4, needsUser: 5 });
@@ -223,11 +224,13 @@ async function cmdRecord({ paths, flags, deps, say }) {
     say('apply-gate: the read file has no tab url; take it from the tab list');
     return EXIT.refused;
   }
-  // One ATS host serves every company's forms, so the page must be this item's form, path and query included; the plan's tab.url
-  // is the apply URL, and the batch link (possibly a short link) counts only when the plan has none.
-  const known = (plan.tab?.url ? [plan.tab.url] : [plan.url, plan.link]).map(pageKey).filter(Boolean);
+  // One ATS host serves every company's forms, so the page must be this item's form, path and query included. The plan's
+  // tab.url is the apply URL fill-plan wrote; a plan saved before it wrote one still matches at the form route of its
+  // posting URL (Lever /apply, Ashby /application), the posting URL or the batch link.
+  const expected = plan.tab?.url ?? formUrlOf(plan.url ?? plan.link);
+  const known = [plan.tab?.url, formUrlOf(plan.url), plan.url, plan.link].map(pageKey).filter(Boolean);
   if (known.length && !known.includes(pageKey(read.url))) {
-    say(`apply-gate: the read is from ${hostOf(read.url)}, not the form of this item (${hostOf(plan.tab?.url ?? plan.url ?? plan.link)}); read the right tab`);
+    say(`apply-gate: the read is from ${hostOf(read.url)}, not the form of this item (expected ${expected}); read the right tab`);
     return EXIT.refused;
   }
   const res = compareRead(plan, read);

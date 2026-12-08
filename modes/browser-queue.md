@@ -25,7 +25,7 @@ Read this when the student says 'run my browser queue', or when the digest or `m
 
 Prepare stays as it is. Then:
 
-1. Open a new tab in the Claude tab group straight to the ATS apply URL in `plan.url` (for example `jobs.lever.co/.../apply`), and never the short link.
+1. Open a new tab in the Claude tab group straight to the ATS apply URL in `plan.tab.url`, which fill-plan writes from the posting URL in `plan.url` (for example `jobs.lever.co/.../apply`), and never the short link. A plan with no `tab` opens the form URL apply-gate prints when it refuses a read.
 2. Fill from the plan only, as step 5 of `modes/apply-loop.md` says: the code fill first (`node student/scripts/session-fill.mjs page-script B N`, the script it prints run once in the form's tab with javascript_tool), then Claude for the rest, recording each value with `session-fill.mjs answer --input <file>`. Find each remaining field with find or read_page refs and set text, checkboxes and selects with form_input. Custom pickers (school, location autocomplete) are click, type, then click the matching option.
 3. Upload `plan.resume` with file_upload on the hidden file input, and never click the attach button (it opens a native dialog).
 4. A field not in the plan stays blank when optional; every blank required field is asked in one message (`node student/scripts/session-fill.mjs leftovers --batch-id B --item N`).
