@@ -253,3 +253,18 @@ test('DIF-019 a backfill progress file older than yesterday is ignored, so a new
   assert.ok(calls.includes('plugins.mjs'), `github-lists ran again: ${calls.join(', ')}`);
   assert.ok(!/resuming/.test(out.join('\n')), out.join('\n'));
 });
+
+test('DIF-002 a Lever board is read in pages of 100, so a board too big for one 5 MB answer is still read', async () => {
+  const urls = [];
+  const posting = (n) => ({ id: `p${n}`, text: `Software Engineer Intern ${n}`, hostedUrl: `https://jobs.lever.co/initrode/p${n}`, categories: { location: 'Remote' }, createdAt: Date.parse('2026-10-20T00:00:00Z') });
+  const fetchFn = async (url) => {
+    urls.push(String(url));
+    const skip = Number(new URL(String(url)).searchParams.get('skip'));
+    const n = skip === 0 ? 100 : 30;
+    return json(Array.from({ length: n }, (_, i) => posting(skip + i)));
+  };
+  const jobs = await readBoard({ kind: 'lever', slug: 'initrode', company: 'Initrode' }, fetchFn, { today: TODAY });
+  assert.equal(jobs.length, 130);
+  assert.deepEqual(urls.map((u) => new URL(u).searchParams.get('skip')), ['0', '100']);
+  assert.ok(urls.every((u) => new URL(u).searchParams.get('limit') === '100'));
+});
