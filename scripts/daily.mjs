@@ -234,7 +234,7 @@ async function digestSummary({ root, dataDir, today, nowMs, config, limits, dueT
       outreach: fromActions((a) => ({ ...weeklySentBy(a, nowMs), connectLimit: limits.connect_per_rolling_7d })),
       replies: state.error ? state : state.due.filter((d) => d.action === 'reply' || d.action === 'referral-ask').length,
       missed: readIf(join(dataDir, MISSED_FILE)).trim() || null,
-      // PD-028: the 7-day mean of the usage ledger once it holds measured days (printed as measured), else the constants.
+      // The 7-day mean of the usage ledger once it holds measured days (printed as measured), else the constants.
       estimate: perDayEstimate(config, { ledgerRows: await readLedger(dataDir).catch(() => []), today }),
       skillList: skill.lines,
       flagged: await factOf(() => flaggedCount(readIf(join(dataDir, 'pipeline.md')))),
