@@ -35,6 +35,7 @@ import { defaultRunner } from '../lib/upstream.mjs';
 import { isOn, readOverrides } from '../lib/levers.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { extractPdfLayout, extractPdfText } from '../lib/pdf-text.mjs';
+import { readResume } from '../lib/ats-read.mjs';
 import { formatRow, getSection, parsePipeline, sectionRows, serializePipeline } from '../lib/pipeline-md.mjs';
 import { guardPosting } from '../lib/posting-guard.mjs';
 import { blank, matchQuestion, readProfileAnswers, valueAt } from '../lib/profile-answers.mjs';
@@ -242,13 +243,16 @@ export async function atsCheck({ pdf, html }) {
   const buffer = readFileSync(pdf);
   const text = await extractPdfText(buffer);
   const problems = [...textLayerProblems(text, sourceContacts(source), sourceWords(source)), ...atsTextProblems(text, { sections: htmlSections(source), sourceText: source, words: sourceWords(source), glued: false })];
+  // The line read (lib/ats-read.mjs): a pdf.js problem (a date off its row, a merged line) fails like any ATS problem.
+  const read = text.trim() ? await readResume({ pdf, html: source }) : null;
+  if (read) problems.push(...read.pdfjs.problems.map((p) => `ats-read: ${p}`));
   let fill = null;
   try {
     fill = pageFill(await extractPdfLayout(buffer));
   } catch {
     fill = null;
   }
-  return { ok: problems.length === 0, problems, fill, wraps: shortWrapLines(text, source) };
+  return { ok: problems.length === 0, problems, fill, wraps: shortWrapLines(text, source), ...(read ? { read } : {}) };
 }
 
 // The resume settings (config resume.*) with the shipped defaults for a config that predates them.
