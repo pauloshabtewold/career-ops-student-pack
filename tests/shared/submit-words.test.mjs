@@ -29,7 +29,7 @@ test('M-004 submit approval: without --go every reply is refused, "submit" and "
 });
 
 test('M-004 submit approval: a go the words plainly contradict is refused (negated action, later, a bare hold)', () => {
-  for (const words of ["don't submit", 'dont submit', 'do not send it', 'never apply', "can't submit", 'cannot send', 'not yet submit', 'no submit', 'Don\u2019t submit yet', 'submit later', 'send it later', 'Send it later.', 'no', 'No.', 'wait', 'stop', 'cancel', 'hold on', 'not yet', 'Wait!']) {
+  for (const words of ["don't submit", 'dont submit', 'do not send it', 'never apply', "can't submit", 'cannot send', 'not yet submit', 'no submit', 'Don\u2019t submit yet', 'submit later', 'send it later', 'Send it later.', 'no', 'No.', 'wait', 'stop', 'cancel', 'hold on', 'not yet', 'Wait!', 'wait?', 'wait!?', 'Wait,', 'wait\u2026', 'no\u2026', 'not yet\u2026']) {
     refusedQuoted(words, submitApprovalRefusal(words, GO), /says not to submit now/);
   }
 });
