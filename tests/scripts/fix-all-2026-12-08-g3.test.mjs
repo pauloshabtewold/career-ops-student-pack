@@ -130,11 +130,29 @@ test('ISS-36 leverOpts with no student root reads the default student root, the 
   }
 });
 
-test('DIF-032 gift cards, wire transfers and cashier checks fail a posting only when the seeker pays with them', () => {
-  assert.deepEqual(riskRules({ text: 'Build services that process ACH and wire transfer requests for our bank clients.', company: 'Globex' }), []);
-  assert.deepEqual(riskRules({ text: 'Join the Gift Cards team and build APIs for our checkout.', company: 'Globex' }), []);
-  assert.ok(riskRules({ text: 'Before your first day you must pay a $95 registration fee by wire transfer.', company: 'Globex' }).includes('scam-payment'));
-  assert.ok(riskRules({ text: 'Buy three gift cards and send us the codes to reserve your laptop.', company: 'Globex' }).includes('scam-payment'));
+test('DIF-032 gift cards, wire transfers and cashier checks fail a posting as a scam ask, never as the work itself or a perk', () => {
+  const scam = [
+    'Payment is accepted only in gift cards.',
+    'Training costs $300; payment accepted only by wire transfer or Bitcoin.',
+    'A wire transfer of $150 is required for the training kit.',
+    'Gift cards are the only accepted form of payment for the starter kit.',
+    'Get the gift cards from Walmart and email the card numbers.',
+    'Reply with the gift card codes to confirm your position.',
+    'Before your first day you must pay a $95 registration fee by wire transfer.',
+    'Buy three gift cards and send us the codes to reserve your laptop.',
+    'Send a wire transfer of $200 to our office.'
+];
+  const work = [
+    'Build services that process ACH and wire transfer requests for our bank clients.',
+    'Join the Gift Cards team and build APIs for our checkout.',
+    'Your role: build tools that let customers pay with gift cards.',
+    'You will process vendor payments by ACH, check and wire transfer.',
+    'You will provide support for wire transfer disputes.',
+    'You will work on the Gift Cards team, helping merchants send gift cards to their customers.',
+    'Perks: a monthly DoorDash gift card you can use to buy lunch.'
+];
+  for (const text of scam) assert.ok(riskRules({ text, company: 'Globex' }).includes('scam-payment'), text);
+  for (const text of work) assert.deepEqual(riskRules({ text, company: 'Globex' }), [], text);
 });
 test('DIF-041 a Claude call configured with haiku runs on sonnet; codex effort is untouched', async () => {
   assert.equal(claudeFloor('haiku'), 'sonnet');
