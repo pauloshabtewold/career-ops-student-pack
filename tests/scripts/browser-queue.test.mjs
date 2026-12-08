@@ -6,7 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { serializeTsv } from '../../lib/tsv.mjs';
@@ -73,9 +73,28 @@ test('M-002-S1 list prints guard, replies, fill, sends, forms, then reads, and t
     assert.match(out, /linkedin-fresh/);
     assert.match(out, /contacts:Example Robotics/);
     const fill = JSON.parse((await run(r, ['list', '--json'])).out).find((i) => i.kind === 'fill').gate;
-    for (const want of [/modes\/run\.md/, /modes\/apply-loop\.md step 5/, /node student\/scripts\/session-fill\.mjs page-script 2026-12-06-apply-1 1/, /run once in the form's tab with javascript_tool/, /session-fill\.mjs answer --input FILE/, /session-fill\.mjs read-script --batch-id 2026-12-06-apply-1 --item 1/, /apply-gate\.mjs record --batch-id 2026-12-06-apply-1 --item 1 --read FILE --shot PNG/, /then Claude for the rest/, /plan\.url \(https:\/\/jobs\.lever\.co\/example\/abc\/apply\)/, /never a short link/, /plan\.resume with file_upload on the hidden file input/, /after the resume upload read every field back/, /clicks Submit themselves/, /'submit it'/, /apply-gate\.mjs record --batch-id 2026-12-06-apply-1 --item 1 --read FILE --submit --words/, /only after it exits 0/, /applied\.mjs --batch-id 2026-12-06-apply-1 --item 1/]) {
+    for (const want of [/modes\/run\.md/, /modes\/apply-loop\.md step 5/, /node student\/scripts\/session-fill\.mjs page-script 2026-12-06-apply-1 1/, /run once in the form's tab with javascript_tool/, /session-fill\.mjs answer --input FILE/, /session-fill\.mjs read-script --batch-id 2026-12-06-apply-1 --item 1/, /apply-gate\.mjs record --batch-id 2026-12-06-apply-1 --item 1 --read FILE --shot PNG/, /then Claude for the rest/, /plan\.tab\.url \(https:\/\/jobs\.lever\.co\/example\/abc\/apply\)/, /never a short link/, /plan\.resume with file_upload on the hidden file input/, /after the resume upload read every field back/, /clicks Submit themselves/, /'submit it'/, /apply-gate\.mjs record --batch-id 2026-12-06-apply-1 --item 1 --read FILE --submit --words/, /only after it exits 0/, /applied\.mjs --batch-id 2026-12-06-apply-1 --item 1/]) {
       assert.match(fill, want);
     }
+  } finally {
+    r.cleanup();
+  }
+});
+
+// Fix-all 2026-12-08 ISS-01: the fill gate names the form URL (plan.tab.url, else the form route of plan.url), never a
+// Lever posting page that has no form.
+test('ISS-01 the fill gate opens plan.tab.url, or the form route of a posting-only plan.url', async () => {
+  const r = setup({ outreach: false });
+  try {
+    const dir = join(r.data, 'fill-plans');
+    const [batch] = readdirSync(dir);
+    const plan = join(dir, batch, '1.json');
+    writeFileSync(plan, JSON.stringify({ fields: [{ label: 'First name' }], url: 'https://jobs.lever.co/example/abc', resume: '/tmp/r.pdf' }));
+    let gate = JSON.parse((await run(r, ['list', '--json'])).out).find((i) => i.kind === 'fill').gate;
+    assert.match(gate, /plan\.tab\.url \(https:\/\/jobs\.lever\.co\/example\/abc\/apply\)/, 'no tab: the Lever form route');
+    writeFileSync(plan, JSON.stringify({ fields: [{ label: 'First name' }], url: 'https://jobs.lever.co/example/abc', tab: { url: 'https://jobs.lever.co/example/abc/apply?lever-source=x' }, resume: '/tmp/r.pdf' }));
+    gate = JSON.parse((await run(r, ['list', '--json'])).out).find((i) => i.kind === 'fill').gate;
+    assert.match(gate, /\(https:\/\/jobs\.lever\.co\/example\/abc\/apply\?lever-source=x\)/, 'the tab the plan wrote');
   } finally {
     r.cleanup();
   }
@@ -295,7 +314,7 @@ test('M-001-S20 browser-queue lists at most 5 flagged items, oldest first, each 
 });
 
 const doc = (rel) => readFileSync(join(PACK_ROOT, rel), 'utf8');
-const STANDARD_FILL = [/plan\.url/, /never the short link/, /file_upload/, /plan\.resume/, /hidden file input/, /never click the attach button/, /optional.*blank|blank when optional/s, /required.*ask|asked about when required/s, /Simplify/, /after the resume upload/, /read every field back/, /screenshot/];
+const STANDARD_FILL = [/plan\.tab\.url/, /plan\.url/, /never the short link/, /file_upload/, /plan\.resume/, /hidden file input/, /never click the attach button/, /optional.*blank|blank when optional/s, /required.*ask|asked about when required/s, /Simplify/, /after the resume upload/, /read every field back/, /screenshot/];
 
 test('M-002-S10 modes/browser-queue.md names the commands, the gates, the click rule, the stops and the standard fill path', () => {
   const text = doc('modes/browser-queue.md');

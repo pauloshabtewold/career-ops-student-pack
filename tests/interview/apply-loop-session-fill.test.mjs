@@ -13,9 +13,11 @@ import { PACK_ROOT } from '../helpers/script-harness.mjs';
 const md = readFileSync(join(PACK_ROOT, 'modes', 'apply-loop.md'), 'utf8');
 const step5 = md.slice(md.indexOf('5. Fill the form in a session'), md.indexOf('6. Employer policies'));
 
-test('step 5 names the pack plan fields: plan.url, plan.resume and uploads, never plan.sent or tab.url', () => {
+// fill-plan writes plan.tab.url since fix-all 2026-12-08 (ISS-01), so step 5 now names it as the form URL; plan.sent still does not exist.
+test('step 5 names the pack plan fields: plan.tab.url, plan.url, plan.resume and uploads, never plan.sent', () => {
   assert.ok(step5.length > 0);
-  assert.doesNotMatch(step5, /plan\.sent|tab\.url/);
+  assert.doesNotMatch(step5, /plan\.sent/);
+  assert.match(step5, /`plan\.tab\.url`/);
   assert.match(step5, /`plan\.url`/);
   assert.match(step5, /`plan\.resume`/);
   assert.match(step5, /`uploads` list/);

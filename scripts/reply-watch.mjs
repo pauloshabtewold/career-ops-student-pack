@@ -104,6 +104,10 @@ const DRAFT_KIND = { thanks: 'thanks', 'invite-reply': 'invite-reply', reply: 'r
 // One drafting call for one reply, in the contact's tone, checked like every outreach draft; held when it still fails.
 // A LinkedIn reply keeps the contact's stored conversation style; reply-watch only reads the styles ledger, since a style
 // starts at a first opener and this is never one.
+// The clock's zone (config timezone, else the profile's, else the machine's; lib/config.mjs resolves the first two), so
+// offered times and send windows are the student's local hours, never UTC.
+const zoneOf = (config) => createClock({ timezone: config?.timezone }).timeZone;
+
 async function draftReply({ who, kind, posting, ctx }) {
   const style = who.channel === 'linkedin' ? (ctx.styles?.get(`${lower(who.name)}|${lower(who.company)}`)?.style ?? '') : '';
   const item = { id: '1', channel: who.channel, kind: who.channel === 'linkedin' && kind === 'invite-reply' ? 'reply' : kind, contact: { name: who.name, headline: who.headline }, replyText: who.text, ...(style ? { style } : {}) };
@@ -190,8 +194,8 @@ export async function poll({ paths, config, today, now, input, messages: given =
     }
     const extra = [];
     if (reaction.proposeTimes) {
-      const times = proposeTimes({ nowMs: now.getTime(), timeZone: config.timezone || 'UTC' });
-      extra.push(`Times to offer (${config.timezone || 'UTC'}): ${times.join(', ')}`);
+      const times = proposeTimes({ nowMs: now.getTime(), timeZone: zoneOf(config) });
+      extra.push(`Times to offer (${zoneOf(config)}): ${times.join(', ')}`);
       if (!dryRun) {
         mkdirSync(join(paths.dataDir, 'outreach', 'prep'), { recursive: true });
         writeFileSync(join(paths.dataDir, 'outreach', 'prep', `${today}-${lower(who.company).replace(/[^a-z0-9]+/g, '-')}.md`), `${prepBrief({ contact: who, company: who.company, title: posting.title, jobId: posting.jobId, lastReply: who.text })}\n`);
@@ -220,7 +224,7 @@ export async function poll({ paths, config, today, now, input, messages: given =
     }
     const text = who.channel === 'email' ? assembleEmail({ first: first(who.name), body: res.draft.body, sign }) : assembleLinkedIn({ first: first(who.name), body: res.draft.body });
     const kind = res.job.kind;
-    const notBefore = who.channel === 'email' ? emailNotBefore({ nowMs: now.getTime(), timeZone: config.timezone || 'UTC', kind }) : now.toISOString();
+    const notBefore = who.channel === 'email' ? emailNotBefore({ nowMs: now.getTime(), timeZone: zoneOf(config), kind }) : now.toISOString();
     items.push({ company: who.company, role: `${who.name} (${event} ${kind}${who.channel === 'email' ? `, email to ${who.email}` : ''})`, score: null, preview: [text, ...extra].join('\n\n'), link: '', message: text, action: kind === 'reply' ? 'reply' : kind, channel: who.channel, target: who.name, not_before: notBefore, ...(res.job.style ? { style: res.job.style } : {}), ...(who.channel === 'email' ? { to: who.email, subject: res.draft.subject, ...(kind === 'reply' || kind === 'thanks' || kind === 'invite-reply' ? {} : { not_after: notAfterOf(notBefore) }) } : {}) });
   }
   if (!dryRun) writeSeen(paths.dataDir, seen);
