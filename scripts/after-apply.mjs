@@ -5,15 +5,24 @@
 // writes drafts, calendar files and prep packs under data/, and changes a status only through upstream set-status.mjs.
 // Nothing here sends, books or submits: every message is a draft and a booking waits for the student's OK.
 // The student asks for it in plain words: "my OA plan" runs plan; "interview prep pack" runs interview for a scheduled time.
+// Interviewers: interview takes --interviewer 'NAME[:ROLE]' once per person (--contact NAME stands for one). Each is
+// upserted into data/contacts.tsv as type interviewer, and the intros (before the round) and the thank-yous and LinkedIn
+// connect requests (after interviewed, with --note 'NAME: line' from the student's debrief) go on an outreach batch through
+// scripts/outreach-drafts.mjs draftItems with interviewer=1. Nothing goes out before the student approves the batch, and
+// then only through mail-send.mjs or linkedin-send.mjs pending and done.
 // Calendar: each event goes to data/calendar/<uid>.ics (open it in any calendar app, the Codex path) and to
 // data/calendar/pending.json, which an interactive Claude session adds through the Google Calendar connector and then
-// clears with `calendar --mark-added`. data/calendar/busy.json ([{ start, end }] ISO times, written by that session from
-// the connector) is the busy list for slots and the OA plan.
+// clears with `calendar --mark-added`. due writes events for closing dates (Pending rows in an apply batch not yet
+// submitted, and tracker Evaluated rows with closes= in Notes), OA deadlines, interviews, thank-yous, follow-ups and
+// offer deadlines; a uid is replaced on every run and an event already added (data/calendar/added.json) is not offered
+// again until it changes. due also prints 'today:' lines, the digest's due-today block. data/calendar/busy.json
+// ([{ start, end }] ISO times, written by that session from the connector) is the busy list for slots and the OA plan.
 // Usage: after-apply.mjs <command> [--company C] [--role R] [--text FILE] [--deadline YYYY-MM-DD] [--received ISO]
-//        [--at YYYY-MM-DDTHH:MM] [--minutes N] [--contact NAME] [--busy FILE] [--date YYYY-MM-DD] [--mark-added UID]
-//        [--root R] [--data-dir D] [--today YYYY-MM-DD]
+//        [--at YYYY-MM-DDTHH:MM] [--minutes N] [--contact NAME] [--interviewer 'NAME[:ROLE]']... [--note 'NAME: line']...
+//        [--busy FILE] [--date YYYY-MM-DD] [--mark-added UID] [--replies-waiting N] [--root R] [--data-dir D] [--today D]
 //   commands: oa, oa-done, plan, invite, interview, interviewed, followup-sent, offer, rejected, due, calendar
 // Exit 0 ok, 2 usage.
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as yaml from 'js-yaml';
@@ -24,9 +33,15 @@ import { loadStudentConfig } from '../lib/config.mjs';
 import { jdFileName } from '../lib/jd-store.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { runResult } from '../lib/run.mjs';
-import { writeAtomic } from '../lib/tsv.mjs';
+import { detailValue, readActionLog } from '../lib/action-log.mjs';
+import { listBatches, readBatch } from '../lib/batch-file.mjs';
+import { withLock } from '../lib/dir-lock.mjs';
+import { parsePipeline, sectionRows } from '../lib/pipeline-md.mjs';
+import { parseTsv, writeAtomic, writeTsvAtomic } from '../lib/tsv.mjs';
+import { urlKey } from '../lib/url-key.mjs';
 import { afterApply, emptyStore, matchStories } from '../lib/shared/after-apply.mjs';
 import { calendarEvent, toIcs } from '../lib/shared/calendar-ics.mjs';
+import { queueInterviewerItems } from './outreach-drafts.mjs';
 
 export const COMMANDS = ['oa', 'oa-done', 'plan', 'invite', 'interview', 'interviewed', 'followup-sent', 'offer', 'rejected', 'due', 'calendar'];
 export const STORE_FILE = 'after-apply.json';
@@ -53,9 +68,68 @@ export function trackerRows(dataDir) {
     if (!raw.trim().startsWith('|') || !/^\d+$/.test(c[0])) continue;
     const date = /^\d{4}-\d{2}-\d{2}$/.test(c[1]) ? c[1] : '';
     const last = [date, lastByNum.get(c[0]) ?? ''].sort().at(-1);
-    rows.push({ num: c[0], date, company: c[2] ?? '', role: c[3] ?? '', score: c[4] ?? '', status: c[5] ?? '', lastDate: last, fromLog: lastByNum.has(c[0]) });
+    rows.push({ num: c[0], date, company: c[2] ?? '', role: c[3] ?? '', score: c[4] ?? '', status: c[5] ?? '', notes: c[8] ?? '', lastDate: last, fromLog: lastByNum.has(c[0]) });
   }
   return rows;
+}
+
+const CLOSES = /(?:^|[;\s])closes=(\d{4}-\d{2}-\d{2})\b/;
+const SUBMITTED = ['apply.submit', 'apply.easy_apply', 'apply.pending'];
+
+// Closing dates for the calendar, only from rows the student is acting on: Pending rows whose link is an item of an apply
+// batch not yet submitted (its closes= note), and tracker rows in Evaluated with closes= in Notes.
+export async function closingInputs(dataDir, tracker) {
+  const actions = await readActionLog(join(dataDir, 'action-log.tsv')).catch(() => []);
+  const spent = new Set(actions.filter((r) => SUBMITTED.includes(r.action)).map((r) => `${detailValue(r.detail, 'batch')}#${detailValue(r.detail, 'item')}`));
+  const open = new Set();
+  for (const id of listBatches(dataDir)) {
+    const b = readBatch(dataDir, id);
+    if (b?.kind !== 'apply') continue;
+    (b.items ?? []).forEach((it, i) => {
+      if (it?.link && !spent.has(`${id}#${i + 1}`)) open.add(urlKey(it.link));
+    });
+  }
+  const out = [];
+  for (const { row } of sectionRows(parsePipeline(readIf(join(dataDir, 'pipeline.md')) || '# Pipeline\n'), 'Pending')) {
+    const date = /^(\d{4}-\d{2}-\d{2})$/.exec(row.notes.get('closes') ?? '')?.[1];
+    if (date && open.has(urlKey(row.url))) out.push({ company: row.company, role: row.title, date });
+  }
+  for (const r of tracker) {
+    const date = CLOSES.exec(r.notes ?? '')?.[1];
+    if (date && /^evaluated$/i.test(r.status)) out.push({ company: r.company, role: r.role, date });
+  }
+  return out;
+}
+
+const CONTACT_COLUMNS = ['date', 'company', 'name', 'stage'];
+const lower = (v) => String(v ?? '').trim().toLowerCase();
+
+// Interviewers into data/contacts.tsv under its lock: a person already there (same name, same company key) gets type
+// interviewer (and the role when the row has none); anyone new gets one row with stage and type interviewer. Returns the
+// number of rows added.
+export async function upsertInterviewerContacts(dataDir, contacts, today) {
+  if (!contacts?.length) return 0;
+  const file = join(dataDir, 'contacts.tsv');
+  mkdirSync(dataDir, { recursive: true });
+  return withLock(file, () => {
+    const { header, rows } = parseTsv(readIf(file));
+    const cols = [...(header.length ? header : CONTACT_COLUMNS)];
+    for (const c of ['type', 'role']) if (!cols.includes(c)) cols.push(c);
+    let added = 0;
+    for (const c of contacts) {
+      const mine = rows.filter((r) => lower(r.name) === lower(c.name) && companyKey(r.company) === companyKey(c.company));
+      for (const r of mine) {
+        r.type = 'interviewer';
+        if (c.role && !r.role) r.role = c.role;
+      }
+      if (!mine.length) {
+        rows.push({ date: today, company: c.company, name: c.name, stage: 'interviewer', type: 'interviewer', role: c.role ?? '' });
+        added++;
+      }
+    }
+    writeTsvAtomic(file, cols, rows);
+    return added;
+  });
 }
 
 // The newest fill plan for the company (and role when given): what was sent, for the prep pack.
@@ -109,8 +183,9 @@ export const defaultRunner = async (argv, { cwd }) => runResult(process.execPath
 
 /**
  * Runs one command and writes its outputs. input: { company, role, num, text, received, deadline, at, minutes, contact,
- * date }. opts: { root, dataDir, today, nowMs, busyFile, runner, say }. Returns the shared result plus { written } and
- * { notices } (one line for each status set or ask, the student's ping).
+ * interviewers, notes, date }. opts: { root, dataDir, today, nowMs, busyFile, runner, say, repliesWaiting }. Returns the
+ * shared result plus { written }, { notices } (one line for each status set or ask, the student's ping) and { queued }
+ * (the outreach batch result for interviewer requests, or null).
  */
 export async function runAfterApply(command, input, opts = {}) {
   const paths = resolvePaths({ root: opts.root, dataDir: opts.dataDir });
@@ -127,9 +202,21 @@ export async function runAfterApply(command, input, opts = {}) {
   const row = input.company ? tracker.filter((r) => same(r.company, input.company)).at(-1) : null;
   const filled = { ...input, num: input.num ?? row?.num ?? null, role: input.role ?? row?.role ?? '' };
   if (command === 'interview') filled.prep = prepInputs(paths, config, filled.company, filled.role, clock.today());
-  const res = afterApply(command, { store: readJson(storeFile, emptyStore()), input: filled, settings: config?.after_apply ?? {}, nowMs, tz, name: firstName(paths.root), busy: Array.isArray(busy) ? busy : [], busyKnown: Array.isArray(busy), tracker });
+  const closings = command === 'due' ? await closingInputs(paths.dataDir, tracker) : [];
+  const res = afterApply(command, { store: readJson(storeFile, emptyStore()), input: filled, settings: config?.after_apply ?? {}, nowMs, tz, name: firstName(paths.root), busy: Array.isArray(busy) ? busy : [], busyKnown: Array.isArray(busy), tracker, closings, repliesWaiting: opts.repliesWaiting });
   const written = [];
   const notices = [];
+  const today = clock.today();
+  if (res.contacts.length) {
+    const added = await upsertInterviewerContacts(paths.dataDir, res.contacts, today);
+    res.lines.push(`contacts: ${res.contacts.length} interviewer(s) in data/contacts.tsv (${added} new)`);
+  }
+  let queued = null;
+  if (res.requests.length) {
+    const contactRows = parseTsv(readIf(join(paths.dataDir, 'contacts.tsv'))).rows;
+    queued = queueInterviewerItems(paths.dataDir, { today, requests: res.requests, contactRows, mode: config?.switches?.outreach ?? 'on' });
+    res.lines.push(...queuedLines(queued, filled.company));
+  }
   for (const d of res.drafts) {
     const file = join(paths.dataDir, 'drafts', 'after-apply', d.name);
     writeAtomic(file, d.text);
@@ -140,7 +227,11 @@ export async function runAfterApply(command, input, opts = {}) {
     writeAtomic(file, res.prep.text);
     written.push(file);
   }
-  if (res.events.length) written.push(...writeCalendar(paths.dataDir, res.events, nowMs));
+  // due runs every day: its calendar files are summed up in one line instead of one line per file.
+  const calendarFiles = res.events.length ? writeCalendar(paths.dataDir, res.events, nowMs) : [];
+  if (command === 'due') {
+    if (calendarFiles.length) res.lines.push(`calendar: ${calendarFiles.length} event(s) written to ${join(paths.dataDir, 'calendar')} for the Google Calendar connector`);
+  } else written.push(...calendarFiles);
   for (const ch of res.statusChanges) {
     const out = await runner(['set-status.mjs', String(ch.num), ch.status, '--note', ch.note], { cwd: paths.root });
     const code = typeof out === 'number' ? out : (out?.code ?? 1);
@@ -154,20 +245,36 @@ export async function runAfterApply(command, input, opts = {}) {
     if (/^ask: /.test(l)) notices.push(l.slice(5));
   }
   for (const f of written) say(`wrote ${f}`);
-  return { ...res, written, notices };
+  return { ...res, written, notices, queued };
 }
 
-// One .ics per event plus the pending list for the Google Calendar connector.
+// The lines for the interviewer items: what went on a batch, what waits for an address, what a rail held.
+function queuedLines(q, company) {
+  const out = [];
+  if (q.mode !== 'on') out.push(`outreach: outreach is ${q.mode}; the interviewer drafts stay in data/drafts/after-apply and none is batched`);
+  if (q.ids.length) out.push(`outreach: ${q.items.length} interviewer item(s) in ${q.ids.join(', ')}; nothing is sent before you approve the batch`);
+  if (q.skipped && q.mode === 'on') out.push(`outreach: ${q.skipped} interviewer item(s) already on a batch; not queued again`);
+  for (const n of q.needsAddress) out.push(`outreach: the thank-you to ${n.target} at ${n.company} needs an email address: add it to data/contacts.tsv (email column), then run after-apply.mjs interviewed --company "${company}" again`);
+  for (const f of q.flagged) out.push(`outreach: ${f.name} at ${f.company} held: ${f.flags.join('; ')}`);
+  return out;
+}
+
+const fingerprint = (event) => createHash('sha256').update(JSON.stringify(event)).digest('hex').slice(0, 16);
+
+// One .ics per event plus the pending list for the Google Calendar connector. A uid already in pending.json is replaced,
+// so a second run on the same day leaves one entry per uid; an event marked added (added.json holds its uid and
+// fingerprint) is left out until it changes. Returns the .ics files written.
 export function writeCalendar(dataDir, inputs, nowMs) {
   const dir = join(dataDir, 'calendar');
   const pendingFile = join(dir, 'pending.json');
-  const pending = readJson(pendingFile, []).filter((e) => !inputs.some((i) => i.uid === e.iCalUID));
+  const added = readJson(join(dir, 'added.json'), {});
+  const events = [...new Map(inputs.map((i) => [i.uid, calendarEvent(i)])).values()].filter((e) => added[e.iCalUID] !== fingerprint(e));
+  if (!events.length) return [];
+  const pending = readJson(pendingFile, []).filter((e) => !events.some((x) => x.iCalUID === e.iCalUID));
   const written = [];
-  for (const input of inputs) {
-    const event = calendarEvent(input);
-    const text = toIcs([event], { now: nowMs });
+  for (const event of events) {
     const file = join(dir, `${event.iCalUID.replace(/@.*$/, '')}.ics`);
-    writeAtomic(file, text);
+    writeAtomic(file, toIcs([event], { now: nowMs }));
     written.push(file);
     pending.push(event);
   }
@@ -180,6 +287,10 @@ function calendarCommand(dataDir, flags, say) {
   const pending = readJson(file, []);
   if (flags.markAdded) {
     const left = pending.filter((e) => e.iCalUID !== flags.markAdded);
+    const addedFile = join(dataDir, 'calendar', 'added.json');
+    const added = readJson(addedFile, {});
+    for (const e of pending.filter((x) => x.iCalUID === flags.markAdded)) added[e.iCalUID] = fingerprint(e);
+    writeAtomic(addedFile, `${JSON.stringify(added, null, 2)}\n`);
     writeAtomic(file, `${JSON.stringify(left, null, 2)}\n`);
     say(`calendar: ${pending.length - left.length} marked added, ${left.length} pending`);
     return;
@@ -188,8 +299,27 @@ function calendarCommand(dataDir, flags, say) {
   say(`calendar: ${pending.length} event(s) for the Google Calendar connector; .ics files in ${join(dataDir, 'calendar')}`);
 }
 
+// Values of a repeatable flag (--name V or --name=V, any number of times) and argv without them.
+export function takeRepeated(argv, name) {
+  const values = [];
+  const rest = [];
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === `--${name}`) {
+      const v = argv[i + 1];
+      if (v === undefined || v.startsWith('--')) throw new UsageError(`--${name} needs a value`);
+      values.push(v);
+      i++;
+    } else if (a.startsWith(`--${name}=`)) values.push(a.slice(name.length + 3));
+    else rest.push(a);
+  }
+  return { values, rest };
+}
+
 export async function main(argv = process.argv.slice(2), deps = {}) {
-  const { command, flags } = parseArgs(argv, { flags: { company: 'string', role: 'string', text: 'string', deadline: 'string', received: 'string', at: 'string', minutes: 'int', contact: 'string', busy: 'string', date: 'string', 'mark-added': 'string' } });
+  const iv = takeRepeated(argv, 'interviewer');
+  const nt = takeRepeated(iv.rest, 'note');
+  const { command, flags } = parseArgs(nt.rest, { flags: { company: 'string', role: 'string', text: 'string', deadline: 'string', received: 'string', at: 'string', minutes: 'int', contact: 'string', busy: 'string', date: 'string', 'mark-added': 'string', 'replies-waiting': 'int', interviewer: 'string', note: 'string' } });
   if (!COMMANDS.includes(command)) throw new UsageError(`usage: after-apply.mjs <${COMMANDS.join('|')}> [flags]`);
   const paths = resolvePaths({ root: flags.root, dataDir: flags.dataDir });
   const say = deps.say ?? console.log;
@@ -201,9 +331,11 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
   if (needsCompany && !flags.company) throw new UsageError(`${command} needs --company`);
   if (flags.text && !existsSync(flags.text)) throw new UsageError(`no text file ${flags.text}`);
   if (flags.deadline && !/^\d{4}-\d{2}-\d{2}$/.test(flags.deadline)) throw new UsageError('--deadline must be YYYY-MM-DD');
-  const input = { company: flags.company, role: flags.role, text: flags.text ? readFileSync(flags.text, 'utf8') : '', deadline: flags.deadline, received: flags.received, at: flags.at, minutes: flags.minutes, contact: flags.contact, date: flags.date };
+  if ((iv.values.length || nt.values.length) && !['invite', 'interview', 'interviewed'].includes(command)) throw new UsageError('--interviewer and --note go with invite, interview or interviewed');
+  if (iv.values.some((v) => !String(v).split(':')[0].trim())) throw new UsageError("--interviewer needs a name: 'NAME' or 'NAME:ROLE'");
+  const input = { company: flags.company, role: flags.role, text: flags.text ? readFileSync(flags.text, 'utf8') : '', deadline: flags.deadline, received: flags.received, at: flags.at, minutes: flags.minutes, contact: flags.contact, interviewers: iv.values, notes: nt.values, date: flags.date };
   try {
-    const res = await runAfterApply(command, input, { root: flags.root, dataDir: flags.dataDir, today: flags.today, busyFile: flags.busy, runner: deps.runner, say, nowMs: deps.nowMs, config: deps.config });
+    const res = await runAfterApply(command, input, { root: flags.root, dataDir: flags.dataDir, today: flags.today, busyFile: flags.busy, runner: deps.runner, say, nowMs: deps.nowMs, config: deps.config, repliesWaiting: flags.repliesWaiting });
     for (const n of res.notices) say(`notice: ${n}`);
   } catch (err) {
     if (/needs at as/.test(err.message)) throw new UsageError(err.message);

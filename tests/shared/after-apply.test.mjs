@@ -8,6 +8,8 @@ import {
   addDays, afterApply, assessmentPhrase, bulkMail, emptyStore, followupDue, localParts, matchStories, oaReminders, parseDeadline,
   proposeSlots, schedulingLink, slotLabel, staleRows, withAfterApplyActivity, workloadPlan, zonedMs,
 } from '../../lib/shared/after-apply.mjs';
+// Calendar uids are '<id>@career-ops.local'; built here so the PII lint does not read them as email addresses.
+const uid = (id) => `${id}@career-ops.local`;
 
 const TZ = 'America/Los_Angeles';
 const RECEIVED = '2026-12-03T17:05:00Z'; // Thursday 09:05 in Los Angeles
@@ -237,4 +239,129 @@ test('afterApply offer and rejected: deadline tracked with compare and negotiate
   assert.deepEqual(rej.drafts.map((d) => d.name.replace(/^\d{4}-\d{2}-\d{2}-/, '')), ['contoso-feedback-ask.md', 'contoso-keep-warm.md']);
   assert.equal(rej.store.rejections[0].reapplyAfter, '2027-06-01');
   assert.throws(() => afterApply('nope', { nowMs: NOW, tz: TZ }), /unknown after-apply command/);
+});
+
+// ---- next plan M-003: interviewers, thank-yous, calendar events and the due-today lines ----
+
+const AT = '2026-12-09T10:00';
+const scheduled = (input = {}, nowMs = NOW) => afterApply('interview', { store: emptyStore(), input: { company: 'Northwind Robotics', role: 'SWE Intern', at: AT, ...input }, nowMs, tz: TZ, name: 'Riley' });
+
+test('M-003-S1 interview with two --interviewer entries stores two interviewer records and returns both as interviewer contacts', () => {
+  const r = scheduled({ interviewers: ['Ana Ruiz:Engineering Manager', 'Li Wei'] });
+  assert.deepEqual(r.store.interviews[0].interviewers, [
+    { name: 'Ana Ruiz', role: 'Engineering Manager', intro: 'none', thanks: 'none', note: '' },
+    { name: 'Li Wei', role: '', intro: 'none', thanks: 'none', note: '' },
+  ].map((x) => ({ ...x, intro: 'drafted' })), 'intro becomes drafted once its request is returned');
+  assert.deepEqual(r.contacts, [
+    { name: 'Ana Ruiz', company: 'Northwind Robotics', type: 'interviewer', role: 'Engineering Manager' },
+    { name: 'Li Wei', company: 'Northwind Robotics', type: 'interviewer', role: '' },
+  ]);
+  // A round already past drafts no intro, so the stored records keep intro none.
+  const past = scheduled({ interviewers: ['Ana Ruiz:Engineering Manager', 'Li Wei'] }, zonedMs('2026-12-10', '09:00', TZ));
+  assert.deepEqual(past.store.interviews[0].interviewers.map((x) => [x.name, x.role, x.intro, x.thanks, x.note]), [['Ana Ruiz', 'Engineering Manager', 'none', 'none', ''], ['Li Wei', '', 'none', 'none', '']]);
+  assert.equal(past.requests.length, 0);
+});
+
+test('M-003-S2 interview with only --contact NAME stores exactly one interviewer record named NAME', () => {
+  const r = scheduled({ contact: 'Sam Lee' });
+  assert.equal(r.store.interviews[0].interviewers.length, 1);
+  assert.equal(r.store.interviews[0].interviewers[0].name, 'Sam Lee');
+  assert.equal(r.store.interviews[0].contact, 'Sam Lee');
+  // Names from invite text are data: control characters and pipes are flattened, never kept.
+  const odd = scheduled({ interviewers: ['Dana | Wu\u0007:Lead\nEngineer'] });
+  assert.deepEqual(odd.store.interviews[0].interviewers.map((x) => [x.name, x.role]), [['Dana Wu', 'Lead Engineer']]);
+});
+
+test('M-003-S3 a scheduled interview drafts one warm no-ask intro per interviewer; interviewed queues one thank-you each, due 24 hours after the round', async () => {
+  const { hasFirstMessageAsk } = await import('../../lib/shared/outreach-text.mjs');
+  const r = scheduled({ interviewers: ['Ana Ruiz:Engineering Manager', 'Li Wei', 'Kim Park'] });
+  const intros = r.requests.filter((q) => q.kind === 'intro');
+  assert.deepEqual(intros.map((q) => q.target), ['Ana Ruiz', 'Li Wei', 'Kim Park']);
+  for (const q of intros) {
+    assert.equal(q.channel, 'linkedin');
+    assert.equal(hasFirstMessageAsk(q.text), false, q.text);
+    assert.doesNotMatch(q.text, /\?|refer|resume|job opening/i, 'an intro asks for nothing');
+    assert.match(q.text, new RegExp(`^Hi ${q.target.split(' ')[0]},`));
+  }
+  // A second interview call (a reschedule) drafts no second intro.
+  const again = afterApply('interview', { store: r.store, input: { company: 'Northwind Robotics', role: 'SWE Intern', at: '2026-12-09T11:00' }, nowMs: NOW, tz: TZ, name: 'Riley' });
+  assert.equal(again.requests.length, 0);
+  assert.equal(again.store.interviews[0].interviewers.length, 3, 'a reschedule keeps the interviewers');
+  const done = afterApply('interviewed', { store: again.store, input: { company: 'Northwind Robotics', role: 'SWE Intern', date: '2026-12-09' }, nowMs: zonedMs('2026-12-09', '15:00', TZ), tz: TZ, name: 'Riley' });
+  const thanks = done.requests.filter((q) => q.kind === 'thanks');
+  assert.deepEqual(thanks.map((q) => q.target), ['Ana Ruiz', 'Li Wei', 'Kim Park']);
+  const roundEnd = zonedMs('2026-12-09', '11:45', TZ);
+  for (const q of thanks) {
+    assert.equal(q.channel, 'email');
+    assert.equal(Date.parse(q.dueBy) - roundEnd, 24 * 3600000, 'due 24 hours after the round');
+  }
+  assert.ok(done.store.interviews[0].interviewers.every((x) => x.thanks === 'drafted'));
+});
+
+test('M-003-S13 each thank-you carries that interviewer\'s debrief line, and a LinkedIn connect request to each follows the round', () => {
+  const r = scheduled({ interviewers: ['Ana Ruiz:Engineering Manager', 'Li Wei'] });
+  const done = afterApply('interviewed', { store: r.store, input: { company: 'Northwind Robotics', role: 'SWE Intern', date: '2026-12-09', notes: ['Ana Ruiz: I enjoyed hearing how your team tests the robot arm firmware', 'li wei: Thank you for the tour of the data pipeline.', 'Pat Doe: not on the panel'] }, nowMs: zonedMs('2026-12-09', '15:00', TZ), tz: TZ, name: 'Riley' });
+  const byName = (kind, name) => done.requests.find((q) => q.kind === kind && q.target === name);
+  assert.match(byName('thanks', 'Ana Ruiz').text, /\n\nI enjoyed hearing how your team tests the robot arm firmware\.\n\n/);
+  assert.doesNotMatch(byName('thanks', 'Ana Ruiz').text, /data pipeline/, 'one line per person, never another person\'s');
+  assert.match(byName('thanks', 'Li Wei').text, /Thank you for the tour of the data pipeline\./);
+  assert.equal(done.store.interviews[0].interviewers[0].note, 'I enjoyed hearing how your team tests the robot arm firmware');
+  assert.ok(done.lines.some((l) => /debrief note for "Pat Doe" matches no recorded interviewer/.test(l)), done.lines.join('\n'));
+  const connects = done.requests.filter((q) => q.kind === 'connect');
+  assert.deepEqual(connects.map((q) => q.target), ['Ana Ruiz', 'Li Wei']);
+  for (const q of connects) {
+    assert.equal(q.text, '', 'a connect request carries no note');
+    assert.equal(Date.parse(q.notBefore), zonedMs('2026-12-09', '10:45', TZ), 'not before the round ends');
+  }
+  assert.equal(done.drafts.length, 2, 'a readable draft per interviewer is kept too');
+});
+
+test('M-003-S6 due writes one event per closing date, OA due, interview, thank-you due and follow-up due with their reminders', () => {
+  let store = afterApply('oa', { store: emptyStore(), input: { company: 'Contoso', deadline: '2026-12-12', received: '2026-12-03' }, nowMs: NOW, tz: TZ }).store;
+  store = afterApply('interview', { store, input: { company: 'Northwind Robotics', role: 'SWE Intern', at: AT, interviewers: ['Ana Ruiz'] }, nowMs: NOW, tz: TZ, name: 'Riley' }).store;
+  store = afterApply('interview', { store, input: { company: 'Fabrikam', at: '2026-12-01T10:00', interviewers: ['Li Wei'] }, nowMs: zonedMs('2026-11-30', '09:00', TZ), tz: TZ }).store;
+  store = afterApply('interviewed', { store, input: { company: 'Fabrikam', date: '2026-12-01' }, nowMs: zonedMs('2026-12-01', '15:00', TZ), tz: TZ, name: 'Riley' }).store;
+  const tracker = [{ num: '9', company: 'Fabrikam', role: '', status: 'Interview', lastDate: '2026-12-01' }];
+  const closings = [{ company: 'Tailspin Toys', role: 'Data Intern', date: '2026-12-20' }, { company: 'Tailspin Toys', role: 'Data Intern', date: '2026-12-20' }, { company: 'Old Co', date: '2026-11-01' }];
+  const due = afterApply('due', { store, nowMs: zonedMs('2026-12-01', '18:00', TZ), tz: TZ, name: 'Riley', tracker, closings });
+  const byUid = Object.fromEntries(due.events.map((e) => [e.uid, e]));
+  assert.deepEqual(byUid[uid('closing-tailspin-toys-2026-12-20')], { uid: uid('closing-tailspin-toys-2026-12-20'), title: 'Closes: Tailspin Toys, Data Intern', description: 'The posting closes on this day; apply before it does.', date: '2026-12-20', reminders: [2880, 1440] });
+  assert.ok(!due.events.some((e) => /old-co/.test(e.uid)), 'a past closing date gets no event');
+  assert.deepEqual(byUid[uid('oa.contoso')].reminders, [4320, 1440]);
+  assert.equal(byUid[uid('oa.contoso')].date, '2026-12-12');
+  const iv = byUid[uid('interview.northwind-robotics.swe-intern')];
+  assert.deepEqual(iv.reminders, [1440, 60]);
+  assert.equal(iv.start, zonedMs('2026-12-09', '10:00', TZ));
+  assert.deepEqual(byUid[uid('thank-you-fabrikam-2026-12-02')].reminders, [0]);
+  assert.match(byUid[uid('thank-you-fabrikam-2026-12-02')].description, /Li Wei/);
+  assert.deepEqual(byUid[uid('follow-up-fabrikam-2026-12-11')].reminders, [0]);
+  assert.equal(due.events.length, new Set(due.events.map((e) => e.uid)).size, 'one event per uid');
+});
+
+test('M-003-S7 the same due on the same day yields the same uids, so the repo replaces each entry', () => {
+  const store = afterApply('oa', { store: emptyStore(), input: { company: 'Contoso', deadline: '2026-12-12', received: '2026-12-03' }, nowMs: NOW, tz: TZ }).store;
+  const run = () => afterApply('due', { store, nowMs: NOW, tz: TZ, closings: [{ company: 'Tailspin Toys', date: '2026-12-20' }] }).events.map((e) => e.uid).sort();
+  assert.deepEqual(run(), run());
+  assert.deepEqual(run(), [uid('closing-tailspin-toys-2026-12-20'), uid('oa.contoso')]);
+});
+
+test('M-003-S14 due prints today: lines for items due today, offer deadlines within 3 days, stale rows and replies waiting', () => {
+  const today = '2026-12-09';
+  const nowMs = zonedMs(today, '07:00', TZ);
+  let store = afterApply('oa', { store: emptyStore(), input: { company: 'Contoso', deadline: today, received: '2026-12-03' }, nowMs: NOW, tz: TZ }).store;
+  store = afterApply('interview', { store, input: { company: 'Northwind Robotics', at: `${today}T10:00` }, nowMs: NOW, tz: TZ }).store;
+  store = afterApply('offer', { store, input: { company: 'Globex', deadline: '2026-12-11' }, nowMs: NOW, tz: TZ }).store;
+  const tracker = [{ num: '4', company: 'Old Co', role: 'Analyst', status: 'Applied', lastDate: '2026-09-01', fromLog: true }];
+  const due = afterApply('due', { store, nowMs, tz: TZ, tracker, closings: [{ company: 'Tailspin Toys', role: 'Data Intern', date: today }], repliesWaiting: 2 });
+  const lines = due.lines.filter((l) => l.startsWith('today: '));
+  assert.deepEqual(lines, [
+    'today: oa Contoso due today',
+    'today: interview Northwind Robotics at 10:00',
+    'today: offer Globex decide by 2026-12-11 (2 day(s))',
+    'today: closing Tailspin Toys Data Intern closes today',
+    'today: stale Old Co Applied 99 days',
+    'today: replies 2',
+  ]);
+  const quiet = afterApply('due', { store: emptyStore(), nowMs, tz: TZ });
+  assert.deepEqual(quiet.lines, ['after-apply: nothing due today']);
 });

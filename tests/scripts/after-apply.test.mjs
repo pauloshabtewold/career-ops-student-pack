@@ -11,6 +11,8 @@ import { join } from 'node:path';
 import { main } from '../../scripts/after-apply.mjs';
 import { main as inbox } from '../../scripts/inbox.mjs';
 import { parseIcs } from '../../lib/shared/calendar-ics.mjs';
+// Calendar uids are '<id>@career-ops.local'; built here so the PII lint does not read them as email addresses.
+const uid = (id) => `${id}@career-ops.local`;
 
 const APPS = [
   '# Applications', '', '| # | Date | Company | Role | Score | Status | PDF | Report | Notes |', '|---|---|---|---|---|---|---|---|---|',
@@ -125,4 +127,101 @@ test('the inbox hooks an OA mail: Assessment set, deadline read, reminders and t
   assert.match(text, /## After applying\n- oa: Northwind Robotics, Software Engineer Intern due 2026-12-08/);
   assert.match(text, /notice: oa: Northwind Robotics, Software Engineer Intern due 2026-12-08/);
   assert.ok(existsSync(join(s.data, 'calendar', 'pending.json')));
+});
+
+// ---- next plan M-003: interviewers as contacts, their outreach items, closing dates and calendar replace by uid ----
+
+const { listBatches, readBatch } = await import('../../lib/batch-file.mjs');
+const outreachItems = (data) => listBatches(data).map((id) => readBatch(data, id)).filter((b) => b.kind === 'outreach').flatMap((b) => b.items);
+
+test('M-003-S1 interview --interviewer twice stores two records and upserts both into contacts.tsv as type interviewer', async (t) => {
+  const s = setup(t);
+  writeFileSync(join(s.data, 'contacts.tsv'), 'date\tcompany\tname\tstage\n2026-11-01\tNorthwind Robotics\tLi Wei\taccepted\n');
+  const r = await run(s, ['interview', '--company', 'Northwind Robotics', '--at', '2026-12-09T10:00', '--interviewer', 'Ana Ruiz:Engineering Manager', '--interviewer=Li Wei']);
+  assert.equal(r.code, 0);
+  const store = JSON.parse(readFileSync(join(s.data, 'after-apply.json'), 'utf8'));
+  assert.deepEqual(store.interviews[0].interviewers.map((x) => [x.name, x.role, x.thanks, x.note]), [['Ana Ruiz', 'Engineering Manager', 'none', ''], ['Li Wei', '', 'none', '']]);
+  const contacts = readFileSync(join(s.data, 'contacts.tsv'), 'utf8').trim().split('\n');
+  assert.equal(contacts[0], 'date\tcompany\tname\tstage\ttype\trole');
+  assert.ok(contacts.includes('2026-11-01\tNorthwind Robotics\tLi Wei\taccepted\tinterviewer\t'), 'the existing row keeps its stage and gains the type');
+  assert.ok(contacts.includes('2026-12-03\tNorthwind Robotics\tAna Ruiz\tinterviewer\tinterviewer\tEngineering Manager'), contacts.join('\n'));
+  assert.ok(r.lines.some((l) => /contacts: 2 interviewer\(s\) in data\/contacts\.tsv \(1 new\)/.test(l)), r.lines.join('\n'));
+  // The intros wait on an outreach batch, one per interviewer, flagged interviewer=1.
+  const items = outreachItems(s.data);
+  assert.deepEqual(items.map((i) => [i.action, i.channel, i.target, i.interviewer]), [['intro', 'linkedin', 'Ana Ruiz', 1], ['intro', 'linkedin', 'Li Wei', 1]]);
+  // Running it again queues nothing twice.
+  await run(s, ['interview', '--company', 'Northwind Robotics', '--at', '2026-12-09T10:00', '--interviewer', 'Ana Ruiz']);
+  assert.equal(outreachItems(s.data).length, 2);
+  await assert.rejects(run(s, ['due', '--interviewer', 'Ana Ruiz']), /go with invite, interview or interviewed/);
+  await assert.rejects(run(s, ['interview', '--company', 'X', '--at', '2026-12-09T10:00', '--interviewer', ':Lead']), /needs a name/);
+});
+
+test('M-003-S2 interview with only --contact NAME stores exactly one interviewer named NAME', async (t) => {
+  const s = setup(t);
+  await run(s, ['interview', '--company', 'Fabrikam', '--at', '2026-12-09T10:00', '--contact', 'Sam Lee']);
+  const store = JSON.parse(readFileSync(join(s.data, 'after-apply.json'), 'utf8'));
+  assert.deepEqual(store.interviews[0].interviewers.map((x) => x.name), ['Sam Lee']);
+});
+
+test('M-003-S3 and S13 interviewed queues one thank-you email (with the debrief line) and one connect request per interviewer; an unknown address waits', async (t) => {
+  const s = setup(t);
+  writeFileSync(join(s.data, 'contacts.tsv'), 'date\tcompany\tname\tstage\temail\n2026-11-01\tNorthwind Robotics\tAna Ruiz\taccepted\tana.ruiz@example.com\n');
+  await run(s, ['interview', '--company', 'Northwind Robotics', '--at', '2026-12-09T10:00', '--interviewer', 'Ana Ruiz:Engineering Manager', '--interviewer', 'Li Wei']);
+  const r = await run(s, ['interviewed', '--company', 'Northwind Robotics', '--date', '2026-12-09', '--note', 'Ana Ruiz: I liked hearing how your team tests firmware', '--note', 'Li Wei: Thanks for explaining the deploy pipeline']);
+  const items = outreachItems(s.data).filter((i) => i.action !== 'intro');
+  const thanks = items.filter((i) => i.action === 'thanks');
+  assert.deepEqual(thanks.map((i) => [i.target, i.channel, i.to, i.interviewer]), [['Ana Ruiz', 'email', 'ana.ruiz@example.com', 1]]);
+  assert.match(thanks[0].message, /I liked hearing how your team tests firmware\./);
+  assert.equal(thanks[0].subject, 'Thank you: Software Engineer Intern at Northwind Robotics');
+  assert.ok(r.lines.some((l) => /the thank-you to Li Wei at Northwind Robotics needs an email address/.test(l)), r.lines.join('\n'));
+  const connects = items.filter((i) => i.action === 'connect');
+  assert.deepEqual(connects.map((i) => [i.target, i.channel, i.message, i.interviewer]), [['Ana Ruiz', 'linkedin', '', 1], ['Li Wei', 'linkedin', '', 1]]);
+  assert.ok(connects.every((i) => i.not_before === '2026-12-09T18:45:00.000Z'), 'connect requests wait until the round is over');
+  // Once the address is known, running interviewed again adds only the missing thank-you.
+  writeFileSync(join(s.data, 'contacts.tsv'), `${readFileSync(join(s.data, 'contacts.tsv'), 'utf8')}2026-12-03\tNorthwind Robotics\tLi Wei\tinterviewer\tli.wei@example.com\tinterviewer\t\n`);
+  await run(s, ['interviewed', '--company', 'Northwind Robotics', '--date', '2026-12-09', '--note', 'Li Wei: Thanks for explaining the deploy pipeline']);
+  const after = outreachItems(s.data).filter((i) => i.action === 'thanks');
+  assert.deepEqual(after.map((i) => i.target), ['Ana Ruiz', 'Li Wei']);
+  assert.match(after[1].message, /Thanks for explaining the deploy pipeline\./);
+});
+
+test('M-003-S6 due reads closing dates from unsubmitted apply batch rows and Evaluated tracker rows, and writes events and .ics files', async (t) => {
+  const s = setup(t);
+  writeFileSync(join(s.data, 'applications.md'), `${APPS.trimEnd()}\n| 4 | 2026-11-30 | Tailspin Toys | Data Intern | 4.1/5 | Evaluated | no | none | closes=2026-12-15 |\n| 5 | 2026-11-30 | Litware | QA Intern | 3.8/5 | Applied | no | none | closes=2026-12-16 |\n`);
+  writeFileSync(join(s.data, 'pipeline.md'), ['# Pipeline', '', '## Pending', '', '- https://jobs.example.com/a/1 | Adatum | Ops Intern | Remote | note: closes=2026-12-18', '- https://jobs.example.com/b/2 | Proseware | Lab Intern | Remote | note: closes=2026-12-19', '- https://jobs.example.com/c/3 | Woodgrove | IT Intern | Remote | note: closes=2026-12-20', ''].join('\n'));
+  mkdirSync(join(s.data, 'batches'), { recursive: true });
+  const batch = { id: '2026-12-02-apply-1', date: '2026-12-02', kind: 'apply', items: [{ company: 'Adatum', role: 'Ops Intern', link: 'https://jobs.example.com/a/1' }, { company: 'Proseware', role: 'Lab Intern', link: 'https://jobs.example.com/b/2' }], finishYourself: [], approved: null };
+  writeFileSync(join(s.data, 'batches', `${batch.id}.json`), JSON.stringify(batch));
+  writeFileSync(join(s.data, 'action-log.tsv'), 'ts\tdate\tsession\taction\ttarget\tcompany\tapproval\tdetail\n2026-12-02T18:00:00.000Z\t2026-12-02\ts1\tapply.submit\thttps://jobs.example.com/b/2\tProseware\t\tbatch=2026-12-02-apply-1;item=2\n');
+  const r = await run(s, ['due']);
+  const pending = JSON.parse(readFileSync(join(s.data, 'calendar', 'pending.json'), 'utf8'));
+  const closing = pending.filter((e) => e.iCalUID.startsWith('closing-')).map((e) => [e.iCalUID, e.start.date, e.reminders.overrides.map((o) => o.minutes)]);
+  assert.deepEqual(closing.sort(), [
+    [uid('closing-adatum-2026-12-18'), '2026-12-18', [2880, 1440]],
+    [uid('closing-tailspin-toys-2026-12-15'), '2026-12-15', [2880, 1440]],
+  ], 'the submitted batch item, the row in no batch and the Applied tracker row get no closing event');
+  const ics = readdirSync(join(s.data, 'calendar')).filter((f) => f.endsWith('.ics'));
+  assert.ok(ics.includes('closing-adatum-2026-12-18.ics') && ics.includes('closing-tailspin-toys-2026-12-15.ics'), ics.join(', '));
+  assert.deepEqual(parseIcs(readFileSync(join(s.data, 'calendar', 'closing-adatum-2026-12-18.ics'), 'utf8'))[0].alarms, [2880, 1440]);
+  assert.ok(r.lines.some((l) => /^calendar: 2 event\(s\) written/.test(l)), r.lines.join('\n'));
+  assert.ok(!r.lines.some((l) => /^wrote .*\.ics$/.test(l)), 'due sums its calendar files up in one line');
+});
+
+test('M-003-S7 due twice on one day leaves one pending.json entry per uid; an event marked added is not offered again until it changes', async (t) => {
+  const s = setup(t);
+  writeFileSync(join(s.data, 'applications.md'), `${APPS.trimEnd()}\n| 4 | 2026-11-30 | Tailspin Toys | Data Intern | 4.1/5 | Evaluated | no | none | closes=2026-12-15 |\n`);
+  await run(s, ['oa', '--company', 'Northwind Robotics', '--deadline', '2026-12-10']);
+  await run(s, ['due']);
+  await run(s, ['due']);
+  const pending = () => JSON.parse(readFileSync(join(s.data, 'calendar', 'pending.json'), 'utf8'));
+  const uids = pending().map((e) => e.iCalUID);
+  assert.equal(uids.length, new Set(uids).size, uids.join(', '));
+  assert.deepEqual(uids.sort(), [uid('closing-tailspin-toys-2026-12-15'), uid('oa.northwind-robotics.software-engineer-intern')]);
+  await run(s, ['calendar', '--mark-added', uid('closing-tailspin-toys-2026-12-15')]);
+  await run(s, ['due']);
+  assert.deepEqual(pending().map((e) => e.iCalUID), [uid('oa.northwind-robotics.software-engineer-intern')]);
+  // A changed closing date is a new uid and is offered again.
+  writeFileSync(join(s.data, 'applications.md'), `${APPS.trimEnd()}\n| 4 | 2026-11-30 | Tailspin Toys | Data Intern | 4.1/5 | Evaluated | no | none | closes=2026-12-17 |\n`);
+  await run(s, ['due']);
+  assert.ok(pending().some((e) => e.iCalUID === uid('closing-tailspin-toys-2026-12-17')));
 });

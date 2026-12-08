@@ -59,6 +59,10 @@ test('a ping reaches only the user: email to the own address, push with a count 
   const push = pingFor({ channel: 'push', count: 1 });
   assert.equal(push.body, '1 new outreach reply has a draft waiting for your OK.');
   assert.throws(() => pingFor({ channel: 'sms' }), /unknown ping channel/);
+  // M-003-S10: the due-today kind is a count and nothing else; the reply kind keeps its wording.
+  assert.equal(pingFor({ channel: 'push', count: 3, kind: 'due' }).body, '3 career-ops items are due today.');
+  assert.equal(pingFor({ channel: 'push', count: 1, kind: 'due' }).body, '1 career-ops item is due today.');
+  assert.equal(pingFor({ channel: 'push', count: 3 }).body, '3 new outreach replies have drafts waiting for your OK.');
 });
 
 test('interviews are credited to their source', () => {

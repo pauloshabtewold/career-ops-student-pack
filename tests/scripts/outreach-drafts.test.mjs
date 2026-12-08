@@ -6,7 +6,7 @@
 // through lib/batch-file.mjs; a reply is { name, company, text }.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { draftJobs, outreachDrafts } from '../../scripts/outreach-drafts.mjs';
+import { draftItems, draftJobs, outreachDrafts, queueInterviewerItems } from '../../scripts/outreach-drafts.mjs';
 import { listBatches, readBatch } from '../../lib/batch-file.mjs';
 import { resolvePaths } from '../../lib/paths.mjs';
 import { appendTsv, serializeTsv } from '../../lib/tsv.mjs';
@@ -65,4 +65,38 @@ test('M-004-S14-osdr with T6 off every incoming reply including thanks and no re
   const on = draftJobs({ due: [], followups: [], replies, t6On: true });
   assert.equal(on.length, 1, 'T6 on: only the reply that needs an answer gets a suggestion');
   assert.ok(JSON.stringify(on).includes(C));
+});
+
+test('M-003 interviewer requests become outreach items marked interviewer=1, each queued once', () => {
+  const requests = [
+    { kind: 'intro', company: 'Acme Example', target: 'Ana Ruiz', text: 'Hi Ana,\n\nI am looking forward to meeting you at my interview. Thank you for making the time.\n\nSam', notBefore: '2026-03-10T15:00:00Z' },
+    { kind: 'thanks', company: 'Acme Example', target: 'Ana Ruiz', subject: 'Thank you: interview at Acme Example', text: 'Hi Ana,\n\nThank you for your time today and for walking me through how the data team plans its quarter. I enjoyed the conversation.\n\nSam', notBefore: '2026-03-12T15:00:00Z', dueBy: '2026-03-13T17:00:00Z' },
+    { kind: 'connect', company: 'Acme Example', target: 'Ana Ruiz', text: '', notBefore: '2026-03-12T17:00:00Z' },
+    { kind: 'thanks', company: 'Acme Example', target: 'Li Wei', subject: 'Thank you: interview at Acme Example', text: 'Hi Li,\n\nThank you for your time today and for walking me through how the data team plans its quarter. I enjoyed the conversation.\n\nSam' },
+  ];
+  const contactRows = [{ name: 'Ana Ruiz', company: 'Acme Example', email: 'ana.ruiz@example.com', type: 'interviewer' }];
+  const { items, needsAddress, flagged } = draftItems(requests, { contactRows });
+  assert.deepEqual(items.map((it) => [it.action, it.channel, it.interviewer, it.target]), [['intro', 'linkedin', 1, 'Ana Ruiz'], ['thanks', 'email', 1, 'Ana Ruiz'], ['connect', 'linkedin', 1, 'Ana Ruiz']]);
+  assert.equal(items[1].to, 'ana.ruiz@example.com');
+  assert.equal(items[1].due_by, '2026-03-13T17:00:00Z');
+  assert.equal(items[2].message, '');
+  assert.deepEqual(needsAddress, [{ target: 'Li Wei', company: 'Acme Example' }]);
+  assert.deepEqual(flagged, []);
+  const asking = draftItems([{ ...requests[0], text: 'Hi Ana, could you refer me to the team?' }]);
+  assert.equal(asking.items.length, 0);
+  assert.equal(asking.flagged.length, 1);
+
+  const r = makeRoot();
+  try {
+    const dataDir = r.data;
+    const first = queueInterviewerItems(dataDir, { today: DAY, requests, contactRows });
+    assert.equal(first.items.length, 3);
+    assert.equal(readBatch(dataDir, first.ids[0]).items.every((it) => String(it.interviewer) === '1'), true);
+    const again = queueInterviewerItems(dataDir, { today: DAY, requests, contactRows });
+    assert.deepEqual([again.ids, again.skipped], [[], 3]);
+    const off = queueInterviewerItems(dataDir, { today: DAY, requests: [{ ...requests[0], target: 'Kim Lee' }], mode: 'off' });
+    assert.deepEqual(off.ids, []);
+  } finally {
+    r.cleanup();
+  }
 });

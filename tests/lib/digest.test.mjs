@@ -47,3 +47,39 @@ test('M-001-S18 the digest prints the applied-by-source line when the daily run 
   assert.ok(summaryLines({ appliedBySource: 'applied rows by source, last 7 days: scan 1' }).includes('- applied rows by source, last 7 days: scan 1'));
   assert.ok(!summaryLines({}).some((l) => l.includes('applied rows by source')));
 });
+
+// next plan M-003: the due-today block, first under ## Today, only on a day with something due.
+const FULL_DAY = {
+  applied: 2,
+  outreach: { total: 3, connects: 1, connectLimit: 100, messages: 1, emails: 1 },
+  replies: 1,
+  flagged: 0,
+  missed: 'missed runs: none',
+  estimate: { tokens: 1200, agent: 'claude' },
+  appliedBySource: 'applied rows by source, last 7 days: scan 1',
+};
+
+test('M-003-S8 the digest prints a due today block first under ## Today, one line per item naming its kind and company', async () => {
+  const { summaryLines } = await import('../../lib/digest.mjs');
+  const lines = summaryLines({ ...FULL_DAY, dueToday: ['oa Contoso due today', 'interview Northwind Robotics at 10:00', 'thank-you Fabrikam to Li Wei by 11:45'] });
+  assert.deepEqual(lines.slice(0, 6), ['## Today', '- due today:', '  - oa Contoso due today', '  - interview Northwind Robotics at 10:00', '  - thank-you Fabrikam to Li Wei by 11:45', '- applied: 2']);
+});
+
+test('M-003-S9 on a day with nothing due no due today block is printed and every label keeps its text and order', async () => {
+  const { summaryLines } = await import('../../lib/digest.mjs');
+  const before = summaryLines(FULL_DAY);
+  assert.deepEqual(summaryLines({ ...FULL_DAY, dueToday: [] }), before);
+  assert.ok(!before.some((l) => /due today/.test(l)));
+  const labels = before.filter((l) => /^- [a-z]/.test(l)).map((l) => l.replace(/:.*$/, ''));
+  assert.deepEqual(labels, ['- applied', '- outreach sent this week', '- replies to answer', '- flagged rows waiting', '- missed runs', '- tokens today (an estimate)', '- applied rows by source, last 7 days']);
+});
+
+test('M-003-S14 offer deadlines within 3 days, stale applications and replies waiting are listed in the due today block', async () => {
+  const { summaryLines } = await import('../../lib/digest.mjs');
+  const { todayItems } = await import('../../scripts/daily.mjs');
+  const out = ['reminder: Globex offer decision due 2026-12-11 (2 day(s))', 'today: offer Globex decide by 2026-12-11 (2 day(s))', 'today: stale Old Co Applied 99 days', 'today: replies 2', 'today: oa Contoso due today'].join('\n');
+  const items = todayItems(out);
+  assert.deepEqual(items, ['offer Globex decide by 2026-12-11 (2 day(s))', 'stale Old Co Applied 99 days', 'replies 2', 'oa Contoso due today']);
+  const lines = summaryLines({ dueToday: items });
+  for (const l of ['  - offer Globex decide by 2026-12-11 (2 day(s))', '  - stale Old Co Applied 99 days', '  - replies 2', '  - oa Contoso due today']) assert.ok(lines.includes(l), l);
+});
