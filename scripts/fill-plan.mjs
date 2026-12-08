@@ -59,7 +59,7 @@ import { effectiveLimits } from './budget.mjs';
 import { applyTriageFile, parseResults } from './apply-triage.mjs';
 import { dailyCap, referredContact } from './rank-queue.mjs';
 import { keyOfFromConfig } from '../lib/job-prefs.mjs';
-import { readRules, ruleAnswer, ruleProblems } from '../lib/shared/answer-rules.mjs';
+import { handlingAnswer, readHandling, readRules, ruleAnswer, ruleProblems } from '../lib/shared/answer-rules.mjs';
 import { savedProtectedAnswer } from '../lib/shared/protected-answer.mjs';
 import { DEFAULT_ORDER, EXIT_WAIT, buildResume } from './build-resume.mjs';
 import { sourceContacts, sourceWords, textLayerProblems } from './check-resume.mjs';
@@ -120,7 +120,8 @@ export function fieldSelector(field) {
 // A sensitive field (SSN, card, bank) gets no value and is listed in blocked: the student fills it, it is never asked
 // as an unknown question, so its answer never reaches the answer bank. A protected question with no EEO key (Citizenship
 // Status) fills only from an exact saved answer (lib/shared/protected-answer.mjs), never from a rule or a reworded match.
-// ctx.rules, ctx.referral ({ name } or null) and ctx.cvNamesCompany feed the rules.
+// ctx.rules, ctx.referral ({ name } or null) and ctx.cvNamesCompany feed the rules; ctx.handling (readHandling) the
+// per-application handling, after the rules.
 export function resolveFields(form, ctx) {
   const ats = atsOf(form.url);
   const unknown = [];
@@ -154,6 +155,21 @@ export function resolveFields(form, ctx) {
       else if (rule) {
         value = rule.value;
         source = `rule ${rule.category}`;
+      }
+    }
+    // How the student wants this kind of per-application question handled, only for a field nothing saved answered (a
+    // saved exact answer or canonical key always wins): a fixed answer they stated fills it, an instruction or "ask"
+    // goes to the session as a note and is never filled by code. Salary handling waits for a posting with no pay range
+    // and a profile with no compensation target.
+    if (value === undefined && !guarded && f.label) {
+      const comp = ctx.comp ?? {};
+      const handled = handlingAnswer(f, ctx.handling ?? {}, { posted: ctx.posted ?? null, compTarget: [comp.target_range, comp.target, comp.minimum].some((v) => String(v ?? '').trim()) });
+      if (handled?.ask) notes.push(`handling ${handled.category} for "${f.label}": ask the student on this form`);
+      else if (handled?.how) notes.push(`handling ${handled.category} for "${f.label}": ${handled.how}`);
+      else if (handled?.unknown) notes.push(`handling ${handled.category} did not answer "${f.label}": ${handled.reason}`);
+      else if (handled) {
+        value = handled.value;
+        source = `handling ${handled.category}`;
       }
     }
     // A dropdown (a select or a combobox with read options) takes only an option the form offers, and a text never runs
@@ -674,7 +690,7 @@ export async function planRow(row, ctx) {
   const jobText = guarded.text.slice(0, JD_CHARS);
   const overrides = readOverrides(root);
   const form = mapForm(ctx.form?.fields ?? [], { url: row.url, dataDir, learnedOn: isOn('T3', { overrides }) });
-  const rules = { rules: readRules(answers), referral: referralFor(dataDir, row.company, ctx.config), cvNamesCompany: namesCompany(cv, row.company), company: row.company ?? '' };
+  const rules = { rules: readRules(answers), handling: readHandling(answers), referral: referralFor(dataDir, row.company, ctx.config), cvNamesCompany: namesCompany(cv, row.company), company: row.company ?? '' };
   const resolved = resolveFields({ url: row.url, fields: form.fields }, { answers, candidate, comp: ctx.comp ?? {}, intern: row.track ? /intern/i.test(row.track) : undefined, posted: postedRange(jobText), ...rules });
   const { blocked } = resolved;
   let { fields, unknown } = resolved;

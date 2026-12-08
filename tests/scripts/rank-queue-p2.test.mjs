@@ -26,12 +26,17 @@ test('P2 referral and warm tiers come before a higher score', () => {
   assert.deepEqual(nums(res), [2, 3, 1]);
 });
 
-test('P2 fresh boost by real posted date only, ghost penalty from reposts', () => {
+// Next plan M-002: freshness is a part of the interview likelihood instead of a boost added on top, so a real posted
+// date lifts a lower fit toward the top (here to a tie with a 4.0 that has no real date) rather than past it.
+test('P2 freshness only from a real posted date, ghost penalty from reposts', () => {
   const res = rank([row(1, 'Alpha', '4.0', `imported=${TODAY}`), row(2, 'Beta', '3.8', `posted=${shiftDate(TODAY, -2)}`), row(3, 'Gamma', '4.2', 'reposts=3')]);
-  assert.deepEqual(nums(res), [2, 1, 3]);
-  assert.equal(res.picks[0].score, 4.1);
-  assert.match(res.picks[0].why, /fresh/);
-  assert.match(res.picks[2].why, /likely ghost/);
+  const by = (n) => res.picks.find((p) => Number(p.url.split('/').pop()) === n);
+  assert.equal(by(1).score, 4.0, 'an imported date is not a real posted date, so freshness drops out');
+  assert.ok(by(2).likelihood > 3.8, String(by(2).likelihood));
+  assert.match(by(2).why, /fresh/);
+  assert.ok(by(3).likelihood < 4.2, String(by(3).likelihood));
+  assert.match(by(3).why, /likely ghost/);
+  assert.equal(nums(res).at(-1), 3);
 });
 
 test('P2 a company in process is held; one with an explicit cap is not', () => {

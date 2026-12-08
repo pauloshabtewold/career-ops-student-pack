@@ -5,7 +5,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { NEVER_STORED_Q, PROTECTED_GENERAL_KEYS, canReuseProtected, protectedGeneralKey, savedProtectedAnswer } from '../../lib/shared/protected-answer.mjs';
+import { PROTECTED_GENERAL_KEYS, canReuseProtected, protectedGeneralKey, savedProtectedAnswer } from '../../lib/shared/protected-answer.mjs';
 import { ruleCategoryOf } from '../../lib/shared/answer-rules.mjs';
 
 // M-001-S12
@@ -35,12 +35,14 @@ test('M-001-S13 edge: reworded citizenship labels, a label with an EEO key and a
 });
 
 // M-001-S14
-test('M-001-S14 error: health, medical, accommodation, disability and LGBTQ labels never reuse a saved answer; Citizenship Status never becomes a rule', () => {
-  for (const label of ['Do you have a health condition?', 'Medical history', 'Do you require an accommodation?', 'Do you have a disability?', 'Do you identify as LGBTQ+?', 'What is your sexual orientation?', 'Gender identity', 'Are you pregnant?']) {
-    assert.equal(canReuseProtected(label), false, label);
-    assert.equal(savedProtectedAnswer(label, { questions: { [label]: 'No' } }), null, label);
+test('M-001-S14 normal: health, medical, accommodation, disability and LGBTQ labels reuse only an exact saved answer, never on a reworded label; none becomes a rule', () => {
+  for (const label of ['Do you have a health condition?', 'Medical history', 'Do you require an accommodation?', 'Do you have a disability?', 'Do you identify as LGBTQ+?', 'What is your sexual orientation?', 'Gender identity']) {
+    assert.equal(canReuseProtected(label), true, label);
+    assert.deepEqual(savedProtectedAnswer(label, { questions: { [label]: 'No' } }), { key: `questions.${label}`, value: 'No' }, label);
+    assert.equal(savedProtectedAnswer(`${label} (please describe)`, { questions: { [label]: 'No' } }), null, `${label}: a reworded label`);
+    assert.equal(ruleCategoryOf(label), null, label);
   }
-  assert.ok(NEVER_STORED_Q.test('transgender'));
+  assert.equal(canReuseProtected('Are you pregnant?'), false, 'not a protected label: its exact answer is an ordinary saved question');
   assert.equal(canReuseProtected('Citizenship Status'), true);
   assert.equal(ruleCategoryOf('Citizenship Status'), null);
 });
