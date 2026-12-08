@@ -3,4 +3,4 @@ I am applying for the {role} role at {company}.
 
 In my engineering work I {proof_1}. I also {proof_2}. Those projects taught me to move from a requirement to a design, a prototype and a test, and to document each step.
 
-I would bring that hands-on, test-driven approach to {company}'s engineering team. Thank you for considering my application; I would be glad to discuss the role.
+I would bring that hands-on, test-driven approach to your engineering team. Thank you for considering my application; I would be glad to discuss the role.

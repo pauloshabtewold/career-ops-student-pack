@@ -31,6 +31,16 @@ The session process is step 5 of `modes/apply-loop.md` (5.1 to 5.5). The code fi
 
 Applications have one gate: no batch approval, only the student's own go-ahead after the summary (batch approval stays for outreach).
 
+## Session form read
+
+The read that browser-queue form items, `modes/apply-loop.md` and the fill path point to. It only reads: it never types, clicks or navigates.
+
+1. Open the form in a new tab of the Claude tab group at the address the item names, or at the plan's `tab.url` (for a plan with no tab, the form URL `apply-gate.mjs` prints), never a short link.
+2. A sign-in page waits for the student to sign in themselves (SSO only, never a password); a CAPTCHA ends the read and the item goes to finish these yourself.
+3. Run the script `node student/scripts/session-fill.mjs read-script [--batch-id B --item N]` prints, once, with javascript_tool, and save the JSON it returns to a file with your file tool. Page text never goes into a shell argument.
+4. Check URL fields with booleans such as `endsWith`, and take the tab's address from the tab list, because the tool blocks output that contains URLs.
+5. Save the read with `node student/scripts/session-fill.mjs import-read --read <file> --url '<posting URL>'` for a queue item (the posting URL the item names, in single quotes, not the form address the tab opened), or `--batch-id B --item N` for a planned item. It keeps the form's shape and selectors and none of the page's values.
+
 ## 'change X to Y'
 
 Follow step 5.5 of `modes/apply-loop.md`. Write `{"label": "<question>", "value": "<answer>"}` with your file tool and run `node student/scripts/session-fill.mjs change <batch-id> <n> --input <file>`; to keep it, add `--save exact` for the saved answer to that question, or `--save rule --category <category> --yes` for the rule of its category, only after the student says yes. Then change the same field in the open tab, read every field back with the read script and rerun `node student/scripts/apply-gate.mjs record` without `--submit`, so the student sees the new table.

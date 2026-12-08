@@ -3,4 +3,4 @@ I am applying for the {role} role at {company}.
 
 In my work so far I {proof_1}. I also {proof_2}. Both taught me to learn quickly, work carefully and finish what I start.
 
-I would bring that same effort to {company}. Thank you for considering my application; I would be glad to talk about the role.
+I would bring that same effort to your team. Thank you for considering my application; I would be glad to talk about the role.

@@ -14,6 +14,7 @@ import { writeBatches } from '../../lib/batch-file.mjs';
 import { recordSkip } from '../../lib/read-runner.mjs';
 import { PACK_ROOT, makeRoot } from '../helpers/script-harness.mjs';
 import { TOKENS_FILE, main } from '../../scripts/browser-queue.mjs';
+import { main as sessionFillMain } from '../../scripts/session-fill.mjs';
 
 const HEADER = ['ts', 'date', 'session', 'action', 'target', 'company', 'approval', 'detail'];
 const NOON = new Date('2026-12-07T18:00:00Z');
@@ -95,6 +96,28 @@ test('ISS-01 the fill gate opens plan.tab.url, or the form route of a posting-on
     writeFileSync(plan, JSON.stringify({ fields: [{ label: 'First name' }], url: 'https://jobs.lever.co/example/abc', tab: { url: 'https://jobs.lever.co/example/abc/apply?lever-source=x' }, resume: '/tmp/r.pdf' }));
     gate = JSON.parse((await run(r, ['list', '--json'])).out).find((i) => i.kind === 'fill').gate;
     assert.match(gate, /\(https:\/\/jobs\.lever\.co\/example\/abc\/apply\?lever-source=x\)/, 'the tab the plan wrote');
+    const form = JSON.parse((await run(r, ['list', '--json'])).out).find((i) => i.kind === 'form' && /ashbyhq/.test(i.target));
+    assert.match(form.gate, /open https:\/\/jobs\.ashbyhq\.com\/example\/123\/application in a Claude tab/, 'a form read opens the Ashby form route, not the posting page');
+  } finally {
+    r.cleanup();
+  }
+});
+
+test('a Lever forms-to-read row opens the form route, and import-read under the posting URL the gate names clears it', async () => {
+  const r = setup({ apply: false, outreach: false });
+  try {
+    const posting = 'https://jobs.lever.co/example/def';
+    writeFileSync(join(r.data, 'forms-to-read.json'), JSON.stringify([{ url: posting, company: 'Lever Example' }]));
+    const form = JSON.parse((await run(r, ['list', '--json'])).out).find((i) => i.kind === 'form');
+    assert.match(form.gate, /open https:\/\/jobs\.lever\.co\/example\/def\/apply in a Claude tab/, 'the read opens the Lever form route');
+    const named = /import-read --read <file> --url '([^']+)'/.exec(form.gate)?.[1];
+    assert.equal(named, posting, 'the save step names the posting URL, the key fill-plan looks up');
+    const file = join(r.root, 'page-read.json');
+    writeFileSync(file, JSON.stringify({ url: `${posting}/apply`, form: '#application-form', submit: '#application-form button', submitText: 'Submit application', fields: [{ selector: '#name', label: 'Full name*', name: 'name', id: 'name', type: 'text', required: true, value: '', text: '' }] }));
+    const said = [];
+    assert.equal(await sessionFillMain(['import-read', '--read', file, '--url', named, '--root', r.root, '--data-dir', r.data], { say: (l) => said.push(l) }), 0, said.join('\n'));
+    const after = JSON.parse((await run(r, ['list', '--json'])).out);
+    assert.ok(!after.some((i) => i.kind === 'form'), JSON.stringify(after));
   } finally {
     r.cleanup();
   }
@@ -154,10 +177,11 @@ test('M-002-S3 every command refuses inside a scheduled run and writes nothing',
   const r = setup();
   try {
     const before = actions(r);
-    for (const argv of [['list'], ['begin', 'linkedin-fresh'], ['done', 'linkedin-fresh', '--token', 'x', '--page', 'y']]) {
+    // DIF-064: begin and done name the item in the refusal; list has no item.
+    for (const [argv, tail] of [[['list'], ''], [['begin', 'linkedin-fresh'], ' (item linkedin-fresh)'], [['done', 'linkedin-fresh', '--token', 'x', '--page', 'y'], ' (item linkedin-fresh)'], [['begin', 'send:2026-12-07-outreach-1:2'], ' (item send:2026-12-07-outreach-1:2)']]) {
       const res = await run(r, argv, { env: { CAREER_OPS_SCHEDULED: '1' } });
       assert.equal(res.code, 3);
-      assert.equal(res.out, 'browser-queue: never runs inside a scheduled run; a live session works the queue');
+      assert.equal(res.out, `browser-queue: never runs inside a scheduled run; a live session works the queue${tail}`);
     }
     assert.equal(actions(r), before);
     assert.equal(existsSync(join(r.data, TOKENS_FILE)), false);

@@ -9,6 +9,7 @@
 // A failing letter gets one repair call when the job still has one, then it is flagged, never sent.
 // Usage: cover.mjs --posting FILE --company NAME --role TITLE [--out FILE] [--cv FILE] [--root R]
 // Exit 0 letter written, 1 flagged (the reason is printed), 2 usage.
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -20,6 +21,7 @@ import { companyOutsideSentences, check as factCheck, repairEmployerProblems, st
 import { runHeadless } from '../lib/headless.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { readProfileAnswers } from '../lib/profile-answers.mjs';
+import { urlKey } from '../lib/url-key.mjs';
 import { baseLetterText, checkLetter, letterOf, letterShape, writingPrompt, writingRepairPrompt } from '../lib/shared/application-writing.mjs';
 import { cvBullets, cvVocabulary } from '../lib/shared/bullet-bank.mjs';
 
@@ -106,8 +108,26 @@ export const capWords = (text, n) => {
 
 const slug = (s) => String(s ?? '').replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '');
 
-// Default letter file: data/covers/<company>-<role>.txt.
-export const coverPath = (dataDir, company, role) => join(dataDir, 'covers', `${slug(company)}-${slug(role)}.txt`);
+// Default letter file: data/covers/<company>-<role>-<hash>.txt, where hash is the first 10 hex characters of the
+// SHA-256 of the posting's URL key, so two postings with the same company and role never overwrite each other's letter.
+// With no URL the name is data/covers/<company>-<role>.txt.
+export function coverPath(dataDir, company, role, url = '') {
+  const key = url ? (urlKey(url) ?? String(url).trim()) : '';
+  const hash = key ? `-${createHash('sha256').update(key).digest('hex').slice(0, 10)}` : '';
+  return join(dataDir, 'covers', `${slug(company)}-${slug(role)}${hash}.txt`);
+}
+
+// The Writing Rules section of modes/_custom.md, by heading, up to the next heading of the same or a higher level; ''
+// when the file or the section is missing.
+export function writingRules(root) {
+  const file = join(root, 'modes', '_custom.md');
+  const lines = (existsSync(file) ? readFileSync(file, 'utf8') : '').split('\n');
+  const start = lines.findIndex((l) => /^#{1,6}\s+Writing Rules/i.test(l));
+  if (start < 0) return '';
+  const level = lines[start].match(/^#+/)[0].length;
+  const end = lines.findIndex((l, i) => i > start && /^#{1,6}\s/.test(l) && l.match(/^#+/)[0].length <= level);
+  return lines.slice(start, end < 0 ? undefined : end).join('\n').trim();
+}
 
 // Bracket placeholders a model leaves in a draft: [Company] and [Role] (and their spellings below) are filled from the
 // args; any other ([Hiring Manager], [Your Name]) is returned in unfilled so the letter is flagged, never sent.
@@ -120,6 +140,10 @@ export function fillPlaceholders(text, { company = '', role = '' } = {}) {
   if (role) out = out.replace(ROLE_SLOT, role);
   return { text: out, unfilled: [...new Set(out.match(ANY_SLOT) ?? [])] };
 }
+
+// The company passes the fact gate only in its honest frames (lib/fact-gate.mjs), so every writing call is told to name
+// it in the opening sentence only and say "your team" elsewhere.
+export const COMPANY_FRAME_RULE = (company, role) => `Name ${company} only in the opening sentence, as "I am applying for the ${role} role at ${company}." and nowhere else; elsewhere say "your team". Never say or imply that you have worked for, with or on their team, its products or its projects.`;
 
 // True when the gate's only finding is the target company named outside the allowed frames.
 const onlyCompany = (gate, company) => gate.length === 1 && gate[0].toLowerCase() === String(company ?? '').trim().toLowerCase();
@@ -146,17 +170,18 @@ function letterProblems(paragraphs, shape, ctx) {
  * writeCover(opts) -> { ok, path, text, flags, notes, calls }; a passing letter is written to out (default coverPath).
  * opts: cv, posting, answers, company, role, presets, signature, dataDir, date, agent, headless (lib/headless.mjs
  * runHeadless, injected by tests), root, packRoot, out, limit ({ words, chars } of the form's cover field), ties (the
- * student's stated ties), baseLetter, avoid (phrases repeated across earlier letters), draft (the paragraphs the job's
+ * student's stated ties), url (the posting URL, which names the file), rules (the modes/_custom.md Writing Rules, put
+ * before every prompt when present), baseLetter, avoid (phrases repeated across earlier letters), draft (the paragraphs the job's
  * writing call wrote) and callsLeft (model calls this letter may still use: 2 for the command, what the job has left in
  * fill-plan). With no draft the first call writes the letter; a failing letter gets one repair call while calls are left.
  */
-export async function writeCover({ cv, posting, answers, company, role, presets = [], signature = '', dataDir, date, agent = 'claude', headless = runHeadless, root = null, packRoot = PACK_ROOT, out = null, limit = {}, ties = [], baseLetter = null, avoid = [], draft = null, callsLeft = 2 }) {
+export async function writeCover({ cv, posting, answers, company, role, presets = [], signature = '', dataDir, date, agent = 'claude', headless = runHeadless, root = null, packRoot = PACK_ROOT, out = null, limit = {}, ties = [], baseLetter = null, avoid = [], draft = null, callsLeft = 2, url = '', rules = '' }) {
   const shape = letterShape(limit);
   const base = baseLetter ?? baseLetterText(readBase(familyFor(presets, packRoot), packRoot), { bullets: cvBullets(cv).map((b) => b.text) });
   const facts = cvBullets(cv).map((b) => b.text);
   const answerText = Object.entries(answers ?? {}).filter(([k]) => k !== 'eeo').map(([k, v]) => `${k}: ${typeof v === 'object' ? JSON.stringify(v) : v}`).join('\n');
   const ctx = { sources: [cv, answerText, ...ties], names: [company, role, signature].filter(Boolean), vocabulary: cvVocabulary(cv), company, role, gateSources: { cv: [cv, ...ties].join('\n'), answers, posting, company, role, target: presetVocabulary(presets, packRoot) } };
-  const call = async (prompt) => (await headless({ agent, prompt, step: 'cover', feature: 'M8', dataDir, date, root, packRoot }))?.text ?? '';
+  const call = async (prompt) => (await headless({ agent, prompt: [rules, COMPANY_FRAME_RULE(company, role), prompt].filter(Boolean).join('\n\n'), step: 'cover', feature: 'M8', dataDir, date, root, packRoot }))?.text ?? '';
   let calls = 0;
   let paragraphs = draft;
   if (!paragraphs && callsLeft > 0) {
@@ -177,7 +202,7 @@ export async function writeCover({ cv, posting, answers, company, role, presets 
   }
   if (res.hard.length) return { ok: false, path: null, text: '', flags: res.hard.slice(0, 3), notes: res.soft, calls };
   const text = clean(res.text);
-  const path = out ?? coverPath(dataDir, company, role);
+  const path = out ?? coverPath(dataDir, company, role, url);
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, `${text}\n`);
   return { ok: true, path, text, flags: [], notes: res.soft, calls };
@@ -186,8 +211,8 @@ export async function writeCover({ cv, posting, answers, company, role, presets 
 const nameFromCv = (cv) => /^#\s+(.+)$/m.exec(cv)?.[1].trim() ?? '';
 
 async function main() {
-  const { flags } = parseArgs(process.argv.slice(2), { flags: { posting: 'string', company: 'string', role: 'string', out: 'string', cv: 'string' } });
-  if (!flags.posting || !flags.company || !flags.role) throw new UsageError('usage: cover.mjs --posting FILE --company NAME --role TITLE [--out FILE]');
+  const { flags } = parseArgs(process.argv.slice(2), { flags: { posting: 'string', company: 'string', role: 'string', url: 'string', out: 'string', cv: 'string' } });
+  if (!flags.posting || !flags.company || !flags.role) throw new UsageError('usage: cover.mjs --posting FILE --company NAME --role TITLE [--url POSTING_URL] [--out FILE]');
   const paths = resolvePaths({ root: flags.root, dataDir: flags.dataDir });
   const config = (await loadStudentConfig({ root: paths.root })) ?? {};
   const cv = readFileSync(flags.cv ?? join(paths.root, 'cv.md'), 'utf8');
@@ -199,7 +224,7 @@ async function main() {
   const res = await writeCover({
     cv, posting: readFileSync(flags.posting, 'utf8'), answers: readProfileAnswers(paths.root) ?? {}, company: flags.company, role: flags.role,
     presets: config.presets ?? [], signature: nameFromCv(cv), dataDir: paths.dataDir, agent: config.agent ?? 'claude', root: paths.root, out: flags.out ?? null,
-    ties: personalTies(paths.root, cv), baseLetter: base.text,
+    ties: personalTies(paths.root, cv), baseLetter: base.text, url: flags.url ?? '', rules: writingRules(paths.root),
   });
   if (!res.ok) {
     for (const f of res.flags) console.log(`cover: flagged: ${f}`);

@@ -3,4 +3,4 @@ I am applying for the {role} role at {company}.
 
 In my hands-on work I {proof_1}. I also {proof_2}. Those experiences taught me to follow safety procedures, troubleshoot methodically, and keep equipment and schedules running.
 
-I would bring that dependable, safety-first work to {company}. Thank you for your consideration; I would welcome the chance to discuss the role.
+I would bring that dependable, safety-first work to your team. Thank you for your consideration; I would welcome the chance to discuss the role.

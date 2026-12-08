@@ -3,4 +3,4 @@ I am applying for the {role} role at {company}.
 
 In my security work I {proof_1}. I also {proof_2}. That work showed me how small gaps turn into incidents, and how careful checks prevent them.
 
-I would bring a careful, curious habit of testing assumptions to {company}. Thank you for your time; I would welcome the chance to talk about the role.
+I would bring a careful, curious habit of testing assumptions to your team. Thank you for your time; I would welcome the chance to talk about the role.

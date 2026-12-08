@@ -3,4 +3,4 @@ I am applying for the {role} role at {company}.
 
 In my operations work I {proof_1}. I also {proof_2}. Those projects taught me to map a process, find the bottleneck and measure the fix.
 
-I would bring that practical, data-driven approach to {company}'s operations. Thank you for your time; I would be glad to discuss the role.
+I would bring that practical, data-driven approach to your operations. Thank you for your time; I would be glad to discuss the role.

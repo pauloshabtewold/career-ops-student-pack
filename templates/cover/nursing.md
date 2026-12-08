@@ -3,4 +3,4 @@ I am applying for the {role} role at {company}.
 
 In my nursing training I {proof_1}. I also {proof_2}. Those experiences taught me to stay calm, communicate clearly with patients and families, and follow protocol closely.
 
-I would bring that steady, patient-centered care to {company}. Thank you for your consideration; I would welcome the chance to discuss the role.
+I would bring that steady, patient-centered care to your team. Thank you for your consideration; I would welcome the chance to discuss the role.

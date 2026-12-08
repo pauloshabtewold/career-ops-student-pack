@@ -851,7 +851,7 @@ function actionFrom({ command, positionals, flags }) {
   return action;
 }
 
-async function logAllowed({ action, now, env, res }) {
+async function logAllowed({ action, now, env, res, overCap = null }) {
   const { flags, config, write, mkRow, rng } = env;
   const details = [];
   if (groupOf(action) === 'linkedin') {
@@ -866,6 +866,7 @@ async function logAllowed({ action, now, env, res }) {
   if (flags.followup) details.push('followup=1');
   const searchId = flags.search ?? flags.target ?? '';
   if (action === 'handshake.page') details.push(`search=${searchId}`);
+  if (overCap) details.push('over_cap=yes');
   await write([
     mkRow(action, {
       target: action === 'handshake.page' || action === 'linkedin.search_page' ? searchId : flags.target ?? '',
@@ -874,7 +875,7 @@ async function logAllowed({ action, now, env, res }) {
       detail: details.join(';'),
     }),
   ]);
-  console.log(flags.json ? JSON.stringify(res) : `logged ${action}`);
+  console.log(flags.json ? JSON.stringify(res) : `logged ${action}${overCap ? overCapNote(overCap) : ''}`);
   return 0;
 }
 
@@ -945,6 +946,8 @@ async function cmdCheckLog(env) {
   const batch = command === 'check' && SEND_KINDS.includes(action) && flags.batchId ? readBatch(paths.dataDir, flags.batchId) : null;
   const checkArgs = argsFrom(flags, command === 'log');
   const res = evaluateCheck({ action, args: checkArgs, history: all, contacts, config, session, now, batch, batchOf: (id) => (id ? readBatch(paths.dataDir, id) : null), interviewer: SEND_KINDS.includes(action) ? interviewerOf(paths, flags, checkArgs) : null });
+  // The send row of a submit the student clicked themselves (applied.mjs) is logged past a cap, like its pending row.
+  if (command === 'log' && res.status === 'refused' && flags.userClicked && APPLY_SENDS.includes(action)) return logAllowed({ action, now, env, res, overCap: res.reason });
   if (res.status === 'refused' && !res.repeat && !res.unlogged) {
     const scope = res.scope ?? action;
     await write([mkRow('budget.refusal', { target: scope, detail: `period=${res.period ?? 'day'};reason=${res.reason}` })]);
@@ -963,7 +966,8 @@ async function cmdCheckLog(env) {
 // gate(rows) returns the refusal line of an item that may not be spent, or null; by default the item needs an unused
 // logged batch approval (outreach). approval is the text for the row's approval column.
 const approvalGate = (flags) => (rows) => (approvedItem(rows, flags.batchId, flags.item) ? null : `refused: ${noApproval(flags.batchId, flags.item)}`);
-async function logPendingRow({ flags, file, mkRow, clock }, action, check, detail, { gate = approvalGate(flags), approval = '' } = {}) {
+// overCap: a check refusal is logged with over_cap=yes instead of refusing (a submit the student already clicked).
+async function logPendingRow({ flags, file, mkRow, clock }, action, check, detail, { gate = approvalGate(flags), approval = '', overCap = false } = {}) {
   if (!flags.batchId || !Number.isInteger(flags.item)) throw new UsageError(`${action} needs --batch-id and --item of the approved batch item`);
   if (flags.dryRun) {
     console.log(`logged ${action} (dry run)`);
@@ -978,17 +982,19 @@ async function logPendingRow({ flags, file, mkRow, clock }, action, check, detai
       return EXIT.refused;
     }
     const stop = await check(rows);
-    if (stop) {
+    if (stop && !overCap) {
       console.log(describe(stop, clock));
       return EXIT[stop.status];
     }
-    const row = mkRow(action, { target: flags.target ?? '', company: flags.company ?? '', approval, detail: detail.filter(Boolean).join(';') });
+    const row = mkRow(action, { target: flags.target ?? '', company: flags.company ?? '', approval, detail: [...detail, stop && 'over_cap=yes'].filter(Boolean).join(';') });
     if (!existsSync(file) || statSync(file).size === 0) writeFileSync(file, `${LOG_HEADER.join('\t')}\n`);
     appendFileSync(file, `${LOG_HEADER.map((h) => escapeCell(row[h])).join('\t')}\n`);
-    console.log(`logged ${action}`);
+    console.log(`logged ${action}${stop ? overCapNote(stop.reason) : ''}`);
     return 0;
   });
 }
+
+const overCapNote = (reason) => ` (over cap: ${reason}; the student clicked Submit themselves, so it is logged with over_cap=yes)`;
 
 // apply.pending, logged right before the submit click: the student's reply (--approval) and the model's judgment that it
 // is a go-ahead (--go) must pass the shared submitApprovalRefusal, the item must not be submitted or mid-submit already, and the daily submit ceiling must still
@@ -1011,11 +1017,22 @@ function logPending(env) {
     if (!flags.userClicked && rows.some((r) => r.action === 'apply.blocked' && itemKey(r) === key)) return `refused: item ${flags.item} of batch ${flags.batchId} is blocked: the site refused the session's submit click, so the student clicks Submit themselves and says "submitted" (applied.mjs); do not click Submit`;
     return null;
   };
+  // The daily, per-company and Easy Apply caps are re-checked on the fresh rows under the lock, so two sessions never
+  // both take the last slot of any of them. A submit the student clicked themselves (--user-clicked) is logged past a
+  // cap with over_cap=yes: the cap stops the session's clicks, never the record of one that already went out.
   const check = (rows) => {
     const ctx = makeContext({ action: 'apply.submit', args: argsFrom(flags, true), history: rows, config, session, now: clock.now() });
-    return ctx.cap(ctx.L.submit_per_day, submitRows(ctx.rows, ctx.args).filter(ctx.isToday).length, 'submits today');
+    const today = submitRows(ctx.rows, ctx.args).filter(ctx.isToday);
+    const company = String(flags.company ?? '').toLowerCase();
+    const sameCompany = today.filter((r) => (r.company ?? '').toLowerCase() === company);
+    const easy = today.filter((r) => r.action === 'apply.pending' && detailValue(r.detail, 'kind') === 'apply.easy_apply');
+    return (
+      ctx.cap(ctx.L.submit_per_day, today.length, 'submits today') ||
+      (company ? ctx.cap(ctx.L.per_company_per_day, sameCompany.length, `submits to ${flags.company} today`) : null) ||
+      (kind === 'apply.easy_apply' ? ctx.cap(ctx.L.easy_apply_per_day, easy.length, 'Easy Apply submits today') : null)
+    );
   };
-  return logPendingRow(env, 'apply.pending', check, [flags.track && `track=${flags.track}`, `batch=${flags.batchId}`, `item=${flags.item}`, `kind=${kind}`, flags.go && 'go=1'], { gate, approval: String(flags.approval).replace(/\s+/g, ' ').trim() });
+  return logPendingRow(env, 'apply.pending', check, [flags.track && `track=${flags.track}`, `batch=${flags.batchId}`, `item=${flags.item}`, `kind=${kind}`, flags.go && 'go=1'], { gate, approval: String(flags.approval).replace(/\s+/g, ' ').trim(), overCap: Boolean(flags.userClicked) });
 }
 
 // apply.blocked, logged by apply-gate.mjs blocked when the site refused the submit click or showed no confirmation: the

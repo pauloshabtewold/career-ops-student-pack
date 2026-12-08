@@ -17,7 +17,7 @@
 // and writes no batch, so a scheduled caller retries later); 2 usage.
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import * as yaml from 'js-yaml';
 import { isMain, parseArgs, runCli } from '../lib/args.mjs';
 import { atsTextProblems, htmlSections } from '../lib/ats-text.mjs';
@@ -65,7 +65,7 @@ import { handlingAnswer, readHandling, readRules, ruleAnswer, ruleProblems } fro
 import { savedProtectedAnswer } from '../lib/shared/protected-answer.mjs';
 import { DEFAULT_ORDER, EXIT_WAIT, buildResume } from './build-resume.mjs';
 import { sourceContacts, sourceWords, textLayerProblems } from './check-resume.mjs';
-import { ensureBaseLetter, markBaseShown, personalTies, writeCover } from './cover.mjs';
+import { ensureBaseLetter, markBaseShown, personalTies, writeCover, writingRules } from './cover.mjs';
 import { createFetchGate, fetchPosting } from './daily-triage.mjs';
 import { buildReviewPrompt, flaggedAnswers, reviewFindings } from './review-app.mjs';
 import { expandShortLink, isShortLink, samePostingRedirect } from '../lib/shared/short-links.mjs';
@@ -211,6 +211,32 @@ const fileSlot = (f) => {
   if (NOT_COVER_FILE.test(label)) return null;
   return COVER_FILE.test(label) ? 'cover' : /resume|\bcv\b/i.test(label) ? 'resume' : null;
 };
+
+// <item>-fields.md beside <item>.json: where each field's value comes from, never the value itself (EEO answers, phone
+// and the like stay in the plan only). A file slot names the package file pattern, which carries the student's name.
+export const fieldTableFile = (planFile) => planFile.replace(/\.json$/, '-fields.md');
+const SESSION_SOURCE = (src) => {
+  const m = /^(saved|profile|rule):(.+)$/.exec(String(src));
+  if (m) return m[1] === 'saved' ? `session: saved answer ${m[2]}` : m[1] === 'profile' ? `session: profile ${m[2]}` : `rule ${m[2]}`;
+  if (src === 'cv') return 'session: cv.md';
+  if (src === 'user') return 'session: you';
+  return String(src);
+};
+const sourceOf = (f, plan) => {
+  if (f.slot === 'resume') return plan.resume ? 'file First_Last_resume.pdf' : 'no file';
+  if (f.slot === 'cover') return plan.cover ? `file ${String(basename(String(plan.cover))).replace(/^.*_cover_letter/, 'First_Last_cover_letter')}` : 'no file';
+  if (String(f.key ?? '').startsWith('eeo.')) return f.value !== undefined ? 'filled from profile (EEO, value not shown)' : 'left blank (no EEO answer saved)';
+  if (f.value === undefined) return 'unknown: asked before the page';
+  if (f.source) return SESSION_SOURCE(f.source);
+  return f.key ? `profile ${f.key}` : 'saved answer';
+};
+export function writeFieldTable(planFile, plan) {
+  const rows = (plan.fields ?? []).map((f) => `| ${String(f.label ?? '').replace(/\|/g, '/')} | ${sourceOf(f, plan)} |`);
+  const text = [`# Fields: ${plan.company} | ${plan.role}`, '', '| field | value source |', '| --- | --- |', ...rows, ''].join('\n');
+  const file = fieldTableFile(planFile);
+  writeAtomic(file, text);
+  return file;
+}
 
 // tools/lever-ab.mjs (the T4 measurement arm and its token estimates) imports REUSE_THRESHOLD, jaccard and
 // tailoringPrompt; fill-plan itself never calls them: each job gets its own tailored resume, and no posting reuses another's.
@@ -552,7 +578,7 @@ export const reviewWith = (deps, { cv, agent, dataDir, date }) => async (plan) =
 async function coverFor({ row, jobText, ctx, agent, writing = null }) {
   const res = await (ctx.writeCover ?? writeCover)({
     cv: ctx.cv, posting: jobText, answers: ctx.answers ?? {}, company: row.company, role: row.role ?? row.title, presets: ctx.presets ?? ctx.config?.presets ?? [],
-    signature: ctx.candidate?.full_name ?? '', dataDir: ctx.dataDir, date: ctx.today, agent, headless: ctx.headless ?? runHeadless,
+    signature: ctx.candidate?.full_name ?? '', dataDir: ctx.dataDir, date: ctx.today, agent, headless: ctx.headless ?? runHeadless, url: row.url ?? '',
     ...(writing ?? {}),
   });
   const path = typeof res === 'string' ? res : res?.path ?? null;
@@ -730,7 +756,10 @@ export async function planRow(row, ctx) {
   const notes = [...resolved.notes];
   const previous = previousLetters(dataDir, null);
   const base = needs.letter ? (ctx.ensureBaseLetter ?? ensureBaseLetter)({ dataDir, presets: ctx.presets ?? ctx.config?.presets ?? [], cv, today }) : null;
-  const writing = writingSection({ letter: needs.letter, answers: needs.questions, ties, baseLetter: base?.text ?? '', company: row.company, role, avoid: needs.letter ? commonPhrases(previous) : [], matches: needs.matches });
+  // The modes/_custom.md Writing Rules (read once per run in planContext) go before every writing prompt, as cover.mjs does.
+  const writeRules = ctx.writingRules ?? '';
+  const section = writingSection({ letter: needs.letter, answers: needs.questions, ties, baseLetter: base?.text ?? '', company: row.company, role, avoid: needs.letter ? commonPhrases(previous) : [], matches: needs.matches });
+  const writing = writeRules ? { ...section, extra: [writeRules, ...section.extra] } : section;
   const counter = { calls: 0 };
   const resumeStep = await heldOn(() => resumeFor({ row: { ...row, jobText }, cv, outDir, root, deps: ctx, date: today, dataDir, agent, settings: resumeSettings(ctx.config), writing, counter }));
   if (resumeStep.held) return held(resumeStep.held);
@@ -743,7 +772,7 @@ export async function planRow(row, ctx) {
   // written by writeCover's own call).
   const wctx = { ...ctx, agentName: agent, headless: ctx.headless ?? runHeadless, dataDir, date: today, ties, cv };
   if (!draft && needs.questions.length && counter.calls < 2) {
-    const solo = await heldOn(() => tailorCall({ ...wctx, agent, counter }, writingPrompt({ facts, posting: jobText, letter: needs.letter, answers: needs.questions, ties, baseLetter: base?.text ?? '', company: row.company, role, avoid: commonPhrases(previous) }), 'write', 'M8'));
+    const solo = await heldOn(() => tailorCall({ ...wctx, agent, counter }, [writeRules, writingPrompt({ facts, posting: jobText, letter: needs.letter, answers: needs.questions, ties, baseLetter: base?.text ?? '', company: row.company, role, avoid: commonPhrases(previous) })].filter(Boolean).join('\n\n'), 'write', 'M8'));
     if (solo.held) return held(solo.held);
     const parsed = solo.value.error ? null : parseWritingReply(solo.value.text);
     draft = parsed?.ok ? parsed : null;
@@ -754,7 +783,7 @@ export async function planRow(row, ctx) {
   notes.push(...answered.value.notes);
   const coverStep = await heldOn(async () =>
     needs.letter
-      ? coverFor({ row, jobText, ctx, agent, writing: { limit: needs.coverField ? readLimit(needs.coverField) : {}, ties, baseLetter: base?.text ?? null, avoid: commonPhrases(previous), draft: draft?.letter ?? null, callsLeft: Math.max(0, 2 - counter.calls) } })
+      ? coverFor({ row, jobText, ctx, agent, writing: { limit: needs.coverField ? readLimit(needs.coverField) : {}, ties, baseLetter: base?.text ?? null, avoid: commonPhrases(previous), draft: draft?.letter ?? null, callsLeft: Math.max(0, 2 - counter.calls), rules: writeRules } })
       : { path: null, flags: [], notes: [] },
   );
   if (coverStep.held) return held(coverStep.held);
@@ -911,7 +940,7 @@ async function planContext(paths, today, deps) {
   return {
     ...deps, root: paths.root, dataDir: paths.dataDir, today, config, presets: config.presets ?? [],
     answers: readProfileAnswers(paths.root) ?? {}, candidate: profile.candidate ?? {}, comp: { ...(profile.compensation ?? {}), ...(config.compensation ?? {}) }, cv,
-    ties: personalTies(paths.root, cv),
+    ties: personalTies(paths.root, cv), writingRules: writingRules(paths.root),
   };
 }
 
@@ -984,6 +1013,7 @@ export async function fillPlans({ paths, rows, today, limit = Infinity, deps = {
   // A malformed rules entry is skipped, never guessed; each one is named once per run with no value.
   for (const line of ruleProblems(ctxBase.answers)) say(`fill-plan: profile rule skipped: ${line}`);
   const ready = [];
+  const flagged = [];
   let used = 0;
   let held = 0;
   let baseShown = false;
@@ -1036,6 +1066,8 @@ export async function fillPlans({ paths, rows, today, limit = Infinity, deps = {
     }
     if (plan.full) say(`fill-plan: ${label}: one of your first ${SHOW_FULL_FIRST} applications; read it in full before you say submit: ${plan.full}`);
     if (plan.inBatch && plan.selfCheck.ok) ready.push(plan);
+    // A plan the checks kept out is listed on the batch page with its first fault.
+    else flagged.push({ company: plan.company, role: plan.role, fault: [...plan.flags, ...plan.selfCheck.flags][0] ?? 'kept out by the self-check' });
   }
   // Sites that need an account first (Workday, iCIMS and the like) are done in one sitting, listed together.
   const accounts = ready.filter((p) => p.account);
@@ -1045,15 +1077,16 @@ export async function fillPlans({ paths, rows, today, limit = Infinity, deps = {
     say(`fill-plan: ${accounts.length} application(s) need an account; do them in one sitting (${file})`);
   }
   const missing = missingByUrl(paths.dataDir);
-  const ids = writeBatches(paths.dataDir, { date: today, kind: 'apply', items: ready.map((p) => ({ company: p.company, role: p.role, score: p.score, preview: previewOf(p), link: p.link, ...(missingOf(missing, p.link) ? { missing: missingOf(missing, p.link) } : {}), ...(p.full ? { full: p.full } : {}), ...(p.account ? { account: true } : {}) })) });
+  const ids = writeBatches(paths.dataDir, { date: today, kind: 'apply', flags: flagged, items: ready.map((p) => ({ company: p.company, role: p.role, score: p.score, preview: previewOf(p), link: p.link, ...(missingOf(missing, p.link) ? { missing: missingOf(missing, p.link) } : {}), ...(p.full ? { full: p.full } : {}), ...(p.account ? { account: true } : {}) })) });
   let offset = 0;
   for (const id of ids) {
     updateBatch(paths.dataDir, id, (b) => {
       const items = b.items.map((it, k) => {
         const file = join(paths.dataDir, 'fill-plans', id, `${k + 1}.json`);
         // batchId and item let the fill move a CAPTCHA-stopped job to this batch's finish-yourself list.
-        writeAtomic(file, `${JSON.stringify({ ...ready[offset + k], batchId: id, item: k + 1 }, null, 2)}\n`);
-        return { ...it, plan: file };
+        const plan = { ...ready[offset + k], batchId: id, item: k + 1 };
+        writeAtomic(file, `${JSON.stringify(plan, null, 2)}\n`);
+        return { ...it, plan: file, fields: writeFieldTable(file, plan) };
       });
       offset += items.length;
       return { ...b, items };

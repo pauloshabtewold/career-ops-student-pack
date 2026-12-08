@@ -17,7 +17,8 @@ const COMPANY = 'Initrode Labs';
 const ROLE = 'Software Engineering Intern';
 const POSTING = `${COMPANY} is hiring a ${ROLE} to build Python tools with SQL.`;
 const filler = (n) => Array.from({ length: n }, () => 'work').join(' ');
-const P0 = `I am applying for the ${ROLE} role at ${COMPANY}, where I want to build tools. ${filler(60)}.`;
+// DIF-053: the opening sentence is the honest frame alone; a clause after the name would fail closed.
+const P0 = `I am applying for the ${ROLE} role at ${COMPANY}. I want to build tools. ${filler(60)}.`;
 const P1 = `I built a Python scheduling tool for the robotics lab and wrote SQL reports for 3 lab teams. ${filler(55)}.`;
 const P2 = `Thank you for reading. ${filler(70)}.`;
 const REWRITE = 'I built a scheduler in Python.';
@@ -89,7 +90,8 @@ test('[Company] and [Role] are filled from the args; [Hiring Manager] fails the 
   const slotted = [P0.replace(ROLE, '[Role]').replace(COMPANY, '[Company]'), P1, P2];
   const filled = await run(t, [slotted], { callsLeft: 1 });
   assert.ok(filled.res.ok, JSON.stringify(filled.res.flags));
-  assert.ok(readFileSync(filled.res.path, 'utf8').startsWith(`I am applying for the ${ROLE} role at ${COMPANY},`));
+  assert.ok(readFileSync(filled.res.path, 'utf8').startsWith(`I am applying for the ${ROLE} role at ${COMPANY}.`));
+  assert.deepEqual(companyOutsideSentences(`I am applying for the ${ROLE} role at ${COMPANY}, where I want to build tools.`, COMPANY).length, 1, 'a clause after the name fails closed');
 
   const flagged = await run(t, [[P0, P1, `${P2} I hope to meet [Hiring Manager] soon.`]], { callsLeft: 1 });
   assert.equal(flagged.res.ok, false);

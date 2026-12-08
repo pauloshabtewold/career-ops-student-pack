@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readBatch } from '../../lib/batch-file.mjs';
-import { KEYWORD_FLOOR, check, keywordOverlap } from '../../lib/self-check.mjs';
+import { KEYWORD_FLOOR, MIN_SKILL_TERMS, SKILL_FLOOR, check, keywordOverlap, skillOverlap } from '../../lib/self-check.mjs';
 import { fillPlans, fitScore } from '../../scripts/fill-plan.mjs';
 import { PACK_ROOT } from '../helpers/script-harness.mjs';
 import { echoReply } from '../helpers/tailor-stubs.mjs';
@@ -94,18 +94,24 @@ test('personal M-4: a full-path row with no job text is never tailored with an e
   }
 });
 
-test('personal M-2: a realistic posting below the keyword floor is batched, with the overlap reported as a note', async () => {
+// DIF-056: the skill overlap (the share of the skills the posting names that the resume names, 25% floor) is the measure;
+// the whole-posting word overlap stays below its old floor for a realistic posting and judges nothing.
+test('personal M-2: a realistic posting below the keyword floor is batched; the skill overlap judges it', async () => {
   assert.ok(keywordOverlap(CV, LONG_JOB) < KEYWORD_FLOOR, `overlap ${keywordOverlap(CV, LONG_JOB)}`);
+  const skills = skillOverlap(CV, LONG_JOB);
+  assert.ok(skills.named < MIN_SKILL_TERMS || skills.share >= SKILL_FLOOR, JSON.stringify(skills));
   const res = check({ company: 'Example Robotics', role: 'Intern', fields: [], resumeText: CV, jobText: LONG_JOB });
   assert.equal(res.ok, true);
   assert.deepEqual(res.flags, []);
-  assert.match(res.notes[0], /reported only/);
+  assert.deepEqual(res.notes, []);
+  const misfit = check({ company: 'Example Robotics', role: 'Intern', fields: [], resumeText: CV, jobText: 'We need Salesforce, SAP, Hadoop, Kotlin and Jenkins experience.' });
+  assert.ok(misfit.flags.some((f) => /resume names 0 of the \d+ skills the job names/.test(f)), JSON.stringify(misfit.flags));
   const r = scratch();
   try {
     const said = [];
     const out = await fillPlans({ paths: r.paths, rows: [row({ score: 3.8, jobText: LONG_JOB })], today: TODAY, deps: fakes(r.dataDir).deps, say: (l) => said.push(l) });
     assert.equal(out.ready, 1, said.join('\n'));
-    assert.ok(said.some((l) => /note: resume shares \d+% of the job's keywords/.test(l)), said.join('\n'));
+    assert.ok(!said.some((l) => /resume shares \d+% of the job's keywords|skills the job names/.test(l)), said.join('\n'));
   } finally {
     r.cleanup();
   }

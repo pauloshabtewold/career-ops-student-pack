@@ -3,4 +3,4 @@ I am applying for the {role} role at {company}.
 
 In my policy work I {proof_1}. I also {proof_2}. That work taught me to read evidence carefully and to write clearly for busy readers.
 
-I would bring that careful research and plain writing to {company}. Thank you for considering my application; I would be glad to talk further.
+I would bring that careful research and plain writing to your team. Thank you for considering my application; I would be glad to talk further.

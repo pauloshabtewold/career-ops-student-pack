@@ -11,7 +11,7 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { UsageError, isMain, parseArgs, runCli } from '../lib/args.mjs';
-import { parse } from '../lib/approval-grammar.mjs';
+import { ApprovalError, parse } from '../lib/approval-grammar.mjs';
 import { approvable, listBatches, readBatch, renderBatch, updateBatch } from '../lib/batch-file.mjs';
 import { createClock } from '../lib/clock.mjs';
 import { readActionLog, detailValue } from '../lib/action-log.mjs';
@@ -63,7 +63,13 @@ async function cmdApprove({ paths, positionals, say, today, runner }) {
     say(`batch: ${id} has nothing to approve; nothing was logged`);
     return 0;
   }
-  const res = parse(words, batch.items.length);
+  let res;
+  try {
+    res = parse(words, batch.items.length);
+  } catch (err) {
+    if (!(err instanceof ApprovalError)) throw err;
+    res = { error: err.message };
+  }
   if (res.error) {
     say(`batch: ${res.error}`);
     for (const line of guidedFooter({ step: `say again which items of ${id} to approve`, prompt: 'send all, or all except 3', why: 'I could not read that reply, and nothing goes out without an approval I can read.' })) say(line);
@@ -137,6 +143,11 @@ async function cmdStatus({ paths, positionals, say }) {
 
 export async function main(argv = process.argv.slice(2), deps = {}) {
   const { command, positionals, flags } = parseArgs(argv, { commands: ['list', 'show', 'approve', 'status'] });
+  // Nothing approves unattended: the scheduled run (scheduled.mjs sets CAREER_OPS_SCHEDULED=1) never records an approval.
+  if (command === 'approve' && (deps.env ?? process.env).CAREER_OPS_SCHEDULED === '1') {
+    (deps.say ?? ((l) => console.log(l)))(`batch: refused: batch.mjs approve never runs inside a scheduled run (CAREER_OPS_SCHEDULED=1); approvals and sends happen in your own session (batch ${positionals[0] ?? '?'}); nothing was approved`);
+    return 3;
+  }
   const paths = resolvePaths({ root: flags.root, dataDir: flags.dataDir });
   const say = deps.say ?? ((l) => console.log(l));
   const today = createClock({ today: flags.today }).today();

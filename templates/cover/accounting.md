@@ -3,4 +3,4 @@ I am applying for the {role} role at {company}.
 
 In my accounting work I {proof_1}. I also {proof_2}. Both required attention to detail, clean records and meeting firm deadlines.
 
-I would bring that accuracy and reliability to {company}. Thank you for your time; I would welcome the chance to talk about the role.
+I would bring that accuracy and reliability to your team. Thank you for your time; I would welcome the chance to talk about the role.

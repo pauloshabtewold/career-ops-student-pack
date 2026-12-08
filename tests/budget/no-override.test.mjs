@@ -139,7 +139,7 @@ test('M-002 log apply.submit without --batch-id and --item exits 2 and logs noth
 
 // apply.pending is a compare-and-set under the action-log lock: it refuses a log without the user's submit words and an
 // item already used, and of two concurrent pending logs for one item exactly one is written.
-const pendingArgs = (item, id = 'b-cas', words = 'submit it', go = true) => ['log', 'apply.pending', '--batch-id', id, '--item', String(item), '--target', 'ex-cas', '--company', 'Example Robotics', ...(words ? ['--approval', words] : []), ...(go ? ['--go'] : [])];
+const pendingArgs = (item, id = 'b-cas', words = 'submit it', go = true, company = 'Example Robotics') => ['log', 'apply.pending', '--batch-id', id, '--item', String(item), '--target', 'ex-cas', '--company', company, ...(words ? ['--approval', words] : []), ...(go ? ['--go'] : [])];
 
 function runAsync(p, argv) {
   return new Promise((resolve) => {
@@ -172,12 +172,21 @@ test('M-002 log apply.pending refuses a log without submit words and a used item
 test('M-002 two concurrent apply.pending logs for one item: exactly one succeeds', async () => {
   const p = await makePack();
   try {
+    // DIF-065: the per-company cap (2 a day by default) is checked under the lock too, so each round uses its own
+    // company; a third pending to one company the same day is refused by that cap.
     for (let round = 0; round < 3; round++) {
       const id = `b-race-${round}`;
-      const codes = (await Promise.all([runAsync(p, pendingArgs(1, id)), runAsync(p, pendingArgs(1, id)), runAsync(p, pendingArgs(1, id))])).map((r) => r.code).sort();
+      const company = `Example Robotics ${round}`;
+      const codes = (await Promise.all([runAsync(p, pendingArgs(1, id, 'submit it', true, company)), runAsync(p, pendingArgs(1, id, 'submit it', true, company)), runAsync(p, pendingArgs(1, id, 'submit it', true, company))])).map((r) => r.code).sort();
       assert.deepEqual(codes, [0, 3, 3], `round ${round}`);
       assert.equal((await readLog(p)).filter((r) => r.action === 'apply.pending' && r.detail.includes(`batch=${id};`)).length, 1);
     }
+    const second = await runAsync(p, pendingArgs(1, 'b-co-1', 'submit it', true, 'Example Robotics 0'));
+    assert.equal(second.code, 0, second.out);
+    const third = await runAsync(p, pendingArgs(1, 'b-co-2', 'submit it', true, 'Example Robotics 0'));
+    assert.notEqual(third.code, 0, 'a third pending to one company today is refused under the lock');
+    assert.match(third.out, /submits to Example Robotics 0 today: 2 of 2/);
+    assert.equal((await readLog(p)).filter((r) => r.action === 'apply.pending' && r.detail.includes('batch=b-co-2;')).length, 0);
   } finally {
     p.cleanup();
   }
