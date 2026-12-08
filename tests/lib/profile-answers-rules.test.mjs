@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import * as yaml from 'js-yaml';
 import { learnRule, mergeProfileAnswers, ProfileAnswerError } from '../../lib/profile-answers.mjs';
 import { sessionRoot } from '../helpers/session-fill-fixture.mjs';
 
@@ -64,14 +65,16 @@ test('M-002-S12 error: a rule with no --yes, an unknown category, an invalid val
 });
 
 // M-002-S17
-test('M-002-S17 error: saving Citizenship Status as an answer is refused, writes nothing and exits 2 naming the question', async () => {
+test('M-002-S17 normal: Citizenship Status is saved as its exact answer and reused for that label only; it never becomes a rule', async () => {
+  const { savedProtectedAnswer } = await import('../../lib/shared/protected-answer.mjs');
   const r = sessionRoot();
   try {
+    assert.equal(await r.run(['save', '--question', 'Citizenship Status', '--value', 'U.S. Citizen']), 0, r.lines.join(' | '));
+    const answers = yaml.load(profileOf(r)).application_answers;
+    assert.equal(answers.questions['citizenship status'], 'U.S. Citizen');
+    assert.deepEqual(savedProtectedAnswer('Citizenship Status', answers), { key: 'questions.citizenship status', value: 'U.S. Citizen' });
+    assert.equal(savedProtectedAnswer('Country of citizenship', answers), null, 'a reworded label never reuses it');
     const before = profileOf(r);
-    assert.equal(await r.run(['save', '--question', 'Citizenship Status', '--value', 'U.S. Citizen']), 2);
-    assert.equal(profileOf(r), before);
-    assert.ok(r.lines.some((l) => l.startsWith('session-fill: not saved:') && l.toLowerCase().includes('citizenship status')), r.lines.join(' | '));
-    assert.ok(!r.lines.some((l) => l.includes('U.S. Citizen')), 'the refusal never repeats the value');
     assert.equal(await r.run(['rule', 'relatives', 'No', '--yes', '--question', 'Citizenship Status']), 2);
     assert.equal(profileOf(r), before);
   } finally {

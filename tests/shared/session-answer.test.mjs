@@ -19,7 +19,8 @@ const check = (field, value, source, extra = {}) => checkSessionAnswer({ field, 
 
 // M-001-S5
 test('M-001-S5 normal: saved, profile, cv, rule and user sources that trace are accepted with the option text the value picks', () => {
-  assert.deepEqual(SOURCE_KINDS, ['saved', 'profile', 'cv', 'rule', 'user']);
+  assert.deepEqual(SOURCE_KINDS, ['saved', 'profile', 'cv', 'rule', 'handling', 'user']);
+  assert.deepEqual(parseSource('handling:start_date'), { kind: 'handling', key: 'start_date' });
   assert.deepEqual(parseSource('saved:work_auth'), { kind: 'saved', key: 'work_auth' });
   assert.deepEqual(parseSource('rule:relatives'), { kind: 'rule', key: 'relatives' });
   assert.deepEqual(parseSource('cv'), { kind: 'cv', key: null });
