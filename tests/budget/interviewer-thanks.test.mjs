@@ -90,3 +90,18 @@ test('M-003 fix S7 an interviewer intro is refused once its expires time (the ro
     assert.doesNotMatch(out(early), /expired/, out(early));
   });
 });
+
+test('M-003 re-review R2 an approved intro written for a round that has since moved is refused before its old expiry', async () => {
+  const oldStart = at(shiftDate(DAY, 2), 12, 0);
+  const intro = [{ company: ACME, role: `${ANA} (intro before the interview)`, action: 'intro', channel: 'linkedin', target: ANA, message: 'Hi Ana, I am looking forward to meeting you.', interviewer: 1, job: '', expires: oldStart, round: oldStart }];
+  const store = (start) => ({ ...STORE, interviews: [{ ...STORE.interviews[0], state: 'scheduled', at: start, date: shiftDate(DAY, 1), interviewers: [{ name: ANA, role: '', intro: 'queued', thanks: 'none', note: '' }] }] });
+  const message = (p) => run(p, ['check', 'linkedin.message', '--target', ANA, '--company', ACME, '--length', '44', '--batch-id', OB, '--item', '1', '--approval', 'send all']);
+  await withPack({ items: intro, store: store(at(shiftDate(DAY, 1), 9, 0)) }, async (p) => {
+    const moved = message(p);
+    assert.equal(moved.code, 3, out(moved));
+    assert.match(out(moved), /is an intro for the round at .*; the interview is now at .*, so it no longer applies/);
+  });
+  await withPack({ items: intro, store: store(oldStart) }, async (p) => {
+    assert.doesNotMatch(out(message(p)), /no longer applies/);
+  });
+});

@@ -42,7 +42,7 @@ import { withLock } from '../lib/dir-lock.mjs';
 import { parsePipeline, sectionRows } from '../lib/pipeline-md.mjs';
 import { parseTsv, writeAtomic, writeTsvAtomic } from '../lib/tsv.mjs';
 import { urlKey } from '../lib/url-key.mjs';
-import { afterApply, emptyStore, markQueued, matchStories } from '../lib/shared/after-apply.mjs';
+import { afterApply, emptyStore, localParts, markQueued, matchStories, zonedMs } from '../lib/shared/after-apply.mjs';
 import { calendarEvent, toIcs } from '../lib/shared/calendar-ics.mjs';
 import { queueInterviewerItems } from './outreach-drafts.mjs';
 
@@ -105,7 +105,8 @@ export async function closingInputs(dataDir, tracker) {
 }
 
 // Thank-yous the approved send path recorded: gmail.send rows (logged by mail-send.mjs done after the send) whose batch
-// item is an interviewer thanks item. -> [{ company, target }] for afterApply's thanksSent.
+// item is an interviewer thanks item. -> [{ company, role, target, at, round }] for afterApply's thanksSent, which counts
+// a send only for its own round.
 export async function thanksSentFrom(dataDir) {
   const rows = await readActionLog(join(dataDir, 'action-log.tsv')).catch(() => []);
   const out = [];
@@ -116,7 +117,7 @@ export async function thanksSentFrom(dataDir) {
     if (!id || !Number.isInteger(n)) continue;
     if (!batches.has(id)) batches.set(id, readBatch(dataDir, id));
     const it = batches.get(id)?.items?.[n - 1];
-    if (it && it.action === 'thanks' && String(it.interviewer) === '1') out.push({ company: it.company, target: it.target });
+    if (it && it.action === 'thanks' && String(it.interviewer) === '1') out.push({ company: it.company, ...(it.job != null ? { role: it.job } : {}), target: it.target, at: r.ts, ...(it.round ? { round: it.round } : {}) });
   }
   return out;
 }
@@ -240,10 +241,11 @@ export async function runAfterApply(command, input, opts = {}) {
     res.lines.push(...queuedLines(queued, filled.company));
     // An intro counts as queued only once it is on a batch (or already was); one a rail held stays 'none'.
     const onBatch = [...queued.items, ...(queued.already ?? [])].filter((it) => it.action === 'intro').map((it) => it.target);
-    markQueued(res.store, filled.company, onBatch);
+    markQueued(res.store, filled.company, onBatch, filled.role);
   }
   for (const d of res.drafts) {
     const file = join(paths.dataDir, 'drafts', 'after-apply', d.name);
+    if (unchangedIntro(join(paths.dataDir, 'drafts', 'after-apply'), d)) continue;
     writeAtomic(file, d.text);
     written.push(file);
   }
@@ -253,7 +255,7 @@ export async function runAfterApply(command, input, opts = {}) {
     written.push(file);
   }
   // due runs every day: its calendar files are summed up in one line instead of one line per file.
-  const calendarFiles = res.events.length || command === 'due' ? writeCalendar(paths.dataDir, res.events, nowMs, { prune: command === 'due', today }) : [];
+  const calendarFiles = res.events.length || command === 'due' ? writeCalendar(paths.dataDir, res.events, nowMs, { prune: command === 'due', today, tz }) : [];
   if (command === 'due') {
     if (calendarFiles.length) res.lines.push(`calendar: ${calendarFiles.length} event(s) written to ${join(paths.dataDir, 'calendar')} for the Google Calendar connector`);
     const removals = readJson(join(paths.dataDir, 'calendar', 'remove.json'), []);
@@ -286,11 +288,33 @@ function queuedLines(q, company) {
   return out;
 }
 
+// An intro draft (one per interviewer, offered again every run until it is on a batch) is written once: a file with the
+// same name after its date prefix and the same text already exists, so the folder does not collect one copy a day.
+function unchangedIntro(dir, d) {
+  if (!/-intro-/.test(d.name) || !existsSync(dir)) return false;
+  const tail = d.name.replace(/^\d{4}-\d{2}-\d{2}-/, '');
+  return readdirSync(dir).some((f) => f.replace(/^\d{4}-\d{2}-\d{2}-/, '') === tail && readIf(join(dir, f)) === d.text);
+}
+
 const fingerprint = (event) => createHash('sha256').update(JSON.stringify(event)).digest('hex').slice(0, 16);
-// added.json holds '<fingerprint>|<event day>' per uid (a bare fingerprint from before M-003's review fixes has no day).
+// added.json holds '<fingerprint>|<local start day>|<end ms>' per uid: the day in the user's time zone and the instant
+// the event ends (an all-day event ends at local midnight after its last day). Older values carry only a fingerprint,
+// or a fingerprint and a day.
 const addedFp = (v) => String(v ?? '').split('|')[0];
 const addedDay = (v) => String(v ?? '').split('|')[1] ?? '';
-const eventDay = (e) => e.start?.date ?? String(e.start?.dateTime ?? '').slice(0, 10);
+const addedEnd = (v) => Number(String(v ?? '').split('|')[2] ?? NaN);
+const eventSpan = (e, tz) => (e.end?.dateTime
+  ? { day: localParts(Date.parse(e.start.dateTime), tz).date, endMs: Date.parse(e.end.dateTime) }
+  : { day: e.start?.date ?? '', endMs: zonedMs(e.end?.date ?? e.start?.date, '00:00', tz) });
+const addedValue = (e, tz) => {
+  const { day, endMs } = eventSpan(e, tz);
+  return `${fingerprint(e)}|${day}|${endMs}`;
+};
+// Still ahead: the event has not ended (or, for an older value with no end, its day is not past). A bare fingerprint
+// has no date at all: it is kept in added.json and never listed for removal.
+const undated = (v) => !String(v ?? '').includes('|');
+const stillAhead = (v, nowMs, today) => undated(v) || (Number.isFinite(addedEnd(v)) ? addedEnd(v) > nowMs : addedDay(v) >= today);
+const eventDay = (e, tz) => eventSpan(e, tz).day;
 // OA work blocks come from plan, not due, so a due run keeps them while they lie ahead.
 const KEPT_OUTSIDE_DUE = /^oa-block\./;
 
@@ -299,18 +323,20 @@ const KEPT_OUTSIDE_DUE = /^oa-block\./;
  * so a second run on the same day leaves one entry per uid; an event marked added (added.json holds its uid and
  * fingerprint) is left out until it changes, and then it is offered again under the same uid for an update. With prune
  * (the daily due run, which emits every reminder that still applies), pending.json keeps only this run's events and OA
- * work blocks still ahead, so a moved follow-up, an applied posting's closing date or a past day drops out, and
- * remove.json lists the added events dated today or later that no longer apply, for the session to delete by iCalUID.
+ * work blocks still ahead, so a moved follow-up, an applied posting's closing date or a past day drops out; remove.json
+ * lists the added events that no longer apply and have not ended yet, for the session to delete by iCalUID (an event
+ * already over, such as an interview just held, is never listed, so the user's record of it stays), and added.json drops
+ * events that have ended. Days are the user's local days (tz).
  * Returns the .ics files written.
  */
-export function writeCalendar(dataDir, inputs, nowMs, { prune = false, today = '' } = {}) {
+export function writeCalendar(dataDir, inputs, nowMs, { prune = false, today = '', tz } = {}) {
   const dir = join(dataDir, 'calendar');
   const pendingFile = join(dir, 'pending.json');
   const added = readJson(join(dir, 'added.json'), {});
   const all = [...new Map(inputs.map((i) => [i.uid, calendarEvent(i)])).values()];
   const events = all.filter((e) => addedFp(added[e.iCalUID]) !== fingerprint(e));
   const emitted = new Set(all.map((e) => e.iCalUID));
-  const kept = (e) => !events.some((x) => x.iCalUID === e.iCalUID) && (!prune || (KEPT_OUTSIDE_DUE.test(e.iCalUID) && eventDay(e) >= today));
+  const kept = (e) => !events.some((x) => x.iCalUID === e.iCalUID) && (!prune || (KEPT_OUTSIDE_DUE.test(e.iCalUID) && eventDay(e, tz) >= today));
   const before = readJson(pendingFile, []);
   const pending = before.filter(kept);
   const written = [];
@@ -322,20 +348,22 @@ export function writeCalendar(dataDir, inputs, nowMs, { prune = false, today = '
   }
   if (events.length || pending.length !== before.length) writeAtomic(pendingFile, `${JSON.stringify(pending, null, 2)}\n`);
   if (prune) {
-    const removals = Object.entries(added).filter(([u, v]) => !emitted.has(u) && !KEPT_OUTSIDE_DUE.test(u) && addedDay(v) >= today).map(([u]) => u).sort();
+    const ahead = Object.fromEntries(Object.entries(added).filter(([, v]) => stillAhead(v, nowMs, today)));
+    if (Object.keys(ahead).length !== Object.keys(added).length) writeAtomic(join(dir, 'added.json'), `${JSON.stringify(ahead, null, 2)}\n`);
+    const removals = Object.keys(ahead).filter((u) => !emitted.has(u) && !KEPT_OUTSIDE_DUE.test(u) && !undated(ahead[u])).sort();
     if (removals.length || existsSync(join(dir, 'remove.json'))) writeAtomic(join(dir, 'remove.json'), `${JSON.stringify(removals, null, 2)}\n`);
   }
   return written;
 }
 
-function calendarCommand(dataDir, flags, say) {
+function calendarCommand(dataDir, flags, say, tz) {
   const file = join(dataDir, 'calendar', 'pending.json');
   const pending = readJson(file, []);
   if (flags.markAdded) {
     const left = pending.filter((e) => e.iCalUID !== flags.markAdded);
     const addedFile = join(dataDir, 'calendar', 'added.json');
     const added = readJson(addedFile, {});
-    for (const e of pending.filter((x) => x.iCalUID === flags.markAdded)) added[e.iCalUID] = `${fingerprint(e)}|${eventDay(e)}`;
+    for (const e of pending.filter((x) => x.iCalUID === flags.markAdded)) added[e.iCalUID] = addedValue(e, tz);
     writeAtomic(addedFile, `${JSON.stringify(added, null, 2)}\n`);
     writeAtomic(file, `${JSON.stringify(left, null, 2)}\n`);
     say(`calendar: ${pending.length - left.length} marked added, ${left.length} pending`);
@@ -382,7 +410,8 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
   const paths = resolvePaths({ root: flags.root, dataDir: flags.dataDir });
   const say = deps.say ?? console.log;
   if (command === 'calendar') {
-    calendarCommand(paths.dataDir, flags, say);
+    const config = deps.config ?? (await loadStudentConfig({ root: paths.root }));
+    calendarCommand(paths.dataDir, flags, say, config?.timezone || createClock({ timezone: config?.timezone }).timeZone);
     return 0;
   }
   const needsCompany = !['plan', 'due'].includes(command);

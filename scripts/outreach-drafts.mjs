@@ -790,7 +790,7 @@ export function draftItems(requests = [], { contactRows = [] } = {}) {
   const flagged = [];
   for (const r of requests) {
     if (!r?.target || !r.company) continue;
-    const base = { company: r.company, score: null, link: '', target: r.target, interviewer: 1, ...(r.notBefore ? { not_before: r.notBefore } : {}) };
+    const base = { company: r.company, score: null, link: '', target: r.target, interviewer: 1, job: r.role ?? '', ...(r.round ? { round: r.round } : {}), ...(r.notBefore ? { not_before: r.notBefore } : {}) };
     if (r.kind === 'intro') {
       const flags = [...(hasFirstMessageAsk(r.text) ? ['a first message asks nothing beyond a conversation'] : []), ...(String(r.text).length > OPENER_CHARS ? [`longer than ${OPENER_CHARS} characters`] : [])];
       if (flags.length) flagged.push({ name: r.target, company: r.company, flags });
@@ -808,13 +808,17 @@ export function draftItems(requests = [], { contactRows = [] } = {}) {
   return { items, needsAddress, flagged };
 }
 
-// Keys (company, target, action) of interviewer items on any outreach batch, approved or not: one of each per person.
+// An interviewer item's key: company, job role, person, action and round (the intro's round start, the thank-you and
+// connect round's date). One of each per person per round, so a moved round or a later round is queued again.
+const interviewerKey = (it) => [companyKey(it.company), lower(it.job ?? ''), lower(it.target), it.action, it.round ?? ''].join('|');
+
+// Keys of interviewer items on any outreach batch, approved or not.
 function interviewerKeys(dataDir) {
   const keys = new Set();
   for (const id of listBatches(dataDir)) {
     const b = readBatch(dataDir, id);
     if (b?.kind !== 'outreach') continue;
-    for (const it of b.items ?? []) if (String(it.interviewer) === '1') keys.add(`${companyKey(it.company)}|${lower(it.target)}|${it.action}`);
+    for (const it of b.items ?? []) if (String(it.interviewer) === '1') keys.add(interviewerKey(it));
   }
   return keys;
 }
@@ -827,7 +831,7 @@ export function queueInterviewerItems(dataDir, { today, requests = [], contactRo
   const { items, needsAddress, flagged } = draftItems(requests, { contactRows });
   if (mode !== 'on') return { ids: [], items: [], needsAddress, flagged, skipped: items.length, mode };
   const seen = interviewerKeys(dataDir);
-  const isSeen = (it) => seen.has(`${companyKey(it.company)}|${lower(it.target)}|${it.action}`);
+  const isSeen = (it) => seen.has(interviewerKey(it));
   const fresh = items.filter((it) => !isSeen(it));
   const ids = fresh.length ? writeBatches(dataDir, { date: today, kind: 'outreach', items: fresh }) : [];
   return { ids, items: fresh, already: items.filter(isSeen), needsAddress, flagged, skipped: items.length - fresh.length, mode };

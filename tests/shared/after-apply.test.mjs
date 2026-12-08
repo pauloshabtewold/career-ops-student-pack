@@ -288,12 +288,14 @@ test('M-003-S3 a scheduled interview drafts one warm no-ask intro per interviewe
   }
   // S7: each intro expires at the round's start, so it never goes out after the interview.
   for (const q of intros) assert.equal(q.expires, new Date(zonedMs('2026-12-09', '10:00', TZ)).toISOString());
-  // An intro not yet on a batch is offered again; once the repo marks it queued, a reschedule drafts no second intro.
+  // An intro not yet on a batch is offered again; once the repo marks it queued, the same round drafts no second intro,
+  // and a moved round offers each intro again with the new day and expiry (R2).
   assert.equal(afterApply('interview', { store: r.store, input: { company: 'Northwind Robotics', role: 'SWE Intern', at: AT }, nowMs: NOW, tz: TZ, name: 'Riley' }).requests.length, 3);
-  markQueued(r.store, 'Northwind Robotics', ['Ana Ruiz', 'li wei', 'Kim Park']);
+  markQueued(r.store, 'Northwind Robotics', ['Ana Ruiz', 'li wei', 'Kim Park'], 'SWE Intern');
   assert.deepEqual(r.store.interviews[0].interviewers.map((x) => x.intro), ['queued', 'queued', 'queued']);
+  assert.equal(afterApply('interview', { store: r.store, input: { company: 'Northwind Robotics', role: 'SWE Intern', at: AT }, nowMs: NOW, tz: TZ, name: 'Riley' }).requests.length, 0);
   const again = afterApply('interview', { store: r.store, input: { company: 'Northwind Robotics', role: 'SWE Intern', at: '2026-12-09T11:00' }, nowMs: NOW, tz: TZ, name: 'Riley' });
-  assert.equal(again.requests.length, 0);
+  assert.deepEqual(again.requests.map((q) => [q.kind, q.expires]), [0, 1, 2].map(() => ['intro', new Date(zonedMs('2026-12-09', '11:00', TZ)).toISOString()]));
   assert.equal(again.store.interviews[0].interviewers.length, 3, 'a reschedule keeps the interviewers');
   const done = afterApply('interviewed', { store: again.store, input: { company: 'Northwind Robotics', role: 'SWE Intern', date: '2026-12-09' }, nowMs: zonedMs('2026-12-09', '15:00', TZ), tz: TZ, name: 'Riley' });
   const thanks = done.requests.filter((q) => q.kind === 'thanks');
@@ -400,10 +402,10 @@ test('M-003 fix S2 a thank-you the send path recorded is no longer due: not in t
   const done = afterApply('interviewed', { store: r.store, input: { company: 'Northwind Robotics', role: 'SWE Intern', date: '2026-12-09' }, nowMs: zonedMs('2026-12-09', '15:00', TZ), tz: TZ, name: 'Riley' });
   const tracker = [{ num: '1', company: 'Northwind Robotics', role: 'SWE Intern', status: 'Interview', lastDate: '2026-12-09' }];
   const nowMs = zonedMs('2026-12-10', '08:00', TZ);
-  const one = afterApply('due', { store: done.store, nowMs, tz: TZ, tracker, thanksSent: [{ company: 'northwind robotics', target: 'ana ruiz' }] });
+  const one = afterApply('due', { store: done.store, nowMs, tz: TZ, tracker, thanksSent: [{ company: 'northwind robotics', target: 'ana ruiz', at: '2026-12-10T15:30:00.000Z' }] });
   assert.deepEqual(one.lines.filter((l) => l.startsWith('today: thank-you')), ['today: thank-you Northwind Robotics to Li Wei by 10:45']);
   assert.deepEqual(one.store.interviews[0].interviewers.map((x) => x.thanks), ['sent', 'drafted']);
-  const both = afterApply('due', { store: one.store, nowMs, tz: TZ, tracker, thanksSent: [{ company: 'Northwind Robotics', target: 'Li Wei' }] });
+  const both = afterApply('due', { store: one.store, nowMs, tz: TZ, tracker, thanksSent: [{ company: 'Northwind Robotics', target: 'Li Wei', at: '2026-12-10T15:40:00.000Z' }] });
   assert.equal(both.lines.filter((l) => l.startsWith('today:')).length, 0, both.lines.join('\n'));
   assert.ok(!both.events.some((e) => e.uid.startsWith('thank-you-')), 'no thank-you event once all are sent');
   const rerun = afterApply('interviewed', { store: both.store, input: { company: 'Northwind Robotics', role: 'SWE Intern' }, nowMs, tz: TZ, name: 'Riley' });
@@ -416,4 +418,65 @@ test('M-003 nit N2 uids key on company and role, and names with no Latin letter 
   assert.equal(uids.length, 4, uids.join(', '));
   assert.equal(new Set(uids).size, 4);
   assert.ok(uids.every((u) => !/closing--/.test(u)), uids.join(', '));
+});
+
+// ---- M-003 re-review fixes ----
+
+test('M-003 re-review R2 a round moved earlier offers each queued intro again with the new day in its text and the new start as its expiry', () => {
+  const r = scheduled({ interviewers: ['Ana Ruiz'] }, zonedMs('2026-12-03', '09:00', TZ));
+  assert.match(r.requests[0].text, /Wednesday, December 9/);
+  markQueued(r.store, 'Northwind Robotics', ['Ana Ruiz'], 'SWE Intern');
+  const moved = afterApply('interview', { store: r.store, input: { company: 'Northwind Robotics', role: 'SWE Intern', at: '2026-12-07T15:00' }, nowMs: zonedMs('2026-12-04', '09:00', TZ), tz: TZ, name: 'Riley' });
+  assert.equal(moved.store.interviews[0].interviewers[0].intro, 'none');
+  const intro = moved.requests.find((q) => q.kind === 'intro');
+  assert.match(intro.text, /Monday, December 7/);
+  assert.equal(intro.expires, new Date(zonedMs('2026-12-07', '15:00', TZ)).toISOString());
+  assert.equal(intro.round, intro.expires);
+});
+
+test('M-003 re-review R3 a later round thanks a person met again: state starts over, an earlier send does not count, and the line counts the requests made', () => {
+  const r1 = scheduled({ interviewers: ['Ana Ruiz'] }, zonedMs('2026-12-03', '09:00', TZ));
+  const d1 = afterApply('interviewed', { store: r1.store, input: { company: 'Northwind Robotics', role: 'SWE Intern', date: '2026-12-09' }, nowMs: zonedMs('2026-12-09', '15:00', TZ), tz: TZ, name: 'Riley' });
+  const tracker = [{ num: '1', company: 'Northwind Robotics', role: 'SWE Intern', status: 'Interview', lastDate: '2026-12-09' }];
+  const sent = [{ company: 'Northwind Robotics', role: 'SWE Intern', target: 'Ana Ruiz', at: '2026-12-10T16:00:00.000Z', round: '2026-12-09' }];
+  const s1 = afterApply('due', { store: d1.store, nowMs: zonedMs('2026-12-10', '09:00', TZ), tz: TZ, tracker, thanksSent: sent });
+  assert.equal(s1.store.interviews[0].interviewers[0].thanks, 'sent');
+  const r2 = afterApply('interview', { store: s1.store, input: { company: 'Northwind Robotics', role: 'SWE Intern', at: '2026-12-16T10:00', interviewers: ['Ana Ruiz', 'Li Wei'] }, nowMs: zonedMs('2026-12-12', '09:00', TZ), tz: TZ, name: 'Riley' });
+  assert.deepEqual(r2.store.interviews[0].interviewers.map((x) => [x.name, x.intro, x.thanks]), [['Ana Ruiz', 'none', 'none'], ['Li Wei', 'none', 'none']]);
+  const d2 = afterApply('interviewed', { store: r2.store, input: { company: 'Northwind Robotics', role: 'SWE Intern', date: '2026-12-16' }, nowMs: zonedMs('2026-12-16', '15:00', TZ), tz: TZ, name: 'Riley' });
+  assert.deepEqual(d2.requests.filter((q) => q.kind === 'thanks').map((q) => [q.target, q.round]), [['Ana Ruiz', '2026-12-16'], ['Li Wei', '2026-12-16']]);
+  assert.ok(d2.lines.some((l) => /done 2026-12-16; 2 thank-you\(s\) drafted/.test(l)), d2.lines.join('\n'));
+  // The round-1 send is before round 2 ended (and names round 1): Ana is still owed her round-2 thank-you.
+  const due2 = afterApply('due', { store: d2.store, nowMs: zonedMs('2026-12-17', '08:00', TZ), tz: TZ, tracker, thanksSent: sent });
+  assert.deepEqual(due2.lines.filter((l) => l.startsWith('today: thank-you')), ['today: thank-you Northwind Robotics to Ana Ruiz, Li Wei by 10:45']);
+  // A re-run after one thank-you was sent counts only the request it makes.
+  const one = afterApply('due', { store: d2.store, nowMs: zonedMs('2026-12-17', '08:00', TZ), tz: TZ, tracker, thanksSent: [{ ...sent[0], at: '2026-12-17T15:00:00.000Z', round: '2026-12-16' }] });
+  const rerun = afterApply('interviewed', { store: one.store, input: { company: 'Northwind Robotics', role: 'SWE Intern' }, nowMs: zonedMs('2026-12-17', '09:00', TZ), tz: TZ, name: 'Riley' });
+  assert.ok(rerun.lines.some((l) => /1 thank-you\(s\) drafted/.test(l)), rerun.lines.join('\n'));
+});
+
+test('M-003 re-review nit N1 queued and sent state match company and role, not the company alone', () => {
+  let store = scheduled({ interviewers: ['Ana Ruiz'] }).store;
+  store = afterApply('interview', { store, input: { company: 'Northwind Robotics', role: 'QA Intern', at: AT, interviewers: ['Ana Ruiz'] }, nowMs: NOW, tz: TZ, name: 'Riley' }).store;
+  markQueued(store, 'Northwind Robotics', ['Ana Ruiz'], 'QA Intern');
+  assert.deepEqual(store.interviews.map((iv) => [iv.role, iv.interviewers[0].intro]), [['SWE Intern', 'none'], ['QA Intern', 'queued']]);
+  for (const role of ['SWE Intern', 'QA Intern']) store = afterApply('interviewed', { store, input: { company: 'Northwind Robotics', role, date: '2026-12-09' }, nowMs: zonedMs('2026-12-09', '15:00', TZ), tz: TZ, name: 'Riley' }).store;
+  const due = afterApply('due', { store, nowMs: zonedMs('2026-12-10', '08:00', TZ), tz: TZ, thanksSent: [{ company: 'Northwind Robotics', role: 'QA Intern', target: 'Ana Ruiz', at: '2026-12-10T15:00:00.000Z' }] });
+  assert.deepEqual(due.store.interviews.map((iv) => [iv.role, iv.interviewers[0].thanks]), [['SWE Intern', 'drafted'], ['QA Intern', 'sent']]);
+});
+
+test('M-003 re-review nit N2 interviewed with the recorded --date is a re-run: the round end and deadline stay put', () => {
+  const r = scheduled({ interviewers: ['Ana Ruiz'] });
+  const first = afterApply('interviewed', { store: r.store, input: { company: 'Northwind Robotics', role: 'SWE Intern', date: '2026-12-09' }, nowMs: zonedMs('2026-12-09', '15:00', TZ), tz: TZ, name: 'Riley' });
+  const again = afterApply('interviewed', { store: first.store, input: { company: 'Northwind Robotics', role: 'SWE Intern', date: '2026-12-09' }, nowMs: zonedMs('2026-12-10', '11:00', TZ), tz: TZ, name: 'Riley' });
+  assert.deepEqual([again.store.interviews[0].roundEnd, again.store.interviews[0].thankYouBy], [first.store.interviews[0].roundEnd, first.store.interviews[0].thankYouBy]);
+  assert.ok(again.lines.some((l) => /done 2026-12-09 \(round date kept\)/.test(l)), again.lines.join('\n'));
+});
+
+test('M-003 re-review nit N3 a record keyed before the slug change (a company with no Latin letter) still matches', () => {
+  const old = { ...emptyStore(), interviews: [{ key: 'any', company: '株式会社テスト', role: '', state: 'scheduled', at: new Date(zonedMs('2026-12-09', '10:00', TZ)).toISOString(), date: '2026-12-09', minutes: 45, followups: [], interviewers: [] }] };
+  const done = afterApply('interviewed', { store: old, input: { company: '株式会社テスト', date: '2026-12-09' }, nowMs: zonedMs('2026-12-09', '15:00', TZ), tz: TZ, name: 'Riley' });
+  assert.equal(done.store.interviews.length, 1);
+  assert.equal(done.store.interviews[0].state, 'done');
+  assert.equal(done.store.interviews[0].roundEnd, new Date(zonedMs('2026-12-09', '10:45', TZ)).toISOString());
 });

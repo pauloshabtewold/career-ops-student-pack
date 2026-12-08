@@ -13,7 +13,7 @@
 // page stops them until the owner clears it. Contact search and inbox reads also need the one-time LinkedIn risk
 // acknowledgement (outreach.linkedin_risk_ack) and keep their own hourly limits. An approved item scheduled for later
 // (not_before) waits (exit 4) until its time, and one past its expires time (an interviewer intro after the round
-// started) is refused.
+// started) is refused, as is an intro written for a round the after-apply store now shows at another time.
 // Interviewers: an item whose batch line carries interviewer=1 and whose target is an interviewer recorded for that
 // company in data/after-apply.json skips contacts_per_company and the one-active-contact-per-company rule, so every member
 // of a panel gets a thank-you and a connect request; a thank-you to them also does not count their pre-interview intro as
@@ -530,10 +530,13 @@ function repeatAskRefusal({ listed, args, history, batchOf, refuse }) {
 
 // An item with a send window (not_before to not_after, a morning email) goes only inside that window on some day: before
 // it, or after it, the check waits for the next window start (the same clock time on a later weekday).
-function windowWait({ listed, args, now }) {
-  // An item with an absolute expiry (an interviewer intro expires at the round's start) is never sent after it.
+function windowWait({ listed, args, now, interviewer = null }) {
+  // An item with an absolute expiry (an interviewer intro expires at the round's start) is never sent after it, nor once
+  // its round has moved.
   const expires = Date.parse(listed.expires ?? '');
   if (now && Number.isFinite(expires) && now.getTime() >= expires) return result('refused', `item ${args.item} of batch ${args.batchId} expired at ${listed.expires}; it no longer applies`, { period: 'day', unlogged: true });
+  const moved = movedIntroRefusal({ listed, args, interviewer });
+  if (moved) return moved;
   const at = Date.parse(listed.not_before ?? '');
   const until = Date.parse(listed.not_after ?? '');
   if (!now || !Number.isFinite(at)) return null;
@@ -549,7 +552,16 @@ function windowWait({ listed, args, now }) {
   return result('refused', `item ${args.item} of batch ${args.batchId} missed its send window for two weeks; draft it again`, { period: 'day', unlogged: true });
 }
 
-function approvalRefusal({ action, args = {}, history = [], batch = null, batchOf = null, now = null }) {
+// An interviewer intro written for a round that has since moved (or is no longer scheduled) is refused, even with an
+// old approval: its day and expiry belong to the old time. interviewer is interviewerItem()'s answer.
+function movedIntroRefusal({ listed, args, interviewer }) {
+  if (listed?.action !== 'intro' || !interviewer || !listed.expires) return null;
+  if (interviewer.roundAt && Date.parse(interviewer.roundAt) === Date.parse(listed.expires)) return null;
+  const now = interviewer.roundAt ? `the interview is now at ${interviewer.roundAt}` : 'the interview is no longer scheduled';
+  return result('refused', `item ${args.item} of batch ${args.batchId} is an intro for the round at ${listed.expires}; ${now}, so it no longer applies`, { period: 'day', unlogged: true });
+}
+
+function approvalRefusal({ action, args = {}, history = [], batch = null, batchOf = null, now = null, interviewer = null }) {
   if (!SEND_KINDS.includes(action) || args.recheck) return null;
   const refuse = (reason) => result('refused', reason, { period: 'day', unlogged: true });
   if (!args.batchId || !Number.isInteger(args.item)) return refuse(`${action} needs --batch-id and --item from an approved batch`);
@@ -561,7 +573,7 @@ function approvalRefusal({ action, args = {}, history = [], batch = null, batchO
   const again = repeatAskRefusal({ listed, args, history, batchOf, refuse });
   if (again) return again;
   // Sends are spread through the day and emails go on the recipient's weekday morning: an item scheduled for later waits.
-  return windowWait({ listed, args, now });
+  return windowWait({ listed, args, now, interviewer });
 }
 
 // The CLI check: a send kind first needs its approved, unused batch item (bound to its target), then the ceilings decide.
@@ -585,14 +597,17 @@ export function evaluate({ action, args = {}, history = [], contacts = [], confi
   return ACTION_RULES[action]?.(ctx) || gapOrOk(ctx);
 }
 
-// { action } when item args.item of batch carries interviewer=1, names args.target, and the target is an interviewer
-// recorded for args.company in the after-apply store; else null. store is data/after-apply.json as read.
+// { action, roundAt } when item args.item of batch carries interviewer=1, names args.target, and the target is an
+// interviewer recorded for args.company in the after-apply store; else null. roundAt is the start of that interview
+// (the item's job role when it names one) while it is scheduled, else ''. store is data/after-apply.json as read.
 export function interviewerItem({ batch, args = {}, store }) {
   const listed = batch?.items?.[(args.item ?? 0) - 1];
   if (!listed || String(listed.interviewer) !== '1' || !args.target || !args.company) return null;
   if (lower(listed.target) !== lower(args.target) || companyKey(listed.company) !== companyKey(args.company)) return null;
-  const recorded = (store?.interviews ?? []).some((iv) => companyKey(iv.company) === companyKey(args.company) && (iv.interviewers ?? []).some((r) => lower(r.name) === lower(args.target)));
-  return recorded ? { action: listed.action ?? null } : null;
+  const recorded = (store?.interviews ?? []).filter((iv) => companyKey(iv.company) === companyKey(args.company) && (iv.interviewers ?? []).some((r) => lower(r.name) === lower(args.target)));
+  if (!recorded.length) return null;
+  const round = recorded.find((iv) => listed.job == null || lower(iv.role ?? '') === lower(listed.job)) ?? null;
+  return { action: listed.action ?? null, roundAt: round?.state === 'scheduled' ? (round.at ?? '') : '' };
 }
 
 function readStore(dataDir) {

@@ -98,8 +98,9 @@ test('M-002-S21 compat-hash --write rewrites only budgetSha256, keeping key orde
 // interviewer=1 to an interviewer recorded in data/after-apply.json skips contacts_per_company and the one active contact
 // per company rule) moved it again (was afd0197d5c18eae8...). The M-003 review fix refusing an item past its expires
 // time (an interviewer intro after the round started) moved it once more (was 216e90bdc88837f9...).
+// The refusal of an intro written for a round that has since moved moved it again (was 023c290730252e22...).
 test('M-001-S13-vuak keep: scripts/budget.mjs and compat.json budgetSha256 stay byte-identical', () => {
-  const PINNED = '023c290730252e22b8617be28154bd17173d50e24b3e517d38fbd8c1cc39a94c';
+  const PINNED = 'bba0aa88c89fd4ec445709c84a8142fe79a6b2370fb0c07c3b7aac82a76c3a10';
   assert.equal(sha(join(PACK_ROOT, 'scripts', 'budget.mjs')), PINNED);
   assert.equal(JSON.parse(readFileSync(join(PACK_ROOT, 'compat.json'), 'utf8')).budgetSha256, PINNED);
 });

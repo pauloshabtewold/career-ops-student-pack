@@ -41,7 +41,7 @@ wrote <root>/data/calendar/interview.northwind-robotics.software-engineer-intern
 [exit 0]
 
 $ after-apply.mjs interviewed --company 'Northwind Robotics' --date 2026-12-09 --note 'Ana Ruiz: I liked hearing how your team tests firmware' --note 'Li Wei: Thanks for explaining the deploy pipeline'   (today 2026-12-09, clock 2026-12-09T19:30:00Z)
-interview: Northwind Robotics done 2026-12-09; 2 thank-you(s) queued for your OK (send by Thursday, December 10, 10:45 AM), 2 LinkedIn connect request(s) after the round; debrief with the interview/debrief mode; first follow-up 2026-12-19
+interview: Northwind Robotics done 2026-12-09; 2 thank-you(s) drafted for your OK (send by Thursday, December 10, 10:45 AM), 2 LinkedIn connect request(s) after the round; debrief with the interview/debrief mode; first follow-up 2026-12-19
 contacts: 2 interviewer(s) in data/contacts.tsv (0 new)
 outreach: 4 interviewer item(s) in 2026-12-09-outreach-1; nothing is sent before you approve the batch
 wrote <root>/data/drafts/after-apply/2026-12-09-northwind-robotics-thank-you-ana-ruiz.md

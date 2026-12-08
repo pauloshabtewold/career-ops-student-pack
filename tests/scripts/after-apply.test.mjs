@@ -287,3 +287,80 @@ test('M-003 fix S3 due prunes pending.json of events that no longer apply and li
   assert.match(cleared.lines.at(-1), /1 marked removed, 0 left to remove/);
   assert.deepEqual(JSON.parse(readFileSync(join(s.data, 'calendar', 'added.json'), 'utf8')), {});
 });
+
+// ---- M-003 re-review fixes ----
+
+// One run with the clock and --today on the same local day (America/Los_Angeles).
+const runAt = async (s, argv, nowIso, deps = {}) => {
+  const lines = [];
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles' }).format(new Date(nowIso));
+  const code = await main([...argv, '--root', s.root, '--data-dir', s.data, '--today', today], { say: (l) => lines.push(String(l)), nowMs: Date.parse(nowIso), ...deps });
+  return { code, lines };
+};
+const calJson = (s, f, fallback) => (existsSync(join(s.data, 'calendar', f)) ? JSON.parse(readFileSync(join(s.data, 'calendar', f), 'utf8')) : fallback);
+const asInterview = () => APPS.replace('| Applied | no | none | |\n| 2 |', '| Interview | no | none | |\n| 2 |');
+
+test('M-003 re-review R1 an interview added to the calendar and then held is never listed for removal; added.json keeps the local day', async (t) => {
+  for (const [at, heldIso, dueIsos] of [['2026-12-09T17:00', '2026-12-09T23:00:00Z', ['2026-12-10T16:00:00Z']], ['2026-12-09T10:00', '2026-12-09T20:00:00Z', ['2026-12-09T22:00:00Z', '2026-12-10T16:00:00Z']]]) {
+    const s = setup(t);
+    writeFileSync(join(s.data, 'applications.md'), asInterview());
+    await runAt(s, ['interview', '--company', 'Northwind Robotics', '--at', at], '2026-12-03T18:00:00Z');
+    const id = uid('interview.northwind-robotics.software-engineer-intern');
+    await runAt(s, ['calendar', '--mark-added', id], '2026-12-03T18:05:00Z');
+    assert.equal(calJson(s, 'added.json', {})[id].split('|')[1], '2026-12-09', 'the local day, not the UTC day');
+    await runAt(s, ['interviewed', '--company', 'Northwind Robotics', '--date', '2026-12-09'], heldIso);
+    for (const iso of dueIsos) {
+      const r = await runAt(s, ['due'], iso);
+      assert.deepEqual(calJson(s, 'remove.json', []), [], `${at} due at ${iso}: ${r.lines.join(' | ')}`);
+    }
+    assert.equal(calJson(s, 'added.json', {})[id], undefined, 'an event that has ended leaves added.json');
+  }
+});
+
+test('M-003 re-review nit N4 a remove.json entry stays until it is marked removed or its event ends, then leaves added.json too', async (t) => {
+  const s = setup(t);
+  const tracker = (status) => writeFileSync(join(s.data, 'applications.md'), `${APPS.trimEnd()}\n| 4 | 2026-11-30 | Tailspin Toys | Data Intern | 4.1/5 | ${status} | no | none | closes=2026-12-15 |\n`);
+  tracker('Evaluated');
+  await runAt(s, ['due'], '2026-12-10T16:00:00Z');
+  const id = uid('closing-tailspin-toys.data-intern-2026-12-15');
+  await runAt(s, ['calendar', '--mark-added', id], '2026-12-10T16:05:00Z');
+  tracker('Applied');
+  for (const iso of ['2026-12-11T16:00:00Z', '2026-12-14T16:00:00Z', '2026-12-15T20:00:00Z']) {
+    await runAt(s, ['due'], iso);
+    assert.deepEqual(calJson(s, 'remove.json', []), [id], iso);
+  }
+  await runAt(s, ['due'], '2026-12-16T16:00:00Z');
+  assert.deepEqual(calJson(s, 'remove.json', []), []);
+  assert.deepEqual(calJson(s, 'added.json', {}), {});
+});
+
+test('M-003 re-review R2 and R3 a moved round queues a fresh intro; a later round queues a thank-you to a person thanked in an earlier round', async (t) => {
+  const s = setup(t);
+  writeFileSync(join(s.data, 'applications.md'), asInterview());
+  writeFileSync(join(s.data, 'contacts.tsv'), 'date\tcompany\tname\tstage\temail\n2026-11-01\tNorthwind Robotics\tAna Ruiz\taccepted\tana.ruiz@example.com\n');
+  const iv = ['interview', '--company', 'Northwind Robotics', '--interviewer', 'Ana Ruiz'];
+  await runAt(s, [...iv, '--at', '2026-12-09T10:00'], '2026-12-03T18:00:00Z');
+  await runAt(s, [...iv, '--at', '2026-12-07T15:00'], '2026-12-04T18:00:00Z');
+  const intros = outreachItems(s.data).filter((i) => i.action === 'intro');
+  assert.deepEqual(intros.map((i) => i.expires), ['2026-12-09T18:00:00.000Z', '2026-12-07T23:00:00.000Z']);
+  assert.match(intros[1].message, /Monday, December 7/);
+  await runAt(s, ['interviewed', '--company', 'Northwind Robotics', '--date', '2026-12-07'], '2026-12-07T23:30:00Z');
+  const id = listBatches(s.data).find((b) => readBatch(s.data, b).items.some((i) => i.action === 'thanks'));
+  const n = readBatch(s.data, id).items.findIndex((i) => i.action === 'thanks') + 1;
+  writeFileSync(join(s.data, 'action-log.tsv'), `ts\tdate\tsession\taction\ttarget\tcompany\tapproval\tdetail\n2026-12-08T17:00:00.000Z\t2026-12-08\ts1\tgmail.send\tAna Ruiz\tNorthwind Robotics\t\temail=ana.ruiz@example.com;batch=${id};item=${n}\n`);
+  await runAt(s, ['due'], '2026-12-08T18:00:00Z');
+  await runAt(s, [...iv, '--at', '2026-12-16T10:00'], '2026-12-10T18:00:00Z');
+  const r = await runAt(s, ['interviewed', '--company', 'Northwind Robotics', '--date', '2026-12-16'], '2026-12-16T20:00:00Z');
+  assert.deepEqual(outreachItems(s.data).filter((i) => i.action === 'thanks').map((i) => [i.target, i.round]), [['Ana Ruiz', '2026-12-07'], ['Ana Ruiz', '2026-12-16']]);
+  assert.ok(r.lines.some((l) => /1 thank-you\(s\) drafted/.test(l)), r.lines.join('\n'));
+  const due = await runAt(s, ['due'], '2026-12-17T16:00:00Z');
+  assert.ok(due.lines.some((l) => /^today: thank-you Northwind Robotics to Ana Ruiz/.test(l)), due.lines.join('\n'));
+});
+
+test('M-003 re-review nit N5 an unchanged intro draft is written once, not again every day it waits', async (t) => {
+  const s = setup(t);
+  const argv = ['interview', '--company', 'Northwind Robotics', '--at', '2026-12-09T10:00', '--interviewer', 'Ana Ruiz'];
+  const config = { timezone: 'America/Los_Angeles', switches: { outreach: 'drafts' } };
+  for (const iso of ['2026-12-03T18:00:00Z', '2026-12-04T18:00:00Z', '2026-12-05T18:00:00Z']) await runAt(s, argv, iso, { config });
+  assert.deepEqual(readdirSync(join(s.data, 'drafts', 'after-apply')).filter((f) => /-intro-/.test(f)), ['2026-12-03-northwind-robotics-intro-ana-ruiz.md']);
+});
