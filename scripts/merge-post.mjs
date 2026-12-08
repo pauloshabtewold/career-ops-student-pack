@@ -7,7 +7,12 @@
 // 3. drops company+title duplicates already in applications.md or earlier in Pending
 // 4. skips Workday reposts of a requisition already known
 // 5. moves needs-url and aggregator-host rows to Flagged
-// Everything runs under the pipeline lock. Usage: merge-post.mjs [--data-dir D] [--today D] [--dry-run]
+// 6. stores a staged short link (lib/shared/short-links.mjs, go.vansh.nyc) as the employer posting it points to, with
+//    the short link kept as orig=; a short link that cannot be expanded, or points at an aggregator, stays as it is with
+//    check=url. Expanding here keeps url-key dedupe, liveness and triage on the employer address, and the expansion is
+//    done once, not on every fill-plan run.
+// Everything runs under the pipeline lock; the short links are expanded before it is taken, so a slow short-link host
+// never holds the lock. Usage: merge-post.mjs [--data-dir D] [--today D] [--dry-run]
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseArgs, runCli, isMain } from '../lib/args.mjs';
@@ -16,6 +21,8 @@ import { loadStudentConfig } from '../lib/config.mjs';
 import { LockTimeoutError, withLock } from '../lib/dir-lock.mjs';
 import { appendLines, ensureSections, formatRow, getSection, parsePipeline, parseRow, serializePipeline } from '../lib/pipeline-md.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
+import { politeFetch } from '../lib/robots.mjs';
+import { expandShortLink, isShortLink } from '../lib/shared/short-links.mjs';
 import { loadSidecar, lookup } from '../lib/sidecar.mjs';
 import { escapeCell } from '../lib/tsv.mjs';
 import { urlKey } from '../lib/url-key.mjs';
@@ -34,6 +41,8 @@ const hostOf = (u) => {
   }
 };
 const isAggregator = (host) => AGGREGATORS.some((a) => host === a || host.endsWith(`.${a}`));
+// True for a URL on an aggregator host (flagged.mjs refuses one as an employer URL).
+export const isAggregatorUrl = (url) => isAggregator(hostOf(url));
 const ctKey = (company, title) => `${compact(company)}|${compact(title)}`;
 const readIf = (file) => (existsSync(file) ? readFileSync(file, 'utf8') : '');
 
@@ -156,7 +165,29 @@ function skipReason(row, known, blacklisted) {
   return null;
 }
 
-export function plan({ doc, stagingText, applicationsText, blacklistText, sidecar }) {
+// A staged short link becomes the posting it expands to (orig= keeps the short link); one with no expansion keeps its
+// short link and is marked check=url.
+function expandRow(row, expansions) {
+  if (!isShortLink(row.url)) return row;
+  const target = expansions.get(row.url);
+  if (!target) {
+    row.notes.set('check', 'url');
+    return row;
+  }
+  row.notes.set('orig', row.url);
+  row.url = target;
+  return row;
+}
+
+// The employer address of every short link in the staging text (null when it could not be expanded).
+export async function expandStaged(stagingText, fetchFn) {
+  const links = [...new Set(parseStaging(stagingText).map((r) => r.url).filter(isShortLink))];
+  const out = new Map();
+  for (const url of links) out.set(url, await expandShortLink(url, { fetchFn }));
+  return out;
+}
+
+export function plan({ doc, stagingText, applicationsText, blacklistText, sidecar, expansions = new Map() }) {
   const stats = { staged: 0, dupUrl: 0, dupCT: 0, workdayRepost: 0, blacklisted: 0, malformed: 0, joined: 0, dropped: 0, flagged: 0, added: 0 };
   const apps = applicationsKeys(applicationsText);
   const blacklisted = blacklistMatcher(blacklistText);
@@ -174,7 +205,7 @@ export function plan({ doc, stagingText, applicationsText, blacklistText, sideca
 
   const added = [];
   const history = [];
-  const staged = parseStaging(stagingText);
+  const staged = parseStaging(stagingText).map((row) => expandRow(row, expansions));
   stats.staged = staged.length;
   for (const row of staged) {
     const skip = skipReason(row, known, blacklisted);
@@ -205,11 +236,14 @@ function historyLine(row, columns, today) {
   return columns.map((c) => escapeCell(cells[c])).join('\t');
 }
 
-export async function mergePost({ dataDir, today, dryRun = false, lockOptions }) {
+// fetchFn: fetch-shaped, for the short-link expansion only; politeFetch keeps robots.txt and the request gap.
+export async function mergePost({ dataDir, today, dryRun = false, lockOptions, fetchFn = null }) {
   const pipelineFile = join(dataDir, 'pipeline.md');
   const stagingFile = join(dataDir, 'pipeline.staging.md');
   const historyFile = join(dataDir, 'scan-history.tsv');
   mkdirSync(dataDir, { recursive: true });
+  const early = readIf(stagingFile);
+  const expansions = parseStaging(early).some((r) => isShortLink(r.url)) ? await expandStaged(early, fetchFn ?? politeFetch()) : new Map();
   return withLock(
     pipelineFile,
     async () => {
@@ -222,6 +256,7 @@ export async function mergePost({ dataDir, today, dryRun = false, lockOptions })
         applicationsText: readIf(join(dataDir, 'applications.md')),
         blacklistText: readIf(join(dataDir, 'blacklist.md')),
         sidecar: { lookup: (url) => lookup(sidecarData, url) },
+        expansions,
       });
       if (dryRun) return { ...result, changes: result.changes.slice(0, 10) };
       writeAtomic(pipelineFile, serializePipeline(doc));
