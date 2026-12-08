@@ -27,7 +27,9 @@ test('M-002-S6 normal: a confirmed rule is merged into application_answers.rules
       assert.match(before, re);
       assert.match(after, re);
     }
-    assert.equal(r.lines.at(-1), 'session-fill: saved rule heard_about: LinkedIn');
+    // DIF-067: saving a rule prints only its name (as personal session-fill does); the value is in the file, not the line.
+    assert.equal(r.lines.at(-1), 'session-fill: saved rule heard_about');
+    assert.doesNotMatch(r.lines.join('\n'), /saved rule heard_about: LinkedIn/);
     assert.deepEqual(learnRule('relatives', 'no'), { rules: { relatives: 'No' } });
     assert.deepEqual(learnRule('privacy_ack', 'Accept'), { rules: { privacy_ack: 'accept' } });
     const merged = mergeProfileAnswers(before, learnRule('referral', 'No'));

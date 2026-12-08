@@ -3,4 +3,4 @@ I am applying for the {role} role at {company}.
 
 In my coursework and lab work I {proof_1}. I also {proof_2}. Those experiences taught me to work accurately under procedure, document every step, and keep patient safety first.
 
-I would bring that careful, reliable work to the team at {company}. Thank you for your consideration; I would welcome the chance to discuss the role.
+I would bring that careful, reliable work to your team. Thank you for your consideration; I would welcome the chance to discuss the role.

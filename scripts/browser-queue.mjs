@@ -30,7 +30,7 @@ import { NOTHING_WAITING, TOKEN_TTL_MS, linkedinAction, listableSkip, orderItems
 import { ackGiven, guardMode, guardRefusal } from '../lib/shared/linkedin-guard.mjs';
 import { CAPTURE_SCRIPT, parseCapture, readOutputFromCapture } from '../lib/shared/page-capture.mjs';
 import { formUrlOf } from '../lib/shared/form-url.mjs';
-import { submittedLinks, unsubmittedApply } from './autopilot.mjs';
+import { linkKey, submittedLinks, unsubmittedApply } from './autopilot.mjs';
 import { CEILINGS, approvedItem, evaluate } from './budget.mjs';
 import { dueCompanies, peopleSearchUrl } from './contact-search.mjs';
 import { FOUND_FILE, loadQueue } from './outreach-day.mjs';
@@ -117,12 +117,13 @@ async function applyItems(dataDir, rows) {
   const fill = [];
   const forms = [];
   for (const it of await unsubmittedApply(dataDir)) {
-    if (done.has(String(it.link).toLowerCase())) continue;
+    // submittedLinks holds posting keys, so the raw link is keyed the same way (tracking codes never relist a submit).
+    if (done.has(linkKey(it.link))) continue;
     const plan = readJson(planFileOf(dataDir, it), null);
     if (Array.isArray(plan?.fields) && plan.fields.length) {
       fill.push({ id: `fill:${it.batchId}:${it.item}`, kind: 'fill', target: `${it.company} (batch ${it.batchId} item ${it.item})`, gate: fillGate(it.batchId, it.item, plan?.tab?.url ?? formUrlOf(plan?.url)) });
     } else if (it.link) {
-      forms.push({ id: formId(it.link), kind: 'form', target: `${it.company} ${it.link}`, gate: `open ${it.link} in a Claude tab, read the form with the session form read (modes/run.md), then fill it in the session with session-fill.mjs for batch ${it.batchId} item ${it.item} (modes/apply-loop.md)` });
+      forms.push({ id: formId(it.link), kind: 'form', target: `${it.company} ${formUrlOf(it.link)}`, gate: `open ${formUrlOf(it.link)} in a Claude tab, read the form with the session form read (modes/run.md), then fill it in the session with session-fill.mjs for batch ${it.batchId} item ${it.item} (modes/apply-loop.md)` });
     }
   }
   return { fill, forms };
@@ -132,7 +133,7 @@ function formRows(dataDir) {
   const dir = join(dataDir, FIELDS_DIR);
   const rows = readJson(join(dataDir, FORMS_FILE), []);
   return (Array.isArray(rows) ? rows : []).filter((r) => /^https:\/\//.test(String(r?.url ?? '')) && !existsSync(formFieldsFile(dir, r.url))).map((r) => ({
-    id: formId(r.url), kind: 'form', target: `${r.company ?? ''} ${r.url}`.trim(), gate: `open ${r.url} in a Claude tab, read the form with the session form read (modes/run.md), then session-fill.mjs import-read saves it for the next fill plan`,
+    id: formId(r.url), kind: 'form', target: `${r.company ?? ''} ${formUrlOf(r.url)}`.trim(), gate: `open ${formUrlOf(r.url)} in a Claude tab, read the form with the session form read (modes/run.md), then session-fill.mjs import-read --read <file> --url '${r.url}' saves it for the next fill plan (the posting URL, not the form address)`,
   }));
 }
 
@@ -316,7 +317,9 @@ const COMMANDS = { list: cmdList, begin: cmdBegin, done: cmdDone, script: cmdScr
 export async function main(argv = process.argv.slice(2), deps = {}) {
   const say = deps.out ?? ((l) => console.log(l));
   if ((deps.env ?? process.env).CAREER_OPS_SCHEDULED === '1') {
-    say(SCHEDULED_REFUSAL);
+    // begin and done name the item they would have worked (a send item included), so the refusal says which one waits.
+    const [cmd, item] = argv.filter((a) => !String(a).startsWith('--'));
+    say(['begin', 'done'].includes(cmd) && item ? `${SCHEDULED_REFUSAL} (item ${item})` : SCHEDULED_REFUSAL);
     return EXIT.refused;
   }
   const { command, positionals: rest, flags } = parseArgs(argv, { flags: { token: 'string', page: 'string' } });

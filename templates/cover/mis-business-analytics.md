@@ -3,4 +3,4 @@ I am applying for the {role} role at {company}.
 
 In my analytics work I {proof_1}. I also {proof_2}. Each time, the goal was a clear answer a manager could use, not just a report.
 
-I would bring that focus on useful answers to {company}. Thank you for reading my application; I would be glad to talk about how I could help.
+I would bring that focus on useful answers to your team. Thank you for reading my application; I would be glad to talk about how I could help.

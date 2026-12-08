@@ -3,4 +3,4 @@ I am applying for the {role} role at {company}.
 
 Working with students, I {proof_1}. I also {proof_2}. Those experiences taught me to plan carefully, meet each learner where they are, and keep families and colleagues informed.
 
-I would bring that patient, organized approach to the students at {company}. Thank you for your consideration; I would welcome the chance to discuss the role.
+I would bring that patient, organized approach to your students. Thank you for your consideration; I would welcome the chance to discuss the role.

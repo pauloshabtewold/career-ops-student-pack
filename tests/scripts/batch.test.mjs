@@ -84,7 +84,7 @@ test('apply-gate record: read-back table, radio flip, other form, stale table, a
     const link = 'https://boards.greenhouse.io/exampleco1/jobs/100';
     const planPath = join(r.data, 'fill-plans', id, '1.json');
     mkdirSync(join(r.data, 'fill-plans', id), { recursive: true });
-    const planText = JSON.stringify({ url: link, link, company: 'Example Co 1', role: 'Software Engineering Intern', tab: { url: link }, fields: [
+    let planText = JSON.stringify({ url: link, link, company: 'Example Co 1', role: 'Software Engineering Intern', tab: { url: link }, fields: [
       { selector: '#name', label: 'Full name', kind: 'text', value: 'Jordan Testwell' },
       { selector: '#portfolio', label: 'Portfolio URL', kind: 'url', value: 'https://example.com/jordan' },
       { selector: '#gender', label: 'Gender', kind: 'select', value: 'Decline to self-identify' },
@@ -95,7 +95,7 @@ test('apply-gate record: read-back table, radio flip, other form, stale table, a
     const read = (over = {}) => writeFileSync(readFile, JSON.stringify({ url: over.url ?? link, fields: [
       { selector: '#name', label: 'Full name', type: 'text', required: true, value: over.name ?? 'Jordan Testwell' },
       { selector: '#portfolio', label: 'Portfolio URL', type: 'url', matches: true },
-      { selector: '#gender', label: 'Gender', type: 'select-one', value: 'decline', text: 'Decline to self-identify' },
+      { selector: '#gender', label: 'Gender', type: 'select-one', value: 'decline', text: over.genderText ?? 'Decline to self-identify' },
       { selector: '#relocate_yes', label: 'Yes', name: 'relocate', type: 'radio', required: true, value: 'yes', text: 'Yes', checked: (over.relocate ?? 'Yes') === 'Yes' },
       { selector: '#relocate_no', label: 'No', name: 'relocate', type: 'radio', required: true, value: 'no', text: 'No', checked: over.relocate === 'No' },
       { selector: '#resume', label: 'Resume/CV', type: 'file', required: true, files: ['Jordan_Testwell_resume.pdf'] },
@@ -116,11 +116,19 @@ test('apply-gate record: read-back table, radio flip, other form, stale table, a
     read({ url: 'https://boards.greenhouse.io/exampleco2/jobs/101' });
     assert.match(gate([]).text, /not the form of this item/);
     read();
+    // ISS-24: the answer the session typed without a plan row is EXTRA and blocks a clean table until it is in the plan.
+    const extra = gate([]);
+    assert.equal(extra.code, 3, extra.text);
+    assert.match(extra.text, /\| Why Example Co\? \| EXTRA \| {2}\| Synthetic answer\. \|/);
+    assert.match(extra.text, /MISMATCH, MISSING or EXTRA above/);
+    assert.doesNotMatch(extra.text, /Submit\?$/m);
+    planText = JSON.stringify({ ...JSON.parse(planText), fields: [...JSON.parse(planText).fields, { selector: '#why', label: 'Why Example Co?', kind: 'textarea', value: 'Synthetic answer.', source: 'user' }] });
+    writeFileSync(planPath, planText);
     const ok = gate([]);
     assert.equal(ok.code, 0, ok.text);
     assert.match(ok.text, /\| Portfolio URL \| ok \| \(checked as a boolean\) \| matches \|/);
     assert.match(ok.text, /\| Gender \| ok \| \(hidden\) \| \(hidden\) \|/);
-    assert.match(ok.text, /\| Why Example Co\? \| not in plan \| {2}\| Synthetic answer\. \|/);
+    assert.match(ok.text, /\| Why Example Co\? \| ok \| Synthetic answer\. \| Synthetic answer\. \|/);
     assert.match(ok.text, /they clicked Submit themselves/);
     assert.match(ok.text, /Submit\?$/m);
     assert.match(ok.text, /student\/scripts\/applied\.mjs --batch-id/);
@@ -137,6 +145,9 @@ test('apply-gate record: read-back table, radio flip, other form, stale table, a
     assert.equal(batchCli(r, ['approve', id, 'approve all']).code, 3, 'an application batch is never approved');
     assert.equal((await readLog(pack(r))).length, 0, 'no refused submit and no batch approval logged anything');
     read({ why: 'Edited after they looked.' });
+    assert.match(gate(SUB).text, /\| Why Example Co\? \| MISMATCH \| Synthetic answer\. \| Edited after they looked\. \|/);
+    // An option text the page re-rendered still compares ok, but it is not the table the student saw.
+    read({ genderText: 'decline to self-identify' });
     assert.match(gate(SUB).text, /changed since the student saw it/);
     read({ name: 'Parsed From Resume' });
     gate([]);
@@ -158,9 +169,9 @@ test('apply-gate record: read-back table, radio flip, other form, stale table, a
 function gateFixture(r, id, n = 1) {
   const link = `https://boards.greenhouse.io/exampleco${n}/jobs/${99 + n}`;
   mkdirSync(join(r.data, 'fill-plans', id), { recursive: true });
-  writeFileSync(join(r.data, 'fill-plans', id, `${n}.json`), JSON.stringify({ url: link, link, company: `Example Co ${n}`, role: 'Software Engineering Intern', score: 4.2, tab: { url: link }, fields: [{ selector: '#name', label: 'Full name', kind: 'text', value: 'Jordan Testwell' }] }));
+  writeFileSync(join(r.data, 'fill-plans', id, `${n}.json`), JSON.stringify({ url: link, link, company: `Example Co ${n}`, role: 'Software Engineering Intern', score: 4.2, tab: { url: link }, fields: [{ selector: '#name', label: 'Full name', kind: 'text', value: 'Jordan Testwell' }, { selector: '#phone', label: 'Phone', kind: 'tel', value: '408-555-0123' }, { selector: '#why', label: 'Why us?', kind: 'textarea', value: 'Synthetic answer.', source: 'user' }] }));
   const readFile = join(r.root, `read-${n}.json`);
-  const read = (why = 'Synthetic answer.') => writeFileSync(readFile, JSON.stringify({ url: link, fields: [{ selector: '#name', label: 'Full name', type: 'text', required: true, value: 'Jordan Testwell' }, { selector: '#why', label: 'Why us?', type: 'textarea', value: why }] }));
+  const read = (why = 'Synthetic answer.', phone = '(408) 555-0123') => writeFileSync(readFile, JSON.stringify({ url: link, fields: [{ selector: '#name', label: 'Full name', type: 'text', required: true, value: 'Jordan Testwell' }, { selector: '#phone', label: 'Phone', type: 'tel', value: phone }, { selector: '#why', label: 'Why us?', type: 'textarea', value: why }] }));
   const gate = (args) => {
     const out = spawnSync(process.execPath, [join(PACK_ROOT, 'scripts', 'apply-gate.mjs'), ...args, '--batch-id', id, '--item', String(n), '--root', r.root, '--data-dir', r.data], { cwd: PACK_ROOT, encoding: 'utf8', timeout: 60000, env: { ...process.env, CAREER_OPS_SCHEDULED: '', CAREER_OPS_HEADLESS: '', CLAUDE_CODE_ENTRYPOINT: '' } });
     return { code: out.status, text: `${out.stdout ?? ''}${out.stderr ?? ''}` };
@@ -174,7 +185,14 @@ test('M-004-S10 a form changed after the summary, or a reached submit cap, refus
     const one = gateFixture(r, id, 1);
     one.read();
     assert.equal(one.record().code, 0);
+    // ISS-24: the answer is in the plan, so a real edit is a MISMATCH; a change the comparison allows (spacing) still
+    // differs from the table the student saw.
     one.read('Edited after the student saw the summary.');
+    const edited = one.record(['--submit', '--words', 'submit it', '--go']);
+    assert.equal(edited.code, 3, edited.text);
+    assert.match(edited.text, /\| Why us\? \| MISMATCH \| Synthetic answer\. \| Edited after the student saw the summary\. \|/);
+    // A phone the page reformatted still compares ok, but it is not the table the student saw.
+    one.read('Synthetic answer.', '408 555 0123');
     const changed = one.record(['--submit', '--words', 'submit it', '--go']);
     assert.equal(changed.code, 3, changed.text);
     assert.match(changed.text, /the form changed since the student saw it/);

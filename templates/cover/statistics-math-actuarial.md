@@ -3,4 +3,4 @@ I am applying for the {role} role at {company}.
 
 In my quantitative work I {proof_1}. I also {proof_2}. I learned to check every model's assumptions and to explain the result in plain terms.
 
-I would bring that rigor and clear communication to {company}. Thank you for your consideration; I would welcome a conversation about the role.
+I would bring that rigor and clear communication to your team. Thank you for your consideration; I would welcome a conversation about the role.

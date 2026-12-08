@@ -104,8 +104,10 @@ test('M-002-S21 compat-hash --write rewrites only budgetSha256, keeping key orde
 // again (was 094e5f26009a982b...).
 // The submit approval as the session model's judgment of the reply (owner decision 2026-12-08: log apply.pending takes
 // --go next to the reply, refuses a go the words contradict and marks the row go=1) moved it again (was 0492b535507196e6...).
+// Fix-all 2026-12-08 G2 (ISS-04: a submit the student clicked is logged past a cap with over_cap=yes; DIF-065: the
+// per-company and Easy Apply caps re-checked under the lock) moved it again (was 3a32abaa415db8e1...).
 test('M-001-S13-vuak keep: scripts/budget.mjs and compat.json budgetSha256 stay byte-identical', () => {
-  const PINNED = '3a32abaa415db8e15fb4cdd7f674bc6f725e370917b244cb6e1552e159852522';
+  const PINNED = '20738026c83af96db5b510aa17d249bc83e3665cd19493d8db7fe13e2f14c42f';
   assert.equal(sha(join(PACK_ROOT, 'scripts', 'budget.mjs')), PINNED);
   assert.equal(JSON.parse(readFileSync(join(PACK_ROOT, 'compat.json'), 'utf8')).budgetSha256, PINNED);
 });

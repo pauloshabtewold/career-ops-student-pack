@@ -3,4 +3,4 @@ I am applying for the {role} role at {company}.
 
 In my business work I {proof_1}. I also {proof_2}. I learned to test ideas, measure what worked and share the results clearly.
 
-I would bring that customer focus and steady execution to {company}. Thank you for considering my application; I would welcome a conversation.
+I would bring that customer focus and steady execution to your team. Thank you for considering my application; I would welcome a conversation.

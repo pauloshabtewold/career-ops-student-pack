@@ -23,7 +23,11 @@ test('an emptied batch page has no approve prompt, list says nothing to fill, ap
     assert.match(page, /Type: done, check again/);
     const lines = [];
     await main(['list', '--root', r.root, '--data-dir', r.data], { say: (l) => lines.push(l) });
-    assert.match(lines.join('\n'), new RegExp(`${id}: 0 item\\(s\\), nothing to fill`));
+    // DIF-062: the CAPTCHA job keeps its number on the page, marked finish yourself, so list counts it and still has
+    // nothing to fill.
+    assert.match(page, /^1\. Example Co 1 \| Data Intern/m);
+    assert.match(page, /finish yourself \(CAPTCHA\); never submitted for you/);
+    assert.match(lines.join('\n'), new RegExp(`${id}: 1 item\\(s\\), nothing to fill`));
     const said = [];
     const runner = () => assert.fail('budget.mjs must not be called for an empty batch');
     assert.equal(await main(['approve', id, 'approve all', '--root', r.root, '--data-dir', r.data], { say: (l) => said.push(l), runner }), 3);

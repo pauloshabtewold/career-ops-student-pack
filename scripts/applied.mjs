@@ -66,7 +66,7 @@ export async function logSubmit({ plan, paths, batchId, item, kind = 'apply', de
   // The student clicked Submit themselves: their click is the approval of the pending row.
   const steps = [
     ...(mine.some((r) => r.action === 'apply.pending' && !released.has(r)) ? [] : [['apply.pending', '--kind', action, '--approval', 'user clicked submit', '--user-clicked']]),
-    [action, ...(plan.track ? ['--track', plan.track] : [])],
+    [action, '--user-clicked', ...(plan.track ? ['--track', plan.track] : [])],
   ];
   for (const [step, ...extra] of steps) {
     const res = run(process.execPath, [join(paths.packRoot, 'scripts', 'budget.mjs'), 'log', step, ...extra, ...common], { cwd: paths.root });
@@ -76,6 +76,8 @@ export async function logSubmit({ plan, paths, batchId, item, kind = 'apply', de
       return false;
     }
     say(`budget: logged ${step} for item ${item} of ${batchId}`);
+    // A cap stops only the session's clicks; this submit already went out, so it is logged past the cap and flagged.
+    if (/\(over cap: /.test(line)) say(`budget: warning: item ${item} of ${batchId} went past a submit cap; ${step} is logged with over_cap=yes (${line})`);
   }
   return true;
 }

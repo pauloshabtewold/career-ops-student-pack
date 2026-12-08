@@ -40,7 +40,9 @@ const SW_POSTING = 'Initech Backend Engineering Intern, Summer 2027, remote (US)
 const SW = { cv: SW_CV, answers: {}, posting: SW_POSTING, company: 'Initech', role: 'Backend Engineering Intern (Python)' };
 
 test('p7 bug 2: "REST APIs" is grounded by the cv\'s "REST API" and "backend" names the wanted job; invented facts still fail', () => {
-  assert.deepEqual(factCheck('For a course scheduler web app I built REST APIs with Node and PostgreSQL. I want to keep doing backend work at Initech.', SW), []);
+  assert.deepEqual(factCheck('For a course scheduler web app I built REST APIs with Node and PostgreSQL. I want to keep doing backend work on your team.', SW), []);
+  // DIF-053: "backend work at Initech" names the company outside the honest frames, so the name fails closed.
+  assert.deepEqual(factCheck('For a course scheduler web app I built REST APIs with Node and PostgreSQL. I want to keep doing backend work at Initech.', SW), ['Initech']);
   assert.deepEqual(factCheck('I built REST APIs at Globex Labs.', SW), ['Globex Labs'], 'an invented employer');
   assert.ok(factCheck('I built GraphQL APIs for the scheduler.', SW).some((x) => /GraphQL/.test(x)), 'an invented skill');
   assert.ok(factCheck('I built REST APIs that served 5000 users.', SW).includes('5000'), 'an invented metric');

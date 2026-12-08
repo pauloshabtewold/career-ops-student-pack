@@ -18,7 +18,8 @@ test('a student claim without a first-person pronoun is grounded by cv.md only, 
 
 test('r4: a statement about the company is no longer grounded by the posting; a tool the cv lacks is flagged', () => {
   assert.deepEqual(check('Your team uses Tableau for reporting.', SRC), ['Tableau']);
-  assert.deepEqual(lower(check('Acme uses Snowflake and Looker.', SRC)), ['looker', 'snowflake']);
+  // DIF-053: a sentence about the company names it outside the honest frames, so the name fails closed too.
+  assert.deepEqual(lower(check('Acme uses Snowflake and Looker.', SRC)), ['acme', 'looker', 'snowflake']);
   assert.deepEqual(check('The company uses Tableau.', SRC), ['Tableau']);
   assert.deepEqual(check('Your team uses Python and SQL.', SRC), [], 'tools in the cv pass');
 });
@@ -39,7 +40,9 @@ test('the role title grounds only as the target role name; a claim to have held 
   const held = { ...SRC, cv: `${CV}- Data Analyst Intern, Example Robotics, Jun 2025 - Aug 2025\n` };
   for (const s of claims) assert.deepEqual(check(s, held), [], s);
   assert.deepEqual(check('I am applying for the Data Analyst Intern role.', SRC), []);
-  assert.deepEqual(check('I would love to work as a Data Analyst Intern at Acme.', SRC), []);
+  // DIF-053: the company passes only where the frame ends the sentence ("work at Acme as a <role>").
+  assert.deepEqual(check('I would love to work as a Data Analyst Intern at Acme.', SRC), ['Acme']);
+  assert.deepEqual(check('I would love to work at Acme as a Data Analyst Intern.', SRC), []);
 });
 
 // Review r2 (MUST-1, MUST-2, S-C): the posting grounds only a strict company-needs sentence; the company name and role
@@ -77,8 +80,10 @@ test('S-C: number words with a unit are numbers grounded by cv.md only', () => {
 
 test('controls: a cv-grounded claim and the role name pass; r4: company-needs sentences naming a tool the cv lacks are flagged', () => {
   assert.deepEqual(check('Your team uses Tableau for reporting.', SRC2), ['Tableau']);
-  assert.deepEqual(check('Acme relies on Snowflake.', SRC2), ['Snowflake']);
-  assert.deepEqual(check('Acme relies on SQL.', SRC2), []);
+  // DIF-053: a company-needs sentence names the company outside the honest frames, so the name fails closed.
+  assert.deepEqual(check('Acme relies on Snowflake.', SRC2), ['Acme', 'Snowflake']);
+  assert.deepEqual(check('Acme relies on SQL.', SRC2), ['Acme']);
+  assert.deepEqual(check('Your team relies on SQL.', SRC2), []);
   assert.deepEqual(check('I built SQL reports for 3 teams.', { ...SRC2, cv: `${CV}- built SQL reports for 3 teams\n` }), []);
   assert.deepEqual(check('I am applying for the Tableau Developer Intern role.', { ...SRC2, role: 'Tableau Developer Intern' }), []);
   assert.deepEqual(check('I was excited to apply as a Data Analyst Intern.', SRC2), []);
@@ -220,7 +225,9 @@ test('r4: quantities are grounded by the same expression or its numeric equivale
 });
 
 test('r4: the company and role pass as names in fixed contexts only', () => {
-  for (const s of ['I am excited to apply to Acme.', 'Dear Acme hiring team,', "Acme's mission fits my goals.", 'I would be glad to start as the Data Analyst Intern.', 'I am applying for the Data Analyst Intern role at Acme.', 'I want to join Acme as a Data Analyst Intern.']) assert.deepEqual(check(s, C3), [], s);
+  for (const s of ['I am excited to apply to Acme.', 'Dear Acme hiring team,', 'I would be glad to start as the Data Analyst Intern.', 'I am applying for the Data Analyst Intern role at Acme.', 'I want to join Acme as a Data Analyst Intern.']) assert.deepEqual(check(s, C3), [], s);
+  // DIF-053: "<Company>'s mission" is not an honest frame.
+  assert.deepEqual(check("Acme's mission fits my goals.", C3), ['Acme']);
   assert.deepEqual(check('I am applying for the Tableau Developer Intern role.', { ...C3, role: 'Tableau Developer Intern' }), []);
   assert.deepEqual(check('I was excited to apply as a Data Analyst Intern.', C3), []);
   assert.deepEqual(check('Acme taught me SQL.', C3), ['Acme']);
@@ -243,9 +250,9 @@ const HONEST = [
   { company: 'Acme Analytics', role: 'Data Analyst Intern', flagged: 0, posting: 'Acme Analytics is hiring a Data Analyst Intern. You will use SQL, Python and Tableau to build reports for our operations team.',
     p: 'I am applying for the Data Analyst Intern role at Acme Analytics. Last summer at Example Health Partners I wrote SQL queries for weekly patient-wait reports and built 3 Excel dashboards that 2 clinic managers used. In the Example State Psychology Lab I ran R scripts for regression analysis on a 1,200-person survey. Your operations team uses SQL and Python, and those are the tools I use most. I would bring careful data cleaning and clear reporting to your team.' },
   { company: 'Northwind Health', role: 'Business Intelligence Intern', flagged: 1, posting: 'Northwind Health needs a BI intern comfortable with SQL and Power BI. Our analytics group relies on Excel and Power BI for clinic reporting.',
-    p: 'I am excited to apply to Northwind Health for the Business Intelligence Intern position. As a Data Intern at Example Health Partners, I built Excel dashboards for clinic managers and cleaned survey data in Python with pandas. Northwind Health relies on Excel for clinic reporting, and Excel dashboards were a core part of my internship. I am finishing a B.S. in Statistics at Example State University with a 3.7 GPA. I would welcome the chance to learn Power BI on your team.' },
+    p: 'I am excited to apply for the Business Intelligence Intern position at Northwind Health. As a Data Intern at Example Health Partners, I built Excel dashboards for clinic managers and cleaned survey data in Python with pandas. Your team relies on Excel for clinic reporting, and Excel dashboards were a core part of my internship. I am finishing a B.S. in Statistics at Example State University with a 3.7 GPA. I would welcome the chance to learn Power BI on your team.' },
   { company: 'Contoso Mobility', role: 'Data Science Intern', flagged: 1, posting: 'Contoso Mobility builds ride forecasting models in Python. The data science team uses scikit-learn, pandas and Airflow.',
-    p: 'Forecasting demand is the problem I enjoy most, which is why the Data Science Intern role at Contoso Mobility stands out to me. For a class project I built a bike share demand model in Python with pandas and scikit-learn that forecast daily rides from a city open-data set. Your data science team uses pandas and scikit-learn, so I could contribute from the start. I also bring regression experience from the Example State Psychology Lab. I am glad to learn Airflow and the rest of your stack.' },
+    p: 'Forecasting demand is the problem I enjoy most, which is why I am applying for the Data Science Intern role at Contoso Mobility. For a class project I built a bike share demand model in Python with pandas and scikit-learn that forecast daily rides from a city open-data set. Your data science team uses pandas and scikit-learn, so I could contribute from the start. I also bring regression experience from the Example State Psychology Lab. I am glad to learn Airflow and the rest of your stack.' },
 ];
 
 test('r4: honest letters flag only the by-design "learn <tool the cv lacks>" sentences', () => {
@@ -332,14 +339,14 @@ const R5_SHOULD_FLAG = [
 const R5_PASS = [
   'I would love to join Acme.',
   'I am applying to Acme.',
-  "Acme's mission excites me.",
-  'I was excited to apply as a Data Analyst Intern at Acme.',
-  'At Acme I would build clear SQL reports.',
-  'I would bring my SQL skills to Acme as the Data Analyst Intern.',
+  "Your team's mission excites me.",
+  'I am excited to apply to Acme as a Data Analyst Intern.',
+  'On your team I would build clear SQL reports.',
+  'I would love to bring my SQL skills to Acme as the Data Analyst Intern.',
   'I hope to join as the Data Analyst Intern.',
-  'I am drawn to Acme because I built SQL reports at Example Logistics.',
-  'I built SQL reports at Example Logistics, and I want to do the same at Acme.',
-  "I was impressed by Acme's reports.",
+  'I am drawn to your team because I built SQL reports at Example Logistics.',
+  'I built SQL reports at Example Logistics, and I want to do the same on your team.',
+  "I was impressed by your team's reports.",
   'First, I built weekly SQL reports at Example Logistics.',
   'At first I found SQL hard.',
   'Your team is my first choice for this summer.',
@@ -361,6 +368,22 @@ test('r5: every r4 should-flag probe is flagged', () => {
 test('r5: apply, join and wish sentences, honest ordinals and grammar words pass', () => {
   const flaggedControls = R5_PASS.map((s) => [s, check(s, S5)]).filter(([, r]) => r.length);
   assert.deepEqual(flaggedControls, []);
+});
+
+// DIF-053: the company passes only in the honest frames; these honest-sounding sentences name it outside them, so the
+// name fails closed (the letter prompt says "your team" there instead).
+const R5_COMPANY_OUTSIDE = [
+  "Acme's mission excites me.",
+  'I was excited to apply as a Data Analyst Intern at Acme.',
+  'At Acme I would build clear SQL reports.',
+  'I would bring my SQL skills to Acme as the Data Analyst Intern.',
+  'I am drawn to Acme because I built SQL reports at Example Logistics.',
+  'I built SQL reports at Example Logistics, and I want to do the same at Acme.',
+  "I was impressed by Acme's reports.",
+];
+
+test('DIF-053 r5: the company named outside the honest frames fails closed', () => {
+  for (const s of R5_COMPANY_OUTSIDE) assert.deepEqual(check(s, S5), ['Acme'], s);
 });
 
 test('r5: exact items for the new quantity forms and names', () => {
@@ -456,9 +479,9 @@ morgan@example.com
 Excel (pivot tables, VLOOKUP), SQL, Python, pandas, communication
 `;
 const BLUEFIN_LETTERS = [
-  'I am applying for the Data Analyst Intern role at Bluefin Outfitters because I like turning messy data into something a team can act on. Last summer at Example Freight Co., I built weekly Excel reports on late shipments for the operations manager and wrote SQL queries to pull order data. I also cleaned the tracking sheet and fixed errors that had been slowing the team down. I would bring that same care to your analytics team.',
+  'I am applying for the Data Analyst Intern role at Bluefin Outfitters. I like turning messy data into something a team can act on. Last summer at Example Freight Co., I built weekly Excel reports on late shipments for the operations manager and wrote SQL queries to pull order data. I also cleaned the tracking sheet and fixed errors that had been slowing the team down. I would bring that same care to your analytics team.',
   'My coursework in business analytics at Example State University taught me to start with the question before touching the data. In a course project I forecast bike-share demand in Python with pandas and presented the results to my class. That project showed me how much a clear explanation matters, and it is a big part of why I want to join Bluefin Outfitters. I am eager to learn how a retailer uses data to make decisions.',
-  'Working as a student assistant at the Example State Library, I answered patron questions every day and trained 4 new assistants, so I am used to explaining things simply and patiently. At Example Freight Co., I used Excel pivot tables and SQL to keep shipment data accurate, and I enjoyed sharing what I found with the operations manager. I would welcome the chance to bring that attention to detail to Bluefin Outfitters as the Data Analyst Intern.',
+  'Working as a student assistant at the Example State Library, I answered patron questions every day and trained 4 new assistants, so I am used to explaining things simply and patiently. At Example Freight Co., I used Excel pivot tables and SQL to keep shipment data accurate, and I enjoyed sharing what I found with the operations manager. I would love to bring that attention to detail to Bluefin Outfitters as the Data Analyst Intern.',
 ];
 const flaggedSentencesOf = (p, src) => p.split(/(?<=[.!?])\s+(?=[A-Z])/).filter((s) => check(s, src).length > 0);
 
@@ -654,11 +677,11 @@ test('r6: used, using, doing and going reduce to their base forms', () => {
 });
 
 const HONEST6 = [
-  ['nw', 'I am excited to apply for the Data Analyst Intern role at Northwind Health because I want my work with data to help people. Last summer, as an Operations Intern at Example Logistics, I wrote SQL queries to track shipment delays for the warehouse team and built Excel reports with pivot tables for the operations manager. I also automated a weekly data pull with a Python script, which freed up time for analysis instead of copying numbers. In a class project I analyzed public taxi trip data in Python and presented my findings to the class, which taught me to explain results in plain terms. My coursework in Statistics and Database Systems at Example University has given me a solid base, and I would bring the same care and curiosity to your analytics team.'],
-  ['ct', "Contoso Retail's focus on turning sales and inventory data into clear decisions is exactly the kind of work I want to do as a Business Intelligence Intern. During my internship at Example Logistics, I built Excel reports with pivot tables for the operations manager and wrote SQL queries to track shipment delays. When the same data pull came up every week, I automated it with a Python script so the team could spend more time on what the numbers meant. I am studying Information Systems at Example University, where courses in Business Analytics and Database Systems have shaped how I approach a problem: start with the question, check the data, then explain the answer simply. I would welcome the chance to join Contoso Retail and help automate recurring reports for your team."],
-  ['fb', "I am applying for the Marketing Analytics Intern position at Fabrikam because I enjoy using data to understand what people want. At Example Logistics last summer, I wrote SQL queries and built Excel reports that helped the operations manager see where shipments were running late. I learned to keep reports simple and to check every number before sharing it. In a class project, I analyzed public taxi trip data in Python and presented my findings, and I found that a clear chart often matters more than a complex model. I am pursuing a B.S. in Information Systems at Example University, and I am eager to bring my Excel, SQL and Python skills to Fabrikam's marketing team and learn how great campaigns are measured."],
-  ['ts', 'I am applying for the Operations Analyst Intern role at Tailspin Freight because I have already seen how much good data matters in moving goods on time. As an Operations Intern at Example Logistics last summer, I wrote SQL queries to track shipment delays for the warehouse team and built Excel reports with pivot tables for the operations manager. I also automated a weekly data pull with a Python script, which made the reports faster to prepare. My Information Systems coursework at Example University, including Statistics and Database Systems, gave me the foundation for that work. I would be glad to bring my SQL, Excel and Python skills to Tailspin Freight and keep learning from your operations analytics group.'],
-  ['nw', 'My internship at Example Logistics taught me that a clear report can change how a team works. As an Operations Intern, I wrote SQL queries to track shipment delays and built Excel reports with pivot tables that the operations manager used to follow up with the warehouse team. To save time each week, I automated a recurring data pull with a Python script. At Example University I study Information Systems, and my Statistics and Database Systems courses taught me to check my work and document what I find. I would love to join Northwind Health as the Data Analyst Intern and help your analytics team give clinicians data they can trust.'],
+  ['nw', 'I am excited to apply for the Data Analyst Intern role at Northwind Health. I want my work with data to help people. Last summer, as an Operations Intern at Example Logistics, I wrote SQL queries to track shipment delays for the warehouse team and built Excel reports with pivot tables for the operations manager. I also automated a weekly data pull with a Python script, which freed up time for analysis instead of copying numbers. In a class project I analyzed public taxi trip data in Python and presented my findings to the class, which taught me to explain results in plain terms. My coursework in Statistics and Database Systems at Example University has given me a solid base, and I would bring the same care and curiosity to your analytics team.'],
+  ['ct', "Your team's focus on turning sales and inventory data into clear decisions is exactly the kind of work I want to do as a Business Intelligence Intern. During my internship at Example Logistics, I built Excel reports with pivot tables for the operations manager and wrote SQL queries to track shipment delays. When the same data pull came up every week, I automated it with a Python script so the team could spend more time on what the numbers meant. I am studying Information Systems at Example University, where courses in Business Analytics and Database Systems have shaped how I approach a problem: start with the question, check the data, then explain the answer simply. I would welcome the chance to help automate recurring reports for your team."],
+  ['fb', "I am applying for the Marketing Analytics Intern position at Fabrikam. I enjoy using data to understand what people want. At Example Logistics last summer, I wrote SQL queries and built Excel reports that helped the operations manager see where shipments were running late. I learned to keep reports simple and to check every number before sharing it. In a class project, I analyzed public taxi trip data in Python and presented my findings, and I found that a clear chart often matters more than a complex model. I am pursuing a B.S. in Information Systems at Example University, and I am eager to bring my Excel, SQL and Python skills to your marketing team and learn how great campaigns are measured."],
+  ['ts', 'I am applying for the Operations Analyst Intern role at Tailspin Freight. I have already seen how much good data matters in moving goods on time. As an Operations Intern at Example Logistics last summer, I wrote SQL queries to track shipment delays for the warehouse team and built Excel reports with pivot tables for the operations manager. I also automated a weekly data pull with a Python script, which made the reports faster to prepare. My Information Systems coursework at Example University, including Statistics and Database Systems, gave me the foundation for that work. I would be glad to bring my SQL, Excel and Python skills to your team and keep learning from your operations analytics group.'],
+  ['nw', 'My internship at Example Logistics taught me that a clear report can change how a team works. As an Operations Intern, I wrote SQL queries to track shipment delays and built Excel reports with pivot tables that the operations manager used to follow up with the warehouse team. To save time each week, I automated a recurring data pull with a Python script. At Example University I study Information Systems, and my Statistics and Database Systems courses taught me to check my work and document what I find. I would love to join Northwind Health as the Data Analyst Intern. I want to help your analytics team give clinicians data they can trust.'],
   ['ct', 'I would love to join Contoso Retail as the Business Intelligence Intern. Last summer at Example Logistics, I built Excel reports with pivot tables for the operations manager and wrote SQL queries to track shipment delays for the warehouse team. I noticed the same data pull took time every week, so I automated it with a Python script. In a class project, I analyzed public taxi trip data in Python and presented my findings to the class, which taught me to explain numbers in plain language. My Information Systems and Business Analytics coursework at Example University has prepared me to learn quickly and to work carefully with data.'],
 ];
 

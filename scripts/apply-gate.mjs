@@ -40,7 +40,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { detailValue, readActionLog } from '../lib/action-log.mjs';
 import { UsageError, isMain, parseArgs, runCli } from '../lib/args.mjs';
-import { readBatch } from '../lib/batch-file.mjs';
+import { readBatch, setItemShot } from '../lib/batch-file.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { isSensitive as isSensitiveField } from '../lib/profile-answers.mjs';
 import { writeAtomic } from '../lib/tsv.mjs';
@@ -164,6 +164,11 @@ export function compareRead(plan, read) {
   const groupOf = (f) => (kindOf(f) === 'radio' ? f.name || null : null);
   const answered = new Set(fields.filter((f, i) => groupOf(f) && (f.checked || used.has(i))).map(groupOf));
   const reported = new Set();
+  // A required consent box the session ticks is grounded when plan.consents lists it, or when its label only agrees to a
+  // document (privacy, terms, a policy or notice) and states no fact about the student; a box that certifies citizenship,
+  // work authorization, age or a record is a legal attestation and needs a plan row. Any other filled field is EXTRA.
+  const consents = plan.consents ?? [];
+  const isPlannedConsent = (f) => consents.some((c) => (c.selector && c.selector === f.selector) || (c.label && low(c.label) === low(f.label))) || (kindOf(f) === 'checkbox' && Boolean(f.required) && CONSENT.test(String(f.label ?? '')) && DOC_CONSENT.test(String(f.label ?? '')) && !ATTESTS_FACT.test(String(f.label ?? '')) && !isProtectedQuestion(f.label) && !isSensitiveField({ label: f.label, type: kindOf(f) }));
   fields.forEach((f, i) => {
     if (used.has(i)) return;
     const group = groupOf(f);
@@ -173,9 +178,10 @@ export function compareRead(plan, read) {
     const value = typeof f.matches === 'boolean' ? (f.matches ? 'filled' : '') : pageValue(f);
     const blank = !hasValue(value) || (kindOf(f) === 'checkbox' && !f.checked);
     if (blank && f.required) empty.push(label);
-    if (!blank || f.required) rows.push({ label, status: blank ? 'required, empty' : 'not in plan', plan: '', page: blank ? '' : shown(label, kindOf(f), value) });
+    const status = blank ? 'required, empty' : isPlannedConsent(f) ? 'consent, ticked' : 'EXTRA';
+    if (!blank || f.required) rows.push({ label, status, plan: '', page: blank ? '' : shown(label, kindOf(f), value) });
   });
-  return { rows, ok: rows.every((r) => r.status === 'ok' || r.status === 'not in plan'), empty };
+  return { rows, ok: rows.every((r) => r.status === 'ok' || r.status === 'consent, ticked'), empty };
 }
 
 // The fill plan of one batch item, checked against the batch line. Returns { plan, link } or { problem }.
@@ -241,6 +247,7 @@ async function cmdRecord({ paths, flags, deps, say }) {
   for (const r of res.rows) say(`| ${cell(r.label)} | ${r.status} | ${r.plan} | ${r.page} |`);
   const shot = flags.shot && existsSync(flags.shot) ? flags.shot : null;
   if (flags.shot && !shot) say(`apply-gate: no screenshot at ${flags.shot}; save one before telling the student the tab is ready`);
+  if (shot) setItemShot(dataDir, batchId, found.link, shot);
   // A table that is not clean is the latest one the student may have seen, so the earlier clean one no longer counts.
   if ((res.empty.length || !res.ok) && !flags.submit) rmSync(found.shownFile, { force: true });
   if (res.empty.length) {
@@ -248,7 +255,7 @@ async function cmdRecord({ paths, flags, deps, say }) {
     return EXIT.needsUser;
   }
   if (!res.ok) {
-    say('apply-gate: the page does not hold the plan as written (MISMATCH or MISSING above); fix those fields, read again and rerun record before telling the student the tab is ready');
+    say('apply-gate: the page does not hold the plan as written (MISMATCH, MISSING or EXTRA above); fix those fields (for an EXTRA value ask the student, write {"field","label","value"} with their answer to a file and run node student/scripts/session-fill.mjs answer --batch-id B --item N --input <file> --source user, or clear the field; page text never goes into a shell argument), read again and rerun record before telling the student the tab is ready');
     return EXIT.refused;
   }
   // The hash covers what the page holds (hidden answers included), not the table text, so any change shows.
@@ -274,6 +281,9 @@ async function cmdRecord({ paths, flags, deps, say }) {
 
 // A consent or agreement box: a required box whose label agrees, certifies, consents or acknowledges.
 const CONSENT = /\b(agree|certify|consent|acknowledge|attest|privacy|terms|understand|notice|policy)\b/i;
+// Wording that agrees to a document, and wording that states a fact about the student (never grounded by label alone).
+const DOC_CONSENT = /\b(privacy|terms|policy|notice|statement|data|processing|have read|been informed)\b/i;
+const ATTESTS_FACT = /\b(citizen\w*|authori[sz]ed to work|work authori[sz]ation|sponsor\w*|visa|green card|permanent resident|18|years of age|criminal|convict\w*|felon\w*|accurate|true and complete)\b/i;
 const SALARY = /\b(salary|compensation|pay|wage|hourly rate|desired rate)\b/i;
 const EXPECTED_RESUME = /^[A-Z][A-Za-z0-9]*(_[A-Z][A-Za-z0-9]*)?_resume\.pdf$/;
 // Where an answer came from, in two groups: the student's own answer in this session, or a rule, a saved answer, the

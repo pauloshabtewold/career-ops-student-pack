@@ -3,4 +3,4 @@ I am applying for the {role} role at {company}.
 
 In my finance work I {proof_1}. I also {proof_2}. That experience taught me to be precise with numbers and clear about what they mean.
 
-I would bring that precision and steady work habit to {company}. Thank you for considering my application; I would be glad to discuss the role.
+I would bring that precision and steady work habit to your team. Thank you for considering my application; I would be glad to discuss the role.

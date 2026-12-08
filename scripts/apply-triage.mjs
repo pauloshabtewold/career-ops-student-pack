@@ -5,12 +5,14 @@
 // missing= note. FAIL, SKIP and EXPIRED go to Skipped. BROWSER moves
 // the row to Flagged because the JD must be read in the browser. EXPIRED and BROWSER also act on Flagged rows;
 // dead is dead wherever the row sits.
+// When one verdict key names two or more open rows (Pending and Flagged) the verdict cannot say which row it scored, so
+// it is refused, every row it names stays as it is and the refusal line names them (port of the personal rule, DIF-061).
 // Usage: apply-triage.mjs <results.txt> [--data-dir D] [--dry-run]    prints JSON counts
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { UsageError, parseArgs, runCli, isMain } from '../lib/args.mjs';
 import { LockTimeoutError, withLock } from '../lib/dir-lock.mjs';
-import { appendLines, ensureSections, formatRow, getSection, parsePipeline, parseRow, serializePipeline } from '../lib/pipeline-md.mjs';
+import { appendLines, ensureSections, formatRow, getSection, parsePipeline, parseRow, sectionRows, serializePipeline } from '../lib/pipeline-md.mjs';
 import { createClock } from '../lib/clock.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { VERDICT_RE } from '../lib/triage-verdict.mjs';
@@ -77,7 +79,7 @@ function judgedRow(row, v, verdict, acc) {
 function triageLine(line, name, verdicts, acc) {
   const row = parseRow(line);
   const v = row && verdicts.get(row.url);
-  if (!v) return [line];
+  if (!v || acc.refused.has(row.url)) return [line];
   const inFlagged = name === 'Flagged';
   let { verdict } = v;
   if (inFlagged && verdict !== 'EXPIRED' && verdict !== 'BROWSER') return [line];
@@ -93,12 +95,29 @@ function triageLine(line, name, verdicts, acc) {
   return judgedRow(row, v, verdict, acc);
 }
 
+// Verdict keys that name two or more open rows (Pending and Flagged), with those rows, for the refusal lines.
+export function ambiguousKeys(doc, verdicts) {
+  const byKey = new Map();
+  for (const name of ['Pending', 'Flagged']) {
+    for (const { row } of sectionRows(doc, name)) {
+      if (!verdicts.has(row.url)) continue;
+      byKey.set(row.url, [...(byKey.get(row.url) ?? []), row]);
+    }
+  }
+  return new Map([...byKey].filter(([, rows]) => rows.length > 1));
+}
+
 // Mutates doc; returns counts. A row only moves once, and notes keep their order so diffs stay small. today stamps the
-// flagged= note of rows moved to Flagged.
-export function applyVerdicts(doc, verdicts, { today = createClock().today() } = {}) {
+// flagged= note of rows moved to Flagged; say receives one line per refused key.
+export function applyVerdicts(doc, verdicts, { today = createClock().today(), say = () => {} } = {}) {
   ensureSections(doc);
-  const counts = { PASS: 0, MARGINAL: 0, FAIL: 0, SKIP: 0, EXPIRED: 0, BROWSER: 0, notFound: 0 };
-  const acc = { counts, found: new Set(), toFlagged: [], toSkipped: [], today };
+  const counts = { PASS: 0, MARGINAL: 0, FAIL: 0, SKIP: 0, EXPIRED: 0, BROWSER: 0, notFound: 0, refused: 0 };
+  const ambiguous = ambiguousKeys(doc, verdicts);
+  for (const [key, rows] of ambiguous) {
+    say(`apply-triage: refused ${key}: it names ${rows.length} open rows (${rows.map((r) => `${r.company} / ${r.title}`).join('; ')}); both left unchanged`);
+  }
+  counts.refused = ambiguous.size;
+  const acc = { counts, found: new Set(ambiguous.keys()), refused: new Set(ambiguous.keys()), toFlagged: [], toSkipped: [], today };
   for (const name of ['Pending', 'Flagged']) {
     const sec = getSection(doc, name);
     sec.lines = sec.lines.flatMap((line) => triageLine(line, name, verdicts, acc));
@@ -109,12 +128,12 @@ export function applyVerdicts(doc, verdicts, { today = createClock().today() } =
   return counts;
 }
 
-export async function applyTriageFile({ pipelineFile, verdicts, dryRun = false, lockOptions, today = createClock().today() }) {
+export async function applyTriageFile({ pipelineFile, verdicts, dryRun = false, lockOptions, today = createClock().today(), say = (l) => console.error(l) }) {
   return withLock(
     pipelineFile,
     () => {
       const doc = parsePipeline(readFileSync(pipelineFile, 'utf8'));
-      const counts = applyVerdicts(doc, verdicts, { today });
+      const counts = applyVerdicts(doc, verdicts, { today, say });
       if (!dryRun) writeAtomic(pipelineFile, serializePipeline(doc));
       return counts;
     },

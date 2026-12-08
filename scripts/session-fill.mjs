@@ -62,7 +62,7 @@ import { canReuseProtected } from '../lib/shared/protected-answer.mjs';
 import { formReadFromPage, pageFillScript, pageReadFormScript } from '../lib/shared/page-read-form.mjs';
 import { checkSessionAnswer, markSession, parseSource } from '../lib/shared/session-answer.mjs';
 import { remainingCalls } from '../lib/shared/usage-cap.mjs';
-import { ensureBaseLetter, personalTies, writeCover } from './cover.mjs';
+import { ensureBaseLetter, personalTies, writeCover, writingRules } from './cover.mjs';
 import { namesCompany, previousLetters, referralFor, sessionDraft } from './fill-plan.mjs';
 
 const { HANDLING_CATEGORIES, RULE_CATEGORIES, handlingCategoryOf, readHandling, readRules, ruleAnswer, ruleCategoryOf, ruleProblems } = answerRules;
@@ -328,10 +328,12 @@ export function answerItem({ paths, flags, config, deps = {}, now = () => new Da
     return EXIT.ok;
   }
   backupOnce(file);
-  const filled = { ...field, value: res.value, source };
+  const at = now();
+  // The student's own answer carries the day it was given, an audit trail that holds no value beyond the field's own.
+  const filled = { ...field, value: res.value, source, ...(source === 'user' ? { at: at.slice(0, 10) } : {}) };
   const fields = index >= 0 ? plan.fields.map((f, i) => (i === index ? filled : f)) : [...(plan.fields ?? []), filled];
   let next = withNote(dropUnknown({ ...plan, fields }, field.label), `answered in the session: ${JSON.stringify(field.label)} from ${source}`);
-  next = markSession(next, [field.label], now());
+  next = markSession(next, [field.label], at);
   writePlan(file, next);
   say(`session-fill: item ${flags.item}: ${JSON.stringify(field.label)} recorded from ${source}`);
   // change --save already saved the answer the way the student chose, so nothing more is saved here.
@@ -398,7 +400,7 @@ function saveRule({ paths, positionals, flags, say, ruleField = {} }) {
     return EXIT.usage;
   }
   writeAtomic(file, mergeProfileAnswers(readFileSync(file, 'utf8'), patch));
-  say(`session-fill: saved rule ${category}: ${patch.rules[category]}`);
+  say(`session-fill: saved rule ${category}`);
   return EXIT.ok;
 }
 
@@ -491,6 +493,7 @@ export async function letterItem({ paths, batchId, item, today, deps = {}, now =
     cv, posting, answers: readProfileAnswers(paths.root) ?? {}, company: plan.company, role: plan.role, presets, signature: profile.candidate?.full_name ?? '', dataDir: paths.dataDir, date: today,
     agent: config.agent ?? 'claude', headless: deps.headless ?? runHeadless, baseLetter: (deps.ensureBaseLetter ?? ensureBaseLetter)({ dataDir: paths.dataDir, presets, cv, today }).text,
     ties: personalTies(paths.root, cv), avoid: commonPhrases(previousLetters(paths.dataDir, null)), limit: textBox ? readLimit(slot) : {}, callsLeft: LETTER_CALLS,
+    url: plan.url ?? plan.link ?? '', rules: writingRules(paths.root),
   });
   const path = typeof res === 'string' ? res : res?.path ?? null;
   const flags = typeof res === 'string' ? [] : res?.flags ?? (res?.flagged ? [String(res.flagged)] : []);

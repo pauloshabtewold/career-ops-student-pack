@@ -13,6 +13,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { fillPlans, formNeeds, planRow } from '../../scripts/fill-plan.mjs';
+import { writeCover } from '../../scripts/cover.mjs';
 import { readBatch } from '../../lib/batch-file.mjs';
 import { readMatches } from '../../lib/shared/form-answers.mjs';
 import { IDS_FILE } from '../../lib/shared/app-package.mjs';
@@ -48,7 +49,8 @@ const FILL = ['and', 'the', 'work', 'team', 'with', 'every', 'day', 'so', 'that'
 const words = (n) => Array.from({ length: n }, (_, i) => FILL[i % FILL.length]).join(' ');
 // A body-only letter of 3 paragraphs and 210 words that names the company and the role and states only cv facts.
 const LETTER = [
-  `I would like to join ${COMPANY} for the ${ROLE} role because your team writes Python services for real dispatch work. ${words(50)}.`,
+  // DIF-053: the company is named only in the honest opening frame; the rest says "your team".
+  `I am applying for the ${ROLE} role at ${COMPANY}. Your team writes Python services for real dispatch work, and I want to help. ${words(47)}.`,
   `In my internship I built a Python scheduling tool used by 3 teams, and I wrote 40 SQL queries for the weekly robot fleet report. ${words(45)}.`,
   `I would bring that same care to your dispatch team and to each report it needs. ${words(65)}.`,
 ];
@@ -175,6 +177,26 @@ test('P3-W5 fillPlans lists account sites for one sitting and the batch page poi
   assert.match(md, /read in full before you say submit: .*full\.md/);
   assert.ok(readBatch(r.dataDir, res.ids[0]).items[0].account);
   assert.ok(said.some((l) => /your base letter \(shown once/.test(l)));
+});
+
+test('DIF-050 a fill-plan run puts the modes/_custom.md Writing Rules into the writing prompt and passes them to writeCover', async (t) => {
+  const r = scratch(t);
+  mkdirSync(join(r.root, 'modes'), { recursive: true });
+  writeFileSync(join(r.root, 'modes', '_custom.md'), '# House rules\n\n## Writing Rules\n\n- Never use the word passionate.\n\n## Other\n\n- Not a writing rule.\n');
+  const s = stubs({ replies: [(o) => reply(o.prompt)] });
+  const covers = [];
+  const spy = async (opts) => {
+    covers.push(opts);
+    return writeCover(opts);
+  };
+  const said = [];
+  const res = await fillPlans({ paths: r.paths, rows: [row()], today: TODAY, deps: { ...s.deps, writeCover: spy, fieldsFor: () => FIELDS, runId: 'w50' }, say: (l) => said.push(l) });
+  assert.equal(res.ready, 1, said.join('\n'));
+  const prompt = writes(s.calls)[0].prompt;
+  assert.match(prompt, /## Writing Rules\n\n- Never use the word passionate\./);
+  assert.doesNotMatch(prompt, /Not a writing rule/);
+  assert.equal(covers.length, 1, 'the form has a cover slot, so writeCover runs once');
+  assert.equal(covers[0].rules, '## Writing Rules\n\n- Never use the word passionate.');
 });
 
 test('P3-W6 EEO, health and accommodation questions never reach the writing call or the reworded matches; negated saved answers pick No', async (t) => {

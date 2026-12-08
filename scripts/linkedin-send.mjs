@@ -203,6 +203,11 @@ async function cmdDone(ctx) {
 export async function main(argv = process.argv.slice(2), deps = {}) {
   const { command, flags } = parseArgs(argv, { commands: ['next', 'pending', 'done'], flags: { 'batch-id': 'string', item: 'int', url: 'string', 'page-file': 'string', pending: 'int' } });
   if (!command) throw new UsageError('use one of next, pending, done');
+  // Nothing sends unattended: the scheduled run (scheduled.mjs sets CAREER_OPS_SCHEDULED=1) never logs a pending or sent row.
+  if (command !== 'next' && (deps.env ?? process.env).CAREER_OPS_SCHEDULED === '1') {
+    (deps.say ?? ((l) => console.log(l)))(`linkedin-send: refused: linkedin-send.mjs ${command} never runs inside a scheduled run (CAREER_OPS_SCHEDULED=1); sends happen in your own session (batch ${flags.batchId ?? '?'} item ${flags.item ?? '?'}); click nothing`);
+    return EXIT.refused;
+  }
   const paths = resolvePaths({ root: flags.root, dataDir: flags.dataDir });
   const config = deps.config ?? (await loadStudentConfig({ root: paths.root })) ?? {};
   const clock = createClock({ today: flags.today, timezone: config.timezone, ...(deps.nowFn ? { nowFn: deps.nowFn } : {}) });

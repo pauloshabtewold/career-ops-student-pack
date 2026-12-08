@@ -3,4 +3,4 @@ I am applying for the {role} role at {company}.
 
 In my consulting work I {proof_1}. I also {proof_2}. Each project asked me to learn a new area quickly, structure the problem and present a clear recommendation.
 
-I would bring that structured thinking and client focus to {company}. Thank you for reading my application; I would be glad to talk about the role.
+I would bring that structured thinking and client focus to your team. Thank you for reading my application; I would be glad to talk about the role.

@@ -167,5 +167,7 @@ test('the read with the plan link checks is accepted by apply-gate record: plann
   // A required combobox the session picked by hand, with no plan row, is a filled field, not a required one left empty.
   const handPicked = compareRead({ fields: plan.fields.filter((f) => f.selector !== '#question_1') }, { url: 'https://job-boards.greenhouse.io/examplerobotics/jobs/7001', fields: read.fields });
   assert.equal(handPicked.empty.includes('Are you legally authorized to work in the United States?*'), false, JSON.stringify(handPicked.empty));
-  assert.deepEqual(handPicked.rows.find((r) => r.label === 'Are you legally authorized to work in the United States?*')?.status, 'not in plan');
+  // ISS-24: the hand-picked answer has no plan row, so it is EXTRA and the table is not clean until it is in the plan.
+  assert.deepEqual(handPicked.rows.find((r) => r.label === 'Are you legally authorized to work in the United States?*')?.status, 'EXTRA');
+  assert.equal(handPicked.ok, false);
 });

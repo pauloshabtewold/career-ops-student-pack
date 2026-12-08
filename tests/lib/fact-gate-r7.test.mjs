@@ -59,12 +59,18 @@ test('r7 M1: a where/who clause next to the company is a claim, also after an ap
     "Northwind Health's analytics team, where I volunteered last year, showed me how data improves patient care.",
     'Northwind Health, who hired me last year, is a great employer.',
   ]) assert.deepEqual(check(s, NW), ['Northwind Health'], s);
-  assert.deepEqual(check('I would love to join Northwind Health, where I could grow as an analyst.', NW), []);
+  // DIF-053: the company passes only in an honest frame that ends the sentence, so a clause after it fails closed.
+  assert.deepEqual(check('I would love to join Northwind Health, where I could grow as an analyst.', NW), ['Northwind Health']);
+  assert.deepEqual(check('I would love to join your team, where I could grow as an analyst.', NW), []);
 });
 
 test('r7 M1: a where clause far from the company name is not a company claim', () => {
-  assert.deepEqual(check("Harborview Institute's work on housing policy connects directly to my class project on local housing prices, where I used R and Excel.", HV), []);
-  assert.deepEqual(check("Harborview Institute's work on housing policy connects directly to my class project on local housing prices, where I used R and Excel to build a simple regression model.", HV), []);
+  // DIF-053: "<Company>'s work" is not an honest frame, so the name fails closed; the same sentence about "your team's
+  // work" has no company claim.
+  assert.deepEqual(check("Harborview Institute's work on housing policy connects directly to my class project on local housing prices, where I used R and Excel.", HV), ['Harborview Institute']);
+  assert.deepEqual(check("Harborview Institute's work on housing policy connects directly to my class project on local housing prices, where I used R and Excel to build a simple regression model.", HV), ['Harborview Institute']);
+  assert.deepEqual(check("Your team's work on housing policy connects directly to my class project on local housing prices, where I used R and Excel.", HV), []);
+  assert.deepEqual(check("Your team's work on housing policy connects directly to my class project on local housing prices, where I used R and Excel to build a simple regression model.", HV), []);
 });
 
 test('r7 M2: the role-wish span stops at a comma, and, since, because or but; the title after it is checked', () => {
@@ -78,13 +84,19 @@ test('r7 M2: the role-wish span stops at a comma, and, since, because or but; th
     ['I would like to grow as an analyst but I was a data analyst already.', ['data analyst']],
   ]) assert.deepEqual(check(s, NW), want, s);
   for (const s of [
-    'I would love to join Northwind Health and grow as an analyst.',
+    'I would love to join your team and grow as an analyst.',
     'I would love to join your team, learn from your analysts and grow as a data analyst.',
-    'I would love to join Northwind Health, where I could grow as an analyst.',
+    'I would love to join your team, where I could grow as an analyst.',
     'I want to bring my SQL and Excel skills to your team as a data analyst.',
     'I want to bring my SQL, Excel and Python skills to your team as a data analyst.',
-    'I would love to join Northwind Health and bring my skills to your team as an analyst.',
+    'I would love to join your team and bring my skills to your team as an analyst.',
   ]) assert.deepEqual(check(s, NW), [], s);
+  // DIF-053: the same sentences naming the company carry text after the frame, so the name fails closed.
+  for (const s of [
+    'I would love to join Northwind Health and grow as an analyst.',
+    'I would love to join Northwind Health, where I could grow as an analyst.',
+    'I would love to join Northwind Health and bring my skills to your team as an analyst.',
+  ]) assert.deepEqual(check(s, NW), ['Northwind Health'], s);
 });
 
 // P5 NIT (r7 final cap): "and as <title> ... I <claim>" puts the claim after the title, so the wish span keeps it; it also
@@ -217,13 +229,17 @@ const OB = { cv: CV_SAM, answers: {}, company: 'Orchard Bank', role: 'Data Scien
 
 test('r7 M7: honest first drafts: company-name words as plain words, "as an intern on your team" and "as your <Role>" pass', () => {
   for (const [src, letter] of [
-    [LV, "Lakeview Credit Union's focus on its members is what draws me to the Finance Intern position. My Financial Accounting coursework gave me a base in how accounts fit together, and my Excel skills grew in a class project where I analyzed local housing prices and presented the results. At Example Grocery I closed the register each night, which taught me to find and fix small errors before they grow. As an intern on your team, I would bring the same attention to detail to monthly reports and pivot tables, and I am eager to learn how a credit union plans its budget."],
-    [RT, 'I am applying for the Operations Intern role at Redwood Transit because public transit shapes how people in my town get to work and school. In my Statistics and Econometrics courses at Example College I learned to look for trends in data, and in a class project I analyzed local housing prices in Excel and R. As a cashier at Example Grocery, I closed the register each night and trained 2 new cashiers, which taught me to be careful and patient. I would welcome the chance to help your team understand riders better.'],
+    [LV, "Your team's focus on its members is what draws me to the Finance Intern position. My Financial Accounting coursework gave me a base in how accounts fit together, and my Excel skills grew in a class project where I analyzed local housing prices and presented the results. At Example Grocery I closed the register each night, which taught me to find and fix small errors before they grow. As an intern on your team, I would bring the same attention to detail to monthly reports and pivot tables, and I am eager to learn how a credit union plans its budget."],
+    [RT, 'I am applying for the Operations Intern role at Redwood Transit. Public transit shapes how people in my town get to work and school. In my Statistics and Econometrics courses at Example College I learned to look for trends in data, and in a class project I analyzed local housing prices in Excel and R. As a cashier at Example Grocery, I closed the register each night and trained 2 new cashiers, which taught me to be careful and patient. I would welcome the chance to help your team understand riders better.'],
     [RT, 'Tutoring students each week at the Example College Math Center has made me a clear communicator, and my years at Example Grocery taught me to stay calm and helpful with the public. I am eager to learn how a transit agency plans its service.'],
-    [MV, 'Supporting teachers so they can focus on students is work I would be proud to do at Maple Valley Schools. At my campus help desk I set up laptops, reset accounts and answer tickets every week, and I wrote how-to guides so people could solve common problems on their own. I am studying Computer Science at Example State University and I am eager to learn more about networking as your IT Support Intern.'],
+    [MV, 'Supporting teachers so they can focus on students is work I would be proud to do on your team. At my campus help desk I set up laptops, reset accounts and answer tickets every week, and I wrote how-to guides so people could solve common problems on their own. I am studying Computer Science at Example State University and I am eager to learn more about networking as your IT Support Intern.'],
     [OB, 'I am excited to apply for the Data Science Intern role at Orchard Bank. My Databases coursework gave me a solid base in working with structured data. I would welcome the chance to learn how a community bank uses data to serve its customers.'],
-    [OB, "Orchard Bank's goal of serving customers better with data is what draws me to the Data Science Intern position. I am eager to deepen my statistics knowledge and learn how models are built and checked in a real bank."],
+    [OB, "Your team's goal of serving customers better with data is what draws me to the Data Science Intern position. I am eager to deepen my statistics knowledge and learn how models are built and checked in a real bank."],
   ]) assert.deepEqual(check(letter, src), [], letter.slice(0, 60));
+  // DIF-053: the company named outside an honest frame ("<Company>'s focus", "at <Company> because ...") fails closed.
+  assert.deepEqual(check("Lakeview Credit Union's focus on its members is what draws me to the Finance Intern position.", LV), ['Lakeview Credit Union']);
+  assert.deepEqual(check('I am applying for the Operations Intern role at Redwood Transit because public transit shapes how people get to work.', RT), ['Redwood Transit']);
+  assert.deepEqual(check('Supporting teachers is work I would be proud to do at Maple Valley Schools.', MV), ['Maple Valley Schools']);
 });
 
 test('r7 M7: the whole company name and held titles are still checked', () => {
@@ -231,19 +247,27 @@ test('r7 M7: the whole company name and held titles are still checked', () => {
   assert.deepEqual(check('I helped members at Lakeview last summer.', LV), ['Lakeview']);
   assert.deepEqual(check('As an intern on your team, I closed the books each month.', LV), ['intern']);
   assert.deepEqual(check('As an analyst at Example Grocery, I would review sales.', LV), ['analyst']);
-  assert.deepEqual(check('As an intern at Lakeview Credit Union, I would help prepare monthly reports.', LV), []);
+  // DIF-053: "As an intern at <Company>, ..." is not an honest frame; "on your team" is.
+  assert.deepEqual(check('As an intern at Lakeview Credit Union, I would help prepare monthly reports.', LV), ['Lakeview Credit Union']);
+  assert.deepEqual(check('As an intern on your team, I would help prepare monthly reports.', LV), []);
 });
 
 // r7 review MUST-1: an Oxford comma, an -ing segment or "as I grow" with no claim in it never ends the role wish.
 test('r7 review: honest wish sentences with list commas, -ing segments or "as I grow" keep the target role', () => {
   for (const s of [
-    'I would love to bring my SQL, Excel, and Python skills to Northwind Health as the Data Analyst Intern.',
+    'I would love to bring my SQL, Excel, and Python skills to your team as the Data Analyst Intern.',
     'I would love to learn, contribute, and grow as a Data Analyst Intern.',
     'I would love to join your team, and grow as an analyst.',
-    'I hope to join Northwind Health, bringing my SQL skills as the Data Analyst Intern.',
+    'I hope to join your team, bringing my SQL skills as the Data Analyst Intern.',
     'I am eager to contribute to your team, growing as an analyst.',
     'I would love to join your team, learning from each project as a data analyst intern.',
+    'I would love to join Northwind Health as the Data Analyst Intern.',
   ]) assert.deepEqual(check(s, NW), [], s);
+  // DIF-053: a list object ("my SQL, Excel, and Python skills") or a clause after the name is outside the honest frames.
+  for (const s of [
+    'I would love to bring my SQL, Excel, and Python skills to Northwind Health as the Data Analyst Intern.',
+    'I hope to join Northwind Health, bringing my SQL skills as the Data Analyst Intern.',
+  ]) assert.deepEqual(check(s, NW), ['Northwind Health'], s);
 });
 
 // r7 review MUST-2: a company-name word that is also a requirement term stays a risk word.

@@ -26,6 +26,7 @@ Read this when the user says "what ran today" or "daily run".
 
 - Do not open a browser for discovery. The liveness sweep already ran API-only.
 - Do not send messages or submit applications from this run. Outreach and the apply loop have their own modes and their own approval rules.
+- Never write `cv.md`, `config/profile.yml`, `config/student.yml`, `modes/_custom.md`, `modes/_brief.md`, `portals.yml` or other files the student owns from this run; the student changes them by hand or in a session.
 
 ## Autopilot
 

@@ -3,4 +3,4 @@ I am applying for the {role} role at {company}.
 
 In my software work I {proof_1}. I also {proof_2}. Both taught me to write code that is tested, reviewed and easy for the next person to change.
 
-I would bring that same care to {company}'s codebase from the start. Thank you for considering my application; I would be glad to talk about how I can help the team.
+I would bring that same care to your codebase from the start. Thank you for considering my application; I would be glad to talk about how I can help the team.
