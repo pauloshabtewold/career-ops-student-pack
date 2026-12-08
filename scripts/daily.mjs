@@ -20,7 +20,7 @@ import { ISO_DATE, createClock } from '../lib/clock.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { LockTimeoutError, acquireLock, releaseLock, withLock } from '../lib/dir-lock.mjs';
 import { appliedBySource, feedHealth } from '../lib/feed-health.mjs';
-import { ingestStepNames, ingestSteps, presetFeedPlugins, robotsGatePortals, stepRunners } from '../lib/ingest.mjs';
+import { failedGate, ingestStepNames, ingestSteps, presetFeedPlugins, robotsGatePortals, stepRunners } from '../lib/ingest.mjs';
 import { parsePipeline, sectionRows, serializePipeline } from '../lib/pipeline-md.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { oneLine, stepErrorText } from '../lib/text.mjs';
@@ -316,25 +316,20 @@ async function expireFlagged(dataDir, today, notes) {
   }
 }
 
-// The robots.txt gate for the scan step, taken before the steps because it fetches; a gate that throws leaves the scan
-// as it was and costs one note.
-async function scanGate(root, config, notes, fetchFn) {
+// The robots.txt gate for the scan step, taken before the steps because it fetches. A gate that throws skips that day's
+// scan (fail closed) and says so in one note.
+async function scanGate(root, dataDir, config, notes, fetchFn) {
   if (!config) return null;
-  try {
-    const gate = await robotsGatePortals({ root, fetch: fetchFn });
-    notes.push(...gate.notes);
-    return gate;
-  } catch (err) {
-    notes.push(`scan: robots.txt check not run (${oneLine(err.message)})`);
-    return null;
-  }
+  const gate = await robotsGatePortals({ root, dataDir, fetch: fetchFn }).catch(failedGate);
+  notes.push(...gate.notes);
+  return gate;
 }
 
 // The steps, the digest and the zero-token ledger rows of one locked run; returns how many steps failed and ran.
 async function lockedRun({ root, dataDir, packRoot, today, now, config, limits, runner, notes, fetchFn }) {
   const results = [];
   const flags = [];
-  const portalsGate = await scanGate(root, config, notes, fetchFn);
+  const portalsGate = await scanGate(root, dataDir, config, notes, fetchFn);
   try {
     runSteps({ root, dataDir, packRoot, today, config, limits, runner, results, flags, portalsGate });
   } finally {

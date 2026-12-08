@@ -33,7 +33,7 @@ import { approvedUnsent, submittedLinks } from './autopilot.mjs';
 import { CEILINGS, approvedItem, evaluate } from './budget.mjs';
 import { dueCompanies, peopleSearchUrl } from './contact-search.mjs';
 import { FOUND_FILE, loadQueue } from './outreach-day.mjs';
-import { flaggedRows } from './flagged.mjs';
+import { flaggedRows, rowId } from './flagged.mjs';
 import { replyQuery } from './reply-watch.mjs';
 
 export const EXIT = Object.freeze({ ok: 0, usage: 2, refused: 3, wait: 4 });
@@ -143,17 +143,19 @@ const linkedinInUse = (config, rows) => Boolean(String(config.outreach?.linkedin
 // the rest wait for the next session (or expire to Skipped after 14 days, scripts/flagged.mjs).
 export const FLAGGED_MAX = 5;
 
-const flaggedGate = (url) => `find this posting on the employer's own careers page, or read the page once through the read gate (modes/browser-queue.md, Flagged rows); then node student/scripts/flagged.mjs resolve ${url} --employer-url <employer posting URL>, or node student/scripts/flagged.mjs drop ${url} --reason <why>`;
+// The command names the row by its id (flagged.mjs rowId), never by its URL: that URL came from alert mail or an
+// aggregator and does not go into a command line. The employer URL and the reason go in single quotes.
+const flaggedGate = (id) => `find this posting on the employer's own careers page, or read the page once through the read gate (modes/browser-queue.md, Flagged rows); then node student/scripts/flagged.mjs resolve --id ${id} --employer-url '<employer posting URL>', or node student/scripts/flagged.mjs drop --id ${id} --reason '<why>'`;
 
 // Up to FLAGGED_MAX 'flagged:' items, oldest rows first (the order they sit in the Flagged section).
 export function flaggedItems(dataDir) {
   const file = join(dataDir, 'pipeline.md');
   if (!existsSync(file)) return [];
   return flaggedRows(parsePipeline(readFileSync(file, 'utf8'))).slice(0, FLAGGED_MAX).map(({ row }) => ({
-    id: `flagged:${createHash('sha256').update(String(row.url)).digest('hex').slice(0, 12)}`,
+    id: `flagged:${rowId(row)}`,
     kind: 'read',
     target: `flagged: ${row.company} | ${row.title} (${row.notes.get('flag') ?? 'needs-url'}) ${row.url}`,
-    gate: flaggedGate(row.url),
+    gate: flaggedGate(rowId(row)),
   }));
 }
 

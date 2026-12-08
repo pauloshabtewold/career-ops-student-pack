@@ -24,7 +24,7 @@ import { join } from 'node:path';
 import { UsageError, parseArgs, runCli, isMain } from '../lib/args.mjs';
 import { createClock } from '../lib/clock.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
-import { INTERVIEW_MAX_LIST_PASSES, INTERVIEW_MAX_SLICES, ingestStepNames, ingestSteps, presetFeedPlugins, robotsGatePortals, sliceScan } from '../lib/ingest.mjs';
+import { INTERVIEW_MAX_LIST_PASSES, INTERVIEW_MAX_SLICES, failedGate, ingestStepNames, ingestSteps, presetFeedPlugins, robotsGatePortals, sliceScan } from '../lib/ingest.mjs';
 import { parseTsv } from '../lib/tsv.mjs';
 import { urlKey } from '../lib/url-key.mjs';
 import { parsePipeline, sectionRows } from '../lib/pipeline-md.mjs';
@@ -108,7 +108,7 @@ export async function firstRun({ root, dataDir, packRoot, today, shown = DEFAULT
     runIngest({ root, dataDir, packRoot, today, runner, out, config, only: 'prefilter+triage' });
   } else if (!listOnly && step !== 'view') {
     // The scan's robots.txt gate fetches, so it is taken here, before the synchronous steps (lib/ingest.mjs).
-    const gate = !step || step === 'scan' ? await robotsGatePortals({ root }).catch((err) => ({ file: null, skipped: new Set(), notes: [`scan: robots.txt check not run (${stepErrorText(err)})`], cleanup: () => {} })) : null;
+    const gate = !step || step === 'scan' ? await robotsGatePortals({ root, dataDir }).catch(failedGate) : null;
     for (const note of gate?.notes ?? []) out(`first-run: ${note}`);
     try {
       runIngest({ root, dataDir, packRoot, today, runner, out, config, only: step, gate });

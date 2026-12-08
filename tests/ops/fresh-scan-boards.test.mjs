@@ -5,7 +5,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { resolvePaths } from '../../lib/paths.mjs';
 import { runText } from '../../lib/run.mjs';
-import { FILTER_SCRIPT, MULTI_PAGE_CAP, freshScan } from '../../scripts/fresh-scan.mjs';
+import { FILTER_SCRIPT, MULTI_PAGE_CAP, freshScan, portalsTitleReason, titleSplit } from '../../scripts/fresh-scan.mjs';
+import { loadPreset } from '../../lib/presets.mjs';
 import { makeRoot, pipelineText, rowsOf } from '../helpers/script-harness.mjs';
 
 const TODAY = '2026-12-08';
@@ -42,18 +43,19 @@ location_filter:
 max_posting_age_days: 30
 title_filter:
   negative:
-    - "Senior"
+    - "Sales"
 `;
 
 const BODIES = {
-  workday: { total: 3, jobPostings: [
+  workday: { total: 4, jobPostings: [
     { title: 'Data Analyst Intern', locationsText: 'Austin, TX', externalPath: '/job/Austin/Data-Analyst-Intern_R1', postedOn: 'Posted Today' },
     { title: 'Operations Intern', locationsText: 'Berlin, Germany', externalPath: '/job/Berlin/Operations-Intern_R2', postedOn: 'Posted Yesterday' },
+    { title: 'Support Engineering Intern', locationsText: 'Boston, MA', remoteType: 'Fully Remote', externalPath: '/job/Boston/Support-Engineering-Intern_R4', postedOn: 'Posted Today' },
     { title: 'Finance Intern', locationsText: 'Austin, TX', externalPath: '/job/Austin/Finance-Intern_R3', postedOn: 'Posted 45 Days Ago' },
   ] },
   smartrecruiters: { totalFound: 2, content: [
     { id: '7001', name: 'Marketing Intern', location: { city: 'Austin', region: 'TX', country: 'us' }, releasedDate: '2026-12-01T10:00:00Z', applicationDeadline: '2026-12-31T00:00:00Z' },
-    { id: '7002', name: 'Senior Marketing Manager', location: { city: 'Austin', region: 'TX', country: 'us' }, releasedDate: '2026-12-01T10:00:00Z' },
+    { id: '7002', name: 'Sales Development Intern', location: { city: 'Austin', region: 'TX', country: 'us' }, releasedDate: '2026-12-01T10:00:00Z' },
   ] },
   workable: { jobs: [{ title: 'Support Intern', city: 'Remote', country: 'United States', shortlink: 'https://apply.workable.com/j/AB12CD', published_on: '2026-12-02' }] },
   recruitee: { offers: [{ title: 'Design Intern', location: 'Remote', careers_url: 'https://exampleshop.recruitee.com/o/design-intern', published_at: '2026-12-03 09:00:00 UTC' }] },
@@ -95,7 +97,8 @@ test('M-001-S4 Workday, SmartRecruiters, Workable and Recruitee boards stage onl
     const res = await run(paths, calls);
     assert.equal(res.boardFailures, 0);
     const pending = pendingByTitle(r);
-    assert.deepEqual([...pending.keys()].sort(), ['Data Analyst Intern', 'Design Intern', 'Marketing Intern', 'Support Intern']);
+    assert.deepEqual([...pending.keys()].sort(), ['Data Analyst Intern', 'Design Intern', 'Marketing Intern', 'Support Engineering Intern', 'Support Intern']);
+    assert.equal(pending.get('Support Engineering Intern').location, 'Boston, MA · Remote', 'a Fully Remote Workday posting passes a remote allow');
     assert.equal(pending.get('Data Analyst Intern').url, `https://${WD_HOST}/External/job/Austin/Data-Analyst-Intern_R1`);
     assert.equal(pending.get('Data Analyst Intern').notes.get('posted'), TODAY);
     assert.ok(calls.some((c) => c.url === `https://${WD_HOST}/wday/cxs/examplecorp/External/jobs` && c.method === 'POST'), 'Workday read by POST');
@@ -103,8 +106,11 @@ test('M-001-S4 Workday, SmartRecruiters, Workable and Recruitee boards stage onl
     assert.match(digest, /2 outside location_filter or max_posting_age_days/);
     // A row the filters kept out is marked seen, so the next run neither stages nor judges it again.
     await run(paths);
-    assert.equal(rowsOf(r.read('data/pipeline.md'), 'Pending').length, 4);
+    assert.equal(rowsOf(r.read('data/pipeline.md'), 'Pending').length, 5);
     assert.match(r.read('data/fresh-seen.tsv'), /Operations-Intern_R2/);
+    const drops = r.read('data/filter-drops.tsv');
+    assert.match(drops, /fresh-location\t[^\n]*Operations-Intern_R2[^\n]*Berlin, Germany/);
+    assert.match(drops, /fresh-age\t[^\n]*Finance-Intern_R3/);
   }));
 
 // M-001-S5
@@ -138,16 +144,33 @@ test('M-001-S7 when upstream scan.mjs lacks the filters rows are staged without 
     assert.doesNotMatch(digest, /^-?\s*warning:/m);
   }, { scan: 'export const somethingElse = 1;\n' }));
 
-// M-001-S17
+// M-001-S17: "Sales Development Intern" passes every prefilter rule, so only the portals title_filter can drop it.
 test('M-001-S17 a board row whose title fails the portals title_filter never reaches Pending and is counted in the filter report', () =>
   withRoot(async (r, paths) => {
     await run(paths);
-    assert.ok(!pendingByTitle(r).has('Senior Marketing Manager'));
+    assert.ok(!pendingByTitle(r).has('Sales Development Intern'));
     const drops = r.read('data/filter-drops.tsv');
-    assert.match(drops, /fresh-title/);
-    assert.match(drops, /Senior Marketing Manager/);
+    assert.match(drops, /fresh-title\t[^\n]*Sales Development Intern[^\n]*portals title_filter negative term "sales"/);
     assert.match(r.read(`data/digest/fresh-${TODAY}.md`), /1 dropped by the title rules/);
   }));
+
+test('M-001-S17 titleSplit drops a title only a preset title_rules exclude rejects, and one only the portals title_filter rejects, each with its reason', () => {
+  const merged = { ...loadPreset('software-cs'), early_career: '' };
+  merged.title_rules = { include: [], exclude: ['warehouse'] };
+  const jobs = [
+    { company: 'Example Corp', title: 'Warehouse Systems Intern', url: 'https://jobs.example.com/1', location: 'Austin, TX' },
+    { company: 'Example Corp', title: 'Sales Development Intern', url: 'https://jobs.example.com/2', location: 'Austin, TX' },
+    { company: 'Example Corp', title: 'Data Analyst Intern', url: 'https://jobs.example.com/3', location: 'Austin, TX' },
+  ];
+  const out = titleSplit(jobs, { merged, config: {}, cycle: null, titleFilter: { negative: ['Sales'] } });
+  assert.deepEqual(out.kept.map((j) => j.title), ['Data Analyst Intern']);
+  assert.deepEqual(out.dropped.map((d) => [d.row.title, d.rule, d.reason]), [
+    ['Warehouse Systems Intern', 'fresh-title', 'title pre-filter: excluded title'],
+    ['Sales Development Intern', 'fresh-title', 'portals title_filter negative term "sales"'],
+  ]);
+  assert.equal(portalsTitleReason('Data Analyst Intern', { positive: ['analyst'] }), null);
+  assert.equal(portalsTitleReason('Lab Intern', { positive: ['analyst'] }), 'portals title_filter: no positive term');
+});
 
 // M-001-S24
 test('M-001-S24 a board row with a closing date carries closes=YYYY-MM-DD and a row without one carries no closes= token', () =>

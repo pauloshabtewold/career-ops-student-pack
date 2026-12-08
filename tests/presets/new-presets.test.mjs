@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import * as yaml from 'js-yaml';
-import { SEED_PROVIDER_IDS, UNVERIFIED_PROVIDERS, loadMerged, loadPreset } from '../../lib/presets.mjs';
+import { SEED_PROVIDER_IDS, UNVERIFIED_PROVIDERS, effectiveTitleRules, loadMerged, loadPreset, toUpstreamTerms } from '../../lib/presets.mjs';
 import { PACK_ROOT } from '../helpers/script-harness.mjs';
 
 const NEW = ['education', 'healthcare', 'trades-operations'];
@@ -45,4 +45,22 @@ for (const id of NEW) {
 test('M-001-S16 the new presets merge with a named preset', () => {
   const merged = loadMerged(['nursing', 'healthcare']);
   assert.ok(merged.seed_employers.length >= loadPreset('healthcare').seed_employers.length);
+});
+
+// Review S5: with several presets chosen, one preset's exclude never drops a title another chosen preset includes.
+test('nursing plus healthcare keeps RN and pharmacy-technician titles while each preset still drops its own excludes', () => {
+  const rules = effectiveTitleRules(loadMerged(['nursing', 'healthcare']), {});
+  const match = (patterns, title) => patterns.some((p) => new RegExp(p, 'i').test(title));
+  const passes = (title) => match(rules.include, title) && !match(rules.exclude, title);
+  assert.ok(passes('Graduate Nurse Residency Program - RN'));
+  assert.ok(passes('Pharmacy Technician Intern'));
+  assert.ok(passes('Clinical Laboratory Assistant'));
+  assert.ok(!passes('Nurse Practitioner Fellowship'), "nursing's own exclude still applies");
+  assert.ok(!passes('Travel RN'), 'an exclude no other preset includes still applies');
+  assert.ok(!passes('Staff Pharmacist'), "healthcare's pharmacist exclude still applies");
+  // Alone, each preset keeps its plain excludes, which the interview writes as upstream title_filter negatives.
+  assert.ok(loadMerged(['healthcare']).title_rules.exclude.includes('nurse'));
+  const terms = rules.exclude.flatMap((p) => toUpstreamTerms(p).terms);
+  assert.ok(!terms.includes('nurse') && !terms.includes('pharmac'), 'no upstream negative drops the other preset\'s titles');
+  assert.ok(terms.includes('travel'));
 });

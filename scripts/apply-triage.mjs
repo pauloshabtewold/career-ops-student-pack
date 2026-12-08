@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { UsageError, parseArgs, runCli, isMain } from '../lib/args.mjs';
 import { LockTimeoutError, withLock } from '../lib/dir-lock.mjs';
 import { appendLines, ensureSections, formatRow, getSection, parsePipeline, parseRow, serializePipeline } from '../lib/pipeline-md.mjs';
+import { createClock } from '../lib/clock.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { VERDICT_RE } from '../lib/triage-verdict.mjs';
 import { writeAtomic } from '../lib/tsv.mjs';
@@ -29,6 +30,9 @@ const moved = (row, notes) => {
   const next = { ...row, checkbox: null, notes: new Map([...row.notes, ...notes]) };
   return formatRow(next);
 };
+// A row entering Flagged carries flagged=<day>: scripts/flagged.mjs expires rows 14 days after that day, not after the
+// day the row was imported.
+const intoFlagged = (row, notes, today) => moved(row, [...notes, ...(row.notes.has('flagged') ? [] : [['flagged', today]])]);
 
 function browserRow(row, v, inFlagged, acc) {
   if (Number(v.score) > 0) row.notes.set('triage', v.score);
@@ -37,7 +41,7 @@ function browserRow(row, v, inFlagged, acc) {
     row.notes.set('flag', 'browser-jd');
     return [formatRow(row)];
   }
-  acc.toFlagged.push(moved(row, [['flag', 'browser-jd']]));
+  acc.toFlagged.push(intoFlagged(row, [['flag', 'browser-jd']], acc.today));
   return [];
 }
 
@@ -49,7 +53,7 @@ function judgedRow(row, v, verdict, acc) {
     for (const c of v.reason.matchAll(/check=([a-z-]+)/g)) if (!row.notes.has('check')) row.notes.set('check', c[1]);
     return [formatRow(row)];
   }
-  if (verdict === 'ANOMALY') acc.toFlagged.push(moved(row, [['flag', 'review'], ['triage', v.score], ['reason', v.reason]]));
+  if (verdict === 'ANOMALY') acc.toFlagged.push(intoFlagged(row, [['flag', 'review'], ['triage', v.score], ['reason', v.reason]], acc.today));
   else acc.toSkipped.push(moved(row, [['triage', v.score], ['reason', v.reason]]));
   return [];
 }
@@ -73,11 +77,12 @@ function triageLine(line, name, verdicts, acc) {
   return judgedRow(row, v, verdict, acc);
 }
 
-// Mutates doc; returns counts. A row only moves once, and notes keep their order so diffs stay small.
-export function applyVerdicts(doc, verdicts) {
+// Mutates doc; returns counts. A row only moves once, and notes keep their order so diffs stay small. today stamps the
+// flagged= note of rows moved to Flagged.
+export function applyVerdicts(doc, verdicts, { today = createClock().today() } = {}) {
   ensureSections(doc);
   const counts = { PASS: 0, MARGINAL: 0, FAIL: 0, SKIP: 0, EXPIRED: 0, BROWSER: 0, notFound: 0 };
-  const acc = { counts, found: new Set(), toFlagged: [], toSkipped: [] };
+  const acc = { counts, found: new Set(), toFlagged: [], toSkipped: [], today };
   for (const name of ['Pending', 'Flagged']) {
     const sec = getSection(doc, name);
     sec.lines = sec.lines.flatMap((line) => triageLine(line, name, verdicts, acc));
@@ -88,12 +93,12 @@ export function applyVerdicts(doc, verdicts) {
   return counts;
 }
 
-export async function applyTriageFile({ pipelineFile, verdicts, dryRun = false, lockOptions }) {
+export async function applyTriageFile({ pipelineFile, verdicts, dryRun = false, lockOptions, today = createClock().today() }) {
   return withLock(
     pipelineFile,
     () => {
       const doc = parsePipeline(readFileSync(pipelineFile, 'utf8'));
-      const counts = applyVerdicts(doc, verdicts);
+      const counts = applyVerdicts(doc, verdicts, { today });
       if (!dryRun) writeAtomic(pipelineFile, serializePipeline(doc));
       return counts;
     },
@@ -108,7 +113,7 @@ async function main() {
   const paths = resolvePaths({ root: flags.root, dataDir: flags.dataDir });
   const verdicts = parseResults(readFileSync(positionals[0], 'utf8'));
   try {
-    const counts = await applyTriageFile({ pipelineFile: join(paths.dataDir, 'pipeline.md'), verdicts, dryRun: flags.dryRun });
+    const counts = await applyTriageFile({ pipelineFile: join(paths.dataDir, 'pipeline.md'), verdicts, dryRun: flags.dryRun, today: flags.today });
     console.log(JSON.stringify(counts));
     return 0;
   } catch (err) {

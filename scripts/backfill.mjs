@@ -32,7 +32,7 @@ import { join } from 'node:path';
 import { UsageError, isMain, parseArgs, runCli } from '../lib/args.mjs';
 import { createClock } from '../lib/clock.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
-import { INTERVIEW_MAX_LIST_PASSES, STEP_TIMEOUT_MS, ingestSteps, presetFeedPlugins, robotsGatePortals, stepRunners } from '../lib/ingest.mjs';
+import { INTERVIEW_MAX_LIST_PASSES, STEP_TIMEOUT_MS, failedGate, ingestSteps, presetFeedPlugins, robotsGatePortals, stepRunners } from '../lib/ingest.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { parsePipeline, sectionRows } from '../lib/pipeline-md.mjs';
 import { oneLine, stepErrorText } from '../lib/text.mjs';
@@ -216,7 +216,7 @@ export async function backfill({ paths, today, only = null, dryRun = false, deps
 
   // The scan's robots.txt gate fetches, so it is taken before the synchronous steps (lib/ingest.mjs); its notes join the
   // scan step's detail like the step's own flag lines.
-  const gate = wanted('scan') ? await robotsGatePortals({ root, fetch: deps.fetchFn ?? globalThis.fetch }).catch((err) => ({ file: null, skipped: new Set(), notes: [`scan: robots.txt check not run (${stepErrorText(err)})`], cleanup: () => {} })) : null;
+  const gate = wanted('scan') ? await robotsGatePortals({ root, dataDir, fetch: deps.fetchFn ?? globalThis.fetch }).catch(failedGate) : null;
   for (const note of gate?.notes ?? []) flag(note);
   try {
     ingestSteps({ ...base, step: stepOnly(new Set(['scan', 'bigtech-feed', ...feeds])), flag, portalsGate: gate });

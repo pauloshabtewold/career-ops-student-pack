@@ -260,8 +260,10 @@ test('M-001-S20 browser-queue lists at most 5 flagged items, oldest first, each 
     for (const it of items) {
       assert.equal(it.kind, 'read');
       assert.match(it.id, /^flagged:[0-9a-f]{12}$/);
-      assert.match(it.gate, /flagged\.mjs resolve https:\/\/jobs\.example\.com\/listing\/\d --employer-url/);
-      assert.match(it.gate, /flagged\.mjs drop https:\/\/jobs\.example\.com\/listing\/\d --reason/);
+      const id = it.id.slice('flagged:'.length);
+      assert.ok(it.gate.includes(`flagged.mjs resolve --id ${id} --employer-url '<employer posting URL>'`), it.gate);
+      assert.ok(it.gate.includes(`flagged.mjs drop --id ${id} --reason '<why>'`), it.gate);
+      assert.doesNotMatch(it.gate, /jobs\.example\.com/, 'the row URL never goes into the command');
     }
     const { out } = await run(r, ['list']);
     assert.equal(out.match(/flagged: Example Org/g)?.length, 5, out);

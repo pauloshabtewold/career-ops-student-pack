@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
-import { loadPreset, loadMerged } from '../../lib/presets.mjs';
+import { UNVERIFIED_PROVIDERS, loadPreset, loadMerged } from '../../lib/presets.mjs';
 import { isEligible } from '../../plugins/github-lists/_eligibility.mjs';
 import { PACK_ROOT } from '../helpers/script-harness.mjs';
 import { CYCLE } from '../helpers/feed-harness.mjs';
@@ -14,15 +14,15 @@ function check(title, preset = loadPreset(ID)) {
   return isEligible(row, { cycle: { ...CYCLE, newgrad_years: [2027, 2028] }, titleRules: preset.title_rules, earlyCareer: preset.early_career });
 }
 
-// A seed naming a provider (the unverified Taleo hospital seeds) carries that provider's keys; presets.test.mjs M-006-S12
-// checks those, so here only seeds without a provider are held to exactly name and careers_url.
+// An unverified provider seed (the Taleo hospital seeds) carries that provider's keys; presets.test.mjs M-006-S12
+// checks those, so here every other seed is held to exactly name and careers_url.
 test('W-020-S1 nursing validates with 50 to 150 seed employers, each name and careers_url over https', () => {
   const p = loadPreset(ID);
   assert.equal(p.id, ID);
   assert.equal(p.name, 'Nursing');
   assert.ok(p.seed_employers.length >= 50 && p.seed_employers.length <= 150, `${p.seed_employers.length} seeds`);
   for (const [i, e] of p.seed_employers.entries()) {
-    if (!e.provider) assert.deepEqual(Object.keys(e).sort(), ['careers_url', 'name'], `seed ${i}`);
+    if (!UNVERIFIED_PROVIDERS.includes(e.provider)) assert.deepEqual(Object.keys(e).sort(), ['careers_url', 'name'], `seed ${i}`);
     assert.match(e.careers_url, /^https:\/\//, `seed ${i}`);
   }
 });

@@ -4,8 +4,8 @@
 // (data/fresh-seen.tsv), drops rows already in the queue by url key or company plus title, drops titles the free title
 // rules reject (prefilter.mjs's rules with the merged preset title_rules, plus the portals title_filter) and rows outside
 // the portals location_filter or older than max_posting_age_days, then merges the rest into Pending under the pipeline
-// lock and runs the free prefilter rules on them. Title drops are logged in data/filter-drops.tsv (rule fresh-title), so
-// the weekly filter report counts them. The location and age filters are upstream scan.mjs's own buildLocationFilter and
+// lock and runs the free prefilter rules on them. Every drop is logged in data/filter-drops.tsv (rules fresh-title,
+// fresh-location, fresh-age), so the weekly filter report counts them. The location and age filters are upstream scan.mjs's own buildLocationFilter and
 // buildPostingAgeFilter, loaded in a child process so the hourly and the daily scan filter alike; an upstream without
 // one of them stages rows without that filter and says so in one digest note. Workday and SmartRecruiters boards answer
 // page by page, so at most MULTI_PAGE_CAP of them are read per run, in turn (data/fresh-board-rotation.json). A board
@@ -516,19 +516,21 @@ export const FILTER_SCRIPT = [
   'const missing = [];',
   "const loc = input.location_filter === undefined ? null : typeof m.buildLocationFilter === 'function' ? m.buildLocationFilter(input.location_filter) : (missing.push('location_filter'), null);",
   "const age = input.max_posting_age_days === undefined ? null : typeof m.buildPostingAgeFilter === 'function' ? m.buildPostingAgeFilter(input.max_posting_age_days, input.now) : (missing.push('max_posting_age_days'), null);",
-  "const keep = input.rows.map((r) => (!loc || Boolean(loc(r.location, r.url, r.title))) && (!age || Boolean(age(r.postedMs ?? undefined))));",
-  `process.stdout.write('${FILTER_MARK}' + JSON.stringify({ keep, missing }) + '\\n');`,
+  // The row goes in as the offer too, as upstream's scan passes the job, so workplace_policy reads the same fields.
+  "const why = input.rows.map((r) => (loc && !loc(r.location, r.url, r.title, r) ? 'location' : age && !age(r.postedMs ?? undefined) ? 'age' : null));",
+  `process.stdout.write('${FILTER_MARK}' + JSON.stringify({ why, missing }) + '\\n');`,
 ].join('\n');
 
 // The portals location_filter and max_posting_age_days applied through upstream scan.mjs. Returns { kept, filtered,
-// missing } where missing names each configured filter that could not be loaded (rows then pass it).
+// dropped ({ row, rule, reason } for the drop log), missing } where missing names each configured filter that could
+// not be loaded (rows then pass it).
 export function upstreamFilter(jobs, { root, portalsDoc, runner, today }) {
   const config = {};
   if (portalsDoc?.location_filter) config.location_filter = portalsDoc.location_filter;
   if (portalsDoc?.max_posting_age_days !== undefined) config.max_posting_age_days = portalsDoc.max_posting_age_days;
-  if (!jobs.length || !Object.keys(config).length) return { kept: jobs, filtered: [], missing: [] };
+  if (!jobs.length || !Object.keys(config).length) return { kept: jobs, filtered: [], dropped: [], missing: [] };
   const scanFile = join(root, 'scan.mjs');
-  if (!existsSync(scanFile)) return { kept: jobs, filtered: [], missing: Object.keys(config) };
+  if (!existsSync(scanFile)) return { kept: jobs, filtered: [], dropped: [], missing: Object.keys(config) };
   const now = Date.parse(`${today}T23:59:59Z`);
   const rows = jobs.map((j) => ({ location: j.location ?? '', url: j.url, title: j.title, postedMs: isDay(j.posted) ? Date.parse(`${j.posted}T12:00:00Z`) : null }));
   let out;
@@ -539,17 +541,19 @@ export function upstreamFilter(jobs, { root, portalsDoc, runner, today }) {
       return String(runner(process.execPath, ['--input-type=module', '-e', FILTER_SCRIPT, pathToFileURL(scanFile).href, input], { cwd: root, timeout: 120000, maxBuffer: 16 * 1024 * 1024 }) ?? '');
     });
   } catch {
-    return { kept: jobs, filtered: [], missing: Object.keys(config) };
+    return { kept: jobs, filtered: [], dropped: [], missing: Object.keys(config) };
   }
   const line = out.split('\n').filter((l) => l.startsWith(FILTER_MARK)).pop();
   let res;
   try {
     res = JSON.parse(line.slice(FILTER_MARK.length));
   } catch {
-    return { kept: jobs, filtered: [], missing: Object.keys(config) };
+    return { kept: jobs, filtered: [], dropped: [], missing: Object.keys(config) };
   }
-  if (!Array.isArray(res?.keep) || res.keep.length !== jobs.length) return { kept: jobs, filtered: [], missing: Object.keys(config) };
-  return { kept: jobs.filter((_, i) => res.keep[i]), filtered: jobs.filter((_, i) => !res.keep[i]), missing: Array.isArray(res.missing) ? res.missing : [] };
+  if (!Array.isArray(res?.why) || res.why.length !== jobs.length) return { kept: jobs, filtered: [], dropped: [], missing: Object.keys(config) };
+  const filtered = jobs.filter((_, i) => res.why[i]);
+  const dropped = jobs.flatMap((row, i) => (res.why[i] === 'location' ? [{ row, rule: 'fresh-location', reason: `location "${row.location ?? ''}" outside location_filter` }] : res.why[i] === 'age' ? [{ row, rule: 'fresh-age', reason: `posted ${row.posted} is older than max_posting_age_days ${config.max_posting_age_days}` }] : []));
+  return { kept: jobs.filter((_, i) => !res.why[i]), filtered, dropped, missing: Array.isArray(res.missing) ? res.missing : [] };
 }
 
 const missingFilterNote = (name) => `fresh scan: ${name} not applied (upstream scan.mjs has no ${FILTER_NAMES[name]}); rows were staged without it`;
@@ -566,7 +570,7 @@ const seenRow = (j, today) => ({ url_key: urlKey(j.url), first_seen: today, titl
 
 // The free title and row rules of prefilter.mjs, run in this process on the merged pipeline; failed rows move to
 // Skipped through apply-triage's own writer under the pipeline lock. Returns how many rows failed.
-async function runPrefilter(paths, config) {
+async function runPrefilter(paths, config, today) {
   const read = (name) => (existsSync(join(paths.dataDir, name)) ? readFileSync(join(paths.dataDir, name), 'utf8') : '');
   const lines = prefilter({
     pipelineText: read('pipeline.md'),
@@ -576,7 +580,7 @@ async function runPrefilter(paths, config) {
     cycle: readCycle(join(paths.dataDir, 'student-cycle.json')),
   });
   if (!lines.length) return 0;
-  await applyTriageFile({ pipelineFile: join(paths.dataDir, 'pipeline.md'), verdicts: parseResults(lines.join('\n')) });
+  await applyTriageFile({ pipelineFile: join(paths.dataDir, 'pipeline.md'), verdicts: parseResults(lines.join('\n')), today });
   return lines.length;
 }
 
@@ -595,13 +599,13 @@ export async function ingestJobs({ paths, config, today, jobs, seedOnly = [], dr
   const repeatTitles = new Set(split.repeats.map(titleKey).filter(Boolean));
   const added = fresh.length || repeatTitles.size ? await mergeRows(paths.dataDir, fresh, today, { repeatTitles, allSeen: [...seenRows, ...newSeen] }) : 0;
   await appendTsv(seenFile, SEEN_HEADER, newSeen);
-  const failed = added ? await runPrefilter(paths, config) : 0;
+  const failed = added ? await runPrefilter(paths, config, today) : 0;
   return { fresh, seed, added, failed };
 }
 
-// The board postings not seen before, run through the title rules, then the upstream location and age filters. Title
-// drops are logged for the filter report. Returns { jobs (kept, plus every posting seen before, which ingestJobs skips),
-// dropped, titles, places }.
+// The board postings not seen before, run through the title rules, then the upstream location and age filters. Every
+// drop is logged for the filter report (fresh-title, fresh-location, fresh-age). Returns { jobs (kept, plus every
+// posting seen before, which ingestJobs skips), dropped, titles, places }.
 async function filterJobs({ paths, config, today, portalsDoc, runner, notes, jobs, seen }) {
   const unseen = jobs.filter((j) => !seen.has(urlKey(j.url)));
   const known = jobs.filter((j) => seen.has(urlKey(j.url)));
@@ -609,6 +613,7 @@ async function filterJobs({ paths, config, today, portalsDoc, runner, notes, job
   const titles = titleSplit(unseen, { merged, config, cycle: readCycle(join(paths.dataDir, 'student-cycle.json')), titleFilter: portalsDoc?.title_filter });
   await appendDrops(paths.dataDir, today, titles.dropped);
   const places = upstreamFilter(titles.kept, { root: paths.root, portalsDoc, runner, today });
+  await appendDrops(paths.dataDir, today, places.dropped);
   notes.push(...places.missing.map(missingFilterNote));
   return { jobs: [...known, ...places.kept], dropped: [...titles.dropped.map((d) => d.row), ...places.filtered], titles: titles.dropped.length, places: places.filtered.length };
 }

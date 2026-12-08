@@ -10,7 +10,8 @@ import * as yaml from 'js-yaml';
 import plugin from '../../plugins/github-lists/index.mjs';
 import { readTsv } from '../../lib/tsv.mjs';
 import * as H from '../helpers/feed-harness.mjs';
-import { ingestSteps, robotsGatePortals, sliceScan } from '../../lib/ingest.mjs';
+import { failedGate, ingestSteps, robotsGatePortals, sliceScan } from '../../lib/ingest.mjs';
+import { gateTargets } from '../../lib/portals-gate.mjs';
 const readText = H.readText;
 
 const RAW = 'https://raw.githubusercontent.com/example-org/';
@@ -302,72 +303,192 @@ test('never-read lists go first even when an earlier list was read but deferred'
 
 // M-001-S27: the robots.txt gate on unverified-provider portals entries before the upstream scan.mjs run. A fixture
 // robots.txt per host through an injected fetch; the injected runner stands in for upstream and records what it saw.
-test('M-001-S27 a robots.txt that disallows one new-provider entry keeps it out of scan.mjs through CAREER_OPS_PORTALS and names it; allowed and greenhouse entries run unchanged', async () => {
+function gateRoot(portals) {
   const root = mkdtempSync(join(tmpdir(), 'ingest-gate-'));
   const dataDir = join(root, 'data');
   mkdirSync(dataDir);
-  writeFileSync(join(root, 'portals.yml'), [
-    'tracked_companies:',
-    '  - name: Example Health',
-    '    careers_url: https://examplehealth.taleo.example/careersection/2/jobsearch.ftl',
-    '    provider: taleo',
-    '    enabled: true',
-    '  - name: Example District',
-    '    careers_url: https://www.schoolspring.example/jobs?employer=1',
-    '    provider: schoolspring',
-    '    enabled: true',
-    '  - name: Example Robotics',
-    '    careers_url: https://boards.greenhouse.io/examplerobotics',
-    '    enabled: true',
-    '',
-  ].join('\n'));
-  const robotsFor = { 'examplehealth.taleo.example': 'User-agent: *\nDisallow: /careersection/\n', 'www.schoolspring.example': 'User-agent: *\nAllow: /\n' };
-  const fetched = [];
-  const fetchFn = async (input) => {
+  writeFileSync(join(root, 'portals.yml'), portals);
+  return { root, dataDir, cleanup: () => rmSync(root, { recursive: true, force: true }) };
+}
+// robots: { host: robots.txt body }; a host not listed answers 404 (allowed). Records every URL and User-Agent asked.
+function robotsFetch(robots, seen = []) {
+  return async (input, init) => {
     const u = new URL(String(input?.url ?? input));
-    fetched.push(u.href);
+    seen.push({ url: u.href, agent: init?.headers?.['User-Agent'] });
     if (u.pathname !== '/robots.txt') throw new Error(`gate fetched more than robots.txt: ${u.href}`);
-    return new Response(robotsFor[u.hostname] ?? '', { status: robotsFor[u.hostname] ? 200 : 404 });
+    return new Response(robots[u.hostname] ?? '', { status: robots[u.hostname] ? 200 : 404 });
   };
-  const gate = await robotsGatePortals({ root, fetch: fetchFn, env: {} });
+}
+const scanRunner = (seen) => (cmd, args, opts = {}) => {
+  const file = opts.env?.CAREER_OPS_PORTALS;
+  seen.push({ script: args[0], args: args.slice(1), doc: file ? yaml.load(readFileSync(file, 'utf8')) : null });
+  return 'scan ok';
+};
+const runScanStep = (g, gate, seen) => ingestSteps({ root: g.root, dataDir: g.dataDir, packRoot: g.root, today: '2026-12-08', runner: scanRunner(seen), step: (name, fn) => (name === 'scan' ? fn() : null), portalsGate: gate });
+const entryOf = (doc, list, name) => doc[list].find((e) => e.name === name);
+
+const PORTALS_S27 = [
+  'tracked_companies:',
+  '  - name: Example Health',
+  '    careers_url: https://examplehealth.taleo.net/careersection/2/jobsearch.ftl',
+  '    provider: taleo',
+  '    enabled: true',
+  '  - name: Example District',
+  '    careers_url: https://exampledistrict.schoolspring.com/',
+  '    provider: schoolspring',
+  '    enabled: true',
+  '  - name: Example Robotics',
+  '    careers_url: https://boards.greenhouse.io/examplerobotics',
+  '    enabled: true',
+  '',
+].join('\n');
+
+test('M-001-S27 a robots.txt that disallows one new-provider entry keeps it out of scan.mjs through CAREER_OPS_PORTALS and names it; allowed and greenhouse entries run unchanged', async () => {
+  const g = gateRoot(PORTALS_S27);
+  const fetched = [];
+  const gate = await robotsGatePortals({ root: g.root, dataDir: g.dataDir, fetch: robotsFetch({ 'examplehealth.taleo.net': 'User-agent: *\nDisallow: /careersection/\n' }, fetched), env: {} });
   try {
     assert.deepEqual([...gate.skipped], ['Example Health']);
     assert.equal(gate.notes.length, 1);
-    assert.match(gate.notes[0], /^scan: Example Health skipped \(robots\.txt: .+\)$/);
-    assert.ok(!fetched.some((u) => u.includes('greenhouse')), 'a greenhouse entry is not gated');
+    assert.match(gate.notes[0], /^scan: Example Health skipped \(robots\.txt: examplehealth\.taleo\.net: .+\)$/);
+    assert.ok(!fetched.some((f) => f.url.includes('greenhouse')), 'a greenhouse entry is not gated');
+    assert.ok(fetched.some((f) => f.agent === 'career-ops') && fetched.some((f) => f.agent === 'career-ops-student-pack'), 'robots.txt read as upstream\'s token and the pack\'s');
 
     const seen = [];
-    const runner = (cmd, args, opts = {}) => {
-      const file = opts.env?.CAREER_OPS_PORTALS;
-      seen.push({ script: args[0], args: args.slice(1), entries: file ? yaml.load(readFileSync(file, 'utf8')).tracked_companies : null });
-      return 'scan ok';
-    };
-    ingestSteps({ root, dataDir, packRoot: root, today: '2026-12-08', runner, step: (name, fn) => (name === 'scan' ? fn() : null), portalsGate: gate });
-    const scanRun = seen.find((s) => s.script.endsWith('scan.mjs'));
-    assert.ok(scanRun.entries, 'scan.mjs got CAREER_OPS_PORTALS');
-    const byName = Object.fromEntries(scanRun.entries.map((e) => [e.name, e]));
-    assert.equal(byName['Example Health'].enabled, false);
-    assert.equal(byName['Example District'].enabled, true);
-    assert.equal(byName['Example Robotics'].enabled, true);
-    assert.equal(byName['Example District'].careers_url, 'https://www.schoolspring.example/jobs?employer=1');
+    runScanStep(g, gate, seen);
+    const scanRun = seen.find((x) => x.script.endsWith('scan.mjs'));
+    assert.ok(scanRun.doc, 'scan.mjs got CAREER_OPS_PORTALS');
+    assert.equal(entryOf(scanRun.doc, 'tracked_companies', 'Example Health').enabled, false);
+    assert.equal(entryOf(scanRun.doc, 'tracked_companies', 'Example District').enabled, true);
+    assert.equal(entryOf(scanRun.doc, 'tracked_companies', 'Example Robotics').enabled, true);
 
     seen.length = 0;
-    sliceScan({ root, dataDir, upstream: (script, args, opts) => runner(process.execPath, [script, ...args], opts), today: '2026-12-08', gate });
-    assert.deepEqual(seen.map((s) => s.args.at(-1)).sort(), ['Example District', 'Example Robotics'], 'the sliced scan never starts the disallowed company');
+    sliceScan({ root: g.root, dataDir: g.dataDir, upstream: (script, args, opts) => scanRunner(seen)(process.execPath, [script, ...args], opts), today: '2026-12-08', gate });
+    assert.deepEqual(seen.map((x) => x.args.at(-1)).sort(), ['Example District', 'Example Robotics'], 'the sliced scan never starts the disallowed company');
   } finally {
     gate.cleanup();
-    rmSync(root, { recursive: true, force: true });
+    g.cleanup();
+  }
+});
+
+test('M-001-S27 the gate checks the host upstream fetches: a SchoolSpring district allowed but api.schoolspring.com disallowed is skipped', async () => {
+  const g = gateRoot(PORTALS_S27);
+  const fetched = [];
+  const gate = await robotsGatePortals({ root: g.root, dataDir: g.dataDir, fetch: robotsFetch({ 'exampledistrict.schoolspring.com': 'User-agent: *\nAllow: /\n', 'api.schoolspring.com': 'User-agent: *\nDisallow: /api/\n' }, fetched), env: {} });
+  try {
+    assert.deepEqual([...gate.skipped], ['Example District']);
+    assert.match(gate.notes[0], /Example District skipped \(robots\.txt: api\.schoolspring\.com: /);
+    assert.ok(fetched.some((f) => f.url === 'https://examplehealth.taleo.net/robots.txt'), 'taleo checked on its own host');
+  } finally {
+    gate.cleanup();
+    g.cleanup();
+  }
+});
+
+test('M-001-S27 a robots.txt that disallows only the career-ops token upstream sends skips the entry', async () => {
+  const g = gateRoot(PORTALS_S27);
+  const gate = await robotsGatePortals({ root: g.root, dataDir: g.dataDir, fetch: robotsFetch({ 'examplehealth.taleo.net': 'User-agent: career-ops\nDisallow: /\n\nUser-agent: *\nAllow: /\n' }), env: {} });
+  try {
+    assert.deepEqual([...gate.skipped], ['Example Health']);
+  } finally {
+    gate.cleanup();
+    g.cleanup();
+  }
+});
+
+test('M-001-S27 job_boards entries and provider-less entries upstream detects as a new provider are gated too', async () => {
+  const g = gateRoot([
+    'tracked_companies:',
+    '  - name: Example Clinic',
+    '    careers_url: https://exampleclinic.taleo.net/careersection/1/jobsearch.ftl',
+    '    enabled: true',
+    'job_boards:',
+    '  - name: Hacker News hiring',
+    '    provider: hackernews',
+    '    enabled: true',
+    '',
+  ].join('\n'));
+  const gate = await robotsGatePortals({ root: g.root, dataDir: g.dataDir, fetch: robotsFetch({ 'exampleclinic.taleo.net': 'User-agent: *\nDisallow: /\n', 'hn.algolia.com': 'User-agent: *\nDisallow: /api/\n' }), env: {} });
+  try {
+    assert.deepEqual(gate.notes.map((n) => n.split(' skipped')[0]), ['scan: Example Clinic', 'scan: Hacker News hiring']);
+    const seen = [];
+    runScanStep(g, gate, seen);
+    assert.equal(entryOf(seen[0].doc, 'tracked_companies', 'Example Clinic').enabled, false);
+    assert.equal(entryOf(seen[0].doc, 'job_boards', 'Hacker News hiring').enabled, false);
+  } finally {
+    gate.cleanup();
+    g.cleanup();
+  }
+});
+
+test('M-001-S27 the gated copy is written when the scan step runs, from portals.yml as it is then, and keeps dates as written', async () => {
+  const g = gateRoot(PORTALS_S27);
+  const gate = await robotsGatePortals({ root: g.root, dataDir: g.dataDir, fetch: robotsFetch({ 'examplehealth.taleo.net': 'User-agent: *\nDisallow: /\n' }), env: {} });
+  try {
+    // A step earlier in the run rewrites portals.yml (the monthly cycle span) after the gate was taken.
+    writeFileSync(join(g.root, 'portals.yml'), `${PORTALS_S27}title_filter:\n  negative:\n    - "2027"\ncycle_start: 2026-12-01\n`);
+    const seen = [];
+    runScanStep(g, gate, seen);
+    assert.deepEqual(seen[0].doc.title_filter, { negative: ['2027'] });
+    assert.equal(entryOf(seen[0].doc, 'tracked_companies', 'Example Health').enabled, false);
+    assert.match(readFileSync(join(g.dataDir, '.portals-gated.yml'), 'utf8'), /cycle_start: 2026-12-01\n/);
+    gate.cleanup();
+    assert.equal(existsSync(join(g.dataDir, '.portals-gated.yml')), false);
+  } finally {
+    g.cleanup();
   }
 });
 
 test('M-001-S27 with every new-provider entry allowed the gate writes no copy and scan.mjs runs on portals.yml as it is', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'ingest-gate-'));
-  writeFileSync(join(root, 'portals.yml'), 'tracked_companies:\n  - name: Example District\n    careers_url: https://www.schoolspring.example/jobs\n    provider: schoolspring\n    enabled: true\n');
+  const g = gateRoot('tracked_companies:\n  - name: Example District\n    careers_url: https://exampledistrict.schoolspring.com/\n    provider: schoolspring\n    enabled: true\n');
   try {
-    const gate = await robotsGatePortals({ root, fetch: async () => new Response('', { status: 404 }), env: {} });
-    assert.equal(gate.file, null);
+    const gate = await robotsGatePortals({ root: g.root, dataDir: g.dataDir, fetch: async () => new Response('', { status: 404 }), env: {} });
     assert.deepEqual(gate.notes, []);
+    const seen = [];
+    runScanStep(g, gate, seen);
+    assert.equal(seen[0].doc, null, 'no CAREER_OPS_PORTALS');
   } finally {
-    rmSync(root, { recursive: true, force: true });
+    g.cleanup();
   }
+});
+
+test('review S2: when the gate itself fails the scan does not run that day, and one note says so', async () => {
+  const g = gateRoot(PORTALS_S27);
+  try {
+    const gate = failedGate(new Error('ENOSPC: no space left on device'));
+    assert.match(gate.notes[0], /^scan: skipped today, the robots\.txt check failed \(ENOSPC/);
+    const seen = [];
+    const steps = [];
+    ingestSteps({ root: g.root, dataDir: g.dataDir, packRoot: g.root, today: '2026-12-08', runner: scanRunner(seen), step: (name, fn) => (name === 'scan' ? steps.push(fn()) : null), portalsGate: gate });
+    assert.deepEqual(seen, [], 'scan.mjs never started');
+    assert.match(steps[0], /scan skipped: the robots\.txt check failed/);
+    assert.match(sliceScan({ root: g.root, dataDir: g.dataDir, upstream: () => assert.fail('sliced scan started'), today: '2026-12-08', gate }), /scan skipped/);
+  } finally {
+    g.cleanup();
+  }
+});
+
+// The data folder path names a file here, so the copy cannot be written.
+test('review S2: a gated copy that cannot be written fails the scan step instead of running it unchecked', async () => {
+  const g = gateRoot(PORTALS_S27);
+  const gate = await robotsGatePortals({ root: g.root, dataDir: join(g.root, 'portals.yml'), fetch: robotsFetch({ 'examplehealth.taleo.net': 'User-agent: *\nDisallow: /\n' }), env: {} });
+  try {
+    const seen = [];
+    assert.throws(() => runScanStep(g, gate, seen));
+    assert.deepEqual(seen, []);
+  } finally {
+    g.cleanup();
+  }
+});
+
+test('gateTargets names the URLs upstream requests for each new provider', () => {
+  assert.deepEqual(gateTargets({ provider: 'taleo', api: 'https://acme.taleo.net/careersection/rest/x', careers_url: 'https://acme.taleo.net/careersection/2/jobsearch.ftl' }).urls, ['https://acme.taleo.net/careersection/rest/x', 'https://acme.taleo.net/careersection/rest/jobboard/searchjobs']);
+  assert.deepEqual(gateTargets({ careers_url: 'https://careers-acme.icims.com/jobs/intro' }).urls, ['https://careers-acme.icims.com/jobs/search?ss=1&pr=0&in_iframe=1']);
+  assert.deepEqual(gateTargets({ careers_url: 'https://www.schooljobs.com/careers/exampleisd' }).urls, ['https://www.schooljobs.com/careers/home/index?agency=exampleisd']);
+  assert.deepEqual(gateTargets({ careers_url: 'https://www.applitrack.com/exampleisd/onlineapp/' }).urls, ['https://www.applitrack.com/exampleisd/onlineapp/jobpostings/Output.asp?all=1']);
+  assert.deepEqual(gateTargets({ provider: 'higheredjobs', cat_id: 68 }).urls, ['https://www.higheredjobs.com/rss/categoryFeed.cfm?catID=68']);
+  assert.deepEqual(gateTargets({ provider: 'builtin', builtin: { host: 'www.builtinchicago.org', queries: ['intern'] } }).urls, []);
+  assert.deepEqual(gateTargets({ provider: 'builtin', builtin: { host: 'www.builtinaustin.com', categories: ['dev-engineering'] } }).urls, ['https://www.builtinaustin.com/jobs/dev-engineering?page=1']);
+  assert.equal(gateTargets({ careers_url: 'https://boards.greenhouse.io/acme' }), null);
+  assert.equal(gateTargets({ provider: 'phenom', careers_url: 'https://jobs.example.com' }), null);
 });

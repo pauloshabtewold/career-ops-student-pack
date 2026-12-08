@@ -3,7 +3,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { makeRoot, runScript, line, pipelineText, rowsOf } from '../helpers/script-harness.mjs';
-import { EXIT, EXPIRED_REASON } from '../../scripts/flagged.mjs';
+import { EXIT, EXPIRED_REASON, flaggedRows, rowId } from '../../scripts/flagged.mjs';
+import { parsePipeline } from '../../lib/pipeline-md.mjs';
 
 const TODAY = '2026-12-08';
 const AGG = 'https://www.indeed.com/viewjob?jk=abc123';
@@ -20,9 +21,10 @@ const flaggedCli = (r, args) => runScript('flagged', args, r, { today: TODAY });
 test('M-001-S20 resolve URL --employer-url U moves the row to Pending with U as its URL and orig=URL in its note', () => {
   const r = setup([line(AGG, 'Example Robotics', 'Data Intern', 'Remote', 'flag=needs-url; flagged=2026-12-01; src=alerts')]);
   try {
-    const out = flaggedCli(r, ['resolve', AGG, '--employer-url', EMPLOYER]);
+    const [listed] = rowsOf(r.read('data/pipeline.md'), 'Flagged');
+    const out = flaggedCli(r, ['resolve', '--id', rowId(listed), '--employer-url', EMPLOYER]);
     assert.equal(out.code, EXIT.ok, out.stdout + out.stderr);
-    assert.match(out.stdout, /moved to Pending/);
+    assert.match(out.stdout, /Example Robotics \| Data Intern moved to Pending/);
     const text = r.read('data/pipeline.md');
     assert.deepEqual(rowsOf(text, 'Flagged'), []);
     const [row] = rowsOf(text, 'Pending');
@@ -45,7 +47,7 @@ test('M-001-S20 list prints the Flagged rows oldest first with their age, and ch
     const out = flaggedCli(r, ['list']);
     assert.equal(out.code, EXIT.ok);
     const lines = out.stdout.trim().split('\n');
-    assert.match(lines[0], /^- needs-url \| Example Robotics \| Data Intern \| needs-url \| flagged 2026-12-01 \(7 days\)$/);
+    assert.match(lines[0], /^- id [0-9a-f]{12} \| needs-url \| Example Robotics \| Data Intern \| needs-url \| flagged 2026-12-01 \(7 days\)$/);
     assert.match(lines[1], /Sample Labs .* flagged 2026-12-05 \(3 days\)/);
     assert.match(lines[2], /2 row\(s\) waiting/);
     assert.equal(r.read('data/pipeline.md'), before);
@@ -71,7 +73,8 @@ test('M-001-S20 drop URL --reason moves the row to Skipped with that reason', ()
 test('M-001-S21 expire moves rows flagged more than 14 days ago to Skipped with the expired reason and stamps undated rows', () => {
   const r = setup([
     line('https://jobs.example.com/old', 'Example Robotics', 'Data Intern', 'Remote', 'flag=needs-url; flagged=2026-11-20'),
-    line('https://jobs.example.com/edge', 'Sample Labs', 'Lab Intern', 'Remote', 'flag=needs-url; imported=2026-11-24'),
+    line('https://jobs.example.com/edge', 'Sample Labs', 'Lab Intern', 'Remote', 'flag=needs-url; flagged=2026-11-24'),
+    line('https://jobs.example.com/imported-long-ago', 'Sample Labs', 'Data Intern', 'Remote', 'flag=browser-jd; imported=2026-10-01'),
     line('https://jobs.example.com/undated', 'Demo Works', 'Design Intern', 'Remote', 'flag=BROWSER'),
   ]);
   try {
@@ -83,8 +86,9 @@ test('M-001-S21 expire moves rows flagged more than 14 days ago to Skipped with 
     assert.deepEqual(skipped.map((x) => x.url), ['https://jobs.example.com/old']);
     assert.equal(skipped[0].notes.get('reason'), EXPIRED_REASON);
     const flagged = rowsOf(text, 'Flagged');
-    assert.deepEqual(flagged.map((x) => x.url), ['https://jobs.example.com/edge', 'https://jobs.example.com/undated']);
-    assert.equal(flagged[1].notes.get('flagged'), TODAY, 'an undated row starts its 14 days today');
+    assert.deepEqual(flagged.map((x) => x.url), ['https://jobs.example.com/edge', 'https://jobs.example.com/imported-long-ago', 'https://jobs.example.com/undated']);
+    assert.equal(flagged[1].notes.get('flagged'), TODAY, 'an old imported= date never starts the 14 days; the row is stamped today');
+    assert.equal(flagged[2].notes.get('flagged'), TODAY, 'an undated row starts its 14 days today');
   } finally {
     r.cleanup();
   }
@@ -124,6 +128,42 @@ test('resolve refuses an employer URL already in the pipeline, and an unknown ro
     assert.equal(flaggedCli(r, ['resolve', AGG, '--employer-url', EMPLOYER]).code, EXIT.refused);
     assert.equal(flaggedCli(r, ['resolve', 'https://jobs.example.com/none', '--employer-url', 'https://careers.example.com/jobs/2']).code, EXIT.refused);
     assert.equal(flaggedCli(r, ['resolve', AGG]).code, EXIT.usage);
+  } finally {
+    r.cleanup();
+  }
+});
+
+// Review S4: rows are addressed by id, so two needs-url rows never stand in for each other.
+test('two needs-url rows are told apart by id: resolve moves only the named row, and the bare needs-url text is refused', () => {
+  const r = setup([
+    line('needs-url', 'Acme Corp', 'Data Intern', 'Remote', 'flag=needs-url; flagged=2026-12-01; imported=2026-12-01'),
+    line('needs-url', 'Beta Labs', 'Lab Intern', 'Remote', 'flag=needs-url; flagged=2026-12-02; imported=2026-12-02'),
+  ]);
+  try {
+    assert.equal(flaggedCli(r, ['resolve', 'needs-url', '--employer-url', EMPLOYER]).code, EXIT.refused);
+    const flaggedNow = () => flaggedRows(parsePipeline(r.read('data/pipeline.md'))).map((x) => x.row);
+    const beta = flaggedNow().find((x) => x.company === 'Beta Labs');
+    const listed = flaggedCli(r, ['list']).stdout;
+    assert.match(listed, new RegExp(`id ${rowId(beta)} \\| needs-url \\| Beta Labs`));
+    const out = flaggedCli(r, ['resolve', '--id', rowId(beta), '--employer-url', EMPLOYER]);
+    assert.equal(out.code, EXIT.ok, out.stdout);
+    const text = r.read('data/pipeline.md');
+    assert.deepEqual(rowsOf(text, 'Pending').map((x) => [x.company, x.url, x.notes.has('orig')]), [['Beta Labs', EMPLOYER, false]]);
+    assert.deepEqual(flaggedNow().map((x) => x.company), ['Acme Corp']);
+    assert.equal(flaggedCli(r, ['drop', '--id', 'ffffffffffff', '--reason', 'gone']).code, EXIT.refused);
+  } finally {
+    r.cleanup();
+  }
+});
+
+test('a row id stays the same after expire stamps flagged= on the row', () => {
+  const r = setup([line('https://jobs.example.com/x', 'Demo Works', 'Design Intern', 'Remote', 'flag=browser-jd; imported=2026-12-01')]);
+  try {
+    const before = rowId(rowsOf(r.read('data/pipeline.md'), 'Flagged')[0]);
+    flaggedCli(r, ['expire']);
+    const after = rowsOf(r.read('data/pipeline.md'), 'Flagged')[0];
+    assert.equal(after.notes.get('flagged'), TODAY);
+    assert.equal(rowId(after), before);
   } finally {
     r.cleanup();
   }

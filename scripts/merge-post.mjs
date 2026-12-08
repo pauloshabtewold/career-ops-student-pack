@@ -99,7 +99,8 @@ function parseStaging(text) {
 }
 
 // Existing Pending rows: join sidecar tokens, drop company+title duplicates, flag rows that cannot be applied to.
-function reviewPending(doc, sidecar, known, stats, changes) {
+// today stamps flagged=<day> on a row moved to Flagged (scripts/flagged.mjs expires it 14 days later).
+function reviewPending(doc, sidecar, known, stats, changes, today) {
   const pending = getSection(doc, 'Pending');
   const flagged = [];
   pending.lines = pending.lines.flatMap((line) => {
@@ -115,6 +116,7 @@ function reviewPending(doc, sidecar, known, stats, changes) {
     if (placeholder) {
       row.checkbox = null;
       row.notes.set('flag', 'needs-url');
+      if (today && !row.notes.has('flagged')) row.notes.set('flagged', today);
       flagged.push(formatRow(row));
       stats.flagged++;
       changes.push(`flag ${row.url}`);
@@ -187,7 +189,7 @@ export async function expandStaged(stagingText, fetchFn) {
   return out;
 }
 
-export function plan({ doc, stagingText, applicationsText, blacklistText, sidecar, expansions = new Map() }) {
+export function plan({ doc, stagingText, applicationsText, blacklistText, sidecar, expansions = new Map(), today = '' }) {
   const stats = { staged: 0, dupUrl: 0, dupCT: 0, workdayRepost: 0, blacklisted: 0, malformed: 0, joined: 0, dropped: 0, flagged: 0, added: 0 };
   const apps = applicationsKeys(applicationsText);
   const blacklisted = blacklistMatcher(blacklistText);
@@ -201,7 +203,7 @@ export function plan({ doc, stagingText, applicationsText, blacklistText, sideca
     if (req) known.req.add(req);
   };
   const changes = [];
-  const flagged = reviewPending(doc, sidecar, known, stats, changes);
+  const flagged = reviewPending(doc, sidecar, known, stats, changes, today);
 
   const added = [];
   const history = [];
@@ -215,7 +217,7 @@ export function plan({ doc, stagingText, applicationsText, blacklistText, sideca
     }
     known.remember(row);
     if (isPlaceholder(row.url) || isAggregator(hostOf(row.url))) {
-      const flaggedRow = { ...row, checkbox: null, notes: new Map([['flag', 'needs-url'], ...row.notes]) };
+      const flaggedRow = { ...row, checkbox: null, notes: new Map([['flag', 'needs-url'], ...row.notes, ...(today && !row.notes.has('flagged') ? [['flagged', today]] : [])]) };
       flagged.push(formatRow(flaggedRow));
       stats.flagged++;
     } else {
@@ -243,7 +245,8 @@ export async function mergePost({ dataDir, today, dryRun = false, lockOptions, f
   const historyFile = join(dataDir, 'scan-history.tsv');
   mkdirSync(dataDir, { recursive: true });
   const early = readIf(stagingFile);
-  const expansions = parseStaging(early).some((r) => isShortLink(r.url)) ? await expandStaged(early, fetchFn ?? politeFetch()) : new Map();
+  // A dry run sends nothing: its short links show as check=url rows.
+  const expansions = !dryRun && parseStaging(early).some((r) => isShortLink(r.url)) ? await expandStaged(early, fetchFn ?? politeFetch()) : new Map();
   return withLock(
     pipelineFile,
     async () => {
@@ -257,6 +260,7 @@ export async function mergePost({ dataDir, today, dryRun = false, lockOptions, f
         blacklistText: readIf(join(dataDir, 'blacklist.md')),
         sidecar: { lookup: (url) => lookup(sidecarData, url) },
         expansions,
+        today,
       });
       if (dryRun) return { ...result, changes: result.changes.slice(0, 10) };
       writeAtomic(pipelineFile, serializePipeline(doc));

@@ -3,7 +3,7 @@ id: education
 name: "Education, teaching and student services"
 coverage:
   level: discovery-only
-  note: "Discovery-only for now: most districts and colleges post on SchoolSpring, Frontline AppliTrack and NEOGOV (schooljobs.com) boards, and the HigherEdJobs category feed lists college roles. Those seeds ship disabled until a maintainer checks each board's robots.txt and that it reads without a sign-in, so until then turn on the alerts below and enable a seed by hand only after checking it yourself. Teach For America and the university boards in the list are read today."
+  note: "Discovery-only for now: most districts and colleges post on SchoolSpring, Frontline AppliTrack and NEOGOV (schooljobs.com) boards, and the HigherEdJobs category feed lists college roles. Those seeds ship disabled until a maintainer checks that robots.txt allows the address the scanner actually reads (for SchoolSpring that is api.schoolspring.com, not the district page) and that it reads without a sign-in, so until then turn on the alerts below. A seed you enable by hand is checked against robots.txt before every daily scan and skipped, with a digest note, when it is disallowed. Teach For America and the university boards in the list are read today."
 title_rules:
   include:
     - "teacher"

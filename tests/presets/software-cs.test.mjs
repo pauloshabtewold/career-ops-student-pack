@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { loadPreset } from '../../lib/presets.mjs';
+import { UNVERIFIED_PROVIDERS, loadPreset } from '../../lib/presets.mjs';
 
 const ID = 'software-cs';
 
@@ -35,7 +35,7 @@ test('M-009-S1 software-cs validates with 50 to 150 seed employers, each with na
   for (const [i, e] of seeds.entries()) {
     assert.ok(e.name && e.careers_url, `seed ${i}`);
     // The unverified hackernews and builtin seeds name their provider and point at a listing page, not an ATS board.
-    assert.match(e.careers_url, e.provider ? /^https:\/\// : BOARD_URL, `seed ${i} ${e.name}`);
+    assert.match(e.careers_url, UNVERIFIED_PROVIDERS.includes(e.provider) ? /^https:\/\// : BOARD_URL, `seed ${i} ${e.name}`);
   }
 });
 

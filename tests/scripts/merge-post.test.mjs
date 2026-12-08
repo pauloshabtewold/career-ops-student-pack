@@ -149,6 +149,22 @@ test('M-004-S10 needs-url and aggregator-host rows go to Flagged', () => {
   }
 });
 
+// Review S3: the day a row enters Flagged is stamped, so flagged.mjs expire counts 14 days from it, not from imported=.
+test('rows merge-post moves to Flagged carry flagged=<today>', () => {
+  const r = setup({
+    pending: [line('https://www.indeed.com/viewjob?jk=def456', 'Old Agg Co', 'Ops Intern', 'Remote', 'imported=2026-10-01')],
+    staging: [line('https://www.indeed.com/viewjob?jk=abc123', 'Agg Co', 'Systems Intern', 'Remote', 'imported=2026-10-27')],
+  });
+  try {
+    merge(r);
+    const flagged = rowsOf(r.read('data/pipeline.md'), 'Flagged');
+    assert.equal(flagged.length, 2);
+    for (const row of flagged) assert.equal(row.notes.get('flagged'), TODAY, row.url);
+  } finally {
+    r.cleanup();
+  }
+});
+
 // M-004-S10
 test('M-004-S10 a Workday repost with a new requisition id is skipped', () => {
   const r = setup({
