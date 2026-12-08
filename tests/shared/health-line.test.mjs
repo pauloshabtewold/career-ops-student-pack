@@ -34,3 +34,21 @@ test('failed steps or the usage net make FAIL; blocked, the ping or a missing la
   assert.match(healthLine({ date: 'd', digestText: '', usage: usage(1, 1) }), /^health d: FAIL \| no digest for d/);
   assert.equal(usageText(null), 'usage not read');
 });
+
+// M-001-S22 and M-001-S25: the optional '- expected run: HH:MM' label.
+test('M-001-S22 a digest with "- expected run: 05:30" shows "expected run 05:30" after Chrome waiting and stays OK', () => {
+  const digest = PERSONAL.replace('- estimated tokens', '- expected run: 05:30\n- estimated tokens');
+  assert.equal(digestHealth(digest).expectedRun, '05:30');
+  assert.equal(healthLine({ date: '2026-12-03', digestText: digest, usage: usage(42, 510000) }), 'health 2026-12-03: OK | applied 3 | replies 1 | failed steps 0 | missed runs none | blocked 0 | Chrome waiting none | expected run 05:30 | usage 42/180 calls (23%), 0.51M/2.40M tokens (21%)');
+});
+
+test('M-001-S25 a digest without the label gets no expected-run part, no digest lacks entry and keeps its OK, WARN or FAIL word', () => {
+  for (const digest of [PERSONAL, PACK]) {
+    const line = healthLine({ date: 'd', digestText: digest, usage: usage(1, 1) });
+    assert.match(line, /^health d: OK \|/);
+    assert.ok(!line.includes('expected run'), line);
+    assert.ok(!line.includes('digest lacks'), line);
+  }
+  assert.equal(digestHealth(PACK).expectedRun, null);
+  assert.match(healthLine({ date: 'd', digestText: PERSONAL.replace('- replies to answer: 1\n', ''), usage: usage(1, 1) }), /: WARN .*digest lacks: replies$/);
+});

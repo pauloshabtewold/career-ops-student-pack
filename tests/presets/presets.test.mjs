@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import * as yaml from 'js-yaml';
-import { loadPreset, validatePreset } from '../../lib/presets.mjs';
+import { UNVERIFIED_PROVIDERS, loadPreset, validatePreset } from '../../lib/presets.mjs';
 import { scanText } from '../../scripts/pii-lint.mjs';
 import { PACK_ROOT } from '../helpers/script-harness.mjs';
 
@@ -70,8 +70,8 @@ test('M-006-S9 a policy without source_url fails validation naming the preset an
 });
 
 // M-006-S12
-test('M-006-S12 every seed_employers entry carries name and careers_url, plus only a provider and its config, max_response_mb or watch_only', () => {
-  const allowed = new Set(['name', 'careers_url', 'provider', 'api', 'phenom', 'ibm', 'apple', 'max_response_mb', 'watch_only']);
+test('M-006-S12 every seed_employers entry carries name and careers_url, plus only a provider and its config, unverified, max_response_mb or watch_only', () => {
+  const allowed = new Set(['name', 'careers_url', 'provider', 'api', 'phenom', 'ibm', 'apple', 'max_pages', 'sfVariant', 'default_location', 'cat_id', 'builtin', 'unverified', 'max_response_mb', 'watch_only']);
   for (const id of ids()) {
     const raw = yaml.load(readFileSync(join(dir, `${id}.yml`), 'utf8'));
     (raw.seed_employers ?? []).forEach((e, i) => {
@@ -125,6 +125,42 @@ test('W-019 name and careers_url stay required on a provider seed', () => {
   const p = withSeed({ provider: 'phenom' });
   delete p.seed_employers[0].careers_url;
   assert.throws(() => validatePreset(p, 'software-cs'), /seed_employers\[0\]/);
+});
+
+// M-001-S12
+test('M-001-S12 the new provider seeds validate when marked unverified, and every preset seed naming one is marked', () => {
+  const good = [
+    { provider: 'taleo', api: 'https://careers.example.com/careersection/rest', max_pages: 3 },
+    { provider: 'successfactors', sfVariant: 'career' },
+    { provider: 'icims', api: 'https://careers.example.com/jobs/search' },
+    { provider: 'neogov', max_pages: 2 },
+    { provider: 'schoolspring' },
+    { provider: 'applitrack', default_location: 'Example County' },
+    { provider: 'higheredjobs', cat_id: 68 },
+    { provider: 'hackernews' },
+    { provider: 'builtin', builtin: { host: 'www.builtin.example', queries: ['intern'], categories: ['dev-engineering'] } },
+  ];
+  for (const extra of good) assert.doesNotThrow(() => validatePreset(withSeed({ ...extra, unverified: true }), 'software-cs'), JSON.stringify(extra));
+  for (const id of ids()) {
+    for (const e of loadPreset(id).seed_employers) {
+      if (UNVERIFIED_PROVIDERS.includes(e.provider)) assert.equal(e.unverified, true, `${id} ${e.name}`);
+    }
+  }
+});
+
+test('M-001-S12 a new provider seed is refused without unverified: true, with an unknown key, or with a bad value', () => {
+  const bad = [
+    { provider: 'taleo' },
+    { provider: 'taleo', unverified: true, sfVariant: 'career' },
+    { provider: 'neogov', unverified: true, max_pages: 0 },
+    { provider: 'higheredjobs', unverified: true, cat_id: '68' },
+    { provider: 'applitrack', unverified: true, default_location: '' },
+    { provider: 'builtin', unverified: true, builtin: { city: 'x' } },
+    { provider: 'hackernews', unverified: true, api: 'https://news.example.com' },
+    { provider: 'icims', unverified: false },
+    { unverified: true },
+  ];
+  for (const extra of bad) assert.throws(() => validatePreset(withSeed(extra), 'software-cs'), /seed_employers\[0\]/, JSON.stringify(extra));
 });
 
 // W-029: career-ops 1.39.0 refuses a board response over 10 MB unless the portals.yml entry raises it with max_response_mb.

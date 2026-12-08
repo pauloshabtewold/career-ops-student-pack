@@ -1,0 +1,270 @@
+# Hospital systems, labs and pharmacy employers for non-nursing healthcare: public health, pharmacy technician and lab roles.
+id: healthcare
+name: "Healthcare: public health, pharmacy technician, laboratory"
+coverage:
+  level: semi-automated
+  note: "Semi-automated: the seed employer list covers about 80 US hospital systems, labs and health distributors whose career boards the scan reads, so pharmacy technician, laboratory and public health postings reach your ranking daily. Nursing roles belong to the nursing preset and are left out here. Kaiser Permanente, Providence, Ascension, CommonSpirit, UPMC and a few other systems on Taleo, SuccessFactors and iCIMS boards ship as disabled seeds until a maintainer checks each board's robots.txt and that it reads without a sign-in; county health departments post on governmentjobs.com, which disallows bots, so keep a Handshake or Indeed alert for them."
+title_rules:
+  include:
+    - "pharmacy tech"
+    - "pharmacy (assistant|intern)"
+    - "lab(oratory)? (tech|technician|technologist|assistant|associate)"
+    - "medical laboratory"
+    - "clinical laboratory"
+    - "histotech"
+    - "phlebotom"
+    - "specimen"
+    - "public health"
+    - "epidemiolog"
+    - "health educator"
+    - "community health"
+    - "research (assistant|coordinator)"
+    - "sterile processing"
+    - "patient access"
+  exclude:
+    - "nurse"
+    - "nursing"
+    - "\\brn\\b"
+    - "\\blpn\\b"
+    - "\\blvn\\b"
+    - "physician"
+    - "pharmacist"
+    - "travel"
+    - "agency"
+    - "recruit"
+    - "sales representative"
+early_career: "\\b(intern(ship)?|trainee|apprentice|new ?grad(uate)?|entry[- ]level|early[- ]career|fellow(ship)?|technician|technologist|tech|assistant|associate|phlebotomist|coordinator|educator)\\b"
+recruiting_calendar:
+  rollover_month: 7
+  lead_months: 6
+  terms:
+    - {name: Winter, start_month: 1}
+    - {name: Summer, start_month: 6}
+    - {name: Fall, start_month: 9}
+sources:
+  github_lists: []
+  alerts:
+    - name: "Handshake saved search"
+      how: "Save searches for pharmacy technician, laboratory technician and public health roles."
+      site: handshake
+      search: "public health"
+    - name: "LinkedIn job alerts"
+      how: "Create alerts for pharmacy technician and medical laboratory technician."
+      site: linkedin
+      search: "pharmacy technician"
+    - name: "Indeed job alerts"
+      how: "Hospitals, pharmacies and county health departments post technician roles on Indeed; the inbox step reads the alert mail."
+      site: indeed
+      search: "laboratory technician"
+    - name: "Public health job boards"
+      how: "State and county health departments post on their own boards and governmentjobs.com; turn on email alerts there by hand."
+search_terms:
+  - "pharmacy technician"
+  - "medical laboratory technician"
+  - "clinical laboratory scientist new grad"
+  - "public health associate"
+  - "epidemiology intern"
+  - "phlebotomist"
+seed_employers:
+  - name: "AdventHealth"
+    careers_url: https://adventhealth.wd12.myworkdayjobs.com/AH_External_Career_Site
+  - name: "Albany Medical Center"
+    careers_url: https://albanymed.wd5.myworkdayjobs.com/Albany_Med
+  - name: "Allina Health"
+    careers_url: https://allina.wd5.myworkdayjobs.com/External
+  - name: "Arkansas Children's"
+    careers_url: https://archildrens.wd1.myworkdayjobs.com/External_Career_Site
+  - name: "Avera Health"
+    careers_url: https://avera.wd5.myworkdayjobs.com/avera-careers
+  - name: "Banner Health"
+    careers_url: https://bannerhealth.wd108.myworkdayjobs.com/Careers
+  - name: "Baptist Health Care"
+    careers_url: https://fa-etrr-saasfaprod1.fa.ocs.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_8005
+  - name: "Baystate Health"
+    careers_url: https://baystatehealth.wd12.myworkdayjobs.com/External_Careers
+  - name: "Beth Israel Lahey Health"
+    careers_url: https://bilh.wd1.myworkdayjobs.com/External
+  - name: "Boston Medical Center"
+    careers_url: https://bmc.wd1.myworkdayjobs.com/BMC
+  - name: "Brown University Health"
+    careers_url: https://brownhealth.wd12.myworkdayjobs.com/External_Careers
+  - name: "ChristianaCare"
+    careers_url: https://christianacare.wd5.myworkdayjobs.com/CCHS
+  - name: "Children's National Hospital"
+    careers_url: https://childrensnational.wd108.myworkdayjobs.com/CN_Careers
+  - name: "Cincinnati Children's"
+    careers_url: https://cincinnatichildrens.wd5.myworkdayjobs.com/careersatcincinnatichildrens
+  - name: "Cleveland Clinic"
+    careers_url: https://ccf.wd1.myworkdayjobs.com/ClevelandClinicCareers
+  - name: "Cook Children's"
+    careers_url: https://cookchildrens.wd1.myworkdayjobs.com/Cook_Childrens_Careers
+  - name: "Essentia Health"
+    careers_url: https://essentiahealth.wd1.myworkdayjobs.com/Essentia_Health
+  - name: "Geisinger"
+    careers_url: https://geisinger.wd5.myworkdayjobs.com/GeisingerExternal
+  - name: "Gundersen Health System"
+    careers_url: https://gundersenhealth.wd5.myworkdayjobs.com/Gundersen
+  - name: "Halifax Health"
+    careers_url: https://halifaxhealth.wd12.myworkdayjobs.com/HalifaxHealth
+  - name: "HCA Healthcare"
+    careers_url: https://hcahealthcare.wd3.myworkdayjobs.com/hcacareers
+  - name: "HonorHealth"
+    careers_url: https://honorhealth.wd12.myworkdayjobs.com/HonorHealth_careers
+  - name: "Houston Methodist"
+    careers_url: https://houstonmethodist.wd12.myworkdayjobs.com/GTI
+  - name: "HSHS"
+    careers_url: https://hshs.wd1.myworkdayjobs.com/hshscareers
+  - name: "Intermountain Health"
+    careers_url: https://imh.wd108.myworkdayjobs.com/IntermountainCareers
+  - name: "LCMC Health"
+    careers_url: https://lcmchealth.wd1.myworkdayjobs.com/LCMCHealth
+  - name: "Lehigh Valley Health Network"
+    careers_url: https://lvhn.wd1.myworkdayjobs.com/LVHN
+  - name: "Lurie Children's"
+    careers_url: https://luriechildrens.wd1.myworkdayjobs.com/externalportal
+  - name: "Mass General Brigham"
+    careers_url: https://massgeneralbrigham.wd1.myworkdayjobs.com/MGBExternal
+  - name: "Mayo Clinic"
+    careers_url: https://fa-euwp-saasfaprod1.fa.ocs.oraclecloud.com/hcmUI/CandidateExperience/en/sites/Mayo-US
+  - name: "Memorial Hermann"
+    careers_url: https://memorialhermann.wd5.myworkdayjobs.com/external
+  - name: "Memorial Sloan Kettering"
+    careers_url: https://msk.wd108.myworkdayjobs.com/MSKCC_Careers_Primary
+  - name: "Mercy"
+    careers_url: https://mercy.wd1.myworkdayjobs.com/mercycareers
+  - name: "Mercyhealth"
+    careers_url: https://mercyhealth.wd1.myworkdayjobs.com/mercyhealthcareers
+  - name: "Methodist Health System"
+    careers_url: https://methodisthealthsystem.wd1.myworkdayjobs.com/MHS_Careers
+  - name: "Methodist Le Bonheur Healthcare"
+    careers_url: https://methodisthealth.wd5.myworkdayjobs.com/MLH
+  - name: "Moffitt Cancer Center"
+    careers_url: https://moffitt.wd108.myworkdayjobs.com/Moffitt
+  - name: "Montefiore"
+    careers_url: https://montefiore.wd12.myworkdayjobs.com/MMC
+  - name: "MultiCare"
+    careers_url: https://multicare.wd1.myworkdayjobs.com/multicare
+  - name: "MUSC Health"
+    careers_url: https://musc.wd1.myworkdayjobs.com/MUSC
+  - name: "Nationwide Children's Hospital"
+    careers_url: https://nationwidechildrens.wd5.myworkdayjobs.com/NCHCareers
+  - name: "Nebraska Medicine"
+    careers_url: https://nebraskamed.wd5.myworkdayjobs.com/NM
+  - name: "Northeast Georgia Health System"
+    careers_url: https://nghs.wd1.myworkdayjobs.com/External
+  - name: "Northern Arizona Healthcare"
+    careers_url: https://careers-nahealth.icims.com/jobs/search?ss=1
+  - name: "NewYork-Presbyterian"
+    careers_url: https://nyp.wd1.myworkdayjobs.com/nypcareers
+  - name: "Ochsner Health"
+    careers_url: https://ochsner.wd1.myworkdayjobs.com/Ochsner
+  - name: "OhioHealth"
+    careers_url: https://ohiohealth.wd5.myworkdayjobs.com/OhioHealthJobs
+  - name: "Ohio State University Wexner Medical Center"
+    careers_url: https://osu.wd1.myworkdayjobs.com/OSUCareers
+  - name: "Palomar Health"
+    careers_url: https://palomarhealth.wd5.myworkdayjobs.com/PH
+  - name: "Piedmont Healthcare"
+    careers_url: https://careers-piedmont.icims.com/jobs/search?ss=1
+  - name: "Prisma Health"
+    careers_url: https://prismahealth.wd5.myworkdayjobs.com/PrismaHealthCorporate
+  - name: "ProMedica"
+    careers_url: https://promedica.wd12.myworkdayjobs.com/External_Careers
+  - name: "Saint Luke's Health System"
+    careers_url: https://saintlukes.wd1.myworkdayjobs.com/saintlukeshealthcareers
+  - name: "Sanford Health"
+    careers_url: https://sanford.wd5.myworkdayjobs.com/SanfordHealth
+  - name: "Sentara Health"
+    careers_url: https://sentara.wd1.myworkdayjobs.com/SCS
+  - name: "Sharp HealthCare"
+    careers_url: https://sharp.wd1.myworkdayjobs.com/External
+  - name: "St. Jude Children's Research Hospital"
+    careers_url: https://stjude.wd1.myworkdayjobs.com/stjude
+  - name: "Sutter Health"
+    careers_url: https://sutterhealth.wd1.myworkdayjobs.com/SH
+  - name: "Thomas Jefferson University Hospitals"
+    careers_url: https://jeffersonhealth.wd5.myworkdayjobs.com/ThomasJeffersonExternal
+  - name: "ThedaCare"
+    careers_url: https://thedacare.wd5.myworkdayjobs.com/ThedaCare_Career_Site1
+  - name: "TriHealth"
+    careers_url: https://fa-evly-saasfaprod1.fa.ocs.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1
+  - name: "Trinity Health"
+    careers_url: https://trinityhealth.wd1.myworkdayjobs.com/Jobs
+  - name: "Tufts Medicine"
+    careers_url: https://tuftsmedicine.wd1.myworkdayjobs.com/Jobs
+  - name: "UChicago Medicine"
+    careers_url: https://uchicago.wd5.myworkdayjobs.com/External
+  - name: "UofL Health"
+    careers_url: https://uoflhealth.wd1.myworkdayjobs.com/UofLHealthCareers
+  - name: "Valley Children's Healthcare"
+    careers_url: https://valleychildrens.wd12.myworkdayjobs.com/VCH_External
+  - name: "Valley Health System"
+    careers_url: https://valleyhealth.wd12.myworkdayjobs.com/Valley_Health_System_Careers_
+  - name: "Vanderbilt University Medical Center"
+    careers_url: https://vumc.wd1.myworkdayjobs.com/vumccareers
+  - name: "VCU Health"
+    careers_url: https://vcuhealth.wd1.myworkdayjobs.com/VCUHealth_careers
+  - name: "Virtua Health"
+    careers_url: https://virtua.wd1.myworkdayjobs.com/Virtua_Health_External_Career_Site
+  - name: "Wellstar Health System"
+    careers_url: https://wellstar.wd1.myworkdayjobs.com/wellstarcareers
+  - name: "WVU Medicine"
+    careers_url: https://wvumedicine.wd1.myworkdayjobs.com/WVUH
+  - name: "Thermo Fisher Scientific"
+    careers_url: https://thermofisher.wd5.myworkdayjobs.com/ThermoFisherCareers
+  - name: "Danaher"
+    careers_url: https://danaher.wd1.myworkdayjobs.com/DanaherJobs
+  - name: "Abbott"
+    careers_url: https://abbott.wd5.myworkdayjobs.com/abbottcareers
+  - name: "Baxter"
+    careers_url: https://baxter.wd1.myworkdayjobs.com/baxter
+  - name: "Cardinal Health"
+    careers_url: https://cardinalhealth.wd1.myworkdayjobs.com/EXT
+  - name: "McKesson"
+    careers_url: https://mckesson.wd3.myworkdayjobs.com/External_Careers
+  - name: "Kaiser Permanente"
+    careers_url: https://kp.taleo.net/careersection/2/jobsearch.ftl
+    provider: taleo
+    unverified: true
+  - name: "Providence"
+    careers_url: https://providence.taleo.net/careersection/2/jobsearch.ftl
+    provider: taleo
+    unverified: true
+  - name: "Ascension"
+    careers_url: https://ascension.taleo.net/careersection/2/jobsearch.ftl
+    provider: taleo
+    unverified: true
+  - name: "CommonSpirit Health"
+    careers_url: https://commonspirit.taleo.net/careersection/2/jobsearch.ftl
+    provider: taleo
+    unverified: true
+  - name: "UPMC"
+    careers_url: https://upmc.taleo.net/careersection/2/jobsearch.ftl
+    provider: taleo
+    unverified: true
+  - name: "Johns Hopkins Medicine"
+    careers_url: https://jobs.hopkinsmedicine.org
+    provider: successfactors
+    api: https://jobs.hopkinsmedicine.org
+    unverified: true
+  - name: "Cedars-Sinai"
+    careers_url: https://jobs.cedars-sinai.edu
+    provider: successfactors
+    api: https://jobs.cedars-sinai.edu
+    unverified: true
+  - name: "Northwell Health"
+    careers_url: https://careers-northwell.icims.com/jobs/search?ss=1
+    provider: icims
+    unverified: true
+  - name: "Atrium Health"
+    careers_url: https://careers-atriumhealth.icims.com/jobs/search?ss=1
+    provider: icims
+    unverified: true
+assessment_domains:
+  - "hirevue.com"
+  - "shl.com"
+archetypes:
+  - "Pharmacy technician"
+  - "Medical or clinical laboratory technician"
+  - "Public health associate or analyst"
+employer_policies: []

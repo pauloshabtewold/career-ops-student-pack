@@ -149,6 +149,22 @@ test('M-004-S10 needs-url and aggregator-host rows go to Flagged', () => {
   }
 });
 
+// Review S3: the day a row enters Flagged is stamped, so flagged.mjs expire counts 14 days from it, not from imported=.
+test('rows merge-post moves to Flagged carry flagged=<today>', () => {
+  const r = setup({
+    pending: [line('https://www.indeed.com/viewjob?jk=def456', 'Old Agg Co', 'Ops Intern', 'Remote', 'imported=2026-10-01')],
+    staging: [line('https://www.indeed.com/viewjob?jk=abc123', 'Agg Co', 'Systems Intern', 'Remote', 'imported=2026-10-27')],
+  });
+  try {
+    merge(r);
+    const flagged = rowsOf(r.read('data/pipeline.md'), 'Flagged');
+    assert.equal(flagged.length, 2);
+    for (const row of flagged) assert.equal(row.notes.get('flagged'), TODAY, row.url);
+  } finally {
+    r.cleanup();
+  }
+});
+
 // M-004-S10
 test('M-004-S10 a Workday repost with a new requisition id is skipped', () => {
   const r = setup({
@@ -181,3 +197,46 @@ test('M-004-S9 --dry-run prints changes and leaves every file unchanged', () => 
     r.cleanup();
   }
 });
+
+// Short links at ingest (M-001 S8, S9): mergePost expands go.vansh.nyc rows with one manual-redirect request each through
+// the injected fetch, so no request leaves the test.
+const SHORT = 'https://go.vansh.nyc/abc123';
+const redirectTo = (location) => async (url, init) => {
+  assert.equal(url, SHORT);
+  assert.equal(init?.redirect, 'manual');
+  return location === null ? new Response('', { status: 404 }) : new Response('', { status: 302, headers: { location } });
+};
+const shortRow = () => setup({ staging: [line(SHORT, 'Example Robotics', 'Data Intern', 'Austin, TX', 'src=github-lists')] });
+const allRows = (r) => ['Pending', 'Flagged'].flatMap((s) => rowsOf(r.read('data/pipeline.md'), s));
+
+// M-001-S8
+test('M-001-S8 a short link that expands to an employer posting is stored as that posting with orig=<short link>', async () => {
+  const { mergePost } = await import('../../scripts/merge-post.mjs');
+  const r = shortRow();
+  try {
+    await mergePost({ dataDir: r.data, today: TODAY, fetchFn: redirectTo(jobUrl(7)) });
+    const [row] = allRows(r);
+    assert.equal(row.url, jobUrl(7));
+    assert.equal(row.notes.get('orig'), SHORT);
+    assert.equal(row.notes.has('check'), false);
+  } finally {
+    r.cleanup();
+  }
+});
+
+// M-001-S9
+for (const [why, location] of [['the expansion fails', null], ['it lands on an aggregator', 'https://www.linkedin.com/jobs/view/4001']]) {
+  test(`M-001-S9 when ${why} the short link is kept with check=url`, async () => {
+    const { mergePost } = await import('../../scripts/merge-post.mjs');
+    const r = shortRow();
+    try {
+      await mergePost({ dataDir: r.data, today: TODAY, fetchFn: redirectTo(location) });
+      const [row] = allRows(r);
+      assert.equal(row.url, SHORT);
+      assert.equal(row.notes.get('check'), 'url');
+      assert.equal(row.notes.has('orig'), false);
+    } finally {
+      r.cleanup();
+    }
+  });
+}

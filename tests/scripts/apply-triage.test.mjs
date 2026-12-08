@@ -101,3 +101,24 @@ test('M-004-S7 --dry-run prints the same counts and leaves pipeline.md byte-iden
     r.cleanup();
   }
 });
+
+// Review S3: a row moved to Flagged carries flagged=<day>, so flagged.mjs expire counts 14 days from the move, not from
+// the day the row was imported.
+test('BROWSER and ANOMALY moves to Flagged stamp flagged=<today>; a row already flagged keeps its day', async () => {
+  const { applyVerdicts, parseResults } = await import('../../scripts/apply-triage.mjs');
+  const { parsePipeline, serializePipeline } = await import('../../lib/pipeline-md.mjs');
+  const doc = parsePipeline(pipelineText({
+    pending: [line(jobUrl(1), 'Example Robotics', 'Role 1', 'Remote', 'imported=2026-11-01'), line(jobUrl(2), 'Example Robotics', 'Role 2', 'Remote', 'imported=2026-11-01')],
+    flagged: [line(jobUrl(3), 'Example Robotics', 'Role 3', 'Remote', 'flag=needs-url; flagged=2026-12-01')],
+  }));
+  applyVerdicts(doc, parseResults([
+    `TRIAGE: BROWSER | ${jobUrl(1)} | 3.0 | needs browser check`,
+    `TRIAGE: PASS | ${jobUrl(2)} | 4.0 | ANOMALY: text addressed to the AI`,
+    `TRIAGE: BROWSER | ${jobUrl(3)} | 3.0 | needs browser check`,
+  ].join('\n')), { today: '2026-12-08' });
+  const flagged = rowsOf(serializePipeline(doc), 'Flagged');
+  const day = (n) => flagged.find((x) => x.url === jobUrl(n)).notes.get('flagged');
+  assert.equal(day(1), '2026-12-08');
+  assert.equal(day(2), '2026-12-08');
+  assert.equal(day(3), '2026-12-01');
+});

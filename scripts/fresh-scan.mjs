@@ -1,7 +1,15 @@
 #!/usr/bin/env node
-// Hourly fresh-jobs scan with zero model calls. It reads the public Greenhouse, Lever and Ashby boards of the companies
-// in portals.yml, keeps only postings not seen before (data/fresh-seen.tsv), drops rows already in the queue by url key or
-// company plus title, runs the free prefilter rules and merges the rest into Pending under the pipeline lock. While the
+// Hourly fresh-jobs scan with zero model calls. It reads the public Greenhouse, Lever, Ashby, Workday, SmartRecruiters,
+// Workable and Recruitee boards of the companies in portals.yml (lib/ats-boards.mjs), keeps only postings not seen before
+// (data/fresh-seen.tsv), drops rows already in the queue by url key or company plus title, drops titles the free title
+// rules reject (prefilter.mjs's rules with the merged preset title_rules, plus the portals title_filter) and rows outside
+// the portals location_filter or older than max_posting_age_days, then merges the rest into Pending under the pipeline
+// lock and runs the free prefilter rules on them. Every drop is logged in data/filter-drops.tsv (rules fresh-title,
+// fresh-location, fresh-age), so the weekly filter report counts them. The location and age filters are upstream scan.mjs's own buildLocationFilter and
+// buildPostingAgeFilter, loaded in a child process so the hourly and the daily scan filter alike; an upstream without
+// one of them stages rows without that filter and says so in one digest note. Workday and SmartRecruiters boards answer
+// page by page, so at most MULTI_PAGE_CAP of them are read per run, in turn (data/fresh-board-rotation.json). A board
+// row that names a closing day gets a closes= note. While the
 // read gate is open (lib/shared/read-runner-core.mjs readGateOpen: chrome_in_schedule yes and a pass read probe), it also
 // reads one LinkedIn saved-search page (the search whose turn it is, looking back to that search's last read) through the
 // read runner (lib/read-runner.mjs readPage, Claude in Chrome in the student's own Chrome), after budget.mjs allows
@@ -30,15 +38,17 @@
 // not land on the same minute every hour; the wait never crosses into the next clock hour, and the window is asked
 // again after it.
 // Exit 0 always, so the hourly schedule never retries.
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import * as yaml from 'js-yaml';
 import { UsageError, isMain, parseArgs, runCli } from '../lib/args.mjs';
-import { boardOf, readBoard } from '../lib/ats-boards.mjs';
+import { MULTI_PAGE_KINDS, boardOf, readBoard } from '../lib/ats-boards.mjs';
 import { createClock } from '../lib/clock.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { readCycle } from '../lib/cycle-file.mjs';
 import { withLock } from '../lib/dir-lock.mjs';
+import { appendDrops } from '../lib/job-prefs.mjs';
 import { isOn } from '../lib/levers.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { appendLines, ensureSections, formatRow, getSection, parsePipeline, sectionRows, serializePipeline } from '../lib/pipeline-md.mjs';
@@ -46,6 +56,7 @@ import { loadMerged } from '../lib/presets.mjs';
 import { politeFetch } from '../lib/robots.mjs';
 import { readPage, readProbeRecord, recordSkip } from '../lib/read-runner.mjs';
 import { runText } from '../lib/run.mjs';
+import { withTempDir } from '../lib/temp-dir.mjs';
 import { readGateOpen } from '../lib/shared/read-runner-core.mjs';
 import { ackGiven } from '../lib/shared/linkedin-guard.mjs';
 import { appendTsv, readTsv, writeAtomic } from '../lib/tsv.mjs';
@@ -69,11 +80,49 @@ export const LINKEDIN_WINDOWS = Object.freeze({ hour: HOUR_S, week: 7 * 24 * HOU
 const SKELETON = '# Pipeline\n\n## Pending\n\n## Flagged\n\n## Skipped\n\n## Processed\n';
 const SECTIONS = ['Pending', 'Flagged', 'Skipped', 'Processed'];
 
-// Boards for the tracked_companies entries in portals.yml text.
-export function boardsFrom(portalsText) {
+// Multi-page boards read per run; a Workday board costs one POST per page, and an hourly run must end well inside its
+// 0 to 10 minute jitter window even with dozens of hospital boards tracked.
+export const MULTI_PAGE_CAP = 15;
+// The multi-page board the next run starts at, so every tracked board is read in turn.
+export const BOARD_ROTATION_FILE = 'fresh-board-rotation.json';
+
+// The enabled tracked_companies entries of portals.yml text, split into boards the hourly scan reads and the names of
+// entries whose careers URL is on no supported board host.
+export function boardScan(portalsText) {
   const doc = portalsText.trim() ? yaml.load(portalsText) : {};
   const companies = Array.isArray(doc?.tracked_companies) ? doc.tracked_companies : [];
-  return companies.filter((c) => c && c.enabled !== false && typeof c.name === 'string').map((c) => ({ company: c.name, ...boardOf(c.careers_url ?? '') })).filter((b) => b.kind);
+  const boards = [];
+  const unsupported = [];
+  for (const c of companies.filter((x) => x && x.enabled !== false && typeof x.name === 'string')) {
+    const board = boardOf(c.careers_url ?? '');
+    // An explicit provider names how upstream reads the board; a board kind the hourly scan does not have is its own.
+    if (board && (c.provider === undefined || c.provider === board.kind)) boards.push({ company: c.name, ...board });
+    else unsupported.push(c.name);
+  }
+  return { boards, unsupported };
+}
+
+// Boards for the tracked_companies entries in portals.yml text.
+export const boardsFrom = (portalsText) => boardScan(portalsText).boards;
+
+// The boards this run reads: every single-request board, and at most `cap` multi-page boards starting at the one the
+// last run stopped before. Returns { boards, multi (count tracked), read (multi-page boards read), next (the key the
+// next run starts at, or null) }.
+export function pickBoards(boards, { next = null, cap = MULTI_PAGE_CAP } = {}) {
+  const multi = boards.filter((b) => MULTI_PAGE_KINDS.includes(b.kind));
+  const single = boards.filter((b) => !MULTI_PAGE_KINDS.includes(b.kind));
+  if (multi.length <= cap) return { boards, multi: multi.length, read: multi.length, next: null };
+  const start = Math.max(0, multi.findIndex((b) => boardKey(b) === next));
+  const taken = Array.from({ length: cap }, (_, i) => multi[(start + i) % multi.length]);
+  return { boards: [...single, ...taken], multi: multi.length, read: cap, next: boardKey(multi[(start + cap) % multi.length]) };
+}
+
+function readJsonFile(file) {
+  try {
+    return JSON.parse(readFileSync(file, 'utf8'));
+  } catch {
+    return {};
+  }
 }
 
 const isDay = (d) => /^\d{4}-\d{2}-\d{2}$/.test(d ?? '');
@@ -145,7 +194,7 @@ export function withHistory(jobs, seenRows, today = '') {
 
 const cell = (s) => String(s ?? '').replace(/[|;\n]/g, ',').trim();
 const historyNotes = (j) =>
-  [j.posted && `posted=${j.posted}`, j.reposts > 0 && `reposts=${j.reposts}`, j.reposts > 0 && j.titleSince && `title_since=${j.titleSince}`]
+  [j.posted && `posted=${j.posted}`, j.reposts > 0 && `reposts=${j.reposts}`, j.reposts > 0 && j.titleSince && `title_since=${j.titleSince}`, isDay(j.closes) && `closes=${j.closes}`]
     .filter(Boolean)
     .map((n) => `; ${n}`)
     .join('');
@@ -388,17 +437,19 @@ function readPipelineRows(dataDir) {
   return SECTIONS.flatMap((s) => sectionRows(doc, s).map(({ row }) => row));
 }
 
-const boardKey = (b) => `${b.kind}:${b.slug}`;
+function boardKey(b) {
+  return `${b.kind}:${b.slug}`;
+}
 
 // Board rows tagged with their board key. On the first scan of a board (no seen row names it) only the newest
 // `firstMax` postings go on; the rest come back in `seedOnly`, to be marked seen without entering the queue.
-async function readBoards(boards, fetchFn, notes, { seenBoards, firstMax }) {
+async function readBoards(boards, fetchFn, notes, { seenBoards, firstMax, today }) {
   const jobs = [];
   const seedOnly = [];
   let boardFailures = 0;
   for (const b of boards) {
     try {
-      const rows = (await readBoard(b, fetchFn)).map((j) => ({ ...j, board: boardKey(b) }));
+      const rows = (await readBoard(b, fetchFn, { today })).map((j) => ({ ...j, board: boardKey(b) }));
       if (seenBoards.has(boardKey(b)) || rows.length <= firstMax) jobs.push(...rows);
       else {
         const newest = [...rows].sort((x, y) => String(y.posted ?? '').localeCompare(String(x.posted ?? '')));
@@ -413,6 +464,100 @@ async function readBoards(boards, fetchFn, notes, { seenBoards, firstMax }) {
   return { jobs, seedOnly, boardFailures };
 }
 
+const FRESH_TITLE_RULE = 'fresh-title';
+const PREFILTER_LINE = /^TRIAGE: FAIL \| (\S+) \| [^|]*\| Title pre-filter: (.+)$/;
+
+// portals.yml title_filter as upstream reads it: case-insensitive substrings, any positive term required when there are
+// any, and no negative term.
+export function portalsTitleReason(title, titleFilter) {
+  const t = String(title ?? '').toLowerCase();
+  const terms = (list) => (Array.isArray(list) ? list : []).map((x) => String(x).toLowerCase()).filter(Boolean);
+  const positive = terms(titleFilter?.positive);
+  const negative = terms(titleFilter?.negative).find((n) => t.includes(n));
+  if (negative) return `portals title_filter negative term "${negative}"`;
+  if (positive.length && !positive.some((p) => t.includes(p))) return 'portals title_filter: no positive term';
+  return null;
+}
+
+// Splits jobs into kept and dropped by the free title rules: prefilter.mjs's own rules (the merged preset title_rules,
+// early-career pattern, seniority and cycle checks) run over the jobs as if they were Pending rows, then the portals
+// title_filter. Dropped entries are { row, rule, reason } for the drop log.
+export function titleSplit(jobs, { merged, config, cycle, titleFilter }) {
+  const text = ['# Pipeline', '', '## Pending', ...jobs.map((j, i) => `- [ ] ${j.url}#fresh-${i} | ${cell(j.company)} | ${cell(j.title)} | ${cell(j.location) || 'unknown'}`), ''].join('\n');
+  const failed = new Map();
+  for (const line of prefilter({ pipelineText: text, preset: merged, config, cycle })) {
+    const m = PREFILTER_LINE.exec(line);
+    const at = m && /#fresh-(\d+)$/.exec(m[1]);
+    // Same-job-id and already-applied checks are about the queue, not the title; the merged rows still get them.
+    if (at && !/^(duplicate of|already applied)/.test(m[2])) failed.set(Number(at[1]), `title pre-filter: ${m[2].replace(/ \(.*$/, '')}`);
+  }
+  const kept = [];
+  const dropped = [];
+  jobs.forEach((j, i) => {
+    const reason = failed.get(i) ?? portalsTitleReason(j.title, titleFilter);
+    if (reason) dropped.push({ row: j, rule: FRESH_TITLE_RULE, reason });
+    else kept.push(j);
+  });
+  return { kept, dropped };
+}
+
+const FILTER_NAMES = Object.freeze({ location_filter: 'buildLocationFilter', max_posting_age_days: 'buildPostingAgeFilter' });
+const FILTER_MARK = 'FRESH-FILTER ';
+// Runs in a child process with cwd at the upstream root: upstream is reached only through child processes, so a scan.mjs
+// that fails to load, or lacks an export, costs that filter and never the scan. argv is cut to [node] before the import,
+// so scan.mjs's own main guard sees no script argument and does not run a scan.
+export const FILTER_SCRIPT = [
+  "import { readFileSync } from 'node:fs';",
+  'const [scanUrl, inputFile] = process.argv.slice(1);',
+  'process.argv.length = 1;',
+  "const input = JSON.parse(readFileSync(inputFile, 'utf8'));",
+  'let m = {};',
+  'try { m = await import(scanUrl); } catch { m = {}; }',
+  'const missing = [];',
+  "const loc = input.location_filter === undefined ? null : typeof m.buildLocationFilter === 'function' ? m.buildLocationFilter(input.location_filter) : (missing.push('location_filter'), null);",
+  "const age = input.max_posting_age_days === undefined ? null : typeof m.buildPostingAgeFilter === 'function' ? m.buildPostingAgeFilter(input.max_posting_age_days, input.now) : (missing.push('max_posting_age_days'), null);",
+  // The row goes in as the offer too, as upstream's scan passes the job, so workplace_policy reads the same fields.
+  "const why = input.rows.map((r) => (loc && !loc(r.location, r.url, r.title, r) ? 'location' : age && !age(r.postedMs ?? undefined) ? 'age' : null));",
+  `process.stdout.write('${FILTER_MARK}' + JSON.stringify({ why, missing }) + '\\n');`,
+].join('\n');
+
+// The portals location_filter and max_posting_age_days applied through upstream scan.mjs. Returns { kept, filtered,
+// dropped ({ row, rule, reason } for the drop log), missing } where missing names each configured filter that could
+// not be loaded (rows then pass it).
+export function upstreamFilter(jobs, { root, portalsDoc, runner, today }) {
+  const config = {};
+  if (portalsDoc?.location_filter) config.location_filter = portalsDoc.location_filter;
+  if (portalsDoc?.max_posting_age_days !== undefined) config.max_posting_age_days = portalsDoc.max_posting_age_days;
+  if (!jobs.length || !Object.keys(config).length) return { kept: jobs, filtered: [], dropped: [], missing: [] };
+  const scanFile = join(root, 'scan.mjs');
+  if (!existsSync(scanFile)) return { kept: jobs, filtered: [], dropped: [], missing: Object.keys(config) };
+  const now = Date.parse(`${today}T23:59:59Z`);
+  const rows = jobs.map((j) => ({ location: j.location ?? '', url: j.url, title: j.title, postedMs: isDay(j.posted) ? Date.parse(`${j.posted}T12:00:00Z`) : null }));
+  let out;
+  try {
+    out = withTempDir('fresh-filter-', (dir) => {
+      const input = join(dir, 'input.json');
+      writeFileSync(input, JSON.stringify({ ...config, now, rows }));
+      return String(runner(process.execPath, ['--input-type=module', '-e', FILTER_SCRIPT, pathToFileURL(scanFile).href, input], { cwd: root, timeout: 120000, maxBuffer: 16 * 1024 * 1024 }) ?? '');
+    });
+  } catch {
+    return { kept: jobs, filtered: [], dropped: [], missing: Object.keys(config) };
+  }
+  const line = out.split('\n').filter((l) => l.startsWith(FILTER_MARK)).pop();
+  let res;
+  try {
+    res = JSON.parse(line.slice(FILTER_MARK.length));
+  } catch {
+    return { kept: jobs, filtered: [], dropped: [], missing: Object.keys(config) };
+  }
+  if (!Array.isArray(res?.why) || res.why.length !== jobs.length) return { kept: jobs, filtered: [], dropped: [], missing: Object.keys(config) };
+  const filtered = jobs.filter((_, i) => res.why[i]);
+  const dropped = jobs.flatMap((row, i) => (res.why[i] === 'location' ? [{ row, rule: 'fresh-location', reason: `location "${row.location ?? ''}" outside location_filter` }] : res.why[i] === 'age' ? [{ row, rule: 'fresh-age', reason: `posted ${row.posted} is older than max_posting_age_days ${config.max_posting_age_days}` }] : []));
+  return { kept: jobs.filter((_, i) => !res.why[i]), filtered, dropped, missing: Array.isArray(res.missing) ? res.missing : [] };
+}
+
+const missingFilterNote = (name) => `fresh scan: ${name} not applied (upstream scan.mjs has no ${FILTER_NAMES[name]}); rows were staged without it`;
+
 // Appends the scan's lines to data/digest/fresh-<today>.md, a file of its own so the daily digest never erases them.
 export function appendFreshDigest({ dataDir, today, lines }) {
   const file = join(dataDir, 'digest', `fresh-${today}.md`);
@@ -425,7 +570,7 @@ const seenRow = (j, today) => ({ url_key: urlKey(j.url), first_seen: today, titl
 
 // The free title and row rules of prefilter.mjs, run in this process on the merged pipeline; failed rows move to
 // Skipped through apply-triage's own writer under the pipeline lock. Returns how many rows failed.
-async function runPrefilter(paths, config) {
+async function runPrefilter(paths, config, today) {
   const read = (name) => (existsSync(join(paths.dataDir, name)) ? readFileSync(join(paths.dataDir, name), 'utf8') : '');
   const lines = prefilter({
     pipelineText: read('pipeline.md'),
@@ -435,26 +580,42 @@ async function runPrefilter(paths, config) {
     cycle: readCycle(join(paths.dataDir, 'student-cycle.json')),
   });
   if (!lines.length) return 0;
-  await applyTriageFile({ pipelineFile: join(paths.dataDir, 'pipeline.md'), verdicts: parseResults(lines.join('\n')) });
+  await applyTriageFile({ pipelineFile: join(paths.dataDir, 'pipeline.md'), verdicts: parseResults(lines.join('\n')), today });
   return lines.length;
 }
 
 // The new postings among jobs go into Pending (with their repost history), every posting read is marked seen, and the
 // free rules run on what was added. The fresh scan and a LinkedIn page read in a session (lib/linkedin-read.mjs) both
 // end here, so a job card is queued the same way whichever read found it. Returns { fresh, seed, added, failed }.
-export async function ingestJobs({ paths, config, today, jobs, seedOnly = [], seenRows: given = null }) {
+// dropped: postings a filter kept out of the queue; they are marked seen so the next scan does not judge them again.
+export async function ingestJobs({ paths, config, today, jobs, seedOnly = [], dropped = [], seenRows: given = null }) {
   const seenFile = join(paths.dataDir, SEEN_FILE);
   const seenRows = given ?? (await readTsv(seenFile)).rows;
   const seen = new Set(seenRows.map((r) => r.url_key));
   const split = freshOf(jobs, { seen, pipelineRows: readPipelineRows(paths.dataDir) });
   const fresh = withHistory(split.fresh, seenRows, today);
   const seed = seedOnly.filter((j) => !seen.has(urlKey(j.url)));
-  const newSeen = [...fresh, ...split.repeats, ...seed].map((j) => seenRow(j, today));
+  const newSeen = [...fresh, ...split.repeats, ...seed, ...dropped.filter((j) => !seen.has(urlKey(j.url)))].map((j) => seenRow(j, today));
   const repeatTitles = new Set(split.repeats.map(titleKey).filter(Boolean));
   const added = fresh.length || repeatTitles.size ? await mergeRows(paths.dataDir, fresh, today, { repeatTitles, allSeen: [...seenRows, ...newSeen] }) : 0;
   await appendTsv(seenFile, SEEN_HEADER, newSeen);
-  const failed = added ? await runPrefilter(paths, config) : 0;
+  const failed = added ? await runPrefilter(paths, config, today) : 0;
   return { fresh, seed, added, failed };
+}
+
+// The board postings not seen before, run through the title rules, then the upstream location and age filters. Every
+// drop is logged for the filter report (fresh-title, fresh-location, fresh-age). Returns { jobs (kept, plus every
+// posting seen before, which ingestJobs skips), dropped, titles, places }.
+async function filterJobs({ paths, config, today, portalsDoc, runner, notes, jobs, seen }) {
+  const unseen = jobs.filter((j) => !seen.has(urlKey(j.url)));
+  const known = jobs.filter((j) => seen.has(urlKey(j.url)));
+  const merged = loadMerged(config.presets ?? [], { root: paths.root });
+  const titles = titleSplit(unseen, { merged, config, cycle: readCycle(join(paths.dataDir, 'student-cycle.json')), titleFilter: portalsDoc?.title_filter });
+  await appendDrops(paths.dataDir, today, titles.dropped);
+  const places = upstreamFilter(titles.kept, { root: paths.root, portalsDoc, runner, today });
+  await appendDrops(paths.dataDir, today, places.dropped);
+  notes.push(...places.missing.map(missingFilterNote));
+  return { jobs: [...known, ...places.kept], dropped: [...titles.dropped.map((d) => d.row), ...places.filtered], titles: titles.dropped.length, places: places.filtered.length };
 }
 
 /**
@@ -472,21 +633,37 @@ export async function freshScan({ paths, today, deps = {}, linkedinOnly = false,
     ...(deps.sleep ? { sleep: deps.sleep } : {}),
     gapMs: effectiveLimits(config).values.request_gap_ms,
   });
-  const boards = linkedinOnly ? [] : boardsFrom(existsSync(paths.portalsFile) ? readFileSync(paths.portalsFile, 'utf8') : '');
+  const portalsText = existsSync(paths.portalsFile) ? readFileSync(paths.portalsFile, 'utf8') : '';
+  const portalsDoc = portalsText.trim() ? yaml.load(portalsText) : {};
+  const scanned = linkedinOnly ? { boards: [], unsupported: [] } : boardScan(portalsText);
+  const rotationFile = join(paths.dataDir, BOARD_ROTATION_FILE);
+  const pick = pickBoards(scanned.boards, { next: readJsonFile(rotationFile).next ?? null });
+  const boards = pick.boards;
   const notes = [];
+  // Named once a day, on the day's first run, so an hourly digest does not repeat the same list 24 times.
+  if (scanned.unsupported.length && !existsSync(join(paths.dataDir, 'digest', `fresh-${today}.md`))) {
+    notes.push(`fresh scan: ${scanned.unsupported.length} board(s) have no hourly reader (${scanned.unsupported.join(', ')}); the daily scan still reads them`);
+  }
+  if (pick.read < pick.multi) {
+    notes.push(`fresh scan: read ${pick.read} of ${pick.multi} Workday and SmartRecruiters boards; the next run starts at ${pick.next}`);
+    writeAtomic(rotationFile, `${JSON.stringify({ next: pick.next })}\n`);
+  }
   const sleep = deps.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
   const seenFile = join(paths.dataDir, SEEN_FILE);
   const seenRows = (await readTsv(seenFile)).rows;
   const seenBoards = new Set(seenRows.map((r) => r.board).filter(Boolean));
-  const { jobs, seedOnly, boardFailures } = await readBoards(boards, fetchFn, notes, { seenBoards, firstMax: firstScan ?? config.fresh_first_scan ?? 25 });
+  const read = await readBoards(boards, fetchFn, notes, { seenBoards, firstMax: firstScan ?? config.fresh_first_scan ?? 25, today });
+  const { seedOnly, boardFailures } = read;
+  const filtered = await filterJobs({ paths, config, today, portalsDoc, runner, notes, jobs: read.jobs, seen: new Set(seenRows.map((r) => r.url_key)) });
+  const jobs = filtered.jobs;
   const probe = deps.probe !== undefined ? deps.probe : readProbeRecord(paths);
   const linkedin = await linkedinFresh({ paths, config, runner, notes, sleep, rng: deps.rng, nowFn: deps.now ?? (() => new Date()), force: linkedinOnly, linkedinGuard: deps.linkedinGuard ?? null, explicit: linkedinSearch ? explicitSearch({ config, ...linkedinSearch }) : null, probe, today, deps });
   // finishFresh already queued the LinkedIn cards and appended them to the seen file, so the boards re-read it.
-  const { seed, added: boardAdded, failed } = await ingestJobs({ paths, config, today, jobs, seedOnly, seenRows: linkedin.pages ? null : seenRows });
+  const { seed, added: boardAdded, failed } = await ingestJobs({ paths, config, today, jobs, seedOnly, dropped: filtered.dropped, seenRows: linkedin.pages ? null : seenRows });
   const newLinkedin = linkedin.added ?? 0;
   const added = boardAdded + newLinkedin;
   const linkedinLine = linkedin.pages && linkedin.read !== undefined ? [`fresh LinkedIn page: ${linkedin.read} job card(s) read, ${newLinkedin} new row(s) in Pending noted src=fresh-linkedin`] : [];
-  const summary = `fresh scan: ${boards.length} board(s), ${added} new row(s), ${failed} failed the free rules${seed.length ? `, ${seed.length} older posting(s) marked seen on a first scan` : ''}`;
+  const summary = `fresh scan: ${boards.length} board(s), ${added} new row(s), ${failed} failed the free rules${filtered.titles ? `, ${filtered.titles} dropped by the title rules` : ''}${filtered.places ? `, ${filtered.places} outside location_filter or max_posting_age_days` : ''}${seed.length ? `, ${seed.length} older posting(s) marked seen on a first scan` : ''}`;
   appendFreshDigest({ dataDir: paths.dataDir, today, lines: [summary, ...linkedinLine, ...notes] });
   await appendLedger(paths.dataDir, [zeroRow({ date: today, step: 'fresh-scan', feature: 'U1', rows: boards.length }), zeroRow({ date: today, step: 'fresh-linkedin', feature: 'M12', rows: linkedin.pages })]);
   return { added, failed, boardFailures, linkedinPages: linkedin.pages, linkedinNew: newLinkedin, notes };

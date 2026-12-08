@@ -2,7 +2,7 @@ id: software-cs
 name: "Software engineering, computer science"
 coverage:
   level: automated
-  note: "Automated: the community internship and new-grad lists for software, data, ML and product roles are read daily, plus the company boards below."
+  note: "Automated: the community internship and new-grad lists for software, data, ML and product roles are read daily, plus the company boards below. The Hacker News \"Who is hiring\" thread and Built In ship as disabled seeds until a maintainer checks their robots.txt and that they read without a sign-in."
 title_rules:
   include:
     - "software"
@@ -310,6 +310,18 @@ seed_employers:
     careers_url: https://jobs.ashbyhq.com/abridge
   - name: "Cresta"
     careers_url: https://job-boards.greenhouse.io/cresta
+  - name: "Hacker News: Who is hiring"
+    careers_url: https://news.ycombinator.com/submitted?id=whoishiring
+    provider: hackernews
+    unverified: true
+  - name: "Built In: software engineering"
+    careers_url: https://builtin.com/jobs/dev-engineering
+    provider: builtin
+    builtin:
+      host: builtin.com
+      categories: ["dev-engineering"]
+      queries: ["software engineer intern", "new grad software engineer"]
+    unverified: true
 assessment_domains:
   - "hackerrank.com"
   - "codesignal.com"

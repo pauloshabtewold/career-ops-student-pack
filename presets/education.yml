@@ -1,0 +1,282 @@
+# K-12 school districts, community colleges and universities; districts post on SchoolSpring, AppliTrack and NEOGOV boards.
+id: education
+name: "Education, teaching and student services"
+coverage:
+  level: discovery-only
+  note: "Discovery-only for now: most districts and colleges post on SchoolSpring, Frontline AppliTrack and NEOGOV (schooljobs.com) boards, and the HigherEdJobs category feed lists college roles. Those seeds ship disabled until a maintainer checks that robots.txt allows the address the scanner actually reads (for SchoolSpring that is api.schoolspring.com, not the district page) and that it reads without a sign-in, so until then turn on the alerts below. A seed you enable by hand is checked against robots.txt before every daily scan and skipped, with a digest note, when it is disallowed. Teach For America and the university boards in the list are read today."
+title_rules:
+  include:
+    - "teacher"
+    - "teaching"
+    - "paraprofessional"
+    - "paraeducator"
+    - "instructional"
+    - "tutor"
+    - "substitute"
+    - "student teach"
+    - "academic advis"
+    - "admissions"
+    - "student affairs"
+    - "residence life"
+    - "school (counselor|psychologist|social worker)"
+    - "librar"
+    - "education"
+  exclude:
+    - "principal"
+    - "superintendent"
+    - "\\bdean\\b"
+    - "custodian"
+    - "bus driver"
+    - "food service"
+    - "recruit"
+early_career: "\\b(teacher|teaching|substitute|paraprofessional|paraeducator|tutor|aide|intern(ship)?|resident|fellow(ship)?|new ?grad(uate)?|graduate assistant|entry[- ]level|early[- ]career|coordinator|advisor)\\b"
+recruiting_calendar:
+  rollover_month: 3
+  lead_months: 6
+  terms:
+    - {name: Spring, start_month: 1}
+    - {name: Fall, start_month: 8}
+sources:
+  github_lists: []
+  alerts:
+    - name: "Handshake saved search"
+      how: "Save searches for teacher, paraprofessional and student affairs roles near you."
+      site: handshake
+      search: "teacher"
+    - name: "District job alerts"
+      how: "SchoolSpring, AppliTrack and NEOGOV district boards each offer email alerts; turn them on for the districts you want, including the ones the employer list does not read yet."
+    - name: "LinkedIn job alerts"
+      how: "Create alerts for teacher and academic advisor."
+      site: linkedin
+      search: "teacher"
+    - name: "Indeed job alerts"
+      how: "Districts post teaching roles on Indeed too; the inbox step reads the alert mail."
+      site: indeed
+      search: "elementary teacher"
+search_terms:
+  - "first year teacher"
+  - "paraprofessional"
+  - "substitute teacher"
+  - "academic advisor"
+  - "admissions counselor"
+  - "student affairs coordinator"
+seed_employers:
+  - name: "Teach For America"
+    careers_url: https://teachforamerica.wd1.myworkdayjobs.com/TFA_Careers
+  - name: "Ohio State University Wexner Medical Center"
+    careers_url: https://osu.wd1.myworkdayjobs.com/OSUCareers
+  - name: "Clark College"
+    careers_url: https://www.schooljobs.com/careers/clarkcollege
+    provider: neogov
+    unverified: true
+  - name: "Los Angeles Community College District"
+    careers_url: https://www.schooljobs.com/careers/laccd
+    provider: neogov
+    unverified: true
+  - name: "Austin Community College"
+    careers_url: https://www.schooljobs.com/careers/austincc
+    provider: neogov
+    unverified: true
+  - name: "Portland Community College"
+    careers_url: https://www.schooljobs.com/careers/pcc
+    provider: neogov
+    unverified: true
+  - name: "Seattle Colleges"
+    careers_url: https://www.schooljobs.com/careers/seattlecolleges
+    provider: neogov
+    unverified: true
+  - name: "Miami Dade College"
+    careers_url: https://www.schooljobs.com/careers/mdc
+    provider: neogov
+    unverified: true
+  - name: "Houston Community College"
+    careers_url: https://www.schooljobs.com/careers/hccs
+    provider: neogov
+    unverified: true
+  - name: "Dallas College"
+    careers_url: https://www.schooljobs.com/careers/dallascollege
+    provider: neogov
+    unverified: true
+  - name: "Maricopa Community Colleges"
+    careers_url: https://www.schooljobs.com/careers/maricopa
+    provider: neogov
+    unverified: true
+  - name: "San Diego Community College District"
+    careers_url: https://www.schooljobs.com/careers/sdccd
+    provider: neogov
+    unverified: true
+  - name: "Pima Community College"
+    careers_url: https://www.schooljobs.com/careers/pima
+    provider: neogov
+    unverified: true
+  - name: "Salt Lake Community College"
+    careers_url: https://www.schooljobs.com/careers/slcc
+    provider: neogov
+    unverified: true
+  - name: "Tarrant County College"
+    careers_url: https://www.schooljobs.com/careers/tccd
+    provider: neogov
+    unverified: true
+  - name: "Lone Star College"
+    careers_url: https://www.schooljobs.com/careers/lonestar
+    provider: neogov
+    unverified: true
+  - name: "Camas School District"
+    careers_url: https://www.applitrack.com/camas/onlineapp/
+    provider: applitrack
+    default_location: Camas, WA
+    unverified: true
+  - name: "Loudoun County Public Schools"
+    careers_url: https://www.applitrack.com/lcps/onlineapp/
+    provider: applitrack
+    default_location: Ashburn, VA
+    unverified: true
+  - name: "San Antonio Independent School District"
+    careers_url: https://www.applitrack.com/saisd/onlineapp/
+    provider: applitrack
+    default_location: San Antonio, TX
+    unverified: true
+  - name: "Pasadena Independent School District"
+    careers_url: https://www.applitrack.com/pasadenaisd/onlineapp/
+    provider: applitrack
+    default_location: Pasadena, TX
+    unverified: true
+  - name: "Fort Bend Independent School District"
+    careers_url: https://www.applitrack.com/fortbendisd/onlineapp/
+    provider: applitrack
+    default_location: Sugar Land, TX
+    unverified: true
+  - name: "Cypress-Fairbanks Independent School District"
+    careers_url: https://www.applitrack.com/cfisd/onlineapp/
+    provider: applitrack
+    default_location: Houston, TX
+    unverified: true
+  - name: "Round Rock Independent School District"
+    careers_url: https://www.applitrack.com/roundrockisd/onlineapp/
+    provider: applitrack
+    default_location: Round Rock, TX
+    unverified: true
+  - name: "Frisco Independent School District"
+    careers_url: https://www.applitrack.com/friscoisd/onlineapp/
+    provider: applitrack
+    default_location: Frisco, TX
+    unverified: true
+  - name: "Plano Independent School District"
+    careers_url: https://www.applitrack.com/pisd/onlineapp/
+    provider: applitrack
+    default_location: Plano, TX
+    unverified: true
+  - name: "Cherry Creek School District"
+    careers_url: https://www.applitrack.com/cherrycreek/onlineapp/
+    provider: applitrack
+    default_location: Greenwood Village, CO
+    unverified: true
+  - name: "Douglas County School District"
+    careers_url: https://www.applitrack.com/dcsd/onlineapp/
+    provider: applitrack
+    default_location: Castle Rock, CO
+    unverified: true
+  - name: "Tacoma Public Schools"
+    careers_url: https://www.applitrack.com/tacoma/onlineapp/
+    provider: applitrack
+    default_location: Tacoma, WA
+    unverified: true
+  - name: "Evergreen Public Schools"
+    careers_url: https://www.applitrack.com/evergreenps/onlineapp/
+    provider: applitrack
+    default_location: Vancouver, WA
+    unverified: true
+  - name: "Battle Ground Public Schools"
+    careers_url: https://www.applitrack.com/battleground/onlineapp/
+    provider: applitrack
+    default_location: Battle Ground, WA
+    unverified: true
+  - name: "Kent School District"
+    careers_url: https://www.applitrack.com/kentsd/onlineapp/
+    provider: applitrack
+    default_location: Kent, WA
+    unverified: true
+  - name: "Bellevue School District"
+    careers_url: https://www.applitrack.com/bsd405/onlineapp/
+    provider: applitrack
+    default_location: Bellevue, WA
+    unverified: true
+  - name: "Vancouver Public Schools"
+    careers_url: https://vansd.schoolspring.com/
+    provider: schoolspring
+    unverified: true
+  - name: "Nashua School District"
+    careers_url: https://nashua.schoolspring.com/
+    provider: schoolspring
+    unverified: true
+  - name: "Manchester School District"
+    careers_url: https://manchester.schoolspring.com/
+    provider: schoolspring
+    unverified: true
+  - name: "Portland Public Schools Maine"
+    careers_url: https://portlandschools.schoolspring.com/
+    provider: schoolspring
+    unverified: true
+  - name: "Worcester Public Schools"
+    careers_url: https://worcester.schoolspring.com/
+    provider: schoolspring
+    unverified: true
+  - name: "Springfield Public Schools"
+    careers_url: https://springfield.schoolspring.com/
+    provider: schoolspring
+    unverified: true
+  - name: "Lowell Public Schools"
+    careers_url: https://lowell.schoolspring.com/
+    provider: schoolspring
+    unverified: true
+  - name: "Hartford Public Schools"
+    careers_url: https://hartford.schoolspring.com/
+    provider: schoolspring
+    unverified: true
+  - name: "New Haven Public Schools"
+    careers_url: https://newhaven.schoolspring.com/
+    provider: schoolspring
+    unverified: true
+  - name: "Burlington School District"
+    careers_url: https://bsdvt.schoolspring.com/
+    provider: schoolspring
+    unverified: true
+  - name: "Concord School District"
+    careers_url: https://concord.schoolspring.com/
+    provider: schoolspring
+    unverified: true
+  - name: "Providence Public Schools"
+    careers_url: https://providenceschools.schoolspring.com/
+    provider: schoolspring
+    unverified: true
+  - name: "Pittsburgh Public Schools"
+    careers_url: https://pghschools.schoolspring.com/
+    provider: schoolspring
+    unverified: true
+  - name: "Allentown School District"
+    careers_url: https://allentown.schoolspring.com/
+    provider: schoolspring
+    unverified: true
+  - name: "Trenton Public Schools"
+    careers_url: https://trenton.schoolspring.com/
+    provider: schoolspring
+    unverified: true
+  - name: "Bangor School Department"
+    careers_url: https://bangor.schoolspring.com/
+    provider: schoolspring
+    unverified: true
+  - name: "Lewiston Public Schools"
+    careers_url: https://lewiston.schoolspring.com/
+    provider: schoolspring
+    unverified: true
+  - name: "HigherEdJobs: Higher Education"
+    careers_url: https://www.higheredjobs.com/rss/categoryFeed.cfm?catID=68
+    provider: higheredjobs
+    cat_id: 68
+    unverified: true
+assessment_domains: []
+archetypes:
+  - "K-12 teacher or student teacher"
+  - "Paraprofessional or instructional aide"
+  - "College student services or admissions"
+employer_policies: []
