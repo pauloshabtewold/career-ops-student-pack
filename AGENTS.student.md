@@ -52,7 +52,7 @@ Every outward action goes through `node student/scripts/budget.mjs`: `check <act
 | `modes/run.md` | "run my browser queue", "apply to N", "change X to Y", "submit it" or "submitted" |
 | `modes/apply-loop.md` | the user says "apply", "start applying", "read my kept-out postings" or "read my finish-yourself list" |
 | `modes/fresh-jobs.md` | the user asks for fresh jobs or new LinkedIn jobs |
-| `modes/review.md` | `reviewer` is `on` in config/student.yml (the default) and a planned application's tailored resume and letter are ready to show |
+| `modes/review.md` | a planned application's tailored resume and letter are ready to show |
 | `modes/outreach.md` | the first session of the day, or the user says "outreach" |
 | `modes/handshake.md` | the user says "Handshake pass" and the switch is on |
 | `modes/inbox.md` | the user says "check my inbox" or "check my mail", or answers the digest; "turn off the inbox pass" sets `mailbox.schedule` to `off` |

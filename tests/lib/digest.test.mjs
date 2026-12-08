@@ -39,7 +39,9 @@ test('M-001-S13 the digest prints a flagged rows waiting line with the count of 
   const lines = summaryLines({ flagged: flaggedCount(text) });
   assert.ok(lines.includes('- flagged rows waiting: 2; say "run my browser queue" or use node student/scripts/flagged.mjs list'), lines.join('\n'));
   assert.ok(summaryLines({ flagged: 0 }).includes('- flagged rows waiting: 0'));
-  assert.ok(!summaryLines({}).some((l) => l.includes('flagged rows waiting')), 'no line when the count was not taken');
+  // DIF-096: every label prints every day; a count that was not taken reads unknown, never a made-up 0.
+  assert.ok(summaryLines({}).includes('- flagged rows waiting: unknown'), 'unknown when the count was not taken');
+  assert.ok(!summaryLines({}).includes('- flagged rows waiting: 0'), 'never a made-up 0');
 });
 
 test('M-001-S18 the digest prints the applied-by-source line when the daily run passes one', async () => {
@@ -71,7 +73,8 @@ test('M-003-S9 on a day with nothing due no due today block is printed and every
   assert.deepEqual(summaryLines({ ...FULL_DAY, dueToday: [] }), before);
   assert.ok(!before.some((l) => /due today/.test(l)));
   const labels = before.filter((l) => /^- [a-z]/.test(l)).map((l) => l.replace(/:.*$/, ''));
-  assert.deepEqual(labels, ['- applied', '- outreach sent this week', '- replies to answer', '- flagged rows waiting', '- missed runs', '- tokens today (an estimate)', '- applied rows by source, last 7 days']);
+  // DIF-096 and ISS-14: the waiting-for-Chrome label prints every day too, under the label the health line reads.
+  assert.deepEqual(labels, ['- applied', '- outreach sent this week', '- replies to answer', '- flagged rows waiting', '- missed runs', '- waiting for Chrome', '- tokens today (an estimate)', '- applied rows by source, last 7 days']);
 });
 
 test('M-003-S14 offer deadlines within 3 days, stale applications and replies waiting are listed in the due today block', async () => {

@@ -30,7 +30,7 @@ import { loadStudentConfig } from '../lib/config.mjs';
 import { runHeadless } from '../lib/headless.mjs';
 import { readStyles } from '../lib/outreach-lessons.mjs';
 import { ping } from '../lib/outreach-ping.mjs';
-import { lower } from '../lib/outreach-state.mjs';
+import { contactRecords, inviteAccepted, lower } from '../lib/outreach-state.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { readGmail, readPage, readProbeRecord } from '../lib/read-runner.mjs';
 import { readGateOpen } from '../lib/shared/read-runner-core.mjs';
@@ -41,8 +41,9 @@ import { assembleEmail, assembleLinkedIn, contactNameProblem, draftPrompt, parse
 import { bouncedAddress, handoffKit, interviewSource, linkedinNotification, newMessages, prepBrief, reactionTo, replyEvent } from '../lib/shared/reply-watch.mjs';
 import { evaluate } from './budget.mjs';
 import { BOUNCES_FILE, splitName } from './email-address.mjs';
-import { linkedinGate, pauseForSignIn } from './linkedin-guard.mjs';
+import { guardSkip, linkedinGate } from './linkedin-guard.mjs';
 import { FOUND_FILE, appliedPostings, draftProblems, notAfterOf, readTemplates, recordStop, studentFacts } from './outreach-day.mjs';
+import { append as appendLedger, runSource, zeroRow } from '../lib/usage-ledger.mjs';
 
 export const SEEN_FILE = join('outreach', 'reply-seen.json');
 export const INBOX_ACTION = 'linkedin.inbox_read';
@@ -153,7 +154,7 @@ export async function poll({ paths, config, today, now, input, messages: given =
   const { cv, digest, candidate, facts } = studentFacts({ ...paths, configDir: paths.configDir ?? join(paths.root, 'config') });
   const studentName = String(candidate.full_name ?? '').trim() || (/^#\s+([^:\n]+)/m.exec(cv)?.[1].trim() ?? '');
   const sign = signature({ name: studentName, school: config.outreach?.school ?? '', linkedin: config.outreach?.linkedin_url ?? '' });
-  const ctx = { facts, sources: [cv, digest, ...Object.values(candidate).map(String)].join('\n'), sign, student: { name: studentName, school: config.outreach?.school ?? '' }, templates: deps.templates ?? readTemplates(paths.dataDir), styles: deps.styles ?? readStyles(paths.dataDir), agent: config.agent ?? 'claude', dataDir: paths.dataDir, today, source: deps.source ?? 'scheduled', root: paths.root, headless: deps.headless ?? runHeadless };
+  const ctx = { facts, sources: [cv, digest, ...Object.values(candidate).map(String)].join('\n'), sign, student: { name: studentName, school: config.outreach?.school ?? '' }, templates: deps.templates ?? readTemplates(paths.dataDir), styles: deps.styles ?? readStyles(paths.dataDir), agent: config.agent ?? 'claude', dataDir: paths.dataDir, today, source: deps.source ?? runSource(), root: paths.root, headless: deps.headless ?? runHeadless };
   const applied = appliedPostings(paths.dataDir, actionRows);
   const items = [];
   const notes = [];
@@ -235,17 +236,20 @@ export async function poll({ paths, config, today, now, input, messages: given =
   return { new: fresh.length, replies, drafts: items.length, ids, notes };
 }
 
-// People on the connections page who had a connection request from the student and no accepted row yet get one
-// (data/contacts.tsv stage accepted), so outreach-drafts sees the accept and drafts the warm opener.
+// People on the connections page matched to a sent connection request (a logged linkedin.connect or a contacts.tsv
+// connect row) that is not accepted yet get an accepted row (data/contacts.tsv stage accepted), so outreach-drafts sees
+// the accept and drafts the warm opener. The match is the contact record (lib/outreach-state.mjs), so an invite already
+// taken, or a namesake with no sent request, records nothing.
 export async function recordAccepted(paths, people, today) {
   const { rows } = await readTsv(join(paths.dataDir, 'contacts.tsv'));
   const actions = await readActionLog(join(paths.dataDir, 'action-log.tsv'));
+  const records = contactRecords(rows, actions);
   const add = [];
   for (const p of people) {
     const k = lower(p.name);
-    const invited = actions.find((r) => r.action === 'linkedin.connect' && lower(r.target) === k) ?? rows.find((r) => lower(r.name) === k && r.stage === 'connect');
-    if (!invited || rows.some((r) => lower(r.name) === k && r.stage === 'accepted') || add.some((a) => lower(a.name) === k)) continue;
-    add.push({ date: today, company: invited.company, name: invited.target ?? invited.name, stage: 'accepted' });
+    const invited = records.find((c) => lower(c.name) === k && c.connects > 0 && !inviteAccepted(c));
+    if (!invited || add.some((a) => lower(a.name) === k)) continue;
+    add.push({ date: today, company: invited.company, name: invited.name, stage: 'accepted' });
   }
   if (add.length) await appendTsv(join(paths.dataDir, 'contacts.tsv'), ['date', 'company', 'name', 'stage'], add);
   return add.length;
@@ -286,7 +290,7 @@ async function cmdLinkedin({ paths, config, now, today, deps, say }) {
     await appendAction(join(paths.dataDir, 'action-log.tsv'), { ts: now.toISOString(), date: today, session: 'reply-watch', action: INBOX_ACTION, target: name, company: '', approval: '', detail: '' });
     const res = await (deps.readPage ?? readPage)({ paths, id, kind: 'replies', url, today, say: () => {} });
     if (!res?.ok) {
-      if (res?.reason === 'sign-in') await pauseForSignIn({ paths, config, url, now, today, deps });
+      await guardSkip({ paths, config, reason: res?.reason, url, now, today, deps });
       say(`reply-watch: LinkedIn page not read (skipped: ${res?.reason ?? 'error'}; the browser queue lists it)`);
       return 7;
     }
@@ -315,11 +319,14 @@ export function replyQuery(actionRows, nowMs) {
 }
 
 // readGmail messages as poll messages: the Gmail message id is the key, so the same message has the same key on every
-// run; a message with no text is dropped.
+// run; a message with no id gets one from its sender, date and subject, so two such messages never share a key. The
+// subject is kept. A message with no text is dropped.
 export function replyMessages(messages, now = new Date()) {
   return messages.filter((m) => m?.text).map((m) => {
     const when = Date.parse(String(m.date ?? ''));
-    return { id: String(m.id), ts: Number.isNaN(when) ? now.toISOString() : new Date(when).toISOString(), from: String(m.from ?? ''), subject: '', text: String(m.text), channel: 'email' };
+    const subject = String(m.subject ?? '');
+    const id = String(m.id ?? '').trim() || `noid:${lower(m.from)}|${String(m.date ?? '')}|${subject}`;
+    return { id, ts: Number.isNaN(when) ? now.toISOString() : new Date(when).toISOString(), from: String(m.from ?? ''), subject, text: String(m.text), channel: 'email' };
   });
 }
 
@@ -343,6 +350,8 @@ async function cmdGmail({ paths, config, now, today, deps, say }) {
   }
   const messages = replyMessages(res.messages ?? [], now);
   say(`reply-watch: ${messages.length} Gmail message(s) read`);
+  // One ledger row per Gmail read (no model call here; drafting calls write their own rows).
+  await appendLedger(paths.dataDir, zeroRow({ date: today, step: 'gmail-read', feature: 'M7', rows: messages.length }));
   await poll({ paths, config, today, now, messages, deps, say });
   return 0;
 }

@@ -59,18 +59,21 @@ test('M-002-S11 on win32 and linux the ChatGPT.app paths are never used, even wh
     for (const platform of ['win32', 'linux']) {
       assert.equal(resolveAgentPath('codex', { env: envOf(s.bin), platform, home: HOME, exists: () => true }), null, platform);
     }
-    assert.equal(resolveAgentPath('claude', { env: envOf(s.bin), platform: 'darwin', home: HOME, exists: () => true }), null);
+    assert.equal(resolveAgentPath('claude', { env: envOf(s.bin), platform: 'darwin', home: HOME, exists: (p) => p.includes('ChatGPT.app') }), null);
+    assert.equal(resolveAgentPath('claude', { env: envOf(s.bin), platform: 'darwin', home: HOME, exists: () => true }), `${HOME}/.local/bin/claude`);
   } finally {
     s.cleanup();
   }
 });
 
 // M-002-S11
-test('M-002-S11 knownLocations lists the two codex bundle paths on darwin and nothing elsewhere', () => {
+test('M-002-S11 knownLocations lists the two codex bundle paths on darwin and nothing elsewhere; claude in ~/.local/bin off Windows', () => {
   assert.deepEqual(knownLocations('codex', { platform: 'darwin', home: HOME }), [BUNDLE, HOME_BUNDLE]);
   assert.deepEqual(knownLocations('codex', { platform: 'win32', home: HOME }), []);
   assert.deepEqual(knownLocations('codex', { platform: 'linux', home: HOME }), []);
-  assert.deepEqual(knownLocations('claude', { platform: 'darwin', home: HOME }), []);
+  assert.deepEqual(knownLocations('claude', { platform: 'darwin', home: HOME }), [`${HOME}/.local/bin/claude`]);
+  assert.deepEqual(knownLocations('claude', { platform: 'linux', home: HOME }), [`${HOME}/.local/bin/claude`]);
+  assert.deepEqual(knownLocations('claude', { platform: 'win32', home: HOME }), []);
 });
 
 // M-002-S4, M-002-S21

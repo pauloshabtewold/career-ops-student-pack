@@ -15,14 +15,14 @@ Everything career-ops itself does works when asked in plain words. Say any phras
 - "fill my applications": fills the waiting batch in your session, records each answer with its source and stops before Submit; "show my answer rules" lists your saved general answers; each form ends at a summary with "Submit?", and the session clicks Submit only after you say submit ("submit it") for that one form; a click the site refuses is recorded as blocked and you click it yourself or come back later (`modes/apply-loop.md`). "run my browser queue", "apply to N", "change X to Y", "submit it" or "submitted": works the browser steps waiting for you in your own Chrome through Claude in Chrome, fills batch item N, fixes one read-back value, clicks Submit only after the submit gate passes, or records a form you submitted yourself (`modes/run.md`).
 - "show my question matches": lists reworded questions the plan matched to a saved answer, then confirms or rejects the one you name, once (`scripts/profile-answers.mjs`).
 - "change a saved answer": changes one saved answer, such as work authorization or an EEO item (`AGENTS.student.md`).
-- Resume bullets: each tailored resume rewords bullets from `data/bullet-bank.yml`, which holds only cv.md bullets and ones you state yourself. The agent runs `node student/scripts/bank.mjs` with `sync` (refresh from cv.md), `list`, `add --entry E --text T`, `questions` (asked once each), `suggest` (one model call; every suggestion stays pending) or `approve <id>` (makes one suggestion usable).
+- "rebuild my resume": rebuilds the base resume when cv.md or the code that renders it changed since it was built, and leaves a fresh one alone (`scripts/refresh-resumes.mjs`). Resume bullets: each tailored resume rewords bullets from `data/bullet-bank.yml`, which holds only cv.md bullets and ones you state yourself. The agent runs `node student/scripts/bank.mjs` with `sync` (refresh from cv.md), `list`, `add --entry E --text T`, `questions` (asked once each), `suggest` (one model call; every suggestion stays pending) or `approve <id>` (makes one suggestion usable).
 
 ## Outreach
 
 - "outreach": drafts today's outreach batch for you to approve: connection requests, warm first messages, replies, follow-ups and the one email per application (`modes/outreach.md`).
 - "find contacts at <Company>": reads the LinkedIn people search for that company, or prints web-search queries when LinkedIn cannot be read (`modes/outreach.md`).
 - "linkedin notice" or "acknowledge the LinkedIn risk": shows the LinkedIn risk notice once and records your yes; "linkedin status" or "clear the LinkedIn stop": shows whether LinkedIn jobs run, are paused or are stopped, and clears a stop after you resolved it in Chrome (`modes/outreach.md`).
-- "follow up with <Company> at <email>": gives the address for an application follow-up that is waiting for one, and adds it to today's batch (`modes/outreach.md`).
+- "my follow-ups": lists the application follow-ups due, each with the address it goes to or the words that give one (`scripts/outreach-state.mjs`); "follow up with <Company> at <email>": gives the address for an application follow-up that is waiting for one, and adds it to today's batch (`modes/outreach.md`).
 - "send all" or "send 1,4,7": sends only the numbered messages you name (`modes/outreach.md`).
 - "drafts only": switches outreach from `on` to drafts, so nothing is sent (`AGENTS.student.md`). It only lowers the switch: from `off`, edit `switches.outreach: drafts` in `config/student.yml` yourself.
 - "stop outreach": turns outreach off until you edit the file (`AGENTS.student.md`).
@@ -32,7 +32,7 @@ Everything career-ops itself does works when asked in plain words. Say any phras
 - "check my inbox" or "check my mail": reads alert emails and company replies now; "turn off the inbox pass" stops the scheduled inbox pass (`modes/inbox.md`).
 - "my OA plan": lists open online assessments by deadline and rank in your OA hours, with reminders and any extension request drafted (`scripts/after-apply.mjs`).
 - "interview prep pack": builds the prep pack for a scheduled interview and puts the interview on your calendar with reminders 1 day and 1 hour before (`scripts/after-apply.mjs`).
-- "turn off metrics": stops the anonymous daily counts the pack sends (`scripts/metrics.mjs`).
+- "turn off metrics": stops the anonymous daily counts the pack sends (`scripts/metrics.mjs`); "metrics summary" prints the counts logged on this computer over the last 30 days and sends nothing (`scripts/metrics.mjs`).
 
 ## Settings
 

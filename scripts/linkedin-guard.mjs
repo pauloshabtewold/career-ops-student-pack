@@ -69,6 +69,15 @@ export function pauseForSignIn({ paths, config, url = '', now = new Date(), toda
   return observeLinkedIn({ paths, config, page: { url, title: '', text: '' }, verdict: { state: 'logged-out', evidence: 'the read runner stopped at a sign-in page' }, now, ...(today ? { today } : {}), deps });
 }
 
+// A LinkedIn read the read runner skipped on a sign-in or CAPTCHA page (lib/shared/read-runner-core.mjs classifyBlock)
+// carries no page text, so the guard records the state the runner saw: sign-in pauses LinkedIn jobs, a CAPTCHA stops
+// them for the day with no retries. Other skip reasons change nothing. Returns observeLinkedIn's result or null.
+export async function guardSkip({ paths, config = {}, reason, url = '', now = new Date(), today, deps = {} }) {
+  if (reason === 'sign-in') return pauseForSignIn({ paths, config, url, now, today, deps });
+  if (reason !== 'captcha') return null;
+  return observeLinkedIn({ paths, config, page: { url, title: '', text: '' }, verdict: { state: 'captcha', evidence: 'the read runner stopped at a CAPTCHA page' }, now, ...(today ? { today } : {}), deps });
+}
+
 async function cmdNotice({ say }) {
   say(LINKEDIN_RISK_NOTICE);
   say('');

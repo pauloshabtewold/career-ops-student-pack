@@ -31,7 +31,7 @@ import { SOURCES, isEmail } from '../lib/shared/email-address.mjs';
 import { pageFromHtml } from '../lib/shared/linkedin-guard.mjs';
 import { rankContacts } from '../lib/shared/outreach-plan.mjs';
 import { evaluate } from './budget.mjs';
-import { linkedinGate, observeLinkedIn, pauseForSignIn } from './linkedin-guard.mjs';
+import { guardSkip, linkedinGate, observeLinkedIn } from './linkedin-guard.mjs';
 import { FOUND_FILE, FOUND_HEADER, loadQueue } from './outreach-day.mjs';
 
 export const SEARCH_ACTION = 'linkedin.contact_search';
@@ -139,7 +139,8 @@ async function cmdSearch({ paths, config, flags, now, today, deps, say, viaDue =
     await appendAction(join(paths.dataDir, 'action-log.tsv'), { ts: now.toISOString(), date: today, session: 'contact-search', action: SEARCH_ACTION, target: 'contact-search', company: flags.company, approval: '', detail: '' });
     const res = await (deps.readPage ?? readPage)({ paths, id: `contacts:${flags.company}`, url, today, say: () => {} });
     if (!res?.ok) {
-      if (res?.reason === 'sign-in') await pauseForSignIn({ paths, config, url, now, today, deps });
+      // Every failed read goes to the guard: a sign-in page pauses LinkedIn jobs, a CAPTCHA stops them for the day.
+      await guardSkip({ paths, config, reason: res?.reason, url, now, today, deps });
       say(`contact-search: LinkedIn page not read (skipped: ${res?.reason ?? 'error'}; the browser queue lists it)`);
       return 7;
     }

@@ -115,6 +115,7 @@ function defaultDeps({ paths, config }) {
     // Only checks: installing the schedule picks a time, which is the interview's Part D answer.
     schedule: async () => scheduleStep({ readJob: async () => (await import('./schedule.mjs')).readJob() }),
     say: (line) => console.log(line),
+    permissions: async (lines) => (await import('../setup.mjs')).claudeSettings({ root: paths.root, packRoot: paths.packRoot, lines }),
   };
 }
 
@@ -159,6 +160,14 @@ export async function setupFlow({ paths: given, flags = {}, today, deps = {} }) 
   if (config && slot && config.browser?.slot_cmd !== slot) {
     writeConfigKey({ root: paths.root }, 'browser.slot_cmd', slot);
     say('setup: browser slot command saved to config/student.yml');
+  }
+
+  // New pack permissions merge into an existing .claude/settings.local.json, keeping every entry the student has there
+  // (setup.mjs writes a missing file).
+  if (existsSync(join(paths.root, '.claude', 'settings.local.json'))) {
+    const merged = [];
+    await d.permissions(merged);
+    for (const l of merged.filter((x) => x.startsWith('done:'))) say(`setup: ${l.slice(6)}`);
   }
 
   const state = { signins: {}, ...readSetupState(paths.dataDir) };

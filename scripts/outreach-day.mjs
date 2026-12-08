@@ -35,12 +35,13 @@ import { parsePipeline } from '../lib/pipeline-md.mjs';
 import { appendTsv, readTsv } from '../lib/tsv.mjs';
 import { checkBullet, problemText } from '../lib/shared/locked-facts.mjs';
 import { emailNotBefore, jobIdOf, linkedinKind, outreachAhead, pickStyle, rankContacts, splitBudget, spreadTimes, warmTargets } from '../lib/shared/outreach-plan.mjs';
-import { DEFAULT_TEMPLATES, OUTREACH_STYLES, STYLE_IDS, TEMPLATES_FILE, assembleEmail, assembleLinkedIn, checkEmail, checkLinkedIn, contactNameProblem, draftPrompt, messageFeatures, parseDrafts, parseTemplates, referralLinkEmail, signature } from '../lib/shared/outreach-text.mjs';
+import { DEFAULT_TEMPLATES, OUTREACH_STYLES, STYLE_IDS, TEMPLATES_FILE, assembleEmail, assembleLinkedIn, checkEmail, checkLinkedIn, contactNameProblem, draftPrompt, messageFeatures, parseDrafts, parseTemplates, referralAskFrame, referralLinkEmail, signature } from '../lib/shared/outreach-text.mjs';
 import { isStopRequest } from '../lib/shared/reply-watch.mjs';
 import { SOURCES } from '../lib/shared/email-address.mjs';
 import { effectiveLimits } from './budget.mjs';
 import { resolveEmail } from './email-address.mjs';
 import { rankQueue } from './rank-queue.mjs';
+import { runSource } from '../lib/usage-ledger.mjs';
 
 export const FOUND_FILE = 'contacts-found.tsv';
 export const FOUND_HEADER = ['found', 'company', 'name', 'headline', 'degree', 'mutual', 'email', 'email_source', 'profile_url', 'timezone', 'source'];
@@ -209,6 +210,25 @@ export function planDay({ queue, found, records, contactRows = [], actionRows = 
     jobs.push({ company: ref.company, title: app.title, url: app.url, jobId, contact: recruiter, referrer: ref.name, channel: 'email', kind: 'referral-link', sameDay: false });
   }
 
+  // One first message per company per day on each channel: one new person on LinkedIn (a connect or a same-day opener)
+  // and one by email (a recruiter intro) at a company, and none on a channel where someone new there was already
+  // contacted today.
+  const today = createClock({ timezone: config.timezone }).localTime(new Date(nowMs)).date;
+  const opener = (a) => ['linkedin.connect', 'linkedin.message'].includes(a.action) || (a.action === 'gmail.send' && !/(?:^|;)followup=1/.test(a.detail ?? ''));
+  const dayOf = (a) => String(a.date ?? a.ts ?? '').slice(0, 10);
+  const channelOf = (a) => (a.action === 'gmail.send' ? 'email' : 'linkedin');
+  const newToday = new Set(actionRows.filter((a) => opener(a) && dayOf(a) === today && !actionRows.some((b) => opener(b) && lower(b.target) === lower(a.target) && lower(b.company) === lower(a.company) && dayOf(b) < today)).map((a) => `${lower(a.company)}|${channelOf(a)}`));
+  const firstKinds = new Set(['connect', 'same-day', 'intro']);
+  for (const j of jobs.filter((x) => firstKinds.has(x.kind))) {
+    const k = `${lower(j.company)}|${j.channel}`;
+    if (!newToday.has(k)) {
+      newToday.add(k);
+      continue;
+    }
+    jobs.splice(jobs.indexOf(j), 1);
+    skipped.push({ company: j.company, reason: `${j.kind} to ${j.contact.name} waits: one first message per company per day` });
+  }
+
   // Budgets: LinkedIn connects split half today's applications, half warm-up; messages and emails by their own limits.
   const connects = jobs.filter((j) => j.kind === 'connect');
   const split = splitBudget(limits.connect, connects.filter((j) => j.sameDay).length);
@@ -244,9 +264,12 @@ export function draftProblems(job, draft, { sources, sign, mutuals = [] }) {
   const facts = [...new Set(sentences.flatMap((x) => checkBullet(source, x).problems.map(asAdded).filter(kept(x))).map(problemText))];
   const shape = job.channel === 'email'
     ? checkEmail({ kind: job.kind, subject: draft.subject, body: draft.body, signature: sign, first: true, jobId: job.jobId, mutuals })
-    : checkLinkedIn({ kind: job.kind, text: assembleLinkedIn({ first: first(job.contact.name), body: draft.body }), jobId: job.jobId, mutuals });
+    : checkLinkedIn({ kind: job.kind, text: linkedInText(job, draft.body), jobId: job.jobId, role: job.title, company: job.company, mutuals });
   return [...shape, ...facts];
 }
+
+// A LinkedIn message as sent: a referral ask in the shared referral-ask frame, every other kind in the plain one.
+const linkedInText = (job, body) => (job.kind === 'referral-ask' ? referralAskFrame : assembleLinkedIn)({ first: first(job.contact.name), body });
 
 // One model call per company for the bodies, one repair call for the drafts that failed, then hold what still fails.
 async function draftCompany(all, ctx) {
@@ -304,7 +327,7 @@ function itemOf(j, { sign, studentName, notBefore }) {
     const text = assembleEmail({ first: first(j.contact.name), body: j.draft.body, sign });
     return { ...base, role: `${j.contact.name} (${j.kind}, email to ${j.contact.email})`, preview: text, message: text, to: j.contact.email, subject: j.draft.subject, not_after: notAfterOf(notBefore) };
   }
-  const text = assembleLinkedIn({ first: first(j.contact.name), body: j.draft.body });
+  const text = linkedInText(j, j.draft.body);
   return { ...base, role: `${j.contact.name} (${j.kind})`, preview: text, message: text };
 }
 
@@ -356,7 +379,7 @@ export async function outreachDay({ paths, today, flags = {}, deps = {}, say = c
   const { cv, digest, candidate, facts } = studentFacts(paths);
   const studentName = String(candidate.full_name ?? '').trim() || (/^#\s+([^:\n]+)/m.exec(cv)?.[1].trim() ?? '');
   const sign = signature({ name: studentName, school: config.outreach?.school ?? '', linkedin: config.outreach?.linkedin_url ?? '' });
-  const ctx = { facts, sources: [cv, digest, ...Object.values(candidate).map(String)].join('\n'), sign, student: { name: studentName, school: config.outreach?.school ?? '' }, lessons: deps.lessons ?? readLessons(paths.dataDir), templates: deps.templates ?? readTemplates(paths.dataDir), tag: () => Math.random().toString(16).slice(2, 10), agent: config.agent ?? 'claude', dataDir: paths.dataDir, today, source: deps.source ?? 'session', root: paths.root, headless: deps.headless ?? runHeadless };
+  const ctx = { facts, sources: [cv, digest, ...Object.values(candidate).map(String)].join('\n'), sign, student: { name: studentName, school: config.outreach?.school ?? '' }, lessons: deps.lessons ?? readLessons(paths.dataDir), templates: deps.templates ?? readTemplates(paths.dataDir), tag: () => Math.random().toString(16).slice(2, 10), agent: config.agent ?? 'claude', dataDir: paths.dataDir, today, source: deps.source ?? runSource(), root: paths.root, headless: deps.headless ?? runHeadless };
   const needModel = plan.jobs.filter((j) => MODEL_KINDS.has(j.kind));
   const byCompany = new Map();
   for (const j of needModel) byCompany.set(lower(j.company), [...(byCompany.get(lower(j.company)) ?? []), j]);

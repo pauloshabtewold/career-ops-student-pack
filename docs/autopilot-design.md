@@ -14,7 +14,7 @@ The autopilot's reads need `chrome_in_schedule` yes and a pass record in `data/r
 
 ## Invariants
 
-- Script first, model last. Fetching, filtering, dedupe, known-ATS field mapping, ranking, reply-rate stats and tracker writes are plain code. A model runs only for fit judgment, the tailored resume and the one tailored cover paragraph, outreach personal lines, unknown form questions, outcome-mail classification and reply sorting, the weekly outreach lessons (one call over new or changed threads only), and the opt-in pre-submit reviewer (`reviewer: "off"` by default).
+- Script first, model last. Fetching, filtering, dedupe, known-ATS field mapping, ranking, reply-rate stats and tracker writes are plain code. A model runs only for fit judgment, the tailored resume and the one tailored cover paragraph, outreach personal lines, unknown form questions, outcome-mail classification and reply sorting, the weekly outreach lessons (one call over new or changed threads only), and the pre-submit reviewer, which runs on every planned application.
 - Nothing is submitted or sent outside a batch the student approved. Every submit and send first asks budget.mjs, which refuses an item with no unused logged approval (exit 3); one approval item is spent once. Filling never asks for approval; the two asks are unknown questions (saved to the answer bank) and "submit this batch?". The approval is the submit decision: once it is logged the approved items go out with no third ask.
 - A CAPTCHA or bot check is never solved or bypassed. The job goes to a "finish these yourself" list with a direct link.
 - Passwords, card numbers and API keys are never typed. Sign-ins are the student's.

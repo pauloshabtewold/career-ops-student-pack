@@ -275,7 +275,9 @@ export async function inboxPass({ paths, config, agent, agentPath, today, deadli
   return { ok: true, reason: '' };
 }
 
-// Stages the pass's messages, runs inbox.mjs on them and merge-post, then moves the window and writes the digest lines.
+// Stages the pass's messages, runs inbox.mjs on them and merge-post, then writes the digest lines. The window moves only
+// when every status update succeeded: a failed set-status leaves its message unseen, and a moved window would never
+// search it again.
 // --classify-outcomes lets the scheduled pass classify outcome mail with the pass's own agent while lever T7 is off (G3).
 async function stageAndApply({ paths, today, answer, runner, now, inboxDeps, digest }) {
   mkdirSync(paths.dataDir, { recursive: true });
@@ -293,7 +295,8 @@ async function stageAndApply({ paths, today, answer, runner, now, inboxDeps, dig
     } catch (err) {
       lines.push(`- merge-post failed (${oneLine(err.stderr || err.message)}); the rows stay staged for the next daily run`);
     }
-    writeFileSync(join(paths.dataDir, LAST_PASS), `${now()}\n`);
+    if (result.counts?.failed) lines.push(`- ${result.counts.failed} status update(s) failed; window not moved, so the next pass reads this mail again`);
+    else writeFileSync(join(paths.dataDir, LAST_PASS), `${now()}\n`);
     // Proposals and warnings name a message id, a company and a fixed phrase, never message text, so they are safe to keep.
     digest([summaryLine({ counts: result.counts, notRead: answer.notRead, dropped }), ...lines.filter((l) => l.startsWith('- ')).map((l) => l.slice(2))]);
   } finally {

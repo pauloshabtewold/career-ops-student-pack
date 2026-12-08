@@ -9,11 +9,17 @@ import { join } from 'node:path';
 const DATE = '2026-11-03';
 const HEADER = 'date\tstep\tfeature\tagent\tmodel\trows\tinput\tcache_read\tcache_write\toutput\tsource';
 
+// Rows written with no source take runSource(): 'session' outside the scheduled run. Each test runs with
+// CAREER_OPS_SCHEDULED unset so a suite started from a scheduled shell reads the same.
 async function withDir(fn) {
   const dir = mkdtempSync(join(tmpdir(), 'pack-usage-ledger-'));
+  const saved = process.env.CAREER_OPS_SCHEDULED;
+  delete process.env.CAREER_OPS_SCHEDULED;
   try {
     await fn(dir);
   } finally {
+    if (saved === undefined) delete process.env.CAREER_OPS_SCHEDULED;
+    else process.env.CAREER_OPS_SCHEDULED = saved;
     rmSync(dir, { recursive: true, force: true });
   }
 }
@@ -36,7 +42,7 @@ const fakeRunner = (stdout, calls = []) => (cmd, args = [], opts = {}) => {
 test('M-002-S10-osdr a cover call returning JSON usage appends one ledger row with feature M8 and real token counts while a batch write appends a zero-token row for H3', () =>
   withDir(async (dir) => {
     const { runHeadless } = await import('../../lib/headless.mjs');
-    const { append, zeroRow } = await import('../../lib/usage-ledger.mjs');
+    const { append, runSource, zeroRow } = await import('../../lib/usage-ledger.mjs');
     const stdout = JSON.stringify({
       type: 'result',
       subtype: 'success',
@@ -55,7 +61,11 @@ test('M-002-S10-osdr a cover call returning JSON usage appends one ledger row wi
       { feature: cover.feature, agent: cover.agent, model: cover.model, input: cover.input, cache_read: cover.cache_read, cache_write: cover.cache_write, output: cover.output },
       { feature: 'M8', agent: 'claude', model: 'sonnet', input: '120', cache_read: '30', cache_write: '10', output: '45' },
     );
-    assert.equal(lines[2], `${DATE}\tbatch\tH3\tnone\tnone\t0\t0\t0\t0\t0\tscheduled`);
+    assert.equal(lines[2], `${DATE}\tbatch\tH3\tnone\tnone\t0\t0\t0\t0\t0\tsession`);
+    assert.equal(zeroRow({ date: DATE, step: 'batch', feature: 'H3', source: 'scheduled' }).source, 'scheduled');
+    assert.equal(runSource({}, {}), 'session');
+    assert.equal(runSource({}, { CAREER_OPS_SCHEDULED: '1' }), 'scheduled');
+    assert.equal(runSource({ scheduled: true }, {}), 'scheduled');
   }));
 
 // M-002-S11-osdr
@@ -86,5 +96,6 @@ test('M-002-S17-osdr an agent answer without usage writes unmeasured in every to
     await append(dir, ledgerRow({ date: DATE, step: 'review', feature: 'H4', agent: 'claude', model: 'sonnet', rows: 1, usage: null }));
     const lines = ledgerLines(dir);
     assert.equal(lines.length, 2, lines.join('\n'));
-    assert.equal(lines[1], `${DATE}\treview\tH4\tclaude\tsonnet\t1\tunmeasured\tunmeasured\tunmeasured\tunmeasured\tscheduled`);
+    assert.equal(lines[1], `${DATE}\treview\tH4\tclaude\tsonnet\t1\tunmeasured\tunmeasured\tunmeasured\tunmeasured\tsession`);
+    assert.equal(ledgerRow({ date: DATE, step: 'review', feature: 'H4', usage: null, source: 'scheduled' }).source, 'scheduled');
   }));

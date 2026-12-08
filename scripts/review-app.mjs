@@ -6,8 +6,8 @@
 // Usage: review-app.mjs prompt --posting F --resume F [--cover F] [--answers F] [--cv F] [--root R]
 //        review-app.mjs run     (same flags) [--agent claude|codex] [--agent-path PATH]
 // `prompt` prints the prompt, identical for identical inputs. `run` makes one no-tools call to the configured agent and
-// prints its reply; it refuses unless config reviewer is "on". The call goes through lib/headless.mjs so its tokens reach
-// data/usage-ledger.tsv. Exit 0 ok, 2 usage, 3 reviewer off, 4 the agent call failed.
+// prints its reply. The review always runs; an old reviewer line in config/student.yml is ignored. The call goes through
+// lib/headless.mjs so its tokens reach data/usage-ledger.tsv. Exit 0 ok, 2 usage, 4 the agent call failed (3 is unused).
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -153,10 +153,6 @@ async function main() {
   }
   const config = await loadStudentConfig({ root: paths.root });
   if (!config) throw new Error('config/student.yml is missing: start the personalization interview first');
-  if (config.reviewer !== 'on') {
-    console.error('review-app: reviewer is off (config reviewer); nothing was sent');
-    return 3;
-  }
   const agent = flags.agent ?? config.agent ?? 'claude';
   if (agent !== 'claude' && agent !== 'codex') throw new UsageError('--agent expects claude or codex');
   const agentPath = flags.agentPath ?? resolveAgentPath(agent);

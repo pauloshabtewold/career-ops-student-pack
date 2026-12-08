@@ -1,3 +1,4 @@
 {
-  "claudeMdExcludes": ["**/CLAUDE.md"]
+  "claudeMdExcludes": ["**/CLAUDE.md"],
+  "disableAllHooks": true
 }

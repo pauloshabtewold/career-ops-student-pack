@@ -14,6 +14,7 @@ export const STUB_CLIS = [
   'audit-portals.mjs',
   'scan.mjs',
   'paste-reply.mjs',
+  'verify-pipeline.mjs',
 ];
 
 const STUB_SOURCE = (name) => `#!/usr/bin/env node
