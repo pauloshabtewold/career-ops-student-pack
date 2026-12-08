@@ -304,6 +304,19 @@ async function runSet(args) {
   }
 }
 
+// Fixture feeds mean the staged rows are the only input: every board in the scratch portals.yml is switched off, so
+// first-run's backfill and the hourly board read fetch nothing. Without this a CI runner (which has network) reads the
+// preset's live boards and the counts depend on what those boards post that day.
+function offlinePortals(dir) {
+  const path = join(dir, 'portals.yml');
+  if (!existsSync(path)) return;
+  const doc = yaml.load(readFileSync(path, 'utf8')) ?? {};
+  for (const key of ['tracked_companies', 'job_boards']) {
+    for (const entry of Array.isArray(doc[key]) ? doc[key] : []) if (entry && typeof entry === 'object') entry.enabled = false;
+  }
+  writeFileSync(path, yaml.dump(doc, { lineWidth: -1 }));
+}
+
 async function runSetSteps({ upstream, scratch, set, today, feeds }) {
   const per = { counts: {}, rows: Object.fromEntries(ROWS.map((_, i) => [i + 1, []])) };
   let dir;
@@ -319,7 +332,10 @@ async function runSetSteps({ upstream, scratch, set, today, feeds }) {
   Object.assign(per.rows, checkSetup({ dir, set, apply }));
   await settle();
   const { tags, rows } = feeds === 'fixtures' ? readStaging(set) : { tags: [], rows: [] };
-  if (feeds === 'fixtures') writeFileSync(join(dir, 'data', 'pipeline.staging.md'), `${rows.join('\n')}\n`);
+  if (feeds === 'fixtures') {
+    writeFileSync(join(dir, 'data', 'pipeline.staging.md'), `${rows.join('\n')}\n`);
+    offlinePortals(dir);
+  }
   else run(process.execPath, [join(dir, 'plugins.mjs'), 'enable', 'github-lists', '--confirm'], { cwd: dir });
   const first = student(dir, join('scripts', 'first-run.mjs'), ['--root', dir, '--today', today]);
   await settle();
