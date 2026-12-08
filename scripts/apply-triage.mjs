@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Applies triage verdicts to data/pipeline.md.
 // Input lines: TRIAGE: PASS|MARGINAL|FAIL|SKIP|EXPIRED|BROWSER | url | X.X[/5] | reason   (extra columns tolerated)
-// PASS and MARGINAL stay in Pending with triage= and reason=. FAIL, SKIP and EXPIRED go to Skipped. BROWSER moves
+// PASS and MARGINAL stay in Pending with triage= and reason=, and a trailing 'missing: a / b / c' in the reason becomes a
+// missing= note. FAIL, SKIP and EXPIRED go to Skipped. BROWSER moves
 // the row to Flagged because the JD must be read in the browser. EXPIRED and BROWSER also act on Flagged rows;
 // dead is dead wherever the row sits.
 // Usage: apply-triage.mjs <results.txt> [--data-dir D] [--dry-run]    prints JSON counts
@@ -16,12 +17,23 @@ import { VERDICT_RE } from '../lib/triage-verdict.mjs';
 import { writeAtomic } from '../lib/tsv.mjs';
 
 const clean = (s) => s.replace(/[|;\n]/g, ',').trim();
+// The trailing ' missing: a / b / c' segment daily triage appends (the top 3 requirements the bullet bank does not back).
+// The last one is the code's: a 'missing:' inside the model's own reason stays in the reason.
+const MISSING_SEGMENT = /(?:^|\s+)missing:\s*((?:(?!missing:).)*)$/;
+
+// One verdict line's reason, split into the reason proper and the missing requirements (joined by ' / ', or '').
+export function splitMissing(reason) {
+  const m = MISSING_SEGMENT.exec(reason);
+  if (!m) return { reason, missing: '' };
+  const missing = m[1].split(/\s+\/\s+/).map((t) => t.trim()).filter(Boolean).join(' / ');
+  return { reason: reason.slice(0, m.index).trim(), missing };
+}
 
 export function parseResults(text) {
   const verdicts = new Map();
   for (const line of text.split('\n')) {
     const m = VERDICT_RE.exec(line);
-    if (m) verdicts.set(m[2], { verdict: m[1], score: Number(m[3]).toFixed(1), reason: clean(m[4]) });
+    if (m) verdicts.set(m[2], { verdict: m[1], score: Number(m[3]).toFixed(1), ...splitMissing(clean(m[4])) });
   }
   return verdicts;
 }
@@ -45,11 +57,15 @@ function browserRow(row, v, inFlagged, acc) {
   return [];
 }
 
+// A missing= note carries the requirements the bank does not back, as check= is pulled out of the reason; a verdict
+// without a missing: segment clears an older one.
 function judgedRow(row, v, verdict, acc) {
   row.notes.delete('triage');
+  row.notes.delete('missing');
   if (verdict === 'PASS' || verdict === 'MARGINAL') {
     row.notes.set('triage', v.score);
     row.notes.set('reason', v.reason);
+    if (v.missing) row.notes.set('missing', v.missing);
     for (const c of v.reason.matchAll(/check=([a-z-]+)/g)) if (!row.notes.has('check')) row.notes.set('check', c[1]);
     return [formatRow(row)];
   }

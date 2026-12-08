@@ -72,9 +72,9 @@ function quotaReply(agent) {
   return { status: 1, code: 1, stdout, stderr: message, text: '', usage: null, model: null, error: message };
 }
 
-// Answers every call with one triage line per posting URL in the prompt plus a judge verdict line. The first time a
-// prompt is seen (arm A) URLs keep prompt order with falling scores; the repeat (arm AA) reverses the ranking, so the
-// two arms share no top-ten URL and the A/A overlap is 0.
+// Answers every call with one REQS line per posting URL in the prompt plus a judge verdict line. The first time a
+// prompt is seen (arm A) the first 5 URLs of each 20-posting chunk meet the requirement with a bank bullet; the repeat
+// (arm AA) gives it to the last 5 instead, so the two arms share no top-ten URL and the A/A overlap is 0.
 function fakeRunner({ usage = USAGE, fail = null } = {}) {
   const calls = [];
   const seen = new Map();
@@ -85,7 +85,12 @@ function fakeRunner({ usage = USAGE, fail = null } = {}) {
     const n = (seen.get(key) ?? 0) + 1;
     seen.set(key, n);
     const urls = [...new Set(String(call.prompt).match(/https?:\/\/[^\s|<>"')]+/g) ?? [])];
-    const lines = urls.map((u, i) => `TRIAGE: PASS | ${u} | ${(n === 1 ? 5 - i * 0.01 : 4.0 + i * 0.01).toFixed(2)} | fits the rules`);
+    const id = /^- \[(b[0-9a-f]{10})\]/m.exec(String(call.prompt))?.[1];
+    const lines = urls.map((u, i) => {
+      const met = id && (n === 1 ? i < 5 : i >= 15);
+      const reqs = [met ? { text: 'Python', required: true, status: 'met', bullet: id } : { text: 'Python', required: true, status: 'missing' }];
+      return `REQS: ${u} | ${JSON.stringify({ verdict: 'PASS', reqs, reason: 'fits the rules', pay: null })}`;
+    });
     return agentReply(call.agent, [...lines, JUDGE_LINE].join('\n'), usage);
   };
   return { runner, calls, seen };

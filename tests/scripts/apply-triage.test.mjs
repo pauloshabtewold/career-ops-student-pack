@@ -122,3 +122,29 @@ test('BROWSER and ANOMALY moves to Flagged stamp flagged=<today>; a row already 
   assert.equal(day(2), '2026-12-08');
   assert.equal(day(3), '2026-12-01');
 });
+
+// M-002-S6
+test('M-002-S6 normal: a reason ending in missing: moves the requirements into a missing= note and out of reason=', () => {
+  const r = makeRoot();
+  try {
+    r.write('data/pipeline.md', pipelineText({ pending: [line(jobUrl(1), 'Example Robotics', 'Data Intern', 'Remote', 'missing=old item'), line(jobUrl(2), 'Example Robotics', 'Role 2', 'Remote', 'missing=stale')] }));
+    r.write('data/results.txt', [`TRIAGE: PASS | ${jobUrl(1)} | 3.9/5 | strong SQL fit missing: Tableau / CI/CD / Spark`, `TRIAGE: PASS | ${jobUrl(2)} | 4.0/5 | fits`, ''].join('\n'));
+    const out = runScript('apply-triage', [r.file('data/results.txt')], r);
+    assert.equal(out.code, 0, out.stderr);
+    const rows = rowsOf(r.read('data/pipeline.md'), 'Pending');
+    const one = rows.find((x) => x.url === jobUrl(1));
+    assert.equal(one.notes.get('triage'), '3.9');
+    assert.equal(one.notes.get('reason'), 'strong SQL fit');
+    assert.equal(one.notes.get('missing'), 'Tableau / CI/CD / Spark');
+    assert.equal(rows.find((x) => x.url === jobUrl(2)).notes.has('missing'), false, 'a verdict with no missing: segment clears an older note');
+  } finally {
+    r.cleanup();
+  }
+});
+
+test('M-002 fix 3: a "missing:" inside the model reason stays in reason=; only the last segment becomes missing=', async () => {
+  const { splitMissing } = await import('../../scripts/apply-triage.mjs');
+  assert.deepEqual(splitMissing('Good Python fit, missing: cloud experience missing: Kubernetes / Go'), { reason: 'Good Python fit, missing: cloud experience', missing: 'Kubernetes / Go' });
+  assert.deepEqual(splitMissing('fits missing: Tableau'), { reason: 'fits', missing: 'Tableau' });
+  assert.deepEqual(splitMissing('fits well'), { reason: 'fits well', missing: '' });
+});

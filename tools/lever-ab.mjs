@@ -62,7 +62,8 @@ import { parseCv, renderHtml } from '../scripts/build-resume.mjs';
 import { sourceWords } from '../scripts/check-resume.mjs';
 import { cappedText, READ_CAP_CHARS } from '../lib/page-text.mjs';
 import { COVER_RULES, PARAGRAPH_WORDS, capWords, paragraphPrompt } from '../scripts/cover.mjs';
-import { buildPrompt, dedupeRows, filterVerdicts, mergeRecheck, recheckUrls } from '../scripts/daily-triage.mjs';
+import { activeBullets, bankFromCv } from '../lib/shared/bullet-bank.mjs';
+import { buildPrompt, dedupeRows, filterVerdicts, mergeRecheck, recheckUrls, triageLinesFromReply } from '../scripts/daily-triage.mjs';
 import { REUSE_THRESHOLD, jaccard, reviewWith, tailoringPrompt } from '../scripts/fill-plan.mjs';
 import { splitNew } from '../scripts/fresh-scan.mjs';
 import { DRAFT_STYLE_RULES, checkDraft, draftPrompt, sortReply, t5Opener, withOpenerPrompt } from '../scripts/outreach-drafts.mjs';
@@ -199,9 +200,11 @@ function triageCalls(root, profiles, { chunk = CHUNK_ROWS, words = null, dropRis
   const calls = [];
   for (const profile of profiles) {
     const brief = readFileSync(join(root, FIXTURES, 'profiles', profile, 'brief.md'), 'utf8');
+    // The profile's resume is its bullet bank, as daily triage builds one from cv.md when no bank file exists.
+    const bank = activeBullets(bankFromCv(resumeOf(root, profile)));
     for (let i = 0; i * chunk < postings.length; i++) {
       const part = postings.slice(i * chunk, (i + 1) * chunk);
-      calls.push({ profile, step: 'triage', n: i + 1, brief, postings: part, prompt: buildPrompt({ brief, postings: part, nonce: 'baseline' }) });
+      calls.push({ profile, step: 'triage', n: i + 1, brief, postings: part, bank, prompt: buildPrompt({ brief, bullets: bank, postings: part, nonce: 'baseline' }) });
     }
   }
   return calls;
@@ -395,7 +398,7 @@ export function runArm(ctx, calls, { twoStep = false } = {}) {
         return r.text;
       };
       let text = ask(c.prompt, Boolean(twoStep && c.step === 'triage'));
-      if (twoStep && c.step === 'triage') text = twoStepText(c, text, (p) => ask(p, false));
+      if (c.step === 'triage') text = twoStep ? twoStepText(c, triageText(c, text, c.postings), (p) => ask(p, false)) : triageText(c, text, c.postings);
       arm.texts[`${agent}/${c.profile}/${c.step}-${c.n}`] = c.post ? c.post(text) : text;
       if (c.sources) arm.sources[`${agent}/${c.profile}/${c.step}-${c.n}`] = c.sources;
     }
@@ -403,12 +406,19 @@ export function runArm(ctx, calls, { twoStep = false } = {}) {
   return arm;
 }
 
+// A triage reply as the TRIAGE lines the shipped flow writes (daily-triage triageLinesFromReply), before any reader.
+function triageText(c, text, postings) {
+  const bank = c.bank ?? [];
+  return triageLinesFromReply(text, { open: postings.map((p) => ({ row: { url: p.url, company: p.company, title: p.title, location: p.location }, text: p.text ?? '' })), bank, bankIds: bank.map((b) => b.id) });
+}
+
 function twoStepText(c, text, ask) {
   const sent = new Set(c.postings.map((p) => p.url));
   const first = filterVerdicts(text, sent).lines;
   const urls = recheckUrls(first);
   if (!urls.size) return first.join('\n');
-  const second = filterVerdicts(ask(buildPrompt({ brief: c.brief, postings: c.postings.filter((p) => urls.has(p.url)), nonce: 'baseline' })), urls).lines;
+  const again = c.postings.filter((p) => urls.has(p.url));
+  const second = filterVerdicts(triageText(c, ask(buildPrompt({ brief: c.brief, bullets: c.bank ?? [], postings: again, nonce: 'baseline' })), again), urls).lines;
   return mergeRecheck(first, new Map(second.map((l) => [VERDICT_RE.exec(l)[2], l]))).join('\n');
 }
 

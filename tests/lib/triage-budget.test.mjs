@@ -212,7 +212,7 @@ test('M-002-S27-osdr data/triage-usage.tsv columns and the estimate cost lines s
   });
   const { makeRoot, runScript } = await import('../helpers/script-harness.mjs');
   const cases = [
-    ['automation: scheduled-discovery-plus-triage\nagent: claude\nspend_tier: premium\n', '100', 'estimate: 100 rows in 5 calls; 190,100 input and 7,500 output tokens; about $0.91 API-equivalent at Claude Opus 5.5 base rates, no cache discount; plan not set; read your share in /usage (Claude Code) or /status (Codex); tokens measured at the standard tier'],
+    ['automation: scheduled-discovery-plus-triage\nagent: claude\nspend_tier: premium\n', '100', 'estimate: 100 rows in 5 calls; 190,100 input and 7,500 output tokens; about $0.46 API-equivalent at Claude Sonnet 5.5 base rates, no cache discount; plan not set; read your share in /usage (Claude Code) or /status (Codex); premium runs on sonnet at a higher effort, priced at the sonnet rate; tokens measured at the standard tier'],
     ['agent: claude\nspend_tier: standard\n', '40', 'estimate: 40 rows in 2 calls; 76,040 input and 3,000 output tokens; about $0.18 API-equivalent at Claude Sonnet 5.5 base rates, no cache discount; plan not set; read your share in /usage (Claude Code) or /status (Codex)'],
   ];
   for (const [config, rows, expected] of cases) {

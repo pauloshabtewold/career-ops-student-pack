@@ -137,7 +137,25 @@ test('T2 shares one re-check with the A/B; a premium pre-screen stays at the sta
   assert.deepEqual([...recheckUrls(lines)], ['https://example.com/jobs/1', 'https://example.com/jobs/3']);
   assert.deepEqual(mergeRecheck(lines, new Map([['https://example.com/jobs/1', 'TRIAGE: PASS | https://example.com/jobs/1 | 4.5 | fits']])), ['TRIAGE: PASS | https://example.com/jobs/1 | 4.5 | fits', lines[1]]);
   assert.equal(tierFor({ spend_tier: 'premium' }, 'prescreen').model, 'sonnet');
-  assert.equal(tierFor({ spend_tier: 'premium' }).model, 'opus');
+  // M-002-S9: premium runs on sonnet with allowTop false and only a higher effort.
+  assert.deepEqual(tierFor({ spend_tier: 'premium' }), { model: 'sonnet', effort: 'high', allowTop: false });
+});
+
+// M-002-S9
+test('M-002-S9 normal: tierFor returns sonnet with allowTop false for every spend_tier and tier', async () => {
+  const { tierFor } = await import('../../scripts/daily-triage.mjs');
+  for (const spend of ['standard', 'premium', undefined]) {
+    for (const tier of ['standard', 'prescreen']) {
+      const t = tierFor({ spend_tier: spend }, tier);
+      assert.notEqual(t.model, 'opus', `${spend}/${tier}`);
+      assert.equal(t.allowTop, false, `${spend}/${tier}`);
+    }
+    assert.equal(tierFor({ spend_tier: spend }).model, 'sonnet');
+  }
+  assert.equal(tierFor({ spend_tier: 'premium' }).effort, 'high');
+  assert.equal(tierFor({ spend_tier: 'standard' }).effort, 'medium');
+  // review-app and inbox-pass run inside the scheduled loop too: neither names opus for any spend_tier.
+  for (const f of ['review-app.mjs', 'inbox-pass.mjs']) assert.doesNotMatch(readFileSync(join(PACK_ROOT, 'scripts', f), 'utf8'), /'opus'/, f);
 });
 
 test('T5 reads the contact role from contacts.tsv; the outreach verifier keeps a fresh round tag per round (no T10 day tag)', async () => {

@@ -146,3 +146,23 @@ test('W-027-R11 the claude call grants no tools and the codex call is read-only 
   assert.equal(codex.opts.input, 'P');
   for (const c of calls) assert.notEqual(c.opts.cwd, PACK_ROOT);
 });
+
+// M-002-S9
+test('M-002-S9 normal: a premium run passes --model sonnet (never opus) and callReviewer with premium stays on sonnet', { skip: process.platform === 'win32' }, () => {
+  const r = setup('reviewer: "on"\nspend_tier: premium\n');
+  try {
+    const fake = r.file('fake-agent.sh');
+    writeFileSync(fake, `#!/bin/sh\ncat > /dev/null\nprintf '%s\\n' "$@" > "$(dirname "$0")/argv.txt"\necho 'VERDICT: CLEAN'\n`);
+    chmodSync(fake, 0o755);
+    const out = runScript('review-app', ['run', ...args(r), '--agent', 'claude', '--agent-path', fake], r, { withToday: false });
+    assert.equal(out.code, 0, out.stderr);
+    const argv = readFileSync(r.file('argv.txt'), 'utf8').split('\n');
+    assert.equal(argv[argv.indexOf('--model') + 1], 'sonnet');
+    assert.ok(!argv.includes('opus'));
+  } finally {
+    r.cleanup();
+  }
+  const calls = [];
+  callReviewer({ agent: 'claude', agentPath: '/bin/claude', prompt: 'P', premium: true, packRoot: PACK_ROOT, runner: (cmd, argv, opts) => (calls.push({ argv, opts }), 'VERDICT: CLEAN'), platform: 'linux' });
+  assert.equal(calls[0].argv[calls[0].argv.indexOf('--model') + 1], 'sonnet');
+});

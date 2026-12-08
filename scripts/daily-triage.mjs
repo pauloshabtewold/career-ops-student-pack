@@ -13,16 +13,21 @@
 // Rework phase 2: the shared free filters (lib/shared/job-filters.mjs) run first and log every drop with its reason to
 // data/filter-drops.tsv for the weekly filter report: duplicates and postings already applied to (on any board) fail,
 // companies in process or recently rejected are held out of today's selection, and work mode, seniority, language,
-// graduation window, pay below the minimum, staffing agencies and sponsorship fail by rule. The model then scores the CV
-// match against the whole bullet bank (lib/shared/job-score.mjs), and code writes the final score: CV 50%, pay 25%,
-// location 25%, with a one-line reason. There is no score floor: the verdict stays PASS and the score only ranks. The
-// triage cache keys on the bank's fingerprint too, so a changed bank rescores every posting.
+// graduation window, work authorization (citizenship or clearance the student cannot meet), pay below the minimum,
+// staffing agencies and sponsorship fail by rule. The model then lists each posting's requirements as met, partly or
+// missing against the whole bullet bank, citing bullet ids (lib/shared/job-score.mjs), and code writes the fit part of
+// the interview likelihood (lib/shared/likelihood.mjs: coverage, evidence and level) as the score, with a one-line reason
+// ending in the top 3 missing requirements. There is no score floor: the verdict stays PASS and the score only ranks. The
+// triage cache keys on the bank's fingerprint, the student's years and graduation date and the prompt version too, so a
+// change to any of them rescores every posting. Every call runs on sonnet whatever spend_tier says; opus runs only for a
+// --recheck the student asks for in a session.
 // Tuning levers, each off until docs/lever-verdicts.json in the pack records a pass: jd_trim sends only the requirement,
 // eligibility, location and pay sections of each posting, batch_size sends the tested rows per call, and T2 scores in two
 // steps (a cheaper model pre-screens every row, the standard tier makes the final score of every PASS and MARGINAL row).
 // No lever lowers the tier of a final score below budget.mjs triage_tier_min (standard).
 // Usage: daily-triage.mjs [--root R] [--data-dir D] [--today YYYY-MM-DD] [--agent claude|codex] [--agent-path PATH]
 //        [--claude PATH] [--log-file F] [--deadline EPOCH_MS]
+//        daily-triage.mjs --recheck URL [--model sonnet|opus]   (one posting, on request in a session; refused unattended)
 //        (--claude PATH is the older spelling of --agent claude --agent-path PATH; --deadline is the time scheduled.mjs
 //        will kill this process, and no chunk starts that could not finish before it)
 // Exit 0 always: a missing binary, timeout or sign-in problem becomes a digest note and pipeline.md stays unchanged.
@@ -35,7 +40,7 @@ import { createClock } from '../lib/clock.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { aiSummaryLine } from '../lib/digest.mjs';
 import { HeadlessError, runHeadless } from '../lib/headless.mjs';
-import { jdRule, studentFromConfig } from '../lib/jd-rules.mjs';
+import { jdRule, levelFacts, studentFromConfig } from '../lib/jd-rules.mjs';
 import { save as saveJd } from '../lib/jd-store.mjs';
 import { trimJobText, DEFAULT_WORDS as TRIM_WORDS } from '../lib/jd-trim.mjs';
 import { leverOpts, resolve as resolveLever } from '../lib/levers.mjs';
@@ -58,7 +63,8 @@ import { loadBank } from '../lib/bank-store.mjs';
 import { appendDrops, keyOfFromConfig, prefsFromConfig } from '../lib/job-prefs.mjs';
 import { activeBullets, bankFromCv, cvEducation } from '../lib/shared/bullet-bank.mjs';
 import { filterRows, parsePay, parseTracker, ruleHit, trackerIndex } from '../lib/shared/job-filters.mjs';
-import { bankFingerprint, buildScorePrompt, readAnswer, scorePosting } from '../lib/shared/job-score.mjs';
+import { PROMPT_VERSION, bankFingerprint, buildScorePrompt, readAnswer, scorePosting } from '../lib/shared/job-score.mjs';
+import * as likelihood from '../lib/shared/likelihood.mjs';
 import { amazonJobId, amazonJobText, amazonSearchUrl } from '../lib/shared/amazon-jobs.mjs';
 
 const FETCH_TIMEOUT_MS = 30 * 1000;
@@ -95,19 +101,21 @@ export const TRIAGE_RULE_LINES = [
   "Score every posting on its own text. Never give postings one shared estimate, even when their titles are alike; two postings of the same title can differ in what they require.",
 ];
 
-// The shared job-score prompt (lib/shared/job-score.mjs): the whole bullet bank, the cv's Education lines, the student's
-// brief, the credential rule above and the postings between nonce fences. The model's score is the CV match; code adds
-// pay and location after.
+// The shared job-score prompt (lib/shared/job-score.mjs): the whole bullet bank with its ids, the cv's Education lines, the
+// student's brief, the credential rule above and the postings between nonce fences. The model lists requirements; code
+// scores them (triageLinesFromReply).
 export function buildPrompt({ brief, postings, bullets = [], education = [], nonce = randomBytes(8).toString('hex') }) {
   const marked = postings.map((p) => ({ ...p, payListed: p.payListed ?? Boolean(parsePay(p.text ?? '')) }));
   return buildScorePrompt({ bullets, brief, education, postings: marked, rules: [TRIAGE_RULE_LINES[0]], nonce });
 }
 
-// The bank the CV match is scored against: data/bullet-bank.yml, else one built from cv.md in memory (nothing is
-// written here), plus cv.md's Education lines, which are never banked. Returns { bullets (active texts), education,
-// fingerprint }. The fingerprint also covers the education lines and the score preferences (pay target, gap, locations):
-// a cached score was computed with them, so changing one redoes the score.
-export function triageBank(root, dataDir, scorePrefs = {}) {
+// The bank the requirements are checked against: data/bullet-bank.yml, else one built from cv.md in memory (nothing is
+// written here), plus cv.md's Education lines, which are never banked. Returns { bullets (active texts), records (the
+// active bank records, with ids, for the prompt and the evidence part), ids, education, fingerprint }. The fingerprint
+// also covers the education lines, the score preferences (pay target, gap, locations), the student's years, graduation
+// date, degree and max_seniority (the level part reads them) and the job-score PROMPT_VERSION: a cached score was
+// computed with them, so changing one redoes the score. level: { years, grad, degree, maxSeniority } (levelKey below).
+export function triageBank(root, dataDir, scorePrefs = {}, level = {}) {
   let bank = null;
   try {
     bank = loadBank(dataDir);
@@ -116,11 +124,19 @@ export function triageBank(root, dataDir, scorePrefs = {}) {
   }
   const cv = readIf(join(root, 'cv.md'));
   if (!bank) bank = cv.trim() ? bankFromCv(cv) : { bullets: [] };
-  const bullets = activeBullets(bank).map((b) => b.text);
+  const records = activeBullets(bank).filter((b) => b.text);
+  const bullets = records.map((b) => b.text);
   const education = cvEducation(cv);
   const prefs = `prefs ${JSON.stringify({ t: scorePrefs.targetHourly ?? null, g: scorePrefs.gapHourly ?? null, l: scorePrefs.locations ?? [] })}`;
   const edu = education.length ? [`education ${JSON.stringify(education)}`] : [];
-  return { bullets, education, fingerprint: bankFingerprint([...bullets, ...edu, prefs]) };
+  const profile = [`years ${level.years ?? ''}`, `grad ${level.grad ?? ''}`, `degree ${level.degree ?? ''}`, `seniority ${level.maxSeniority ?? ''}`, `prompt ${PROMPT_VERSION}`];
+  return { bullets, records, ids: records.map((b) => b.id).filter(Boolean), education, fingerprint: bankFingerprint([...bullets, ...edu, prefs, ...profile]) };
+}
+
+// The level inputs of the triage cache key, from config/student.yml.
+export function levelKey(config, prefs = prefsFromConfig(config)) {
+  const student = studentFromConfig(config);
+  return { years: config.experience_years ?? 0, grad: prefs.profile.gradDate, degree: student.degree ?? null, maxSeniority: student.maxSeniority ?? null };
 }
 
 // The midpoint of a posting's listed hourly pay, or null.
@@ -129,17 +145,44 @@ const listedHourly = (text) => {
   return pay ? Math.round(((pay.hourlyLow + pay.hourlyHigh) / 2) * 100) / 100 : null;
 };
 
-// Rewrites each kept PASS or MARGINAL model line into the final line: the model's CV match plus code's pay and location
-// parts. FAIL, SKIP, EXPIRED and BROWSER lines pass through unchanged.
-export function rescoreLines(lines, open, scorePrefs = {}) {
-  const byUrl = new Map(open.map((f) => [f.row.url, f]));
-  return lines.map((line) => {
-    const answer = readAnswer(line);
-    const f = answer && byUrl.get(answer.url);
-    // A FAIL is the model applying a rule (a missing credential): its reason stands as written.
-    if (!f || answer.verdict !== 'PASS' && answer.verdict !== 'MARGINAL') return line;
-    return scorePosting({ url: f.row.url, location: f.row.location, text: f.text ?? '', listedHourly: listedHourly(f.text) }, answer, scorePrefs).line;
+// The final TRIAGE line for one answer (lib/shared/job-score.mjs readAnswer) about one sent posting f: a REQS answer is
+// scored from its requirements, the cited bullets' evidence and f's level facts; a legacy TRIAGE PASS or MARGINAL answer
+// uses its fit as the coverage stand-in. A legacy FAIL, SKIP, EXPIRED or BROWSER line passes through as written: a FAIL
+// is the model applying a rule (a missing credential) and its reason stands. opts: { bank (records), bankIds, level
+// (facts, or a function of f giving them) }.
+function finalLine(f, answer, scorePrefs, { bank = [], bankIds = [], level = null } = {}) {
+  if (answer.legacy && answer.verdict !== 'PASS' && answer.verdict !== 'MARGINAL') return answer.line;
+  const facts = typeof level === 'function' ? level(f) : level;
+  return scorePosting({ url: f.row.url, location: f.row.location, text: f.text ?? '', listedHourly: listedHourly(f.text) }, answer, { ...scorePrefs, likelihood, bank, bankIds, level: facts }).line;
+}
+
+/**
+ * triageLinesFromReply(reply, { open, bankIds, bank, level, scorePrefs }) -> the reply with every answer about a sent
+ * posting (open: [{ row, text }]) turned into its final TRIAGE line, the one REQS-to-TRIAGE conversion every caller of
+ * the triage prompt runs before reading TRIAGE lines (tools/quality-baseline.mjs and tools/lever-ab.mjs too). A url's
+ * REQS line beats its TRIAGE line; a TRIAGE-only answer is scored as a legacy answer; two deciding lines for one url both
+ * stay, so the reader sees the conflict. A REQS line that does not parse, or names a url that was not sent, becomes an
+ * unreadable TRIAGE line the readers count as ignored, so a url with no readable line gets no verdict and is held. Prose
+ * passes through.
+ */
+export function triageLinesFromReply(reply, { open = [], bankIds = [], bank = [], level = null, scorePrefs = {} } = {}) {
+  const lines = String(reply ?? '').split('\n');
+  const byUrl = new Map(open.map((f) => [f.row?.url ?? f.url, f.row ? f : { row: f, text: f.text ?? '' }]));
+  const answers = lines.map((l) => readAnswer(l));
+  const withReqs = new Set(answers.filter((a) => a && !a.legacy).map((a) => a.url));
+  const out = [];
+  lines.forEach((raw, i) => {
+    const a = answers[i];
+    if (!a) {
+      out.push(/^\s*REQS\b/i.test(raw) ? 'TRIAGE: unreadable REQS line' : raw);
+      return;
+    }
+    if (a.legacy && withReqs.has(a.url)) return;
+    const f = byUrl.get(a.url);
+    if (!f) out.push(a.legacy ? raw : `TRIAGE: unreadable REQS line for an unsent url ${a.url}`);
+    else out.push(finalLine(f, a, scorePrefs, { bank, bankIds, level }));
   });
+  return out.join('\n');
 }
 
 // Hosts whose postings fetch-jd reads from the ATS's public JSON API (upstream liveness-api.mjs JD_TEXT_API_ATS). Since
@@ -291,18 +334,19 @@ function resolveTriageAgent({ config, agent, agentPath, claude, platform }) {
   return { configured, hint, file };
 }
 
-// The model of one call follows spend_tier (premium opus or high effort, otherwise sonnet or medium). Tier 'prescreen' is
-// T2's first pass (haiku, codex low effort); it never makes a final score for a top or borderline row, so triage_tier_min
-// (standard) still holds for every final score. A premium student's pre-screen runs at the standard tier (never below
-// triage_tier_min) and the re-check at premium, so T2 saves tokens for premium too.
+// The model of one call: sonnet for every spend_tier, so no unattended call runs on opus; premium only raises the effort
+// to high (codex effort, and the claude effort hint). Tier 'prescreen' is T2's first pass (haiku, codex low effort); it
+// never makes a final score for a top or borderline row, so triage_tier_min (standard) still holds for every final score.
+// A premium student's pre-screen runs at the standard tier (never below triage_tier_min). The one opus path is the
+// re-check a student asks for in a session (recheckPosting below), never this function.
 export function tierFor(config, tier = 'standard') {
-  if (config.spend_tier === 'premium') return tier === 'prescreen' ? { model: 'sonnet', effort: 'medium', allowTop: false } : { model: 'opus', effort: 'high', allowTop: true };
+  if (config.spend_tier === 'premium') return tier === 'prescreen' ? { model: 'sonnet', effort: 'medium', allowTop: false } : { model: 'sonnet', effort: 'high', allowTop: false };
   if (tier === 'prescreen') return { model: 'haiku', effort: 'low', allowTop: false };
   return { model: 'sonnet', effort: 'medium', allowTop: false };
 }
 
-// One call to the configured agent at the tier tierFor names. The student chose premium, so opus is allowed there as it
-// was before the ledger existed. Only the pre-screen is a bulk step (lever T12); a final score keeps its tier's effort. A HeadlessError is unwrapped so the failure reasons below see the agent's own exit
+// One call to the configured agent at the tier tierFor names. Only the pre-screen is a bulk step (lever T12); a final
+// score keeps its tier's effort. A HeadlessError is unwrapped so the failure reasons below see the agent's own exit
 // status and stderr.
 async function callAgent({ configured, file, config, prompt, packRoot, runner, platform, dataDir, today, rows, tier = 'standard' }) {
   try {
@@ -498,7 +542,10 @@ async function triageChunk({ chunk, configured, file, config, root, dataDir, pac
   const postingsOf = (list) => list.map(({ row, text }) => ({ url: row.url, company: row.company, title: row.title, location: row.location, payListed: Boolean(parsePay(text ?? '')), text: words && text ? trimJobText(text, { words }) : text }));
   const brief = readIf(join(root, 'modes', '_brief.md'));
   const twoStep = resolveLever('T2', levers).on;
-  const call = (list, tier) => callAgent({ configured, file, config, prompt: buildPrompt({ brief, bullets: bank?.bullets ?? [], education: bank?.education ?? [], postings: postingsOf(list) }), packRoot, runner, platform, dataDir, today, rows: list.length, tier });
+  const student = studentFromConfig(config);
+  const convert = { open, bank: bank?.records ?? [], bankIds: bank?.ids ?? [], level: (f) => levelFacts({ text: f.text ?? '', title: f.row.title }, student), scorePrefs: prefsFromConfig(config).score };
+  // Each reply is turned into final TRIAGE lines (triageLinesFromReply) before any reader sees it.
+  const call = async (list, tier) => triageLinesFromReply(await callAgent({ configured, file, config, prompt: buildPrompt({ brief, bullets: bank?.records ?? bank?.bullets ?? [], education: bank?.education ?? [], postings: postingsOf(list) }), packRoot, runner, platform, dataDir, today, rows: list.length, tier }), convert);
   const record = (outcome) => appendTriageUsage(dataDir, { date: today, source: 'scheduled', rows: open.length, outcome });
   let output;
   try {
@@ -514,7 +561,7 @@ async function triageChunk({ chunk, configured, file, config, root, dataDir, pac
   // Two lines for one url may be a line forged from another posting's text: counted with the flagged postings, left untriaged.
   guard.flagged += kept.conflicts.length;
   const scored = twoStep ? await finalScores({ lines: kept.lines, open, call }) : kept.lines;
-  const lines = applyRiskAfter(rescoreLines(scored, open, prefsFromConfig(config).score), pre.riskAfter);
+  const lines = applyRiskAfter(scored, pre.riskAfter);
   const held = holdFlagged(lines, flagsByUrl);
   // PASS verdicts are counted after applyRiskAfter turned risky ones into FAIL, minus the ones held for a person.
   const passed = lines.filter((l) => VERDICT_RE.exec(l)?.[1] === 'PASS').length - held.passed;
@@ -672,7 +719,8 @@ async function triageToday({ config, configured, file, note, root, dataDir, pack
   const size = chunkRows(levers);
   const chunks = Array.from({ length: Math.ceil(rows.length / size) }, (_, i) => rows.slice(i * size, (i + 1) * size));
   const recheck = new Set(rechecks.map((r) => r.url));
-  const bank = triageBank(root, dataDir, prefsFromConfig(config).score);
+  const prefs = prefsFromConfig(config);
+  const bank = triageBank(root, dataDir, prefs.score, levelKey(config, prefs));
   const run = await runChunks({ chunks, note, deadline, now, configured, file, config, root, dataDir, packRoot, today, runner, platform, mayFetch, cache, recheck, levers, bank });
   const { failure } = run;
   if (failure && failure.chunk === 1) {
@@ -695,10 +743,74 @@ async function digestSummaryLine({ configured, file, config, packRoot, runner, p
   if (line) appendDigestLines({ dataDir, today, heading: 'Summary', lines: [line] });
 }
 
+export const RECHECK_MODELS = Object.freeze(['sonnet', 'opus']);
+export const RECHECK_REFUSAL = 'daily-triage --recheck runs only when you ask for it in a session, never inside the scheduled run or a headless batch; nothing was sent';
+
+// True inside the scheduled run (scheduled.mjs sets CAREER_OPS_SCHEDULED=1) or a headless batch (CAREER_OPS_HEADLESS=1,
+// or a Claude Code print-mode/SDK run, CLAUDE_CODE_ENTRYPOINT sdk-*): the on-demand re-check is refused there.
+export function unattended(env = process.env) {
+  return env.CAREER_OPS_SCHEDULED === '1' || env.CAREER_OPS_HEADLESS === '1' || /^sdk/i.test(env.CLAUDE_CODE_ENTRYPOINT ?? '');
+}
+
+/**
+ * recheckPosting({ root, dataDir, packRoot, url, model, today, env, ... }) -> { ran, line?, reason? }: re-scores one
+ * posting the student asks about in a session, on sonnet or (--model opus) opus. It is the one path that passes
+ * allowTop, so opus never runs anywhere else; inside the scheduled run or a headless batch it is refused before any
+ * fetch or call. The posting must be a Pending or Flagged row of data/pipeline.md; the new verdict goes through
+ * apply-triage like any other, and the triage cache is left as it was.
+ */
+export async function recheckPosting({ root, dataDir, packRoot, url, model = 'sonnet', today, env = process.env, runner = defaultRunner, platform = process.platform, agent = null, agentPath = null, robots = createRobotsChecker(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)), now = Date.now, say = () => {} }) {
+  if (!RECHECK_MODELS.includes(model)) throw new UsageError(`--model expects ${RECHECK_MODELS.join(' or ')} for --recheck, got "${model}"`);
+  if (unattended(env)) {
+    say(RECHECK_REFUSAL);
+    return { ran: false, reason: 'unattended' };
+  }
+  const config = await loadStudentConfig({ root });
+  if (!config) throw new UsageError('config/student.yml is missing: start the personalization interview first');
+  const doc = parsePipeline(readIf(join(dataDir, 'pipeline.md')) || '# Pipeline\n');
+  const row = [...sectionRows(doc, 'Pending'), ...sectionRows(doc, 'Flagged')].map((r) => r.row).find((r) => r.url === url);
+  if (!row) {
+    say(`daily-triage --recheck: ${url} is not a Pending or Flagged row of data/pipeline.md; nothing was sent`);
+    return { ran: false, reason: 'no row' };
+  }
+  const { configured, file } = resolveTriageAgent({ config, agent, agentPath, claude: null, platform });
+  if (!file) {
+    say(`daily-triage --recheck: ${configured} was not found; install it and ${signInHint(configured)}`);
+    return { ran: false, reason: 'no agent' };
+  }
+  const mayFetch = createFetchGate({ robots, sleep, now, gapMs: effectiveLimits(config).values.request_gap_ms });
+  const fetched = { row, ...(await fetchPosting({ root, row, runner, mayFetch })) };
+  const prefs = prefsFromConfig(config);
+  const bank = triageBank(root, dataDir, prefs.score, levelKey(config, prefs));
+  const student = studentFromConfig(config);
+  const prompt = buildPrompt({ brief: readIf(join(root, 'modes', '_brief.md')), bullets: bank.records, education: bank.education, postings: [{ url: row.url, company: row.company, title: row.title, location: row.location, text: fetched.text }] });
+  const opus = model === 'opus';
+  const res = await runHeadless({ agent: configured, agentPath: file, prompt, runner, platform, packRoot, dataDir, date: today, rows: 1, step: 'triage-recheck', feature: 'M1', model, effort: opus ? 'high' : 'medium', allowTop: opus, source: 'session', tempPrefix: `daily-triage-recheck-${configured}-` });
+  const text = triageLinesFromReply(res.text, { open: [fetched], bank: bank.records, bankIds: bank.ids, level: (f) => levelFacts({ text: f.text ?? '', title: f.row.title }, student), scorePrefs: prefs.score });
+  const kept = filterVerdicts(text, new Set([row.url]));
+  if (!kept.lines.length) {
+    say(`daily-triage --recheck: ${configured} gave no readable answer for ${url}; the row keeps its verdict`);
+    return { ran: true, reason: 'unreadable' };
+  }
+  const line = holdFlagged(kept.lines, new Map(fetched.flagged.length ? [[row.url, fetched.flagged]] : [])).lines[0];
+  const failed = runApplyTriage({ lines: [line], root, dataDir, packRoot, runner });
+  say(failed ? `daily-triage --recheck: could not apply the verdict: ${failed}` : `daily-triage --recheck (${model}): ${line}`);
+  return { ran: true, line };
+}
+
 async function main() {
-  const { flags } = parseArgs(process.argv.slice(2), { flags: { agent: 'string', 'agent-path': 'string', claude: 'string', 'log-file': 'string', deadline: 'int' } });
+  const { flags } = parseArgs(process.argv.slice(2), { flags: { agent: 'string', 'agent-path': 'string', claude: 'string', 'log-file': 'string', deadline: 'int', recheck: 'string', model: 'string' } });
   if (flags.agent && !AGENTS.includes(flags.agent)) throw new UsageError(`--agent expects ${AGENTS.join(' or ')}, got "${flags.agent}"`);
+  if (flags.model && !flags.recheck) throw new UsageError('--model applies only to --recheck URL; the scheduled triage always runs on sonnet');
   const paths = resolvePaths({ root: flags.root, dataDir: flags.dataDir });
+  if (flags.recheck) {
+    // A deadline means scheduled.mjs started this process: the re-check is never part of the scheduled run.
+    const env = flags.deadline ? { ...process.env, CAREER_OPS_SCHEDULED: '1' } : process.env;
+    const config = await loadStudentConfig({ root: paths.root });
+    const today = createClock({ today: flags.today, timezone: config?.timezone }).today();
+    await recheckPosting({ root: paths.root, dataDir: paths.dataDir, packRoot: paths.packRoot, url: flags.recheck, model: flags.model ?? 'sonnet', today, env, agent: flags.agent ?? (flags.claude ? 'claude' : null), agentPath: flags.agentPath ?? flags.claude ?? null, say: console.log });
+    return 0;
+  }
   if (flags.logFile) mkdirSync(dirname(flags.logFile), { recursive: true });
   const say = (line) => {
     console.log(line);

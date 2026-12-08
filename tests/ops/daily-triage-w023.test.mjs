@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { basename, delimiter, dirname, join } from 'node:path';
 import { acquireLock } from '../../lib/dir-lock.mjs';
 import { buildPrompt, dailyTriage } from '../../scripts/daily-triage.mjs';
-import { PLUS, TODAY, args, digestFile, jobUrl, makeRunner, makeTriageRoot, readLedger, sentUrls, untriaged, verdict } from '../helpers/triage-harness.mjs';
+import { PLUS, TODAY, args, digestFile, jobUrl, makeRunner, makeTriageRoot, readLedger, reqs, sentUrls, untriaged } from '../helpers/triage-harness.mjs';
 
 const MIN = 60 * 1000;
 const BUDGET = (daily) => `${PLUS}triage_budget:\n  daily: ${daily}\n`;
@@ -20,7 +20,7 @@ const withRoot = async (opts, fn) => {
     r.cleanup();
   }
 };
-const passAll = (_argv, opts) => [...sentUrls(opts.input)].map((u) => verdict('PASS', u)).join('\n');
+const passAll = (_argv, opts) => [...sentUrls(opts.input)].map((u) => reqs(u, { prompt: opts.input })).join('\n');
 
 test('W-023-A1-1 a triage that finds the run lock held makes no agent call, writes no ledger row and says so in the digest', () =>
   withRoot({ config: BUDGET(40), pending: untriaged(40) }, async (r) => {

@@ -46,6 +46,14 @@ const agentOf = (call) => (call?.agent === 'codex' ? 'codex' : 'claude');
 const isJudgeCall = (call) => /opus|judge/i.test(String(call?.model ?? ''));
 const urlsIn = (text) => [...new Set(String(text ?? '').match(/https?:\/\/[^\s|<>"')]+/g) ?? [])];
 
+// One REQS line, the triage reply the prompt asks for: a required requirement met by the first bank id in the prompt,
+// or only partly met on the degraded arm, so the code-built TRIAGE line scores the degraded arm lower.
+const reqsLine = (url, prompt, degraded) => {
+  const id = /^- \[(b[0-9a-f]{10})\]/m.exec(String(prompt ?? ''))?.[1];
+  const reqs = [id ? { text: 'Python', required: true, status: degraded ? 'partly' : 'met', bullet: id } : { text: 'Python', required: true, status: 'missing' }];
+  return `REQS: ${url} | ${JSON.stringify({ verdict: 'PASS', reqs, reason: 'fits the rules', pay: null })}`;
+};
+
 // runner answers draft and triage calls; judge answers judge calls (a runner call whose model names opus is a judge call
 // too). fail(call) may return a reply that replaces the canned one. missAlways makes every judge verdict worse with an
 // invented fact.
@@ -64,7 +72,7 @@ export function fakeAgents({ models = FAKE_MODELS, usage = SMALL_USAGE, fail = n
     const agent = agentOf(call);
     const degraded = JSON.stringify(call ?? {}).includes(MARKER);
     const urls = urlsIn(call?.prompt);
-    const body = urls.length ? urls.map((u, i) => `TRIAGE: PASS | ${u} | ${(degraded ? 3 + i * 0.01 : 5 - i * 0.01).toFixed(2)} | fits the rules`).join('\n') : PLAIN;
+    const body = urls.length ? urls.map((u) => reqsLine(u, call?.prompt, degraded)).join('\n') : PLAIN;
     return agentReply(agent, degraded ? `${body}\n${DEGRADED}` : body, usage, models[agent]);
   };
   return { runner: (call) => take(call, false), judge: (call) => take(call, true), calls };

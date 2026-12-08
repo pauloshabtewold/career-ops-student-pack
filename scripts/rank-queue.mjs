@@ -2,9 +2,12 @@
 // Ranked daily apply list. Read-only: it never writes a file.
 // Every triaged Pending row can rank: there is no score floor (rework phase 2), scores only order the list. The order
 // and the pick come from the shared ranker (lib/shared/job-rank.mjs): referrals first, then warm contacts, then the
-// triage score nudged by soft preferences (rank.weights marquee, metro and effort, the reply-rate nudge), a boost for a
-// posting 3 days old or less by its real posted date (weights.age; no boost when the date is unknown) and a penalty for
-// a likely ghost (weights.ghost). At most per_company_per_day rows per company, after folding parent companies
+// interview likelihood (lib/shared/likelihood.mjs): the triage fit from the triage= note plus freshness (real posted age,
+// reposts, a likely ghost, an aggregator page), network (referral, warm contact or none) and reply history (the role
+// family's and source's reply rate against the student's own, from 5 applications), each computed here at rank time;
+// a part with no data drops out. The ranker adds no fresh boost, ghost penalty or reply nudge, so nothing counts twice;
+// job_prefs.soft and rank.weights marquee, metro and effort still nudge. Pay (listed in the saved job text against
+// job_prefs.target_hourly) and location (against the student's locations) only break ties, after a close date. At most per_company_per_day rows per company, after folding parent companies
 // together, a mix of role types, and companies the student is in process with (Responded through Offer, or Applied in
 // the last 21 days) are held unless rank.company_caps names them.
 // Optional rank config: company_caps, intern_only, one_track_per_company and ignore_words narrow the list; weights,
@@ -21,15 +24,18 @@ import { parseArgs, runCli, isMain } from '../lib/args.mjs';
 import { ISO_DATE, createClock, isRealDate } from '../lib/clock.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { readActionLog } from '../lib/action-log.mjs';
-import { keyOfFromConfig } from '../lib/job-prefs.mjs';
 import { parsePipeline, sectionRows } from '../lib/pipeline-md.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { parseTsv } from '../lib/tsv.mjs';
 import { urlKey } from '../lib/url-key.mjs';
 import { baseRate, replyRates } from '../lib/reply-rates.mjs';
 import { effectiveLimits } from './budget.mjs';
-import { parseTracker, trackerIndex } from '../lib/shared/job-filters.mjs';
-import { dailyCountLine, rankJobs } from '../lib/shared/job-rank.mjs';
+import { load as loadJd } from '../lib/jd-store.mjs';
+import { keyOfFromConfig, prefsFromConfig } from '../lib/job-prefs.mjs';
+import { parsePay, parseTracker, trackerIndex } from '../lib/shared/job-filters.mjs';
+import { dailyCountLine, likelyGhost, rankJobs } from '../lib/shared/job-rank.mjs';
+import { compScore, locationScore } from '../lib/shared/job-score.mjs';
+import { MIN_GROUP, freshnessPart, historyPart, isAggregator, likelihood, networkPart } from '../lib/shared/likelihood.mjs';
 import { holdDecision } from '../lib/shared/outreach-plan.mjs';
 
 // Used only when config.rank.weights is empty; a configured map replaces it, so unlisted factors weigh nothing. All but
@@ -299,30 +305,51 @@ export function trackerApps(applicationsText) {
   }));
 }
 
-// Weight added for a group that replies more (or less) than the student's average; groups under MIN_GROUP applications
-// have a null rate and add 0, so a row whose groups are all small keeps its score.
-const REPLY_WEIGHT = 0.5;
-export function replyBoost(row, rates, base) {
-  if (base === null || base === undefined) return 0;
+// The history part's input for one row: the mean reply rate of its role family and source groups that have one (a group
+// under MIN_GROUP applications has none) against the student's base rate.
+export function historyInput(row, rates, base) {
   const src = row.notes?.get?.('src') ?? row.src ?? '';
-  const deltas = [rates.family[roleFamily(row.title)], rates.source[src]].filter((v) => typeof v === 'number').map((v) => v - base);
-  return deltas.length ? REPLY_WEIGHT * (deltas.reduce((a, b) => a + b, 0) / deltas.length) : 0;
+  const known = [rates?.family?.[roleFamily(row.title)], rates?.source?.[src]].filter((v) => typeof v === 'number');
+  return known.length ? { rate: known.reduce((a, b) => a + b, 0) / known.length, baseRate: base ?? null, n: MIN_GROUP } : { rate: null, baseRate: base ?? null, n: 0 };
 }
 
-// The shared ranker's input for one row: the base score (weights.triage x triage), the repo's own nudges (marquee,
-// metro, effort and reply rate, in score points), the contact tier flags and the posting's real age. Closing soon wins
-// ties through tiebreak.
-function scoreRow({ row, triage, key, age, state, closesIn }, { weights, marquee, metroTests, connections, appliedBefore, easyHosts, rates, base }) {
+// Ties on score break by close date first (sooner wins), then pay, then location (higher wins; unknown sits at the
+// midpoint). One ascending number, as the shared ranker reads tiebreak.
+export const tiebreakValue = ({ closesIn = null, pay = null, location = null }) => (closesIn ?? 99) * 10000 + Math.round((5 - (pay ?? 2.5)) * 10) * 100 + Math.round((5 - (location ?? 2.5)) * 10);
+
+// The shared ranker's input for one row: the base score (weights.triage x the interview likelihood), the repo's own nudges
+// (marquee, metro and effort, in score points), the contact tier flags and the posting's real age. Closing soon, then pay
+// and location, win ties through tiebreak.
+function scoreRow({ row, triage, key, age, state, closesIn }, { weights, marquee, metroTests, connections, appliedBefore, easyHosts, rates, base, haveContacts, payTarget, locations, jdText }) {
   const why = [];
   if (closesIn !== null) why.push(closesIn === 0 ? 'closes today' : `closes in ${closesIn} day${closesIn === 1 ? '' : 's'}`);
   const inMetro = metroTests.some((test) => test(row.location)) ? 1 : 0;
-  const nudge = weights.marquee * (marquee.has(key) ? 1 : 0) + weights.metro * inMetro + weights.effort * effortFactor(row, easyHosts) + (rates ? replyBoost(row, rates, base) : 0);
+  const nudge = weights.marquee * (marquee.has(key) ? 1 : 0) + weights.metro * inMetro + weights.effort * effortFactor(row, easyHosts);
+  const ageDays = age.realPosted ? age.age : null;
+  const reposts = Number(row.notes.get('reposts')) || 0;
+  const referral = Boolean(state.referred);
+  const warm = Boolean(state.warm || connections.get(key));
+  const lh = likelihood({
+    fit: { value: triage, known: true },
+    freshness: freshnessPart({ ageDays, reposts, ghost: likelyGhost({ reposts, ageDays }), aggregator: isAggregator(row.url) }),
+    network: haveContacts ? networkPart(referral ? 'referral' : warm ? 'warm' : 'none') : networkPart(null),
+    history: historyPart(historyInput(row, rates, base)),
+  });
+  const pay = payTarget ? compScore({ listedHourly: listedHourly(jdText(row.url)), targetHourly: payTarget }) : { known: false };
+  const place = locationScore({ location: row.location, locations });
+  const tiebreak = tiebreakValue({ closesIn, pay: pay.known ? pay.score : null, location: place.known ? place.score : null });
   // track goes into the fill plan, so the submit check passes --track and budget.mjs runs its other-track check.
   return {
-    url: row.url, company: row.company, title: row.title, location: row.location, triage, score: weights.triage * triage, nudge,
-    ageDays: age.realPosted ? age.age : null, reposts: Number(row.notes.get('reposts')) || 0, referral: Boolean(state.referred), warm: Boolean(state.warm || connections.get(key)),
-    anomaly: /^ANOMALY/i.test(row.notes.get('reason') ?? ''), whyExtra: why, tiebreak: closesIn ?? Infinity, closesIn, key, applied: appliedBefore.has(key), track: isIntern(row.title) ? 'intern' : 'fulltime', roleType: `${roleFamily(row.title)}-${isIntern(row.title) ? 'intern' : 'fulltime'}`,
+    url: row.url, company: row.company, title: row.title, location: row.location, triage, likelihood: lh.value, score: weights.triage * lh.value, nudge,
+    ageDays, reposts, referral, warm,
+    anomaly: /^ANOMALY/i.test(row.notes.get('reason') ?? ''), whyExtra: why, tiebreak, closesIn, key, applied: appliedBefore.has(key), track: isIntern(row.title) ? 'intern' : 'fulltime', roleType: `${roleFamily(row.title)}-${isIntern(row.title) ? 'intern' : 'fulltime'}`,
   };
+}
+
+// The midpoint of the pay listed in a saved job text, per hour, or null.
+function listedHourly(text) {
+  const pay = parsePay(text ?? '');
+  return pay ? Math.round(((pay.hourlyLow + pay.hourlyHigh) / 2) * 100) / 100 : null;
 }
 
 // Cap, track and reserved-slot inputs. The cap count is the larger of the tracker rows and the logged submits, so a
@@ -362,8 +389,10 @@ export function normalizeWeights(given = {}) {
   return Object.fromEntries(Object.entries(w).map(([k, v]) => [k, k === 'ghost' && given.ghost === undefined ? v : v / w.triage]));
 }
 
-// Scoring inputs shared by every row: weights, hosts, marquee names, metro tests, connections, history and reply rates.
-function scoringContext({ config, keyOf, connectionsText, applicationsText }) {
+// Scoring inputs shared by every row: weights, hosts, marquee names, metro tests, connections, history, reply rates and the
+// tie-break inputs (pay target, locations, saved job text). haveContacts is false when neither contacts.tsv nor
+// Connections.csv has any text, so the network part is unknown rather than 'none'.
+function scoringContext({ config, keyOf, connectionsText, applicationsText, contactsText = '', jdText = () => '' }) {
   const given = config.rank?.weights ?? {};
   const apps = trackerApps(applicationsText);
   return {
@@ -375,6 +404,10 @@ function scoringContext({ config, keyOf, connectionsText, applicationsText }) {
     appliedBefore: new Set([...applicationsText.matchAll(/^\|\s*\d+\s*\|[^|]*\|\s*([^|]+?)\s*\|/gm)].map((m) => keyOf(m[1]))),
     rates: replyRates(apps),
     base: baseRate(apps),
+    haveContacts: Boolean(String(contactsText).trim() || String(connectionsText).trim()),
+    payTarget: Number(config.job_prefs?.target_hourly) > 0 ? Number(config.job_prefs.target_hourly) : null,
+    locations: config.locations ?? [],
+    jdText,
   };
 }
 
@@ -404,13 +437,15 @@ function rowOutcome(row, { closes, today, keyOf, rules, contacts, holdOnConnect,
 // submit_per_day ceiling.
 export const dailyCap = (config = {}) => Math.min(Number.isInteger(config.daily_target) ? config.daily_target : 10, effectiveLimits(config).values.submit_per_day);
 
-export function rankQueue({ doc, config, today, actionRows = [], contactsText = '', connectionsText = '', applicationsText = '', sidecarText = '', n, spares = 0 }) {
+// jdText(url) returns the saved job text of a posting ('' when none), for the pay tie-break.
+export function rankQueue({ doc, config, today, actionRows = [], contactsText = '', connectionsText = '', applicationsText = '', sidecarText = '', n, spares = 0, jdText = () => '' }) {
   const { values: limits } = effectiveLimits(config);
   const pending = sectionRows(doc, 'Pending');
   const keyOf = keyOfFromConfig(config);
   const history = appliedHistory(applicationsText, keyOf);
-  const scoring = scoringContext({ config, keyOf, connectionsText, applicationsText });
   const { state: contacts, missing: contactsMissing } = contactState(contactsText, keyOf, { format: config.rank?.contacts_format, today });
+  // A contacts file whose header lacks a needed column gives no contact state, so it counts as no contacts data.
+  const scoring = scoringContext({ config, keyOf, connectionsText, applicationsText, contactsText: contactsMissing.length ? '' : contactsText, jdText });
   const closes = sidecarCloses(sidecarText);
   const holdOnConnect = config.rank?.hold_on_pending_connect !== false;
   const rules = blockRules({ config, pending, keyOf, history, submitted: submitCounts(actionRows, keyOf) });
@@ -425,7 +460,6 @@ export function rankQueue({ doc, config, today, actionRows = [], contactsText = 
     if (typeof out === 'string') counts[out]++;
     else scored.push(out);
   }
-  const w = scoring.weights;
   const ranked = rankJobs(scored, {
     n,
     spares,
@@ -433,8 +467,10 @@ export function rankQueue({ doc, config, today, actionRows = [], contactsText = 
     appliedToday: submitCounts(actionRows, keyOf, today),
     maxPerCompany: { get: (k) => rules.remainder(k) },
     inProcess: new Set(inProcess.keys()),
-    freshBoost: w.age ?? 0,
-    ghostPenalty: w.ghost ?? 0,
+    // Freshness, ghost signals and reply history are parts of the likelihood score already.
+    freshBoost: 0,
+    ghostPenalty: 0,
+    softPrefs: prefsFromConfig(config).soft,
   });
   // score is the adjusted rank value on the 0-5 triage scale; triage stays the 0-5 fit the fill plan and batch page read.
   const shape = ({ adjusted, nudge, whyExtra, tiebreak, ageDays, reposts, referral, warm, ghost, fresh, tier, rank, roleType, anomaly, ...r }) => ({ ...r, score: Math.round(adjusted * 10) / 10 });
@@ -458,6 +494,7 @@ async function main() {
     connectionsText: read('Connections.csv'),
     applicationsText: read('applications.md'),
     sidecarText: read('student-rows.tsv'),
+    jdText: (url) => loadJd(paths.dataDir, url),
     n: flags.n ?? dailyCap(config),
     spares: flags.spares ?? 0,
   });

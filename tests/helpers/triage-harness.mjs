@@ -14,7 +14,17 @@ export const CLAUDE_SETTINGS = join(PACK_ROOT, 'templates', 'triage-claude-setti
 export const claudeArgs = (model) => ['-p', '--tools', '', '--setting-sources', 'project', '--strict-mcp-config', '--settings', CLAUDE_SETTINGS, '--model', model, '--output-format', 'json'];
 export const digestFile = (r) => `data/digest/student-${TODAY}.md`;
 
+// A legacy TRIAGE line: still accepted from the model (its fit stands in for coverage), and the form every reader sees.
 export const verdict = (v, url, score = '4.0', reason = 'fits the role') => `TRIAGE: ${v} | ${url} | ${score}/5 | ${reason}`;
+// The bullet ids the prompt's bank lists as '- [<id>] <text>'.
+export const bankIdsIn = (prompt) => [...String(prompt).matchAll(/^- \[(b[0-9a-f]{10})\]/gm)].map((m) => m[1]);
+// A REQS line, the model reply the prompt asks for. With no reqs given, one required requirement is met by the first
+// bank id in the prompt (missing when the bank is empty) and one preferred requirement is missing.
+export function reqs(url, { verdict: v = 'PASS', prompt = '', list = null, reason = 'fits the role', pay = null } = {}) {
+  const id = bankIdsIn(prompt)[0];
+  const items = list ?? [id ? { text: 'Python', required: true, status: 'met', bullet: id } : { text: 'Python', required: true, status: 'missing' }, { text: 'Tableau', required: false, status: 'missing' }];
+  return `REQS: ${url} | ${JSON.stringify({ verdict: v, reqs: items, reason, pay })}`;
+}
 
 export function makeTriageRoot({ config = PLUS, pending = [], flagged = [], skipped = [] } = {}) {
   const r = makeRoot({ config });
@@ -33,8 +43,9 @@ export const flagValue = (argv, flag) => (argv.includes(flag) ? unquote(argv[arg
 // handlers: { claude(args, opts) -> stdout string or throws, fetch(url) -> text or throws,
 //             codex(args, opts, out) -> stdout string or throws; it writes the -o file at `out` itself }
 // A codex call is recorded with its -o path (out), the temp folder (tmp) and whether tmp existed during the call.
-// By default claude answers PASS for every url it was sent, so a run that does not care about the answer still has valid chunks.
-export function makeRunner(r, { claude = (_args, opts) => [...sentUrls(opts.input)].map((u) => verdict('PASS', u)).join('\n'), fetch = (url) => `Posting text for ${url}`, codex = (args, opts, out) => (writeFileSync(out, 'Reviewed.\n'), '') } = {}) {
+// By default claude answers a PASS REQS line for every url it was sent, so a run that does not care about the answer still
+// has valid chunks.
+export function makeRunner(r, { claude = (_args, opts) => [...sentUrls(opts.input)].map((u) => reqs(u, { prompt: opts.input })).join('\n'), fetch = (url) => `Posting text for ${url}`, codex = (args, opts, out) => (writeFileSync(out, 'Reviewed.\n'), '') } = {}) {
   const calls = { claude: [], codex: [], fetch: [], other: [] };
   const runner = (cmd, args, opts = {}) => {
     if (cmd === process.execPath && basename(args[0]) === 'fetch-jd.mjs') {

@@ -18,13 +18,17 @@ function rank({ contactsText, rankCfg = {}, rows = pending() }) {
   return rankQueue({ doc: parsePipeline(pipelineText({ pending: rows })), config, today: TODAY, contactsText });
 }
 const SN = { contacts_format: 'status-notes' };
+// Next plan M-002: the score is the interview likelihood, so the 4.5 fit blends with freshness (posted~3d) and, when the
+// contact state is readable, the network part.
+// 4.5 fit, freshness 5 at weight 0.1 and, for S10, the referral network part: both round to 4.6.
+const EXPECTED = 4.6;
 
 // M-003-S10
 // Rework phase 2: a referral is a tier in the shared ranker (it goes first) instead of points added to the score.
 test('M-003-S10 status:referred in a status-notes file puts the row in the referral tier with why referral ready', () => {
   const res = rank({ contactsText: notes(['Acme', 'status:referred']), rankCfg: SN });
   assert.equal(res.picks.length, 1);
-  assert.ok(Math.abs(res.picks[0].score - 4.5) < 1e-9, String(res.picks[0].score));
+  assert.ok(Math.abs(res.picks[0].score - EXPECTED) < 1e-9, String(res.picks[0].score));
   assert.match(res.picks[0].why, /referral ready/);
   assert.deepEqual(res.contactsMissing, []);
 });
@@ -94,7 +98,7 @@ test('M-003-S16 a status-notes header without a notes column ignores contact sta
   const res = rank({ contactsText: header, rankCfg: SN });
   assert.deepEqual(res.contactsMissing, ['notes']);
   assert.equal(res.picks.length, 1);
-  assert.ok(Math.abs(res.picks[0].score - 4.5) < 1e-9, String(res.picks[0].score));
+  assert.ok(Math.abs(res.picks[0].score - EXPECTED) < 1e-9, String(res.picks[0].score));
   assert.doesNotMatch(res.picks[0].why, /referral/);
 
   const r = makeRoot({ config: 'daily_target: 10\nscore_floor: 3.0\nrank:\n  contacts_format: status-notes\n  weights:\n    triage: 1\n' });

@@ -48,12 +48,15 @@ test('M-001-S8 estimateUsage rejects a negative or non-integer row count and nam
 });
 
 // W-023-A5-2
-test('W-023-A5-2 formatCostLine prints the exact tokens and dollars, and the premium tier changes the dollars and adds the label', () => {
+// M-002-S9: premium runs on sonnet, so its dollars equal the standard tier's and only the label differs.
+test('W-023-A5-2 formatCostLine prints the exact tokens and dollars, and the premium tier keeps the sonnet dollars and adds the label', () => {
   const api = formatCostLine({ agent: 'claude', plan: 'api', rows: 20 });
   assert.ok(api.includes('20 rows in 1 call; 38,020 input and 1,500 output tokens; about $0.09 API-equivalent at Claude Sonnet 5.5 base rates'), api);
   const premium = formatCostLine({ agent: 'claude', plan: 'api', rows: 150, spendTier: 'premium' });
-  assert.ok(premium.includes('150 rows in 8 calls; 286,900 input and 11,250 output tokens; about $1.37 API-equivalent at Claude Opus 5.5 base rates'), premium);
+  assert.ok(premium.includes('150 rows in 8 calls; 286,900 input and 11,250 output tokens; about $0.69 API-equivalent at Claude Sonnet 5.5 base rates'), premium);
+  assert.ok(premium.includes('premium runs on sonnet at a higher effort, priced at the sonnet rate'), premium);
   assert.ok(premium.endsWith('tokens measured at the standard tier'), premium);
+  assert.doesNotMatch(premium, /Opus/);
   assert.ok(formatCostLine({ agent: 'claude', plan: 'api', rows: 150 }).includes('about $0.69 API-equivalent at Claude Sonnet 5.5 base rates'));
 });
 
@@ -144,13 +147,15 @@ test('M-001-S5 without a calibration the line has no own-measurement part', () =
 });
 
 // M-001-S12
-test('M-001-S12 premium prices the sonnet-measured claude counts at opus rates', () => {
+// M-002-S9 replaced the opus pricing: no unattended call runs on opus, so premium is priced at the sonnet rate.
+test('M-001-S12 M-002-S9 premium prices the sonnet-measured claude counts at the sonnet rate', () => {
   const e = estimateUsage({ agent: 'claude', rows: 20, spendTier: 'premium' });
   assert.equal(e.calls, 1);
   assert.equal(e.inputTokens, 38020);
   assert.equal(e.outputTokens, 1500);
-  assert.equal(e.model, 'opus');
-  near(e.usd, 0.18208);
+  assert.equal(e.model, 'sonnet');
+  near(e.usd, 0.09104);
+  assert.deepEqual(e, estimateUsage({ agent: 'claude', rows: 20 }));
 });
 
 // M-001-S12

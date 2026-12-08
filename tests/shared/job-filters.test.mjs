@@ -140,3 +140,39 @@ test('applied on another board uses the repo company key: "Acme Corp" matches a 
   const res = filterRows([row(1, 'Acme Corp', 'Data Intern')], { index: idx, keyOf });
   assert.equal(res.dropped[0]?.rule, 'applied');
 });
+
+// M-002-S16
+test('M-002-S16 normal: work-auth drops a posting that requires a clearance or US citizenship the profile cannot meet; unset keeps it', () => {
+  const row = (text) => ({ url: 'https://x.example/1', company: 'Fabrikam', title: 'Data Intern', location: 'Remote', text });
+  const clearance = row('Requirements: an active Secret clearance. Python.');
+  const citizen = row('Applicants must be U.S. citizens. SQL.');
+  assert.deepEqual(ruleHit(clearance, { clearance: false }), { rule: 'work-auth', reason: 'requires a security clearance you cannot get' });
+  assert.deepEqual(ruleHit(citizen, { citizen: false }), { rule: 'work-auth', reason: 'requires US citizenship' });
+  assert.equal(ruleHit(clearance, {}), null, 'unset keeps the row');
+  assert.equal(ruleHit(citizen, { citizen: true }), null, 'a citizen meets it');
+  assert.equal(ruleHit(citizen, { clearance: false }), null, 'clearance false alone does not judge citizenship');
+  assert.equal(ruleHit(row('Security clearance preferred. Python.'), { clearance: false }), null, 'a preferred clearance is no requirement');
+});
+test('M-002 fix 2: work-auth ignores a sentence that says the clearance or citizenship is not needed', () => {
+  const row = (text) => ({ url: 'https://x.example/1', company: 'Fabrikam', title: 'Data Intern', location: 'Remote', text });
+  const both = { clearance: false, citizen: false };
+  for (const text of [
+    'This role does not require a security clearance.',
+    'This role doesn\'t require a security clearance.',
+    'No security clearance needed.',
+    'No security clearance is required for this internship.',
+    'A security clearance is not necessary.',
+    'You do not need to be a US citizen to apply.',
+    'Applicants do not need to be U.S. citizens.',
+    'We will not require U.S. citizenship.',
+  ]) assert.equal(ruleHit(row(`${text} Python and SQL.`), both), null, text);
+  assert.equal(ruleHit(row('No prior experience needed. Must be a U.S. citizen.'), both)?.rule, 'work-auth', 'a negation in another sentence does not hide the requirement');
+  assert.equal(ruleHit(row('Requires an active Secret clearance. No relocation needed.'), both)?.rule, 'work-auth');
+  // A negated clause in the same sentence does not hide the requirement beside it.
+  for (const text of [
+    'No visa sponsorship, US citizenship required.',
+    'This role requires an active security clearance and does not require relocation.',
+    'Must be a U.S. citizen, no prior experience needed.',
+    'Applicants must be US citizens and will not require visa sponsorship.',
+  ]) assert.equal(ruleHit(row(text), both)?.rule, 'work-auth', text);
+});
