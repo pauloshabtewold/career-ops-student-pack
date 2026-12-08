@@ -150,3 +150,12 @@ test('readRules reads the earlier saved keys how_heard and demographic_data_cons
   assert.deepEqual(ruleAnswer({ label: 'How did you hear about us?', options: ['Indeed', 'LinkedIn'] }, rules), { value: 'LinkedIn', category: 'heard_about' });
   assert.deepEqual(ruleAnswer({ label: 'How did you hear about us?', options: ['Indeed', 'LinkedIn', 'Employee Referral'] }, rules, { referral: { name: 'Dana Lee' } }), { value: 'Employee Referral', category: 'heard_about' });
 });
+
+// Fix-all 2026-12-08 (M-002 review): a privacy box that also certifies a fact is an attestation, so no standing
+// privacy_ack rule ticks it; a plain privacy box still gets the rule.
+test('ruleCategoryOf: a privacy box that also certifies work eligibility or a true and complete application is no privacy_ack', () => {
+  for (const label of ['I certify that I am eligible to work in the United States and have read the privacy notice', 'I confirm I have the right to work in the UK and agree to the data processing terms', 'I acknowledge the candidate privacy notice and certify that the information I provided is true and complete']) {
+    assert.equal(ruleCategoryOf(label, { type: 'checkbox' }), null, label);
+  }
+  assert.equal(ruleCategoryOf('I acknowledge the candidate privacy notice', { type: 'checkbox' })?.category, 'privacy_ack');
+});
