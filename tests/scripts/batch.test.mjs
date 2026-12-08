@@ -102,7 +102,7 @@ test('apply-gate record: read-back table, radio flip, other form, stale table, a
       { selector: '#why', label: 'Why Example Co?', type: 'textarea', required: true, value: over.why ?? 'Synthetic answer.' },
     ] }));
     const gate = (args) => {
-      const out = spawnSync(process.execPath, [join(PACK_ROOT, 'scripts', 'apply-gate.mjs'), 'record', '--batch-id', id, '--item', '1', '--read', readFile, ...args, '--root', r.root, '--data-dir', r.data], { cwd: PACK_ROOT, encoding: 'utf8', timeout: 60000 });
+      const out = spawnSync(process.execPath, [join(PACK_ROOT, 'scripts', 'apply-gate.mjs'), 'record', '--batch-id', id, '--item', '1', '--read', readFile, ...args, '--root', r.root, '--data-dir', r.data], { cwd: PACK_ROOT, encoding: 'utf8', timeout: 60000, env: { ...process.env, CAREER_OPS_SCHEDULED: '', CAREER_OPS_HEADLESS: '', CLAUDE_CODE_ENTRYPOINT: '' } });
       return { code: out.status, text: `${out.stdout ?? ''}${out.stderr ?? ''}` };
     };
     read({ why: '' });
@@ -161,7 +161,7 @@ function gateFixture(r, id, n = 1) {
   const readFile = join(r.root, `read-${n}.json`);
   const read = (why = 'Synthetic answer.') => writeFileSync(readFile, JSON.stringify({ url: link, fields: [{ selector: '#name', label: 'Full name', type: 'text', required: true, value: 'Jordan Testwell' }, { selector: '#why', label: 'Why us?', type: 'textarea', value: why }] }));
   const gate = (args) => {
-    const out = spawnSync(process.execPath, [join(PACK_ROOT, 'scripts', 'apply-gate.mjs'), ...args, '--batch-id', id, '--item', String(n), '--root', r.root, '--data-dir', r.data], { cwd: PACK_ROOT, encoding: 'utf8', timeout: 60000, env: { ...process.env, CAREER_OPS_SCHEDULED: '', CAREER_OPS_HEADLESS: '' } });
+    const out = spawnSync(process.execPath, [join(PACK_ROOT, 'scripts', 'apply-gate.mjs'), ...args, '--batch-id', id, '--item', String(n), '--root', r.root, '--data-dir', r.data], { cwd: PACK_ROOT, encoding: 'utf8', timeout: 60000, env: { ...process.env, CAREER_OPS_SCHEDULED: '', CAREER_OPS_HEADLESS: '', CLAUDE_CODE_ENTRYPOINT: '' } });
     return { code: out.status, text: `${out.stdout ?? ''}${out.stderr ?? ''}` };
   };
   return { link, read, record: (extra = []) => gate(['record', '--read', readFile, ...extra]), blocked: (reason) => gate(['blocked', '--reason', reason]) };

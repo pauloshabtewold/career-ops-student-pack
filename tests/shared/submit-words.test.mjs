@@ -24,7 +24,7 @@ test('M-004 submit words: no words at all is refused, and the hold-back list is 
 });
 
 test('M-004 submit words: a typographic apostrophe (smart punctuation) still holds the submit back', () => {
-  for (const words of ['don\u2019t submit', 'Don\u2019t submit yet', 'don\u2018t submit']) {
+  for (const words of ['don\u2019t submit', 'Don\u2019t submit yet', 'don\u2018t submit', 'don\u02BCt submit']) {
     const reason = submitWordsRefusal(words);
     assert.equal(typeof reason, 'string', words);
     assert.match(reason, /hold the submit back/, words);

@@ -31,7 +31,7 @@ const r = makeTriageRoot({ pending: titles.map((t, i) => line(jobUrl(i + 1), 'Ex
 // hyphen in an empty table cell.
 const show = (text) => String(text).split(r.root).join('<root>').replace(/\| \u2014 \|/g, '| - |').replace(/ \u2014 /g, ': ').replace(/\u2014/g, '-');
 const say = (l = '') => console.log(show(l));
-const ENV = { ...process.env, CAREER_OPS_SCHEDULED: '', CAREER_OPS_HEADLESS: '', TZ: 'America/Chicago' };
+const ENV = { ...process.env, CAREER_OPS_SCHEDULED: '', CAREER_OPS_HEADLESS: '', CLAUDE_CODE_ENTRYPOINT: '', TZ: 'America/Chicago' };
 const quote = (a) => (/[\s'"$]/.test(a) ? `'${a.replace(/'/g, "'\\''")}'` : a);
 function cli(script, argv, { today = true } = {}) {
   const full = [join(PACK_ROOT, 'scripts', script), ...argv, '--root', r.root, '--data-dir', r.data, ...(today ? ['--today', TODAY] : [])];
