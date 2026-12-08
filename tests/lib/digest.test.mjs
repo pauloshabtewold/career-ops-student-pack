@@ -26,3 +26,24 @@ test('M-005-S6-osdr the digest shows the day\'s estimated tokens labelled estima
     rmSync(up.root, { recursive: true, force: true });
   }
 });
+
+// M-001-S13
+test('M-001-S13 the digest prints a flagged rows waiting line with the count of the Flagged section', async () => {
+  const { summaryLines } = await import('../../lib/digest.mjs');
+  const { flaggedCount } = await import('../../scripts/flagged.mjs');
+  const text = pipelineText({
+    pending: [line(jobUrl(1), 'Example Robotics', 'Data Intern')],
+    flagged: [line(jobUrl(2), 'Example Robotics', 'Lab Intern', 'Remote', 'flag=BROWSER'), line('needs-url', 'Sample Labs', 'Design Intern', 'Remote', 'flag=needs-url')],
+  });
+  assert.equal(flaggedCount(text), 2);
+  const lines = summaryLines({ flagged: flaggedCount(text) });
+  assert.ok(lines.includes('- flagged rows waiting: 2; say "run my browser queue" or use node student/scripts/flagged.mjs list'), lines.join('\n'));
+  assert.ok(summaryLines({ flagged: 0 }).includes('- flagged rows waiting: 0'));
+  assert.ok(!summaryLines({}).some((l) => l.includes('flagged rows waiting')), 'no line when the count was not taken');
+});
+
+test('M-001-S18 the digest prints the applied-by-source line when the daily run passes one', async () => {
+  const { summaryLines } = await import('../../lib/digest.mjs');
+  assert.ok(summaryLines({ appliedBySource: 'applied rows by source, last 7 days: scan 1' }).includes('- applied rows by source, last 7 days: scan 1'));
+  assert.ok(!summaryLines({}).some((l) => l.includes('applied rows by source')));
+});

@@ -24,7 +24,7 @@ import { join } from 'node:path';
 import { UsageError, parseArgs, runCli, isMain } from '../lib/args.mjs';
 import { createClock } from '../lib/clock.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
-import { INTERVIEW_MAX_LIST_PASSES, INTERVIEW_MAX_SLICES, ingestStepNames, ingestSteps, presetFeedPlugins, sliceScan } from '../lib/ingest.mjs';
+import { INTERVIEW_MAX_LIST_PASSES, INTERVIEW_MAX_SLICES, failedGate, ingestStepNames, ingestSteps, presetFeedPlugins, robotsGatePortals, sliceScan } from '../lib/ingest.mjs';
 import { parseTsv } from '../lib/tsv.mjs';
 import { urlKey } from '../lib/url-key.mjs';
 import { parsePipeline, sectionRows } from '../lib/pipeline-md.mjs';
@@ -106,7 +106,16 @@ export async function firstRun({ root, dataDir, packRoot, today, shown = DEFAULT
   if (!listOnly && !queue && !step && !existsSync(join(dataDir, BACKFILL_MARKER))) {
     runBackfill({ root, dataDir, packRoot, today, runner, out, config });
     runIngest({ root, dataDir, packRoot, today, runner, out, config, only: 'prefilter+triage' });
-  } else if (!listOnly && step !== 'view') runIngest({ root, dataDir, packRoot, today, runner, out, config, only: step });
+  } else if (!listOnly && step !== 'view') {
+    // The scan's robots.txt gate fetches, so it is taken here, before the synchronous steps (lib/ingest.mjs).
+    const gate = !step || step === 'scan' ? await robotsGatePortals({ root, dataDir }).catch(failedGate) : null;
+    for (const note of gate?.notes ?? []) out(`first-run: ${note}`);
+    try {
+      runIngest({ root, dataDir, packRoot, today, runner, out, config, only: step, gate });
+    } finally {
+      gate?.cleanup();
+    }
+  }
   const file = join(dataDir, 'pipeline.md');
   if (queue) {
     let merged = null;
@@ -155,7 +164,7 @@ function runBackfill({ root, dataDir, packRoot, today, runner, out, config }) {
   }
 }
 
-function runIngest({ root, dataDir, packRoot, today, runner, out, config, only = null }) {
+function runIngest({ root, dataDir, packRoot, today, runner, out, config, only = null, gate = null }) {
   // One line per step; a failed step is reported and the rest still run, as in the daily run.
   const step = (name, fn) => {
     if (only && name !== only) return;
@@ -174,9 +183,9 @@ function runIngest({ root, dataDir, packRoot, today, runner, out, config, only =
   }
   // With --step the scan runs in at most INTERVIEW_MAX_SLICES slices, the boards research added and the student's target
   // employers first; github-lists, the first step, starts a fresh pass.
-  const scan = only ? (upstream) => sliceScan({ root, dataDir, upstream, today, reset: false, maxSlices: INTERVIEW_MAX_SLICES, targets: targetEmployers(dataDir), locations: config.locations ?? [] }) : null;
+  const scan = only ? (upstream) => sliceScan({ root, dataDir, upstream, today, reset: false, maxSlices: INTERVIEW_MAX_SLICES, targets: targetEmployers(dataDir), locations: config.locations ?? [], gate }) : null;
   if (only === 'github-lists') rmSync(join(dataDir, 'student-first-scan.json'), { force: true });
-  ingestSteps({ root, dataDir, packRoot, today, runner, step, feeds, scan, listPasses: only === 'github-lists' ? INTERVIEW_MAX_LIST_PASSES : 1 });
+  ingestSteps({ root, dataDir, packRoot, today, runner, step, feeds, scan, listPasses: only === 'github-lists' ? INTERVIEW_MAX_LIST_PASSES : 1, portalsGate: gate });
 }
 
 async function main() {

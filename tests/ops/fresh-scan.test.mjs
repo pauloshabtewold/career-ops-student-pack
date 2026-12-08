@@ -47,7 +47,14 @@ const BOARD_URLS = {
   ashby: 'https://api.ashbyhq.com/posting-api/job-board/demoworks',
 };
 
-// answers: { greenhouse, lever, ashby } bodies, or an Error to make that board fail.
+// An answer that makes a board reply with that HTTP status and no body.
+class HttpStatus {
+  constructor(status) {
+    this.status = status;
+  }
+}
+
+// answers: { greenhouse, lever, ashby } bodies, an Error to make that board fail, or an HttpStatus to make it answer one.
 function fakeFetch(answers) {
   const seen = [];
   const fn = async (input) => {
@@ -58,6 +65,7 @@ function fakeFetch(answers) {
       if (!url.startsWith(prefix)) continue;
       const a = answers[kind];
       if (a instanceof Error) throw a;
+      if (a instanceof HttpStatus) return new Response('', { status: a.status });
       return new Response(JSON.stringify(a), { status: 200, headers: { 'content-type': 'application/json' } });
     }
     throw new Error(`unexpected fetch in test: ${url}`);
@@ -194,6 +202,25 @@ test('M-003-S8-osdr a board fetch failure is named in the digest notes and the o
     const failLine = digest.split('\n').find((l) => /Sample Labs|samplelabs/i.test(l));
     assert.ok(failLine, `the failed board is named in the digest:\n${digest}`);
     assert.deepEqual(agentCalls(run.calls), []);
+  }));
+
+// M-001-S6
+test('M-001-S6 a board answering an error status and a careers URL with no hourly reader are both named in the digest notes and the scan goes on', () =>
+  withScan({}, async (r, scan) => {
+    await scan({
+      answers: {
+        greenhouse: greenhouse([[3001, 'Software Engineering Intern']]),
+        lever: new HttpStatus(503),
+        ashby: ashby([['e5f6a7b8-0000-4000-8000-000000000031', 'Backend Engineering Intern']]),
+      },
+    });
+    assert.deepEqual(pendingUrls(r).sort(), [GH(3001), AB('e5f6a7b8-0000-4000-8000-000000000031')].sort());
+    const digest = digestText(r);
+    assert.match(digest, /Sample Labs board failed \(lever board samplelabs answered 503\); the other boards still scanned/);
+    assert.match(digest, /1 board\(s\) have no hourly reader \(Example Analytics\); the daily scan still reads them/);
+    // Named on the day's first run only, so the hourly digest does not repeat it.
+    await scan({ answers: { greenhouse: greenhouse([]), lever: lever([]), ashby: ashby([]) } });
+    assert.equal(digestText(r).match(/have no hourly reader/g).length, 1);
   }));
 
 // M-003-S13-osdr

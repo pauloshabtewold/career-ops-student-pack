@@ -13,6 +13,9 @@ const NAMED = [
   'policy-government', 'supply-chain-operations', 'statistics-math-actuarial', 'marketing-business',
   'consulting', 'cybersecurity', 'nursing',
 ];
+// Presets added after the last audit run: listed in the catalog with their live seed count and '-' audit counts until
+// the owner's audit (docs/maintenance.md) fills their row; S3's coverage bar applies once they move into NAMED.
+const UNAUDITED = ['education', 'healthcare', 'trades-operations'];
 const BYO = 'byo-employer-list';
 const COLUMNS = ['Preset', 'Seeds', 'ok', 'small', 'empty', 'error', 'no-provider', 'removed'];
 // Default 0.7; documented exceptions (each at least 0.5) only for presets whose milestone reported a lower best ratio.
@@ -36,8 +39,8 @@ function parseTable(text) {
 const presetIds = () => readdirSync(join(PACK_ROOT, 'presets')).filter((f) => f.endsWith('.yml') && f !== 'OWNERS.yml').map((f) => f.slice(0, -4));
 
 // M-015-S1
-test('M-015-S1 presets/ holds exactly the twelve named presets plus byo-employer-list and OWNERS.yml has exactly those keys', () => {
-  const expected = [...NAMED, BYO].sort();
+test('M-015-S1 presets/ holds exactly the named and unaudited presets plus byo-employer-list and OWNERS.yml has exactly those keys', () => {
+  const expected = [...NAMED, ...UNAUDITED, BYO].sort();
   assert.deepEqual(presetIds().sort(), expected);
   const owners = yaml.load(read('presets', 'OWNERS.yml'));
   assert.deepEqual(Object.keys(owners).sort(), expected);
@@ -46,7 +49,7 @@ test('M-015-S1 presets/ holds exactly the twelve named presets plus byo-employer
 // M-015-S2
 test('M-015-S2 preset-audit.md has one row per preset and the Seeds cell equals the live seed count', () => {
   const rows = parseTable(auditDoc());
-  assert.deepEqual(rows.map((r) => r[0]).sort(), [...NAMED, BYO].sort());
+  assert.deepEqual(rows.map((r) => r[0]).sort(), [...NAMED, ...UNAUDITED, BYO].sort());
   for (const r of rows) {
     assert.equal(r.length, COLUMNS.length, `${r[0]} cell count`);
     assert.equal(Number(r[1]), loadPreset(r[0]).seed_employers.length, `${r[0]} Seeds`);
@@ -93,9 +96,10 @@ test('M-015-S5 preset-audit.md has no URL, no seed employer name, and only well-
     }
   }
   for (const r of parseTable(doc)) {
-    assert.ok([...NAMED, BYO].includes(r[0]), `row first cell not a preset id: "${r[0]}"`);
-    for (const c of r.slice(1)) {
-      const okCell = /^\d+$/.test(c) || (c === '-' && r[0] === BYO);
+    assert.ok([...NAMED, ...UNAUDITED, BYO].includes(r[0]), `row first cell not a preset id: "${r[0]}"`);
+    assert.match(r[1], /^\d+$/, `${r[0]} Seeds cell`);
+    for (const c of r.slice(2)) {
+      const okCell = /^\d+$/.test(c) || (c === '-' && (r[0] === BYO || UNAUDITED.includes(r[0])));
       assert.ok(okCell, `bad count cell "${c}" in row ${r[0]}`);
     }
   }
@@ -103,12 +107,12 @@ test('M-015-S5 preset-audit.md has no URL, no seed employer name, and only well-
 
 // M-015-S6
 test('M-015-S6 architecture.md states a named preset count equal to the presets/ count', () => {
-  const words = { nine: 9, ten: 10, eleven: 11, twelve: 12, thirteen: 13 };
+  const words = { nine: 9, ten: 10, eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15 };
   const m = read('docs', 'architecture.md').match(/\b(\d+|[a-z]+) named presets\b/i);
   assert.ok(m, 'named preset count phrase');
   const stated = /^\d+$/.test(m[1]) ? Number(m[1]) : words[m[1].toLowerCase()];
   assert.equal(stated, presetIds().filter((i) => i !== BYO).length);
-  assert.equal(stated, 12);
+  assert.equal(stated, 15);
 });
 
 // M-015-S7

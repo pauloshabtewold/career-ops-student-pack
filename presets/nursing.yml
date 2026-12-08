@@ -3,7 +3,7 @@ id: nursing
 name: "Nursing"
 coverage:
   level: semi-automated
-  note: "Semi-automated: the seed employer list covers about 75 US hospital systems, children's hospitals and health employers whose career boards the scan reads, so residency, graduate nurse and extern postings reach your ranking daily. No community list covers nursing, so a posting that lives only on a system's own site, a state board or a school placement office is not seen: Kaiser Permanente, Providence, Ascension, CommonSpirit and several large academic centers use boards the scan cannot read, so add those to your own employer list and keep a Handshake alert for them."
+  note: "Semi-automated: the seed employer list covers about 75 US hospital systems, children's hospitals and health employers whose career boards the scan reads, so residency, graduate nurse and extern postings reach your ranking daily. No community list covers nursing, so a posting that lives only on a system's own site, a state board or a school placement office is not seen. Kaiser Permanente, Providence, Ascension and CommonSpirit are listed as Taleo seeds that ship disabled until a maintainer checks each board's robots.txt and that it reads without a sign-in; several large academic centers use boards the scan cannot read, so keep a Handshake alert for those and for any disabled seed."
 title_rules:
   include:
     - "nurse"
@@ -231,3 +231,19 @@ seed_employers:
     careers_url: https://wellstar.wd1.myworkdayjobs.com/wellstarcareers
   - name: "WVU Medicine"
     careers_url: https://wvumedicine.wd1.myworkdayjobs.com/WVUH
+  - name: "Kaiser Permanente"
+    careers_url: https://kp.taleo.net/careersection/2/jobsearch.ftl
+    provider: taleo
+    unverified: true
+  - name: "Providence"
+    careers_url: https://providence.taleo.net/careersection/2/jobsearch.ftl
+    provider: taleo
+    unverified: true
+  - name: "Ascension"
+    careers_url: https://ascension.taleo.net/careersection/2/jobsearch.ftl
+    provider: taleo
+    unverified: true
+  - name: "CommonSpirit Health"
+    careers_url: https://commonspirit.taleo.net/careersection/2/jobsearch.ftl
+    provider: taleo
+    unverified: true

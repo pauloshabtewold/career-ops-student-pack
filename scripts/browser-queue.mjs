@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // The browser queue: every piece of browser work waiting for a live session in the student's own Chrome (Claude in
 // Chrome, or the Codex Chrome plugin), in one fixed order: the LinkedIn guard, reply reads, approved applications ready
-// to fill, approved sends, forms to read, then catch-up reads (the ones the schedule skipped or that are due). It only
+// to fill, approved sends, forms to read, then catch-up reads (the ones the schedule skipped or that are due, and up to
+// FLAGGED_MAX rows of the pipeline's Flagged section waiting for an employer URL or a browser read). It only
 // lists and orders work and gates LinkedIn page reads: it never clicks, fills, submits or sends. Each item names the
 // gate that does the work (modes/run.md, modes/browser-queue.md). A LinkedIn read spends its budget at begin, before the
 // page opens, and done ingests only a page captured under a live single-use token.
@@ -23,6 +24,7 @@ import {
 } from '../lib/linkedin-read.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { readSkips } from '../lib/read-runner.mjs';
+import { parsePipeline } from '../lib/pipeline-md.mjs';
 import { readTsv } from '../lib/tsv.mjs';
 import { NOTHING_WAITING, TOKEN_TTL_MS, linkedinAction, listableSkip, orderItems, renderQueue } from '../lib/shared/browser-queue.mjs';
 import { ackGiven, guardMode, guardRefusal } from '../lib/shared/linkedin-guard.mjs';
@@ -31,6 +33,7 @@ import { approvedUnsent, submittedLinks } from './autopilot.mjs';
 import { CEILINGS, approvedItem, evaluate } from './budget.mjs';
 import { dueCompanies, peopleSearchUrl } from './contact-search.mjs';
 import { FOUND_FILE, loadQueue } from './outreach-day.mjs';
+import { flaggedRows, rowId } from './flagged.mjs';
 import { replyQuery } from './reply-watch.mjs';
 
 export const EXIT = Object.freeze({ ok: 0, usage: 2, refused: 3, wait: 4 });
@@ -136,6 +139,26 @@ function formRows(dataDir) {
 // row in the action log), so a student who never turned LinkedIn on sees an empty queue rather than held reads.
 const linkedinInUse = (config, rows) => Boolean(String(config.outreach?.linkedin_risk_ack ?? '').trim()) || rows.some((r) => String(r.action).startsWith('linkedin.'));
 
+// Flagged rows listed per run: each one is a careers-page lookup or a page read, so a session works a few at a time and
+// the rest wait for the next session (or expire to Skipped after 14 days, scripts/flagged.mjs).
+export const FLAGGED_MAX = 5;
+
+// The command names the row by its id (flagged.mjs rowId), never by its URL: that URL came from alert mail or an
+// aggregator and does not go into a command line. The employer URL and the reason go in single quotes.
+const flaggedGate = (id) => `find this posting on the employer's own careers page, or read the page once through the read gate (modes/browser-queue.md, Flagged rows); then node student/scripts/flagged.mjs resolve --id ${id} --employer-url '<employer posting URL>', or node student/scripts/flagged.mjs drop --id ${id} --reason '<why>'`;
+
+// Up to FLAGGED_MAX 'flagged:' items, oldest rows first (the order they sit in the Flagged section).
+export function flaggedItems(dataDir) {
+  const file = join(dataDir, 'pipeline.md');
+  if (!existsSync(file)) return [];
+  return flaggedRows(parsePipeline(readFileSync(file, 'utf8'))).slice(0, FLAGGED_MAX).map(({ row }) => ({
+    id: `flagged:${rowId(row)}`,
+    kind: 'read',
+    target: `flagged: ${row.company} | ${row.title} (${row.notes.get('flag') ?? 'needs-url'}) ${row.url}`,
+    gate: flaggedGate(rowId(row)),
+  }));
+}
+
 const gmailGate = (query) => `search Gmail with the connector or in Chrome for ${query}, at most 10 conversations, write [{id,ts,from,subject,text,channel:email}] to a file, then reply-watch.mjs poll --input FILE`;
 
 // Every waiting item in queue order. deps: now (Date), queue (contact-search queue rows).
@@ -166,6 +189,7 @@ export async function collect({ paths, config, deps = {} }) {
       items.push(linkedinItem({ id: `contacts:${company}`, kind: 'read', target: `contact search: ${company}`, url: peopleSearchUrl(company), args: { target: 'contact-search', company }, ctx, windowed: true }));
     }
   }
+  items.push(...flaggedItems(paths.dataDir));
   for (const s of readSkips(paths)) {
     if (!s?.id || listed.has(s.id) || items.some((i) => i.id === s.id) || String(s.id).startsWith('form:') || !listableSkip(s)) continue;
     const id = String(s.id);

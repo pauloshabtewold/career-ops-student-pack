@@ -32,7 +32,7 @@ import { join } from 'node:path';
 import { UsageError, isMain, parseArgs, runCli } from '../lib/args.mjs';
 import { createClock } from '../lib/clock.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
-import { INTERVIEW_MAX_LIST_PASSES, STEP_TIMEOUT_MS, ingestSteps, presetFeedPlugins, stepRunners } from '../lib/ingest.mjs';
+import { INTERVIEW_MAX_LIST_PASSES, STEP_TIMEOUT_MS, failedGate, ingestSteps, presetFeedPlugins, robotsGatePortals, stepRunners } from '../lib/ingest.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { parsePipeline, sectionRows } from '../lib/pipeline-md.mjs';
 import { oneLine, stepErrorText } from '../lib/text.mjs';
@@ -214,7 +214,15 @@ export async function backfill({ paths, today, only = null, dryRun = false, deps
     report('fresh-scan', read ? 'staged' : failed ? 'failed' : 'skipped', lines.join('; '));
   }
 
-  ingestSteps({ ...base, step: stepOnly(new Set(['scan', 'bigtech-feed', ...feeds])), flag });
+  // The scan's robots.txt gate fetches, so it is taken before the synchronous steps (lib/ingest.mjs); its notes join the
+  // scan step's detail like the step's own flag lines.
+  const gate = wanted('scan') ? await robotsGatePortals({ root, dataDir, fetch: deps.fetchFn ?? globalThis.fetch }).catch(failedGate) : null;
+  for (const note of gate?.notes ?? []) flag(note);
+  try {
+    ingestSteps({ ...base, step: stepOnly(new Set(['scan', 'bigtech-feed', ...feeds])), flag, portalsGate: gate });
+  } finally {
+    gate?.cleanup();
+  }
 
   if (wanted('alert-mail')) {
     if (!readGateOpen(config, probe, 'gmail')) report('alert-mail', 'skipped', READS_OFF);

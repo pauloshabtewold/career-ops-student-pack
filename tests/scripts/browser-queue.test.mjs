@@ -247,6 +247,31 @@ test('M-002-S8 skipped reads appear as read items with their reason, and a read 
   }
 });
 
+// CI-M-001-065 / M-001-S20
+test('M-001-S20 browser-queue lists at most 5 flagged items, oldest first, each naming flagged.mjs resolve and drop', async () => {
+  const r = setup({ apply: false, outreach: false, config: '' });
+  try {
+    const flaggedLines = Array.from({ length: 7 }, (_, i) => `- [ ] https://jobs.example.com/listing/${i + 1} | Example Org ${i + 1} | Data Intern | Remote | note: flag=needs-url`);
+    writeFileSync(join(r.data, 'pipeline.md'), ['# Pipeline', '', '## Pending', '', '## Flagged', ...flaggedLines, '', '## Skipped', '', '## Processed', ''].join('\n'));
+    const { flaggedItems } = await import('../../scripts/browser-queue.mjs');
+    const items = flaggedItems(r.data);
+    assert.equal(items.length, 5);
+    assert.deepEqual(items.map((x) => x.target.split(' | ')[0]), [1, 2, 3, 4, 5].map((n) => `flagged: Example Org ${n}`));
+    for (const it of items) {
+      assert.equal(it.kind, 'read');
+      assert.match(it.id, /^flagged:[0-9a-f]{12}$/);
+      const id = it.id.slice('flagged:'.length);
+      assert.ok(it.gate.includes(`flagged.mjs resolve --id ${id} --employer-url '<employer posting URL>'`), it.gate);
+      assert.ok(it.gate.includes(`flagged.mjs drop --id ${id} --reason '<why>'`), it.gate);
+      assert.doesNotMatch(it.gate, /jobs\.example\.com/, 'the row URL never goes into the command');
+    }
+    const { out } = await run(r, ['list']);
+    assert.equal(out.match(/flagged: Example Org/g)?.length, 5, out);
+  } finally {
+    r.cleanup();
+  }
+});
+
 const doc = (rel) => readFileSync(join(PACK_ROOT, rel), 'utf8');
 const STANDARD_FILL = [/plan\.url/, /never the short link/, /file_upload/, /plan\.resume/, /hidden file input/, /never click the attach button/, /optional.*blank|blank when optional/s, /required.*ask|asked about when required/s, /Simplify/, /after the resume upload/, /read every field back/, /screenshot/];
 

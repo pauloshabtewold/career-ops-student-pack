@@ -79,7 +79,7 @@ test('a draft from the job\'s writing call is checked and written with no call; 
 test('every preset has its own base letter, body only, three paragraphs; the student copy counts as shown only once it is printed', async () => {
   const { ensureBaseLetter, familyFor, markBaseShown } = await import('../../scripts/cover.mjs');
   const presets = readdirSync(join(PACK_ROOT, 'presets')).filter((f) => f.endsWith('.yml') && f !== 'OWNERS.yml').map((f) => f.slice(0, -4));
-  assert.equal(presets.length, 13);
+  assert.equal(presets.length, 16);
   const bodies = new Set();
   for (const p of presets) {
     assert.equal(familyFor([p]), p, `${p} has its own base letter`);
