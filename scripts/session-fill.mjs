@@ -52,6 +52,7 @@ import { readBatch } from '../lib/batch-file.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { runHeadless, usageCapStatus } from '../lib/headless.mjs';
 import { load as loadJd } from '../lib/jd-store.mjs';
+import { isOn, readOverrides } from '../lib/levers.mjs';
 import { ProfileAnswerError, ProfileParseError, isSensitive, learn, learnHandling, learnRule, matchQuestion, mergeProfileAnswers, readProfileAnswers, valueAt } from '../lib/profile-answers.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { writeAtomic } from '../lib/tsv.mjs';
@@ -347,7 +348,11 @@ export function answerItem({ paths, flags, config, deps = {}, now = () => new Da
   const src = parseSource(source);
   if (src.kind === 'saved' && src.key.startsWith('questions.') && !isProtectedQuestion(field.label) && flat(src.key.slice(10)).toLowerCase() !== flat(field.label).toLowerCase()) {
     const [id] = addMatches(paths.dataDir, [{ ats: atsOf(plan.url), label: field.label, key: src.key, saved: src.key.slice(10), url: plan.url, date: now().slice(0, 10) }]);
-    if (id) say(`session-fill: ${JSON.stringify(field.label)} reuses a saved answer worded differently; confirm it once with profile-answers.mjs confirm ${id}`);
+    // With T3 off a confirmation saves nothing (profile-answers.mjs exits 1), so the line does not ask for one.
+    const learnedOn = deps.learnedOn ?? isOn('T3', { overrides: readOverrides(paths.root) });
+    if (id) say(learnedOn
+      ? `session-fill: ${JSON.stringify(field.label)} reuses a saved answer worded differently; confirm it once with profile-answers.mjs confirm ${id}`
+      : `session-fill: ${JSON.stringify(field.label)} reuses a saved answer worded differently; learned maps (T3) are off, so match ${id} waits and a confirmation is saved only once T3 is on`);
   }
   return EXIT.ok;
 }

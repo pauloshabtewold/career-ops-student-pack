@@ -54,15 +54,16 @@ function questionCommand({ command, positionals, file, root, print, url, dataDir
 
 // matches lists the pending reworded-question matches; confirm saves one as a learned field map, reject drops it.
 function matchCommand({ command, positionals, root, dataDir, print, learnedOn: lever }) {
+  // lever stands in for the T3 lever in tests; a real run reads the lever.
+  const learnedOn = lever ?? isOn('T3', { root });
   if (command === 'matches') {
     const pending = Object.entries(readMatches(dataDir).pending ?? {});
     for (const [id, m] of pending) print(`${id}: "${m.label}" -> saved answer for "${m.saved}"`);
-    print(pending.length ? 'confirm each once: profile-answers.mjs confirm <id> (or reject <id>)' : 'no matches waiting');
+    if (!pending.length) print('no matches waiting');
+    else print(learnedOn ? 'confirm each once: profile-answers.mjs confirm <id> (or reject <id>)' : 'learned maps (T3) are off, so a confirmation is saved only once T3 is on; reject <id> drops a wrong match now');
     return 0;
   }
   if (positionals.length !== 1) throw new UsageError(`usage: profile-answers.mjs ${command} <id>`);
-  // lever stands in for the T3 lever in tests; a real run reads the lever.
-  const learnedOn = lever ?? isOn('T3', { root });
   const waiting = readMatches(dataDir).pending?.[positionals[0]];
   // With T3 off a confirmation cannot be saved, so the match stays waiting instead of being lost.
   if (command === 'confirm' && waiting && !learnedOn) {

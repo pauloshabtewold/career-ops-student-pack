@@ -156,12 +156,20 @@ test('P3-W4 a reworded question the call matched to a saved answer waits for one
   const needs = formNeeds([fields[4]], { ties: [TIE], answers });
   assert.equal(needs.matches.unknown.length, 1);
   const s = stubs({ replies: [(o) => reply(o.prompt, { answers: [], matches: [{ id: 'u1', saved: 's1' }] })] });
-  const plan = await planRow(row(), ctxFor(r, s.deps, { answers, form: { url: row().url, fields } }));
+  const plan = await planRow(row(), ctxFor(r, s.deps, { answers, form: { url: row().url, fields }, learnedOn: false }));
   assert.match(writes(s.calls)[0].prompt, /MATCHES/);
   const pending = Object.values(readMatches(r.dataDir).pending);
   assert.equal(pending.length, 1);
   assert.equal(pending[0].key, 'questions.are you able to work in the us without sponsorship');
   assert.ok(plan.unknown.includes('Can you start work in the US without a visa?'), 'not filled until confirmed');
+  // APPLY-18: with T3 off the note never asks for a confirmation it cannot save.
+  const note = plan.notes.find((n) => /reworded question/.test(n));
+  assert.match(note, /learned maps \(T3\) are off, so they wait in profile-answers\.mjs matches and a confirmation is saved only once T3 is on/);
+  assert.doesNotMatch(note, /confirm once/);
+  const r2 = scratch(t);
+  const s2 = stubs({ replies: [(o) => reply(o.prompt, { answers: [], matches: [{ id: 'u1', saved: 's1' }] })] });
+  const plan2 = await planRow(row(), ctxFor(r2, s2.deps, { answers, form: { url: row().url, fields }, learnedOn: true }));
+  assert.ok(plan2.notes.some((n) => /reworded question\(s\) match a saved answer; confirm once with profile-answers\.mjs matches$/.test(n)), JSON.stringify(plan2.notes));
 });
 
 test('P3-W5 fillPlans lists account sites for one sitting and the batch page points the first applications to their full view', async (t) => {

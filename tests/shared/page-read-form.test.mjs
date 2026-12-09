@@ -192,6 +192,14 @@ test('APPLY-17 a textarea holding text with a URL reads as a boolean match again
     assert.equal(compareRead(plan, { url: 'https://boards.greenhouse.io/x/jobs/1', fields: read.fields }).ok, true);
     const other = await inChrome(page('See https://someone-else.example.dev for samples.'), (run) => run(pageReadFormScript(checks)));
     assert.equal(compareRead(plan, { url: 'x', fields: other.fields }).ok, false, 'a different text still fails');
+    // A planned value past the 2000-character check cap (a pasted letter with a portfolio URL) is checked by its prefix.
+    const letter = `Dear team, my portfolio is https://jordan.example.dev/projects. ${'I build test rigs for small robots. '.repeat(70)}Jordan Testwell`;
+    assert.ok(letter.length > 2000);
+    const long = { fields: [{ label: 'Cover letter', selector: '#extra', type: 'textarea', value: letter }, plan.fields[1]] };
+    const longRead = await inChrome(page(letter), (run) => run(pageReadFormScript(linkChecksOf(long))));
+    assert.equal(compareRead(long, { url: 'x', fields: longRead.fields }).ok, true, JSON.stringify(compareRead(long, { url: 'x', fields: longRead.fields }).rows));
+    const longOther = await inChrome(page(letter.replace('jordan.example.dev', 'someone-else.example.dev')), (run) => run(pageReadFormScript(linkChecksOf(long))));
+    assert.equal(compareRead(long, { url: 'x', fields: longOther.fields }).ok, false, 'a long letter with another URL still fails');
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

@@ -828,7 +828,9 @@ export async function planRow(row, ctx) {
   const guarded = guardPosting(String(posting ?? ''));
   const jobText = guarded.text.slice(0, JD_CHARS);
   const overrides = readOverrides(root);
-  const form = mapForm(ctx.form?.fields ?? [], { url: row.url, dataDir, learnedOn: isOn('T3', { overrides }) });
+  // ctx.learnedOn stands in for the T3 lever in tests; a real run reads the lever.
+  const learnedOn = ctx.learnedOn ?? isOn('T3', { overrides });
+  const form = mapForm(ctx.form?.fields ?? [], { url: row.url, dataDir, learnedOn });
   // The tab the session opens and the apply gate checks: a Lever or Ashby posting page holds no form, so the plan names
   // the form route, never the posting link alone.
   const tab = { url: formUrlOf(ctx.form?.url ?? row.url) };
@@ -931,7 +933,10 @@ export async function planRow(row, ctx) {
     return u && sv ? { ats: form.ats ?? atsOf(row.url), label: u.label, key: `questions.${sv.label}`, saved: sv.label, url: row.url, date: today } : null;
   }).filter(Boolean);
   const added = matchEntries.length ? addMatches(dataDir, matchEntries) : [];
-  if (added.length) notes.push(`${added.length} reworded question(s) match a saved answer; confirm once with profile-answers.mjs matches`);
+  // With T3 off a confirmation saves nothing (profile-answers.mjs exits 1), so the note does not ask for one.
+  if (added.length) notes.push(learnedOn
+    ? `${added.length} reworded question(s) match a saved answer; confirm once with profile-answers.mjs matches`
+    : `${added.length} reworded question(s) match a saved answer; learned maps (T3) are off, so they wait in profile-answers.mjs matches and a confirmation is saved only once T3 is on`);
   // One talk note per bullet, kept only when it names nothing the resume does not back.
   const talk = {};
   for (const [id, line] of draft?.talk ?? []) {

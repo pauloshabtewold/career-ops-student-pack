@@ -120,6 +120,10 @@ test('APPLY-18 confirming a reworded match with T3 off keeps it waiting; with T3
     const [id] = addMatches(r.data, [{ ats: 'greenhouse', label: 'Can you start work in the US without a visa?', key: 'questions.are you able to work in the us without sponsorship', saved: 'are you able to work in the us without sponsorship', url: URL, date: '2026-12-09' }]);
     const said = [];
     const run = (argv, deps = {}) => profileAnswers([...argv, '--root', r.root, '--data-dir', r.data], { out: (l) => said.push(l), ...deps });
+    assert.equal(await run(['matches'], { learnedOn: false }), 0);
+    assert.match(said.at(-1), /^learned maps \(T3\) are off, so a confirmation is saved only once T3 is on/, 'matches does not ask for a confirmation T3 cannot save');
+    assert.equal(await run(['matches'], { learnedOn: true }), 0);
+    assert.match(said.at(-1), /^confirm each once: /);
     assert.equal(await run(['confirm', id], { learnedOn: false }), 1);
     assert.match(said.at(-1), /^not saved: learned maps \(T3\) are off, so .* stays waiting/);
     assert.ok(readMatches(r.data).pending[id], 'the match is still waiting');
@@ -158,4 +162,20 @@ test('AD-08 leftovers leave out hand-off labels and file pickers', () => {
     unknown: [],
   };
   assert.deepEqual(leftoversOf(plan).rows.map((row) => row.label), ['Why robotics?']);
+});
+
+test('APPLY-18 a saved answer reused for another wording asks for a confirmation only when T3 can save it', async () => {
+  const ITEM = ['--batch-id', BATCH, '--item', '1'];
+  const SOURCE = 'saved:questions.what is your favorite programming language';
+  for (const [learnedOn, want] of [[false, /learned maps \(T3\) are off, so match \S+ waits and a confirmation is saved only once T3 is on$/], [true, /confirm it once with profile-answers\.mjs confirm \S+$/]]) {
+    const r = sessionRoot();
+    try {
+      assert.equal(await r.run(['answer', ...ITEM, '--field', '#question_3', '--value', 'Python', '--source', SOURCE], { learnedOn }), 0, r.lines.join('\n'));
+      const line = r.lines.find((l) => /worded differently/.test(l));
+      assert.match(line, want);
+      if (!learnedOn) assert.doesNotMatch(line, /confirm it once/);
+    } finally {
+      r.cleanup();
+    }
+  }
 });
