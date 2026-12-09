@@ -29,6 +29,8 @@
 //        [--claude PATH] [--log-file F] [--deadline EPOCH_MS]
 //        daily-triage.mjs --on-request [--root R] [--data-dir D]   (triage the student asks for in a session, under any
 //        automation value and within today's budget; refused unattended)
+//        daily-triage.mjs --first-run [--root R] [--data-dir D]   (the interview's first scoring, the same run against the
+//        one-time first-run budget; refused unattended)
 //        daily-triage.mjs --recheck URL [--model sonnet|opus]   (one posting, on request in a session; refused unattended)
 //        (--claude PATH is the older spelling of --agent claude --agent-path PATH; --deadline is the time scheduled.mjs
 //        will kill this process, and no chunk starts that could not finish before it)
@@ -457,9 +459,16 @@ function agentFailure(configured, err) {
 
 // Why today's run sends nothing, or null when it may send rows. A failed scheduled chunk ends the day's scheduled
 // triage so a sign-in or timeout failure is not repeated by every rerun; its rows go out again on a later day.
-function budgetGate({ config, dataDir, today }) {
-  const { daily, calibration } = resolveTriageBudget(config);
+// firstRun reads the one-time first-run budget and every first-run row sent so far, in place of today's daily budget.
+function budgetGate({ config, dataDir, today, firstRun = false }) {
+  const { daily: dailyBudget, firstRun: firstBudget, calibration } = resolveTriageBudget(config);
   const usage = readTriageUsage(dataDir, today);
+  if (firstRun) {
+    const left = rowsLeft(firstBudget, usage.firstRun);
+    const stop = firstBudget === 0 ? 'first-run triage off (first-run budget 0)' : left === 0 ? `first-run triage: budget of ${firstBudget} rows already used (${usage.firstRun} sent); the daily run scores the rest` : null;
+    return { daily: firstBudget, calibration, left, stop };
+  }
+  const daily = dailyBudget;
   const left = rowsLeft(daily, usage.today);
   let stop = null;
   if (daily === 0) stop = 'daily triage off (triage budget 0)';
@@ -551,7 +560,9 @@ async function triageChunk({ chunk, configured, file, config, root, dataDir, pac
   const student = studentFromConfig(config);
   const convert = { open, bank: bank?.records ?? [], bankIds: bank?.ids ?? [], level: (f) => levelFacts({ text: f.text ?? '', title: f.row.title }, student), scorePrefs: prefsFromConfig(config).score };
   // Each reply is turned into final TRIAGE lines (triageLinesFromReply) before any reader sees it.
-  const call = async (list, tier) => triageLinesFromReply(await callAgent({ configured, file, config, prompt: buildPrompt({ brief, bullets: bank?.records ?? bank?.bullets ?? [], education: bank?.education ?? [], postings: postingsOf(list) }), packRoot, runner, platform, dataDir, today, rows: list.length, tier, source }), convert);
+  // The token ledger knows only scheduled and session; a first-run call is a session call there.
+  const callSource = source === 'first-run' ? 'session' : source;
+  const call = async (list, tier) => triageLinesFromReply(await callAgent({ configured, file, config, prompt: buildPrompt({ brief, bullets: bank?.records ?? bank?.bullets ?? [], education: bank?.education ?? [], postings: postingsOf(list) }), packRoot, runner, platform, dataDir, today, rows: list.length, tier, source: callSource }), convert);
   const record = (outcome) => appendTriageUsage(dataDir, { date: today, source, rows: open.length, outcome });
   let output;
   try {
@@ -640,13 +651,16 @@ async function finalScores({ lines, open, call }) {
 // onRequest is triage the student asks for in a session (modes/daily-run.md "Triage on request"): it runs under any
 // automation value, on the same budget, tier and line form as the scheduled run, so session and scheduled scores share
 // one scale, and its ledger rows say session. It is refused inside the scheduled run or a headless batch.
-export async function dailyTriage({ root, dataDir, packRoot, today, runner = defaultRunner, agent = null, agentPath = null, claude = null, platform = process.platform, say = () => {}, deadline = null, now = Date.now, robots = createRobotsChecker(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)), onRequest = false, env = process.env }) {
-  if (onRequest && unattended(env)) {
+// firstRun is the interview's first scoring (interview/interview.md): the same run as onRequest, against the one-time
+// first-run budget, with ledger rows that say first-run, so the first top 10 is on the scale every later day uses.
+export async function dailyTriage({ root, dataDir, packRoot, today, runner = defaultRunner, agent = null, agentPath = null, claude = null, platform = process.platform, say = () => {}, deadline = null, now = Date.now, robots = createRobotsChecker(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)), onRequest = false, firstRun = false, env = process.env }) {
+  const asked = onRequest || firstRun;
+  if (asked && unattended(env)) {
     say(ON_REQUEST_REFUSAL);
     return { ran: false };
   }
   const config = await loadStudentConfig({ root });
-  if (!onRequest && config?.automation !== 'scheduled-discovery-plus-triage') {
+  if (!asked && config?.automation !== 'scheduled-discovery-plus-triage') {
     say('daily-triage: automation is not scheduled-discovery-plus-triage; nothing to do');
     return { ran: false };
   }
@@ -673,7 +687,7 @@ export async function dailyTriage({ root, dataDir, packRoot, today, runner = def
   try {
     const mayFetch = createFetchGate({ robots, sleep, now, gapMs: effectiveLimits(config).values.request_gap_ms });
     const levers = leverOpts(packRoot, root);
-    return await triageToday({ config, configured, file, note, root, dataDir, packRoot, today, runner, platform, deadline, now, mayFetch, levers, source: onRequest ? 'session' : 'scheduled' });
+    return await triageToday({ config, configured, file, note, root, dataDir, packRoot, today, runner, platform, deadline, now, mayFetch, levers, source: firstRun ? 'first-run' : onRequest ? 'session' : 'scheduled' });
   } finally {
     lock.release();
   }
@@ -702,9 +716,14 @@ export function freeFilters({ config, root, dataDir, today, left, levers }) {
 }
 
 async function triageToday({ config, configured, file, note, root, dataDir, packRoot, today, runner, platform, deadline, now, mayFetch, levers, source }) {
-  const { daily, calibration, left, stop } = budgetGate({ config, dataDir, today });
-  // Rows sent today come from the ledger after this run's chunks are written to it.
-  const costLine = (rows) => `daily triage cost: ${readTriageUsage(dataDir, today).today} rows sent today (counted against the budget of ${daily}); ${formatCostLine({ agent: configured, plan: config.plan, rows, spendTier: config.spend_tier, calibration })}`;
+  const firstRun = source === 'first-run';
+  const { daily, calibration, left, stop } = budgetGate({ config, dataDir, today, firstRun });
+  // Rows sent come from the ledger after this run's chunks are written to it.
+  const costLine = (rows) => {
+    const usage = readTriageUsage(dataDir, today);
+    const sent = firstRun ? `${usage.firstRun} first-run rows sent (counted against the first-run budget of ${daily})` : `${usage.today} rows sent today (counted against the budget of ${daily})`;
+    return `daily triage cost: ${sent}; ${formatCostLine({ agent: configured, plan: config.plan, rows, spendTier: config.spend_tier, calibration })}`;
+  };
   if (stop) {
     note([stop]);
     return { ran: false };
@@ -758,7 +777,7 @@ async function digestSummaryLine({ configured, file, config, packRoot, runner, p
 
 export const RECHECK_MODELS = Object.freeze(['sonnet', 'opus']);
 export const RECHECK_REFUSAL = 'daily-triage --recheck runs only when you ask for it in a session, never inside the scheduled run or a headless batch; nothing was sent';
-export const ON_REQUEST_REFUSAL = 'daily-triage --on-request runs only when you ask for triage in a session, never inside the scheduled run or a headless batch; nothing was sent';
+export const ON_REQUEST_REFUSAL = 'daily-triage --on-request and --first-run run only when you ask for triage in a session, never inside the scheduled run or a headless batch; nothing was sent';
 
 // True inside the scheduled run (scheduled.mjs sets CAREER_OPS_SCHEDULED=1) or a headless batch (CAREER_OPS_HEADLESS=1,
 // or a Claude Code print-mode/SDK run, CLAUDE_CODE_ENTRYPOINT sdk-*): the on-demand re-check is refused there.
@@ -813,7 +832,7 @@ export async function recheckPosting({ root, dataDir, packRoot, url, model = 'so
 }
 
 async function main() {
-  const { flags } = parseArgs(process.argv.slice(2), { flags: { agent: 'string', 'agent-path': 'string', claude: 'string', 'log-file': 'string', deadline: 'int', recheck: 'string', model: 'string', 'on-request': 'boolean' } });
+  const { flags } = parseArgs(process.argv.slice(2), { flags: { agent: 'string', 'agent-path': 'string', claude: 'string', 'log-file': 'string', deadline: 'int', recheck: 'string', model: 'string', 'on-request': 'boolean', 'first-run': 'boolean' } });
   if (flags.agent && !AGENTS.includes(flags.agent)) throw new UsageError(`--agent expects ${AGENTS.join(' or ')}, got "${flags.agent}"`);
   if (flags.model && !flags.recheck) throw new UsageError('--model applies only to --recheck URL; the scheduled triage always runs on sonnet');
   const paths = resolvePaths({ root: flags.root, dataDir: flags.dataDir });
@@ -835,7 +854,7 @@ async function main() {
     const today = createClock({ today: flags.today, timezone: config?.timezone }).today();
     // A deadline means scheduled.mjs started this process, so it is never a session request.
     const env = flags.deadline ? { ...process.env, CAREER_OPS_SCHEDULED: '1' } : process.env;
-    await dailyTriage({ root: paths.root, dataDir: paths.dataDir, packRoot: paths.packRoot, today, agent: flags.agent ?? (flags.claude ? 'claude' : null), agentPath: flags.agentPath ?? flags.claude ?? null, deadline: flags.deadline ?? null, onRequest: Boolean(flags.onRequest), env, say });
+    await dailyTriage({ root: paths.root, dataDir: paths.dataDir, packRoot: paths.packRoot, today, agent: flags.agent ?? (flags.claude ? 'claude' : null), agentPath: flags.agentPath ?? flags.claude ?? null, deadline: flags.deadline ?? null, onRequest: Boolean(flags.onRequest), firstRun: Boolean(flags.firstRun), env, say });
   } catch (err) {
     if (err instanceof UsageError) throw err;
     say(`daily-triage: stopped (${oneLine(err.message)})`);

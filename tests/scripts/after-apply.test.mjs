@@ -74,7 +74,7 @@ test('invite with a busy list drafts 3 slots signed with the first name; due clo
   assert.ok(noLog.lines.some((l) => /^stale: Contoso Analytics, Analyst Intern looks stale .*proposed Discarded, not changed: no status history/.test(l)), noLog.lines.join('\n'));
   writeFileSync(join(s.data, 'status-log.tsv'), '2\t2026-09-01\tEvaluated\tApplied\tmanual\t\n');
   const due = await run(s, ['due'], { runner: async (argv, opts) => (calls.push({ argv, cwd: opts.cwd }), { code: 0 }) });
-  assert.deepEqual(calls.map((c) => c.argv.slice(0, 3)), [['set-status.mjs', '2', 'Discarded']]);
+  assert.deepEqual(calls.map((c) => c.argv.slice(0, 4)), [['set-status.mjs', '--row', '2', 'Discarded']]);
   assert.equal(calls[0].cwd, s.root);
   assert.match(calls[0].argv.join(' '), /closed as stale: Applied for 93 days \(limit 45\); prior status Applied/);
   assert.ok(due.lines.includes('notice: #2 marked Discarded (stale)'), due.lines.join('\n'));

@@ -9,7 +9,8 @@
 // install refuses to replace a job that starts another folder's scheduled.mjs unless --replace is given: the job label
 // is shared by every pack folder on the computer, so a silent replace would stop another folder's daily run.
 // A real install takes only the pack's own root: --root is for --dry-run, remove and status (assertOwnRoot).
-// --time and the config time are read in the config time zone (timezone in config/student.yml).
+// --time and the config time are read in the config time zone (timezone in config/student.yml); a successful install
+// with --time writes that time to schedule.time, so verify and the next reinstall use it.
 // --dry-run prints the artifact and never starts launchctl or powershell, so tests can run it safely.
 // install also adds an hourly entry (launchd StartInterval 3600, or a schtasks /SC HOURLY task) that runs
 // scheduled.mjs --fresh, the zero-token fresh-jobs scan; remove, status and verify cover both entries.
@@ -20,7 +21,7 @@ import { UsageError, parseArgs, runCli, isMain } from '../lib/args.mjs';
 import { resolveAgentPath, signInHint } from '../lib/agent.mjs';
 import { createClock, zonedInstant } from '../lib/clock.mjs';
 import { guidedFooter } from '../lib/next-step.mjs';
-import { loadStudentConfig } from '../lib/config.mjs';
+import { loadStudentConfig, writeConfigKey } from '../lib/config.mjs';
 import { SCHEDULE_LABEL, SCHEDULE_TASK_NAME, installedScheduleArgs, launchAgentPath, plistArguments } from '../lib/schedule-check.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { runResult } from '../lib/run.mjs';
@@ -408,6 +409,21 @@ function verify({ platform, paths, time }) {
   return result.code;
 }
 
+// verify and every later install read schedule.time, so a time installed with --time is written there; without it the
+// next reinstall (the update notice asks for one) would put the run back at the old time. Returns the line to print,
+// or null when there is nothing to write (no --time, the same time, or no config/student.yml yet).
+export function persistTime({ root, config, time, write = writeConfigKey }) {
+  if (!time || !config) return null;
+  const text = parseTime(time).text;
+  if (config.schedule?.time === text) return null;
+  try {
+    write({ root }, 'schedule.time', text);
+    return `schedule.time is now ${text} in config/student.yml`;
+  } catch (err) {
+    return `warning: the schedule runs at ${text}, but schedule.time in config/student.yml could not be set (${String(err.message).split('\n')[0]}); "check my schedule" shows the old time until it is`;
+  }
+}
+
 async function main() {
   const { command, flags } = parseArgs(process.argv.slice(2), { commands: ['install', 'remove', 'status', 'verify', 'pause', 'resume'], flags: { time: 'string', replace: 'boolean' } });
   const paths = resolvePaths({ root: flags.root, dataDir: flags.dataDir });
@@ -433,7 +449,12 @@ async function main() {
       return 1;
     }
   }
-  return platform === 'win32' ? winCommand(command, ctx) : macCommand(command, ctx);
+  const code = platform === 'win32' ? winCommand(command, ctx) : macCommand(command, ctx);
+  if (command === 'install' && !ctx.dryRun && code === 0) {
+    const line = persistTime({ root: paths.root, config, time: flags.time });
+    if (line) console.log(line);
+  }
+  return code;
 }
 
 if (isMain(import.meta.url)) await runCli(main);

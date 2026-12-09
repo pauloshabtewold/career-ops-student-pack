@@ -44,7 +44,7 @@ import { skillList } from './skill-list.mjs';
 import { weeklyFilterReport } from './filter-report.mjs';
 import { perDayEstimate } from '../lib/usage-cost.mjs';
 import { append as appendLedger, read as readLedger, zeroRow } from '../lib/usage-ledger.mjs';
-import { MISSED_FILE } from './scheduled.mjs';
+import { DAILY_STOPPED_LINE, MISSED_FILE } from './scheduled.mjs';
 import { readProbeRecord } from '../lib/read-runner.mjs';
 import { readGateOpen } from '../lib/shared/read-runner-core.mjs';
 import { outreachState } from './outreach-state.mjs';
@@ -444,7 +444,7 @@ export async function dailyRun({ root, dataDir, packRoot, today, now, logFile, r
     say(await writeHealth({ root, dataDir, date: today }).catch((err) => `health ${today}: not built (${oneLine(err.message)})`));
   } catch (err) {
     log(`END ${stamp()} student-daily error=${oneLine(err.message)}`);
-    say(`student-daily: stopped early (${oneLine(err.message)})`);
+    say(`${DAILY_STOPPED_LINE} early (${oneLine(err.message)})`);
   } finally {
     lock.release();
   }
@@ -468,7 +468,7 @@ async function main() {
     // The scheduler must see exit 0 even when a step or the setup fails, so unexpected errors are logged and swallowed.
     // Usage errors are the caller's mistake and still exit 2 through runCli.
     if (err instanceof UsageError) throw err;
-    const line = `student-daily: stopped (${oneLine(err.message)})`;
+    const line = `${DAILY_STOPPED_LINE} (${oneLine(err.message)})`;
     // A dry run promises to write nothing, so its failure is printed and never logged.
     if (paths && !flags.dryRun) {
       try {
