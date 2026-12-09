@@ -9,13 +9,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { PAGE_READ_FORM_SCRIPT, formReadFromPage, pageFillScript, pageReadFormScript } from '../../lib/shared/page-read-form.mjs';
 import { compareRead } from '../../scripts/apply-gate.mjs';
+import { linkChecksOf } from '../../scripts/session-fill.mjs';
 import { evaluate, findChrome, launchArgs, openPage, waitForDevtools, withBrowser } from '../helpers/headless-chrome.mjs';
 
 const FIXTURE = fileURLToPath(new URL('../fixtures/page-read/greenhouse-board.html', import.meta.url));
@@ -170,6 +171,30 @@ test('the read with the plan link checks is accepted by apply-gate record: plann
   // ISS-24: the hand-picked answer has no plan row, so it is EXTRA and the table is not clean until it is in the plan.
   assert.deepEqual(handPicked.rows.find((r) => r.label === 'Are you legally authorized to work in the United States?*')?.status, 'EXTRA');
   assert.equal(handPicked.ok, false);
+});
+
+// APPLY-17 (review 2026-12-09): a text answer with a URL inside is blanked by the read like a link, so session-fill gives
+// it a check and the read says whether the box still holds the planned text.
+test('APPLY-17 a textarea holding text with a URL reads as a boolean match against the plan and passes the gate', { skip: !CHROME && 'no Chrome binary found' }, async () => {
+  const answer = 'See https://jordan.example.dev/projects for samples of my robotics work.';
+  const dir = mkdtempSync(join(tmpdir(), 'pack-page-read-17-'));
+  try {
+    const page = (value) => {
+      const file = join(dir, `${value.length}.html`);
+      writeFileSync(file, `<!doctype html><form id="f"><label for="name">Full name</label><input id="name" value="Jordan Testwell"><label for="extra">Anything else?</label><textarea id="extra">${value}</textarea><button type="submit">Submit</button></form>`);
+      return file;
+    };
+    const plan = { fields: [{ label: 'Anything else?', selector: '#extra', type: 'textarea', value: answer }, { label: 'Full name', selector: '#name', type: 'text', value: 'Jordan Testwell' }] };
+    const checks = linkChecksOf(plan);
+    const read = await inChrome(page(answer), (run) => run(pageReadFormScript(checks)));
+    const extra = read.fields.find((f) => f.selector === '#extra');
+    assert.deepEqual([extra.value, extra.kind, extra.matches], ['', 'url', true], 'the read returns no URL, only whether it matches');
+    assert.equal(compareRead(plan, { url: 'https://boards.greenhouse.io/x/jobs/1', fields: read.fields }).ok, true);
+    const other = await inChrome(page('See https://someone-else.example.dev for samples.'), (run) => run(pageReadFormScript(checks)));
+    assert.equal(compareRead(plan, { url: 'x', fields: other.fields }).ok, false, 'a different text still fails');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 // APPLY-04 / APPLY-05 (review 2026-12-08): only the secret itself is blanked, and a blanked secret says whether it holds

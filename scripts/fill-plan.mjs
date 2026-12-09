@@ -799,6 +799,27 @@ export async function sessionDraft(plan, ctx) {
  * selfCheck, and fillPlans batches an item only when inBatch and selfCheck.ok are both true. A read with a recorded form
  * and no submit gives { ..., finish: reason, inBatch: false } with no resume, letter or uploads.
  */
+/**
+ * planFieldsFromRead({ paths, plan, read }) -> { fields, unknown, blocked, notes, uploads } for a plan built before its
+ * form was read (it carries no fields): the read's fields mapped and answered by code the way planRow does (saved
+ * answers, rules, handling, salary), with the package resume and letter as uploads. Without them session-fill letter
+ * finds no cover slot and page-script fills nothing. Letters and why-us answers are written afterwards by session-fill
+ * letter and draft.
+ */
+export async function planFieldsFromRead({ paths, plan, read }) {
+  const config = (await loadStudentConfig({ root: paths.root })) ?? {};
+  const profile = readProfileDoc(paths.root);
+  const cvFile = join(paths.root, 'cv.md');
+  const cv = existsSync(cvFile) ? readFileSync(cvFile, 'utf8') : '';
+  const answers = readProfileAnswers(paths.root) ?? {};
+  const form = mapForm(read.fields ?? [], { url: plan.url, dataDir: paths.dataDir, learnedOn: isOn('T3', { overrides: readOverrides(paths.root) }) });
+  const rules = { rules: readRules(answers), handling: readHandling(answers), referral: referralFor(paths.dataDir, plan.company, config), cvNamesCompany: namesCompany(cv, plan.company), company: plan.company ?? '' };
+  const resolved = resolveFields({ url: plan.url, fields: form.fields }, { answers, candidate: profile.candidate ?? {}, comp: { ...(profile.compensation ?? {}), ...(config.compensation ?? {}) }, intern: plan.track ? /intern/i.test(plan.track) : undefined, posted: postedRange(loadJd(paths.dataDir, plan.url)), ...rules });
+  const onDisk = (p) => (typeof p === 'string' && p && existsSync(p) ? p : null);
+  const uploads = resolved.fields.filter((f) => f.slot && f.selector).map((f) => ({ selector: f.selector, path: f.slot === 'resume' ? onDisk(plan.resume) : onDisk(plan.cover) })).filter((u) => u.path);
+  return { fields: resolved.fields, unknown: resolved.unknown, blocked: resolved.blocked, notes: resolved.notes, uploads };
+}
+
 export async function planRow(row, ctx) {
   const { root, dataDir, today, answers, candidate, cv } = ctx;
   const agent = ctx.config?.agent ?? 'claude';

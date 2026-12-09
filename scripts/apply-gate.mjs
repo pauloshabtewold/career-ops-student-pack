@@ -45,6 +45,7 @@ import { resolvePaths } from '../lib/paths.mjs';
 import { isSensitive as isSensitiveField } from '../lib/profile-answers.mjs';
 import { writeAtomic } from '../lib/tsv.mjs';
 import { attestsFact, isProtectedQuestion } from '../lib/shared/form-answers.mjs';
+import { FIELDS_DIR, formFieldsFile } from '../lib/ats-fields.mjs';
 import { formUrlOf } from '../lib/shared/form-url.mjs';
 import { submitApprovalRefusal } from '../lib/shared/submit-words.mjs';
 
@@ -98,6 +99,25 @@ export function stepOfPosting(readUrl, urls) {
     const last = path.split('/').pop() ?? '';
     return k.host.toLowerCase() === r.host.toLowerCase() && last.length >= 4 && /\d/.test(last) && readPath.startsWith(`${path}/`);
   });
+}
+// The address the session read this item's form at, which session-fill import-read saves beside the form read when the
+// tab showed the form somewhere other than the posting (an iCIMS login step, a SmartRecruiters one-click page, a Workday
+// locale path, a Greenhouse embed). Without it such a form never matches and every read is refused. null when none.
+export function savedPageUrl(dataDir, plan) {
+  for (const u of [plan.url, plan.link]) {
+    const file = u ? formFieldsFile(join(dataDir, FIELDS_DIR), u) : null;
+    if (!file || !existsSync(file)) continue;
+    let doc;
+    try {
+      doc = JSON.parse(readFileSync(file, 'utf8'));
+    } catch (err) {
+      // A broken read file gives no page address, so the read is refused as before.
+      if (err instanceof SyntaxError) continue;
+      throw err;
+    }
+    if (typeof doc?.pageUrl === 'string' && hostOf(doc.pageUrl)) return doc.pageUrl;
+  }
+  return null;
 }
 const YES = /^(yes|y|true|on|1|checked)$/i;
 const cell = (v) => squash(v).replace(/\|/g, '/');
@@ -268,9 +288,10 @@ async function cmdRecord({ paths, flags, deps, say }) {
   // tab.url is the apply URL fill-plan wrote; a plan saved before it wrote one still matches at the form route of its
   // posting URL (Lever /apply, Ashby /application), the posting URL or the batch link.
   const expected = plan.tab?.url ?? formUrlOf(plan.url ?? plan.link);
-  const known = [plan.tab?.url, formUrlOf(plan.url), plan.url, plan.link].map(pageKey).filter(Boolean);
-  if (known.length && !known.includes(pageKey(read.url)) && !stepOfPosting(read.url, [plan.tab?.url, formUrlOf(plan.url), plan.url, plan.link].filter(Boolean))) {
-    say(`apply-gate: the read is from ${hostOf(read.url)}, not the form of this item (expected ${expected}); read the right tab`);
+  const urls = [plan.tab?.url, formUrlOf(plan.url), plan.url, plan.link, savedPageUrl(dataDir, plan)].filter(Boolean);
+  const known = urls.map(pageKey).filter(Boolean);
+  if (known.length && !known.includes(pageKey(read.url)) && !stepOfPosting(read.url, urls)) {
+    say(`apply-gate: the read is from ${hostOf(read.url)}, not the form of this item (expected ${expected}); read the right tab. If this tab is the item's form at another address (a login step, a redirect or an embedded form), save that read with node student/scripts/session-fill.mjs import-read --read <file> --batch-id ${shellQuote(bid)} --item ${n}, then run record again`);
     return EXIT.refused;
   }
   const res = compareRead(plan, read);

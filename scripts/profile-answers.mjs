@@ -53,7 +53,7 @@ function questionCommand({ command, positionals, file, root, print, url, dataDir
 }
 
 // matches lists the pending reworded-question matches; confirm saves one as a learned field map, reject drops it.
-function matchCommand({ command, positionals, root, dataDir, print }) {
+function matchCommand({ command, positionals, root, dataDir, print, learnedOn: lever }) {
   if (command === 'matches') {
     const pending = Object.entries(readMatches(dataDir).pending ?? {});
     for (const [id, m] of pending) print(`${id}: "${m.label}" -> saved answer for "${m.saved}"`);
@@ -61,6 +61,14 @@ function matchCommand({ command, positionals, root, dataDir, print }) {
     return 0;
   }
   if (positionals.length !== 1) throw new UsageError(`usage: profile-answers.mjs ${command} <id>`);
+  // lever stands in for the T3 lever in tests; a real run reads the lever.
+  const learnedOn = lever ?? isOn('T3', { root });
+  const waiting = readMatches(dataDir).pending?.[positionals[0]];
+  // With T3 off a confirmation cannot be saved, so the match stays waiting instead of being lost.
+  if (command === 'confirm' && waiting && !learnedOn) {
+    print(`not saved: learned maps (T3) are off, so "${waiting.label}" stays waiting; confirm it again once T3 is on, or reject it`);
+    return 1;
+  }
   const entry = resolveMatch(dataDir, positionals[0], { reject: command === 'reject' });
   if (!entry) {
     print(`no waiting match ${positionals[0]}`);
@@ -70,8 +78,8 @@ function matchCommand({ command, positionals, root, dataDir, print }) {
     print(`dropped: "${entry.label}" is not asked as "${entry.saved}" again`);
     return 0;
   }
-  const saved = learnField(dataDir, { ats: entry.ats, label: entry.label, key: entry.key, learnedOn: isOn('T3', { root }) });
-  print(saved ? `confirmed: "${entry.label}" now fills from the saved answer for "${entry.saved}"` : `not saved: learned maps (T3) are off or "${entry.label}" is a question you always answer yourself`);
+  const saved = learnField(dataDir, { ats: entry.ats, label: entry.label, key: entry.key, learnedOn });
+  print(saved ? `confirmed: "${entry.label}" now fills from the saved answer for "${entry.saved}"` : `not saved: "${entry.label}" is a question you always answer yourself`);
   return saved ? 0 : 1;
 }
 
@@ -96,7 +104,7 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
       return 0;
     }
     if (command === 'learn' || command === 'match') return questionCommand({ command, positionals, file, root: paths.root, print, url: flags.url, dataDir: paths.dataDir });
-    if (['matches', 'confirm', 'reject'].includes(command)) return matchCommand({ command, positionals, root: paths.root, dataDir: paths.dataDir, print });
+    if (['matches', 'confirm', 'reject'].includes(command)) return matchCommand({ command, positionals, root: paths.root, dataDir: paths.dataDir, print, learnedOn: deps.learnedOn });
     if (positionals.length !== 2) throw new UsageError('usage: profile-answers.mjs set <key> <value>');
     const [key, raw] = positionals;
     let value;
