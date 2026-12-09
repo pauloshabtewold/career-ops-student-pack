@@ -153,17 +153,17 @@ function renderSection(section) {
 const LEAD_SECTION = /^(?:(?:professional|career)\s+)?(?:summary|objective|profile)$/i;
 const wordsOf = (t) => t.toLowerCase().split(/[^a-z0-9+#]+/).filter(Boolean);
 
-// A summary first, then sections in the given order, then any others in cv.md order. A title matches an order entry
-// exactly, else when it holds the entry's words, so "Work Experience" and "Technical Skills" rank as Experience and
-// Skills instead of falling to the end.
+// A summary first unless the order names it, then sections in the given order, then any others in cv.md order. A title
+// matches an order entry exactly, else when it holds the entry's words, so "Work Experience" and "Technical Skills" rank
+// as Experience and Skills instead of falling to the end.
 export function rankSections(sections, order = DEFAULT_ORDER) {
   const rank = (t) => {
-    if (LEAD_SECTION.test(t.trim())) return -1;
     const exact = order.findIndex((o) => o.toLowerCase() === t.toLowerCase());
     if (exact !== -1) return exact;
     const have = new Set(wordsOf(t));
     const i = order.findIndex((o) => wordsOf(o).every((w) => have.has(w)));
-    return i === -1 ? order.length : i;
+    if (i !== -1) return i;
+    return LEAD_SECTION.test(t.trim()) ? -1 : order.length;
   };
   return [...sections].sort((a, b) => rank(a.title) - rank(b.title));
 }

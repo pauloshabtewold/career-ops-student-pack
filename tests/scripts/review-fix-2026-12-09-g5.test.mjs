@@ -91,3 +91,44 @@ test('R-11 the apply loop says which variant check-resume takes and what to do w
   assert.match(mode, /`<name>` is the `name` of the entry in `resume_variants`/);
   assert.match(mode, /unknown resume variant`: skip this step/);
 });
+
+// Round 2: the posting's own fact may sit in a claim sentence; the company may not stand in an experience claim; a month
+// on the left joins only a month, a year or an end word; an explicit order places the summary.
+const FACT_POSTING = 'Platform Intern at Initrode\n\nAbout us: Initrode runs routing software for 40 hospitals on Kubernetes.\n\nRequirements:\n- Experience with Python';
+const draftFor = (jobText, q, a) => draftAnswers({ cv: CV, ties: [TIE], candidate: { full_name: 'Casey Placeholder' } }, { needs: { questions: [q] }, draft: { answers: new Map([[q.id, a]]) }, counter: { calls: 2 }, jobText, row: { company: 'Initrode' }, role: 'Platform Intern', facts: [] });
+const WHY = { id: 'q2', label: 'Why Initrode?', kind: 'why-us', shape: answerShape({ words: 90 }) };
+
+test('R-03 a quoted company fact with a number and a tool in a claim sentence is drafted', async () => {
+  const fact = 'runs routing software for 40 hospitals on Kubernetes';
+  for (const text of [
+    `I am drawn to the way Initrode ${fact}. ${TIE}. I would bring my Python testing work to your team. ${filler} ${filler}`,
+    `Initrode ${fact}, and that matters to me because ${TIE.toLowerCase()}. I would bring my Python testing work to your team. ${filler} ${filler}`,
+  ]) {
+    const res = await draftFor(FACT_POSTING, WHY, { text, company_fact: fact, tie: TIE });
+    assert.ok(res.answers.has('q2'), res.notes.join('\n'));
+  }
+  const unquoted = `I am drawn to the way Initrode runs routing software for 50 hospitals on Kubernetes. ${TIE}. ${filler} ${filler}`;
+  const held = await draftFor(FACT_POSTING, WHY, { text: unquoted, company_fact: 'runs routing software for 50 hospitals on Kubernetes', tie: TIE });
+  assert.equal(held.answers.has('q2'), false, 'a fact not quoted from the posting is still read by the gate');
+});
+
+test('R-03 a why-us answer claiming past work at the target company is not drafted', async () => {
+  const fact = 'runs routing software for 40 hospitals on Kubernetes';
+  const text = `Initrode ${fact}. ${TIE}. I interned at Initrode last summer and wrote the routing tests. ${filler} ${filler}`;
+  const res = await draftFor(FACT_POSTING, WHY, { text, company_fact: fact, tie: TIE });
+  assert.equal(res.answers.has('q2'), false);
+  assert.match(res.notes.join('\n'), /fact-gate: "Initrode" is not in cv\.md/);
+});
+
+test('R-05 a month on the left joins a month, a year or an end word, not any number', () => {
+  assert.equal(clean(`I start in May ${EN} 3 weeks from now.`), 'I start in May, 3 weeks from now.');
+  assert.equal(clean(`Results may \u2014 2 times a week \u2014 vary.`), 'Results may, 2 times a week, vary.');
+  assert.equal(clean(`May ${EN} 2026`), 'May-2026');
+  assert.equal(clean(`Jan ${EN} present`), 'Jan-present');
+});
+
+test('R-02 an explicit --order that names the summary places it there', () => {
+  const titles = (list, order) => rankSections(list.map((title) => ({ title, items: [] })), order).map((s) => s.title);
+  assert.deepEqual(titles(['Summary', 'Education', 'Experience'], ['Education', 'Experience', 'Summary']), ['Education', 'Experience', 'Summary']);
+  assert.deepEqual(titles(['Summary', 'Education', 'Experience'], ['Education', 'Experience']), ['Summary', 'Education', 'Experience'], 'an order without it keeps the summary first');
+});
