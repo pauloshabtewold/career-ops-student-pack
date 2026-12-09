@@ -191,7 +191,10 @@ export async function setupFlow({ paths: given, flags = {}, today, deps = {} }) 
       const built = await d.buildResume({ root: paths.root, cvFile, outDir: resumeDir, config });
       if (!built?.pdf || (built.code !== undefined && built.code !== 0)) return say(`setup: resume could not be built (${lastLine(built)})`), false;
       const check = await d.atsCheck({ pdf: built.pdf, html: built.html });
-      if (!check?.ok) return say(`setup: resume built but failed the ATS check: ${(check?.problems ?? []).join('; ')}`), false;
+      // Only a resume that passed the check replaces resume.pdf, so a failed one is never marked fresh on the next run.
+      const { discardResume, promoteResume } = await import('./build-resume.mjs');
+      if (!check?.ok) return discardResume(built), say(`setup: resume built but failed the ATS check: ${(check?.problems ?? []).join('; ')}`), false;
+      promoteResume(built);
       say('setup: resume built from the template and passed the ATS check');
       // A near-empty bullet bank cannot fill a page, so setup points at the guided intake; it never blocks setup.
       const cvText = readFileSync(cvFile, 'utf8');

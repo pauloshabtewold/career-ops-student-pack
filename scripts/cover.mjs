@@ -15,7 +15,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as yaml from 'js-yaml';
 import { UsageError, isMain, parseArgs, runCli } from '../lib/args.mjs';
-import { clean } from '../lib/clean-text.mjs';
+import { clean, stockPhrases } from '../lib/clean-text.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { companyOutsideSentences, check as factCheck, repairEmployerProblems, stripInvisible } from '../lib/fact-gate.mjs';
 import { runHeadless } from '../lib/headless.mjs';
@@ -24,10 +24,19 @@ import { readProfileAnswers } from '../lib/profile-answers.mjs';
 import { urlKey } from '../lib/url-key.mjs';
 import { baseLetterText, checkLetter, letterOf, letterShape, writingPrompt, writingRepairPrompt } from '../lib/shared/application-writing.mjs';
 import { cvBullets, cvVocabulary } from '../lib/shared/bullet-bank.mjs';
+import { isProtectedQuestion } from '../lib/shared/form-answers.mjs';
 
 const PACK_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 // The old one-paragraph letter: tools/lever-ab.mjs still measures the T10 and T11 levers on it with these exports.
 export const PARAGRAPH_WORDS = 90;
+
+// The answers a letter may be grounded on: EEO and other protected answers (shared isProtectedQuestion) never are, so a
+// demographic, health or citizenship answer saved under questions can never surface as a letter fact.
+export function letterAnswers(answers = {}) {
+  const out = Object.fromEntries(Object.entries(answers ?? {}).filter(([k]) => k !== 'eeo' && !isProtectedQuestion(k.replace(/_/g, ' '))));
+  if (answers?.questions && typeof answers.questions === 'object') out.questions = Object.fromEntries(Object.entries(answers.questions).filter(([q]) => !isProtectedQuestion(q)));
+  return out;
+}
 
 // The base letter template of the student's field: the first preset with its own template, else general. Every preset
 // has its own, so each field's letter starts from its own base.
@@ -179,8 +188,9 @@ export async function writeCover({ cv, posting, answers, company, role, presets 
   const shape = letterShape(limit);
   const base = baseLetter ?? baseLetterText(readBase(familyFor(presets, packRoot), packRoot), { bullets: cvBullets(cv).map((b) => b.text) });
   const facts = cvBullets(cv).map((b) => b.text);
-  const answerText = Object.entries(answers ?? {}).filter(([k]) => k !== 'eeo').map(([k, v]) => `${k}: ${typeof v === 'object' ? JSON.stringify(v) : v}`).join('\n');
-  const ctx = { sources: [cv, answerText, ...ties], names: [company, role, signature].filter(Boolean), vocabulary: cvVocabulary(cv), company, role, gateSources: { cv: [cv, ...ties].join('\n'), answers, posting, company, role, target: presetVocabulary(presets, packRoot) } };
+  const allowed = letterAnswers(answers);
+  const answerText = Object.entries(allowed).map(([k, v]) => `${k}: ${typeof v === 'object' ? JSON.stringify(v) : v}`).join('\n');
+  const ctx = { sources: [cv, answerText, ...ties], names: [company, role, signature].filter(Boolean), vocabulary: cvVocabulary(cv), company, role, gateSources: { cv: [cv, ...ties].join('\n'), answers: allowed, posting, company, role, target: presetVocabulary(presets, packRoot) } };
   const call = async (prompt) => (await headless({ agent, prompt: [rules, COMPANY_FRAME_RULE(company, role), prompt].filter(Boolean).join('\n\n'), step: 'cover', feature: 'M8', dataDir, date, root, packRoot }))?.text ?? '';
   let calls = 0;
   let paragraphs = draft;
@@ -205,8 +215,11 @@ export async function writeCover({ cv, posting, answers, company, role, presets 
   const path = out ?? coverPath(dataDir, company, role, url);
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, `${text}\n`);
-  return { ok: true, path, text, flags: [], notes: res.soft, calls };
+  return { ok: true, path, text, flags: [], notes: [...res.soft, ...stockNotes(text)], calls };
 }
+
+// A closing stock phrase clean-text keeps inside a longer sentence, rather than cutting that sentence: a note to reword it.
+export const stockNotes = (text) => stockPhrases(text).map((p) => `letter keeps the stock phrase "${p}" inside a sentence; reword it before you send`);
 
 const nameFromCv = (cv) => /^#\s+(.+)$/m.exec(cv)?.[1].trim() ?? '';
 
