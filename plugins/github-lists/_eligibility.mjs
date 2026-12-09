@@ -2,7 +2,17 @@
 // Cycle terms and years come from data/student-cycle.json, written by scripts/cycle.mjs.
 const TERM_RE = /\b(summer|fall|winter|spring)\s+(20\d\d)\b/gi;
 const YEAR_RE = /\b(20\d\d)\b/g;
-const SENIOR_RE = /\b(senior|sr\.?|staff|principal|lead|manager|director|head of|architect)\b/i;
+// The shared seniority rule (shared/job-filters.mjs ABOVE_ENTRY), copied because the plugin runs as a self-contained copy
+// and cannot import the pack's lib; a test holds the two equal. Staff, manager and lead are read in context, so Staff
+// Accountant, Product Manager Intern, Associate Product Manager and Lead Generation Intern stay eligible.
+const ROLE = String.raw`(?:software |data |ml |machine learning |research |security |platform |backend |frontend |full[- ]?stack )?(?:engineer|scientist|developer|architect|designer|analyst)`;
+const SENIOR_RULES = [
+  /\b(senior|sr\.?|principal|distinguished|director|head of|vice president|vp)\b/i,
+  new RegExp(`\\bstaff ${ROLE}`, 'i'),
+  /\bnurse manager\b|^(?!.*\b(associate|assistant|junior|jr\.?|intern(ship)?|trainee|apm|co-?op|new[ -]?grad(uate)?|university|graduate|rotational)\b).*\bmanager\b/i,
+  new RegExp(`\\b(tech lead|team lead|technical lead(?:er)?|lead ${ROLE})\\b`, 'i'),
+  /\b(engineer|developer|analyst|scientist|level)\s*(iii|iv|v|3|4|5)\b/i,
+];
 const PHD_RE = /\bph\.?\s?d\b/i;
 const NON_PHD_RE = /\b(bachelor|bachelors|b\.?s\.?|master|masters|m\.?s\.?|undergrad|undergraduate)\b/i;
 
@@ -15,7 +25,7 @@ function termsIn(text) {
 export function isEligible(row, { cycle, titleRules = {}, earlyCareer } = {}) {
   const fail = (reason) => ({ ok: false, reason });
   const title = row.title ?? '';
-  if (SENIOR_RE.test(title)) return fail('senior title');
+  if (SENIOR_RULES.some((re) => re.test(title))) return fail('senior title');
   if (PHD_RE.test(title) && !NON_PHD_RE.test(title)) return fail('PhD-only role');
   if (earlyCareer && !new RegExp(earlyCareer, 'i').test(title)) return fail('not an early-career title');
   if (titleRules.include?.length && !matchAny(titleRules.include, title)) return fail('no include rule matched');

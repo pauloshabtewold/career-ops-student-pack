@@ -3,7 +3,8 @@
 // Workable and Recruitee boards of the companies in portals.yml (lib/ats-boards.mjs), keeps only postings not seen before
 // (data/fresh-seen.tsv), drops rows already in the queue by url key or by company plus title on the same board host on
 // an open Pending row, drops titles the free title
-// rules reject (prefilter.mjs's rules with the merged preset title_rules, plus the portals title_filter) and rows outside
+// rules reject (prefilter.mjs's rules with the merged preset title_rules, plus the portals title_filter read by upstream's
+// own buildTitleFilter, so short terms are word-anchored and word:, stem: and " + " terms work) and rows outside
 // the portals location_filter or older than max_posting_age_days, then merges the rest into Pending under the pipeline
 // lock and runs the free prefilter rules on them. Every drop is logged in data/filter-drops.tsv (rules fresh-title,
 // fresh-location, fresh-age), so the weekly filter report counts them. The location and age filters are upstream scan.mjs's own buildLocationFilter and
@@ -505,8 +506,8 @@ export function firstScanSplit(jobs, { firstBoards, firstMax }) {
 const FRESH_TITLE_RULE = 'fresh-title';
 const PREFILTER_LINE = /^TRIAGE: FAIL \| (\S+) \| [^|]*\| Title pre-filter: (.+)$/;
 
-// portals.yml title_filter as upstream reads it: case-insensitive substrings, any positive term required when there are
-// any, and no negative term.
+// portals.yml title_filter as case-insensitive substrings, any positive term required when there are any, and no negative
+// term. Used only when upstream exposes no buildTitleFilter, the older reading of the filter.
 export function portalsTitleReason(title, titleFilter) {
   const t = String(title ?? '').toLowerCase();
   const terms = (list) => (Array.isArray(list) ? list : []).map((x) => String(x).toLowerCase()).filter(Boolean);
@@ -543,7 +544,9 @@ const FILTER_NAMES = Object.freeze({ location_filter: 'buildLocationFilter', max
 const FILTER_MARK = 'FRESH-FILTER ';
 // Runs in a child process with cwd at the upstream root: upstream is reached only through child processes, so a scan.mjs
 // that fails to load, or lacks an export, costs that filter and never the scan. argv is cut to [node] before the import,
-// so scan.mjs's own main guard sees no script argument and does not run a scan.
+// so scan.mjs's own main guard sees no script argument and does not run a scan. The title_filter is read by upstream's
+// buildTitleFilter (a scan.mjs export, else title-keywords.mjs beside it); with neither, titleOk is false and the caller
+// falls back to plain substrings. Each side is built alone so a drop can say whether a negative term matched.
 export const FILTER_SCRIPT = [
   "import { readFileSync } from 'node:fs';",
   'const [scanUrl, inputFile] = process.argv.slice(1);',
@@ -551,25 +554,30 @@ export const FILTER_SCRIPT = [
   "const input = JSON.parse(readFileSync(inputFile, 'utf8'));",
   'let m = {};',
   'try { m = await import(scanUrl); } catch { m = {}; }',
+  'let build = m.buildTitleFilter;',
+  "if (typeof build !== 'function') { try { build = (await import(new URL('./title-keywords.mjs', scanUrl).href)).buildTitleFilter; } catch { build = null; } }",
+  "const tf = input.title_filter && typeof build === 'function' ? { neg: build({ negative: input.title_filter.negative }), pos: build({ positive: input.title_filter.positive }) } : null;",
   'const missing = [];',
   "const loc = input.location_filter === undefined ? null : typeof m.buildLocationFilter === 'function' ? m.buildLocationFilter(input.location_filter) : (missing.push('location_filter'), null);",
   "const age = input.max_posting_age_days === undefined ? null : typeof m.buildPostingAgeFilter === 'function' ? m.buildPostingAgeFilter(input.max_posting_age_days, input.now) : (missing.push('max_posting_age_days'), null);",
   // The row goes in as the offer too, as upstream's scan passes the job, so workplace_policy reads the same fields.
-  "const why = input.rows.map((r) => (loc && !r.skipLocation && !loc(r.location, r.url, r.title, r) ? 'location' : age && !age(r.postedMs ?? undefined) ? 'age' : null));",
-  `process.stdout.write('${FILTER_MARK}' + JSON.stringify({ why, missing }) + '\\n');`,
+  "const why = input.rows.map((r) => (tf && !tf.neg(r.title) ? 'title-negative' : tf && !tf.pos(r.title) ? 'title-positive' : loc && !r.skipLocation && !loc(r.location, r.url, r.title, r) ? 'location' : age && !age(r.postedMs ?? undefined) ? 'age' : null));",
+  `process.stdout.write('${FILTER_MARK}' + JSON.stringify({ why, missing, titleOk: Boolean(tf) }) + '\\n');`,
 ].join('\n');
 
-// The portals location_filter and max_posting_age_days applied through upstream scan.mjs. A row marked check=location
+// The portals title_filter, location_filter and max_posting_age_days applied through upstream scan.mjs. A row marked check=location
 // (Workday's "N Locations") skips the location test: its place is one city from the URL path, not its real list. Returns { kept, filtered,
-// dropped ({ row, rule, reason } for the drop log), missing } where missing names each configured filter that could
-// not be loaded (rows then pass it).
+// dropped ({ row, rule, reason } for the drop log), missing, titleOk } where missing names each configured location or
+// age filter that could not be loaded (rows then pass it) and titleOk says upstream applied the title_filter.
 export function upstreamFilter(jobs, { root, portalsDoc, runner, today }) {
   const config = {};
+  if (portalsDoc?.title_filter) config.title_filter = portalsDoc.title_filter;
   if (portalsDoc?.location_filter) config.location_filter = portalsDoc.location_filter;
   if (portalsDoc?.max_posting_age_days !== undefined) config.max_posting_age_days = portalsDoc.max_posting_age_days;
-  if (!jobs.length || !Object.keys(config).length) return { kept: jobs, filtered: [], dropped: [], missing: [] };
+  const filterKeys = Object.keys(config).filter((k) => k !== 'title_filter');
+  if (!jobs.length || !Object.keys(config).length) return { kept: jobs, filtered: [], dropped: [], missing: [], titleOk: false };
   const scanFile = join(root, 'scan.mjs');
-  if (!existsSync(scanFile)) return { kept: jobs, filtered: [], dropped: [], missing: Object.keys(config) };
+  if (!existsSync(scanFile)) return { kept: jobs, filtered: [], dropped: [], missing: filterKeys, titleOk: false };
   const now = Date.parse(`${today}T23:59:59Z`);
   const rows = jobs.map((j) => ({ location: j.location ?? '', url: j.url, title: j.title, postedMs: isDay(j.posted) ? Date.parse(`${j.posted}T12:00:00Z`) : null, skipLocation: j.check === 'location' }));
   let out;
@@ -580,19 +588,25 @@ export function upstreamFilter(jobs, { root, portalsDoc, runner, today }) {
       return String(runner(process.execPath, ['--input-type=module', '-e', FILTER_SCRIPT, pathToFileURL(scanFile).href, input], { cwd: root, timeout: 120000, maxBuffer: 16 * 1024 * 1024 }) ?? '');
     });
   } catch {
-    return { kept: jobs, filtered: [], dropped: [], missing: Object.keys(config) };
+    return { kept: jobs, filtered: [], dropped: [], missing: filterKeys, titleOk: false };
   }
   const line = out.split('\n').filter((l) => l.startsWith(FILTER_MARK)).pop();
   let res;
   try {
     res = JSON.parse(line.slice(FILTER_MARK.length));
   } catch {
-    return { kept: jobs, filtered: [], dropped: [], missing: Object.keys(config) };
+    return { kept: jobs, filtered: [], dropped: [], missing: filterKeys, titleOk: false };
   }
-  if (!Array.isArray(res?.why) || res.why.length !== jobs.length) return { kept: jobs, filtered: [], dropped: [], missing: Object.keys(config) };
+  if (!Array.isArray(res?.why) || res.why.length !== jobs.length) return { kept: jobs, filtered: [], dropped: [], missing: filterKeys, titleOk: false };
   const filtered = jobs.filter((_, i) => res.why[i]);
-  const dropped = jobs.flatMap((row, i) => (res.why[i] === 'location' ? [{ row, rule: 'fresh-location', reason: `location "${row.location ?? ''}" outside location_filter` }] : res.why[i] === 'age' ? [{ row, rule: 'fresh-age', reason: `posted ${row.posted} is older than max_posting_age_days ${config.max_posting_age_days}` }] : []));
-  return { kept: jobs.filter((_, i) => !res.why[i]), filtered, dropped, missing: Array.isArray(res.missing) ? res.missing : [] };
+  const because = {
+    'title-negative': () => ({ rule: FRESH_TITLE_RULE, reason: 'portals title_filter: a negative term matched' }),
+    'title-positive': () => ({ rule: FRESH_TITLE_RULE, reason: 'portals title_filter: no positive term' }),
+    location: (row) => ({ rule: 'fresh-location', reason: `location "${row.location ?? ''}" outside location_filter` }),
+    age: (row) => ({ rule: 'fresh-age', reason: `posted ${row.posted} is older than max_posting_age_days ${config.max_posting_age_days}` }),
+  };
+  const dropped = jobs.flatMap((row, i) => (because[res.why[i]] ? [{ row, ...because[res.why[i]](row) }] : []));
+  return { kept: jobs.filter((_, i) => !res.why[i]), filtered, dropped, missing: Array.isArray(res.missing) ? res.missing : [], titleOk: res.titleOk === true };
 }
 
 const missingFilterNote = (name) => `fresh scan: ${name} not applied (upstream scan.mjs has no ${FILTER_NAMES[name]}); rows were staged without it`;
@@ -651,12 +665,20 @@ async function filterJobs({ paths, config, today, portalsDoc, runner, notes, job
   const unseen = jobs.filter((j) => !seen.has(urlKey(j.url)));
   const known = jobs.filter((j) => seen.has(urlKey(j.url)));
   const merged = loadMerged(config.presets ?? [], { root: paths.root });
-  const titles = titleSplit(unseen, { merged, config, cycle: readCycle(join(paths.dataDir, 'student-cycle.json')), titleFilter: portalsDoc?.title_filter });
+  const titles = titleSplit(unseen, { merged, config, cycle: readCycle(join(paths.dataDir, 'student-cycle.json')) });
   const places = upstreamFilter(titles.kept, { root: paths.root, portalsDoc, runner, today });
+  // An upstream without buildTitleFilter: the title_filter is read as plain substrings, as before.
+  const fallback = places.titleOk ? [] : places.kept.flatMap((row) => {
+    const reason = portalsTitleReason(row.title, portalsDoc?.title_filter);
+    return reason ? [{ row, rule: FRESH_TITLE_RULE, reason }] : [];
+  });
+  const kept = places.kept.filter((row) => !fallback.some((d) => d.row === row));
+  const titleDrops = [...titles.dropped, ...fallback, ...places.dropped.filter((d) => d.rule === FRESH_TITLE_RULE)];
+  const placeDrops = places.dropped.filter((d) => d.rule !== FRESH_TITLE_RULE);
   const loggedToday = new Set((await readDrops(paths.dataDir)).filter((r) => r.date === today).map((r) => `${r.rule}\t${r.url}`));
-  await appendDrops(paths.dataDir, today, [...titles.dropped, ...places.dropped].filter((d) => !loggedToday.has(`${d.rule}\t${d.row.url}`)));
+  await appendDrops(paths.dataDir, today, [...titleDrops, ...placeDrops].filter((d) => !loggedToday.has(`${d.rule}\t${d.row.url}`)));
   notes.push(...places.missing.map(missingFilterNote));
-  return { jobs: [...known, ...places.kept], titles: titles.dropped.length, places: places.filtered.length };
+  return { jobs: [...known, ...kept], titles: titleDrops.length, places: placeDrops.length };
 }
 
 /**

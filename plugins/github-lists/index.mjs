@@ -85,7 +85,7 @@ function collectUnique(resolved, source, stat, env, acc) {
     acc.seen.add(key);
     if (env.known.has(key)) stat.already_queued++;
     if (!env.known.has(key)) stat.unique_new++;
-    acc.jobs.push({ title: row.title, url: row.url, company: row.company, location: row.location, key, source: source.name, isNew: !env.known.has(key) });
+    acc.jobs.push({ title: row.title, url: row.url, company: row.company, location: row.location, date: row.date, key, source: source.name, isNew: !env.known.has(key) });
     acc.sidecarRows.push({ url: row.url, src: `github:${source.name}`, imported: env.today, extid: row.extid ?? '', notes: row.company ? `company=${row.company}` : '' });
   }
 }
@@ -152,21 +152,15 @@ function runDate(ctx) {
   return /^\d{4}-\d{2}-\d{2}$/.test(pinned ?? '') ? pinned : localDate();
 }
 
-// The jobs to return: every row of a list read in full before, and at most firstMax new rows from first-read lists, in
-// list order. seeded holds the url keys of the first-read rows left out.
+// The jobs to return, in list order: every row of a list read in full before, and the newest firstMax new rows from
+// first-read lists, so a list kept oldest first still offers its recent postings. Undated rows rank after dated ones and
+// equal dates keep list order. seeded holds the url keys of the first-read rows left out.
+const isoDay = (date) => (/^\d{4}-\d{2}-\d{2}/.test(String(date ?? '')) ? String(date).slice(0, 10) : '');
 export function firstRunSplit(jobs, { firstRead, firstMax }) {
-  const seeded = new Set();
-  let kept = 0;
-  const out = jobs.filter((j) => {
-    if (!j.isNew || !firstRead.has(j.source)) return true;
-    if (kept < firstMax) {
-      kept += 1;
-      return true;
-    }
-    seeded.add(j.key);
-    return false;
-  });
-  return { jobs: out, seeded };
+  const first = jobs.filter((j) => j.isNew && firstRead.has(j.source));
+  const kept = new Set([...first].sort((a, b) => isoDay(b.date).localeCompare(isoDay(a.date))).slice(0, firstMax).map((j) => j.key));
+  const seeded = new Set(first.filter((j) => !kept.has(j.key)).map((j) => j.key));
+  return { jobs: jobs.filter((j) => !seeded.has(j.key)), seeded };
 }
 
 export default {
