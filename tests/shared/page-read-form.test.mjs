@@ -171,3 +171,14 @@ test('the read with the plan link checks is accepted by apply-gate record: plann
   assert.deepEqual(handPicked.rows.find((r) => r.label === 'Are you legally authorized to work in the United States?*')?.status, 'EXTRA');
   assert.equal(handPicked.ok, false);
 });
+
+// APPLY-04 / APPLY-05 (review 2026-12-08): only the secret itself is blanked, and a blanked secret says whether it holds
+// anything, so the gate can tell a hand-off the student filled from an empty one.
+test('APPLY-04 the read keeps a question that names passport or bank and marks a blanked secret as filled or not', { skip: !CHROME && 'no Chrome binary found' }, async () => {
+  const read = await inChrome(fileURLToPath(new URL('../fixtures/page-read/secret-fields.html', import.meta.url)), (run) => run(PAGE_READ_FORM_SCRIPT));
+  const by = Object.fromEntries(read.fields.map((f) => [f.id, f]));
+  assert.deepEqual([by.pp.text, by.bank.value], ['Yes', 'No'], 'a question that names the word keeps its answer');
+  assert.deepEqual([by.ssn.value, by.ssn.secret, by.ssn.present], ['', true, true], 'a filled secret says only that it is filled');
+  assert.deepEqual([by.ppn.value, by.ppn.secret, by.ppn.present], ['', true, false]);
+  assert.equal(JSON.stringify(read).includes('FAKE'), false, 'the secret value never leaves the page');
+});
