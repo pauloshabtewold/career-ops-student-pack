@@ -47,20 +47,27 @@ export async function linkedinGate(paths, config) {
   return { ok: true, reason: '' };
 }
 
+// LinkedIn's weekly invitation limit notice. Seeing it logs a linkedin.warning row (what budget.mjs warning linkedin
+// writes), so budget.mjs stops every LinkedIn action for the rest of the local day without the agent having to remember
+// to log it.
+export const WEEKLY_LIMIT = /\bweekly invitation limit\b|\breached the weekly limit\b|\byou(?:'|\u2019)ve reached the (?:weekly )?limit for (?:connection requests|invitations)\b|\btoo many (?:pending )?invitations\b/i;
+
 /**
- * observeLinkedIn({ paths, config, page: { url, title, text }, now, today, deps }) -> { verdict, mode, ping }
+ * observeLinkedIn({ paths, config, page: { url, title, text }, now, today, deps }) -> { verdict, mode, ping, weeklyLimit }
  * Classifies one LinkedIn page and records a mode change. Callers stop their LinkedIn work unless mode is run.
  */
 export async function observeLinkedIn({ paths, config = {}, page, verdict: given = null, now = new Date(), today = now.toISOString().slice(0, 10), deps = {} }) {
   const verdict = given ?? classifyLinkedInPage(page);
   const rows = await readActionLog(logFile(paths));
+  const weeklyLimit = WEEKLY_LIMIT.test(String(page?.text ?? ''));
+  if (weeklyLimit && !rows.some((r) => r.action === 'linkedin.warning' && r.date === today)) await appendAction(logFile(paths), mkRow(paths, now, today, 'linkedin.warning', 'reason=weekly invitation limit notice'));
   const step = guardTransition(guardMode(rows), verdict);
   if (step.log) {
     const url = String(page?.url ?? '').replace(/[;\s]/g, '').slice(0, 200);
     await appendAction(logFile(paths), mkRow(paths, now, today, GUARD_ACTION, `state=${verdict.state}${url ? `;url=${url}` : ''}`));
   }
   if (step.ping) await ping({ dataDir: paths.dataDir, config, kind: 'guard', line: step.ping, now, fetchFn: deps.fetchFn, env: deps.env });
-  return { verdict, mode: step.mode, ping: step.ping };
+  return { verdict, mode: step.mode, ping: step.ping, weeklyLimit };
 }
 
 // A LinkedIn read the read runner skipped at a sign-in page is recorded as a signed-out page, so the guard pauses

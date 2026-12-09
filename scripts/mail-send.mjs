@@ -10,6 +10,8 @@
 //            gmail.pending spends the item under the action-log lock. Then it prints the steps to click.
 //   done     after the click: the Sent folder page the agent read must show the subject and the recipient; then the send
 //            is logged and the email kept in the contact's thread file.
+// next and pending refuse every email while one spent today has no confirmed send (unconfirmedMail), so sending stops at
+// the first failure.
 // Usage: mail-send.mjs next [--batch-id ID] | pending --batch-id ID --item N --url URL --page-file F
 //        | done --batch-id ID --item N --url URL --page-file F   [--root R] [--data-dir D] [--today D]
 // Exit codes: 0 ok, 1 sent but a log failed (log it by hand), 2 usage, 3 refused or nothing to send, 4 wait, 5 the page
@@ -23,7 +25,7 @@ import { createClock } from '../lib/clock.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { runResult } from '../lib/run.mjs';
-import { approvedMail, mailProblem, mailSent, mailSteps, pageProblem } from '../lib/shared/mail-send.mjs';
+import { approvedMail, mailProblem, mailSent, mailSteps, pageProblem, unconfirmedMail } from '../lib/shared/mail-send.mjs';
 import { archiveMessage } from '../lib/thread-archive.mjs';
 import { append as appendLedger, zeroRow } from '../lib/usage-ledger.mjs';
 import { approvedItem } from './budget.mjs';
@@ -84,8 +86,20 @@ function mustItem(paths, flags) {
   return { id: flags.batchId, n: flags.item, item };
 }
 
+// The refusal line while an email spent today is still unconfirmed (unconfirmedMail), else null.
+async function stoppedAt(paths, today) {
+  const open = unconfirmedMail(await readActionLog(join(paths.dataDir, 'action-log.tsv')), today);
+  if (!open) return null;
+  return `item ${open.item} of ${open.batch} was spent today but its send is not confirmed. Sending stops here: look in the Sent folder; if it went out, read that page and run ${SCRIPT} done --batch-id ${open.batch} --item ${open.item}, otherwise tell the student (Gmail may be on the wrong account or the compose window may not fill). The other emails wait until it is confirmed or until tomorrow.`;
+}
+
 async function cmdNext(ctx) {
   const { paths, flags, say } = ctx;
+  const stopped = await stoppedAt(paths, ctx.today);
+  if (stopped) {
+    say(`mail-send: ${stopped}`);
+    return EXIT.refused;
+  }
   const queue = await approvedEmails(paths, flags.batchId);
   if (!queue.length) {
     say('mail-send: no approved email item is waiting');
@@ -127,6 +141,8 @@ async function cmdPending(ctx) {
     say(`mail-send: ${nameOf(q)} refused: ${why}; click nothing`);
     return EXIT.refused;
   };
+  const stopped = await stoppedAt(paths, ctx.today);
+  if (stopped) return refuse(stopped);
   const problem = mailProblem(q.item) ?? pageProblem(page);
   if (problem) return refuse(problem);
   const checks = checksFor(q);

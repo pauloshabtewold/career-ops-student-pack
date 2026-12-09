@@ -58,10 +58,10 @@ import { SECTION_ORDER, formatNotes, parsePipeline, sectionRows } from '../lib/p
 import { archiveMessage } from '../lib/thread-archive.mjs';
 import { readTsv } from '../lib/tsv.mjs';
 import { append as appendLedger, ledgerRow, read as readLedger, runSource, zeroRow } from '../lib/usage-ledger.mjs';
-import { effectiveLimits } from './budget.mjs';
+import { approvedItem, effectiveLimits } from './budget.mjs';
 import { outreachState } from './outreach-state.mjs';
 import { jobIdOf, pickStyle } from '../lib/shared/outreach-plan.mjs';
-import { REFERRAL_ASK_INSTRUCTION, STYLE_IDS, checkEmail, hasFirstMessageAsk, referralAskCheck, referralAskFrame, styleGuidance } from '../lib/shared/outreach-text.mjs';
+import { REFERRAL_ASK_INSTRUCTION, REPLY_ASK_PROBLEM, STYLE_IDS, checkEmail, hasFirstMessageAsk, hasReplyAsk, referralAskCheck, referralAskFrame, styleGuidance } from '../lib/shared/outreach-text.mjs';
 import { companyKey } from '../lib/company-key.mjs';
 
 // T5 (off until its A/B verdict): a code-written base sentence per contact type opens a warm opener's body and the model
@@ -381,6 +381,7 @@ export function rails(final, job, { sources = '' } = {}) {
   if (job.action === 'connect' && text.length > job.noteChars) flags.push(`note of ${text.length} characters exceeds the ${job.noteChars} limit`);
   if (job.action === 'warm-opener' && text.length > OPENER_CHARS) flags.push(`opener of ${text.length} characters exceeds the ${OPENER_CHARS} limit`);
   if (asksBeforeReply(job, text)) flags.push('asks for a referral in a first message');
+  if (job.action === 'reply' && hasReplyAsk(text)) flags.push(REPLY_ASK_PROBLEM);
   if (job.action === 'referral-ask') flags.push(...referralAskCheck(text, { jobId: job.jobId, role: job.application?.title ?? job.title, company: job.contact?.company }));
   const known = [sources, job.to, job.replyText, job.contact?.company, job.application?.company].map((t) => t ?? '').join('\n').toLowerCase();
   const links = [...text.matchAll(LINKS)].map((m) => m[0].replace(/[.,;:!?]+$/, '')).filter((l) => !known.includes(l.toLowerCase()));
@@ -929,12 +930,23 @@ function waitingItems(dataDir) {
   return listBatches(dataDir).map((id) => readBatch(dataDir, id)).filter((b) => b?.kind === 'outreach' && !b.approved).flatMap((b) => b.items ?? []).filter((it) => it.action !== 'application-follow-up');
 }
 
-function waitingKeys(dataDir) {
+// Keys (company|target) of outreach items not yet sent: on a batch waiting for approval, or approved and not spent by a
+// send or pending row (approvedItem). A contact item counts from batches of the last PENDING_DAYS days whatever the run
+// (personal pendingItems), so a contact outreach-day already drafted a same-day opener or referral ask for gets no second
+// one from this round, which budget.mjs would refuse at send after the student approved both; an older unsent draft is
+// stale and its contact is drafted again. An application follow-up counts only with followups (the autopilot's
+// --skip-waiting) and only on an unapproved batch.
+const PENDING_DAYS = 7;
+function waitingKeys(dataDir, actionRows, { today, followups = false }) {
+  const since = new Date(Date.parse(`${today}T00:00:00Z`) - PENDING_DAYS * DAY_MS).toISOString().slice(0, 10);
   const keys = new Set();
   for (const id of listBatches(dataDir)) {
     const b = readBatch(dataDir, id);
-    if (b?.kind !== 'outreach' || b.approved) continue;
-    for (const it of b.items ?? []) keys.add(`${lower(it.company)}|${lower(it.target)}`);
+    if (b?.kind !== 'outreach') continue;
+    (b.items ?? []).forEach((it, i) => {
+      const open = it.action === 'application-follow-up' ? followups && !b.approved : String(b.date ?? '') >= since && (!b.approved || approvedItem(actionRows, b.id, i + 1));
+      if (open) keys.add(`${lower(it.company)}|${lower(it.target)}`);
+    });
   }
   return keys;
 }
@@ -942,8 +954,8 @@ function waitingKeys(dataDir) {
 // so the key leaves the action out and a person with any draft waiting gets no second one.
 const jobKey = (j) => `${lower(j.contact?.company ?? j.application?.company)}|${lower(j.application?.target ?? j.contact?.name)}`;
 
-// deps.skipWaiting (the autopilot's --skip-waiting): a due item already on an outreach batch waiting for approval is not
-// drafted again, so an unattended day does not pay for the same drafts twice.
+// deps.skipWaiting (the autopilot's --skip-waiting): an application follow-up already on an outreach batch waiting for
+// approval is not drafted again either, so an unattended day does not pay for the same drafts twice.
 // T5 for a student: the pack's verdict, and the student's config/levers.yml may turn it off (deps.packRoot for tests).
 export const t5Setting = (root, deps = {}) => deps.t5On ?? isOn('T5', leverOpts(deps.packRoot, root));
 
@@ -969,17 +981,20 @@ export async function outreachDrafts({ paths, today, replies = [], deps = {}, sa
   const due = (state.due ?? []).filter((d) => !interviewers.has(`${lower(d.name)}|${companyKey(d.company)}`)).map((d) => ({ ...d, role: d.role ?? roles.get(`${lower(d.name)}|${lower(d.company)}`) }));
   // A round drafts only what budget.mjs would still let go out today (planRound), replies first; the rest stays due.
   const answer = replies.filter((rep) => !sortedOut(replies, t6On).some((x) => x.name === rep.name && x.company === rep.company && x.text === rep.text));
-  const plan = mode === 'off' ? { due: [], replies: [], deferred: 0 } : planRound({ due, replies: answer, actionRows, waiting: waitingItems(paths.dataDir), config, today });
+  // A contact already waiting takes no room in the round: its draft is not made again.
+  const waiting = waitingKeys(paths.dataDir, actionRows, { today, followups: Boolean(deps.skipWaiting) });
+  const open = due.filter((d) => !waiting.has(`${lower(d.company)}|${lower(d.name)}`));
+  const plan = mode === 'off' ? { due: [], replies: [], deferred: 0 } : planRound({ due: open, replies: answer, actionRows, waiting: waitingItems(paths.dataDir), config, today });
   if (plan.deferred) say(`outreach-drafts: ${plan.deferred} more due contact(s) past today's send allowance; drafted on a later day`);
   const contactJobs = mode === 'off' ? [] : draftJobs({ due: plan.due, followups: [], replies: plan.replies, t6On: false, postings: deps.postings ?? openPostingsByCompany(paths.dataDir), ...notes });
   const candidate = readCandidate(paths);
   const cv = readCv(paths.root);
   const signature = signatureOf(candidate, cv);
   const allJobs = [...contactJobs, ...draftJobs({ due: [], followups: resolved.filter((f) => f.email), t6On })].map((j) => ({ ...j, signature }));
-  const waiting = deps.skipWaiting ? waitingKeys(paths.dataDir) : new Set();
   const styles = deps.styles ?? { assigned: readStyles(paths.dataDir), active: readActiveStyles(paths.dataDir) };
   const jobs = allJobs.filter((j) => !waiting.has(jobKey(j))).map((j) => withStyle(j, styles, t5On));
-  if (allJobs.length > jobs.length) say(`outreach-drafts: ${allJobs.length - jobs.length} already waiting for your approval; not drafted again`);
+  const held = (mode === 'off' ? 0 : due.length - open.length) + allJobs.length - jobs.length;
+  if (held) say(`outreach-drafts: ${held} already waiting for your approval; not drafted again`);
   const sorted = mode === 'off' ? [] : sortedOut(replies, t6On);
   if (mode === 'off') say('outreach-drafts: outreach is off; no contact outreach drafted');
   const digest = readDigest(paths.root);
