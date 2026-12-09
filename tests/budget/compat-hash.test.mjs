@@ -33,7 +33,7 @@ test('M-002-S21 shipped compat.json carries the contract and the budget.mjs hash
     { ...c.cliContracts, 'audit-portals': [] },
     {
       'check-liveness': ['--no-fallback', '--file', '--no-record'],
-      'set-status': ['--note', '--dry-run'],
+      'set-status': ['--row', '--note', '--dry-run'],
       'update-system': ['check', 'apply --confirm', 'dismiss --version'],
       doctor: ['--json'],
       'audit-portals': [],

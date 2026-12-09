@@ -4,6 +4,7 @@
 // children and a stub agent only.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { readRuns } from '../../lib/run-ledger.mjs';
 import { loadStudentConfig } from '../../lib/config.mjs';
@@ -111,4 +112,16 @@ test('S-32 the health line counts the personal scheduled.mjs failure notes as fa
   const withDaily = [...base, '- failed steps: scan (exit 1); the run went on with the rest', '', '### Scheduled run', '- daily step autopilot failed (exit 1); the run went on', ''].join('\n');
   assert.match(healthLine({ date: 'd', digestText: withDaily }), /failed steps 2/);
   assert.match(healthLine({ date: 'd', digestText: [...base, ''].join('\n') }), /^health d: OK \|.*failed steps 0/);
+});
+
+// Every set-status.mjs call names the tracker row with --row; compat.json must list each flag those calls pass, so a
+// release that drops one fails the compat review instead of every status change.
+test('X-01 compat.json set-status contract lists every flag the pack passes to set-status.mjs', () => {
+  const allowed = new Set(JSON.parse(readFileSync(join(PACK_ROOT, 'compat.json'), 'utf8')).cliContracts['set-status']);
+  const files = ['scripts/inbox.mjs', 'scripts/after-apply.mjs', 'lib/shared/applied-row.mjs'];
+  const passed = files.flatMap((f) => readFileSync(join(PACK_ROOT, f), 'utf8').split('\n')
+    .filter((l) => /'set-status\.mjs',\s*\[?\s*'--/.test(l))
+    .flatMap((l) => [...l.matchAll(/'(--[a-z-]+)'/g)].map((m) => `${f}: ${m[1]}`)));
+  assert.ok(passed.some((p) => p.endsWith(': --row')), passed.join('; '));
+  assert.deepEqual(passed.filter((p) => !allowed.has(p.split(': ')[1])), []);
 });
