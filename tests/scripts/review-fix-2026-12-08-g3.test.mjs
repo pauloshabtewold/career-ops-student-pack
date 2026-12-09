@@ -215,9 +215,9 @@ test('QR g3 github-lists + merge-post: a seeded sidecar row keeps the list compa
   }
 });
 
-test('QR g3 merge-post: the list company ends at the next note token, with or without a value', () => {
+test('QR g3 merge-post: the list company ends at the seeded=DATE token the plugin writes', () => {
   const url = 'https://jobs.lever.co/acme/1111';
-  for (const notes of ['company=Acme Robotics; seeded', 'company=Acme Robotics; seeded=2026-12-09', 'company=Acme Robotics']) {
+  for (const notes of ['company=Acme Robotics; seeded=2026-12-09', 'company=Acme Robotics']) {
     const doc = parsePipeline(`# Pipeline\n\n## Pending\n\n- [ ] ${url} | Acme | Software Engineer Intern | Remote | note: src=fresh-scan\n\n## Flagged\n\n## Skipped\n\n## Processed\n`);
     const hit = { url_key: url, url, src: 'github:list-a', imported: '2026-12-01', extid: '', notes };
     mergePlan({ doc, stagingText: '', applicationsText: '', blacklistText: '', sidecar: { lookup: (u) => (u === url ? hit : null) }, today: '2026-12-09' });

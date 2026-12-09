@@ -152,8 +152,8 @@ function joinSidecar(row, sidecar, stats) {
   let changed = false;
   if (!hit) return changed;
   // Upstream rebuilds the company from the job-site address (Pnc, Bocusa); the list's own company cell, kept in the
-  // sidecar, is the better name.
-  const listCompany = /^github:/.test(hit.src ?? '') ? /(?:^|;\s*)company=([^;]*)/.exec(hit.notes ?? '')?.[1]?.trim() : '';
+  // sidecar, is the better name. The capture runs to the next key=value token, so a ';' inside a company name stays.
+  const listCompany = /^github:/.test(hit.src ?? '') ? /(?:^|;\s*)company=(.*?)(?=;\s*\w+=|$)/.exec(hit.notes ?? '')?.[1]?.trim() : '';
   if (listCompany && listCompany !== row.company) {
     row.company = listCompany;
     changed = true;
