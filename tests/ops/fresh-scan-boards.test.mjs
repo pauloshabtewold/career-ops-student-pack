@@ -104,13 +104,14 @@ test('M-001-S4 Workday, SmartRecruiters, Workable and Recruitee boards stage onl
     assert.ok(calls.some((c) => c.url === `https://${WD_HOST}/wday/cxs/examplecorp/External/jobs` && c.method === 'POST'), 'Workday read by POST');
     const digest = r.read(`data/digest/fresh-${TODAY}.md`);
     assert.match(digest, /2 outside location_filter or max_posting_age_days/);
-    // A row the filters kept out is marked seen, so the next run neither stages nor judges it again.
+    // A row the filters kept out is never marked seen, so a widened filter brings it back; a second run the same day
+    // judges it again without staging it and without logging the drop twice.
     await run(paths);
     assert.equal(rowsOf(r.read('data/pipeline.md'), 'Pending').length, 5);
-    assert.match(r.read('data/fresh-seen.tsv'), /Operations-Intern_R2/);
+    assert.doesNotMatch(r.read('data/fresh-seen.tsv'), /Operations-Intern_R2/);
     const drops = r.read('data/filter-drops.tsv');
-    assert.match(drops, /fresh-location\t[^\n]*Operations-Intern_R2[^\n]*Berlin, Germany/);
-    assert.match(drops, /fresh-age\t[^\n]*Finance-Intern_R3/);
+    assert.equal(drops.match(/fresh-location\t[^\n]*Operations-Intern_R2[^\n]*Berlin, Germany/g)?.length, 1);
+    assert.equal(drops.match(/fresh-age\t[^\n]*Finance-Intern_R3/g)?.length, 1);
   }));
 
 // M-001-S5

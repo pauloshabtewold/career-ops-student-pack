@@ -38,6 +38,20 @@ const cell = (s) => String(s ?? '').replace(/\|/g, '/').replace(/\s+/g, ' ').tri
 const anyMatch = (patterns, text) => (patterns ?? []).some((p) => new RegExp(p, 'i').test(text));
 const realSleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// The ## Pending part of pipeline.md. Company+title pairs come from it and the staging file only: a title that sits in
+// Skipped or Processed and comes back under a new URL is a new requisition, so it is staged again; the merge step still
+// drops it when applications.md holds that company and title. Rows above the first heading count as Pending.
+function pendingLines(text) {
+  const out = [];
+  let inPending = true;
+  for (const l of text.split('\n')) {
+    const h = /^## (.+?)\s*$/.exec(l);
+    if (h) inPending = h[1] === 'Pending';
+    else if (inPending) out.push(l);
+  }
+  return out.join('\n');
+}
+
 // URLs and company+title pairs already known; read-only.
 export function knownState(dataDir, stagingText) {
   const urls = new Set();
@@ -48,7 +62,7 @@ export function knownState(dataDir, stagingText) {
     const u = line.split('\t', 1)[0].replace(/^'/, '');
     if (u.startsWith('http')) urls.add(urlKey(u));
   }
-  for (const txt of [readIf(join(dataDir, 'pipeline.md')), stagingText]) {
+  for (const txt of [pendingLines(readIf(join(dataDir, 'pipeline.md'))), stagingText]) {
     for (const l of txt.split('\n')) {
       if (!l.startsWith('- ') || !l.includes(' | ')) continue;
       const c = l.split('|').map((x) => x.trim());
