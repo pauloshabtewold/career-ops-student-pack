@@ -42,7 +42,7 @@ import { blank, matchQuestion, readProfileAnswers, valueAt } from '../lib/profil
 import { runResult } from '../lib/run.mjs';
 import { withTempDir } from '../lib/temp-dir.mjs';
 import { parseLiveness } from './liveness-sweep.mjs';
-import { check as factCheck } from '../lib/fact-gate.mjs';
+import { check as factCheck, claimSentences } from '../lib/fact-gate.mjs';
 import { clean } from '../lib/clean-text.mjs';
 import { checkAndReview } from '../lib/self-check.mjs';
 import { activeBullets, cvBullets, cvVocabulary, insertBankBullets } from '../lib/shared/bullet-bank.mjs';
@@ -707,6 +707,20 @@ export function previousLetters(dataDir, except) {
 // A file field's stated size limit ("PDF, max 2 MB", "max 500 KB"), else the default limit.
 const sizeLimit = (field) => sizeLimitBytes(`${field?.label ?? ''} ${field?.hint ?? ''}`);
 
+// checkAnswer grounds tools only in the cv vocabulary and lets a why-us answer name what the posting names, so "I ran
+// our services on Kubernetes" passed when the posting said Kubernetes. lib/fact-gate.mjs reads the cv as the letter's
+// gate does (cover.mjs): every sentence of an open answer, and the first-person claim sentences of a why-us answer,
+// whose other sentences quote the company fact from the posting. A why-us claim sentence often also names the company
+// or "your team" next to the tie, which checkAnswer already holds to the quoted fact, so only the gate's tool, number
+// and name findings count there.
+const companyRef = (term, gate) => [gate.company, gate.role].some((n) => n && term.toLowerCase() === String(n).toLowerCase()) || /^your\b/i.test(term);
+function answerGate(text, need, gate) {
+  const why = need.kind === 'why-us';
+  const checked = why ? claimSentences(text).join('\n') : text;
+  const terms = checked ? factCheck(checked, gate) : [];
+  return terms.filter((t) => !why || !companyRef(t, gate)).map((t) => `fact-gate: "${t}" is not in cv.md`);
+}
+
 // The writing call's drafts, checked: answers that pass become field values, the rest are asked; the letter and the
 // failed answers share one repair call while the job still has a write slot (two writing calls in all; the third call
 // of the reserve is the review). Returns { draft, answers: Map(id -> text), notes }.
@@ -714,12 +728,15 @@ export async function draftAnswers(ctx, { needs, draft, counter, jobText, row, r
   const notes = [];
   if (!needs.questions.length) return { draft, answers: new Map(), sources: new Map(), notes };
   const actx = { sources: [ctx.cv, ...ctx.ties], names: [row.company, role, ctx.candidate?.full_name].filter(Boolean), company: row.company, role, vocabulary: cvVocabulary(ctx.cv), companyText: jobText, ties: ctx.ties };
+  const gate = { cv: [ctx.cv, ...ctx.ties].join('\n'), posting: jobText, company: row.company, role };
   // A drafted answer gets the letter's writing-rule cleanup before its checks, so the text checked is the text filled.
   const cleaned = (a) => (a && typeof a.text === 'string' ? { ...a, text: clean(a.text) } : a);
   const judge = (d) =>
     needs.questions.map((q) => {
       const a = cleaned(d?.answers?.get(q.id));
-      return { q, a, res: checkAnswer(a, q, actx) };
+      const res = checkAnswer(a, q, actx);
+      if (a?.text) res.hard.push(...answerGate(a.text, q, gate).map((p) => `answer ${q.id}: ${p}`));
+      return { q, a, res };
     });
   let judged = judge(draft);
   const failed = judged.filter((j) => j.res.hard.length);

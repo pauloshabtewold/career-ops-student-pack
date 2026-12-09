@@ -149,13 +149,27 @@ function renderSection(section) {
   return out.join('\n');
 }
 
-// Sections in the given order first, then any others in cv.md order.
-export function renderHtml(cv, order = DEFAULT_ORDER, template = readFileSync(TEMPLATE, 'utf8')) {
+// A section that introduces the candidate leads, as on most resumes.
+const LEAD_SECTION = /^(?:(?:professional|career)\s+)?(?:summary|objective|profile)$/i;
+const wordsOf = (t) => t.toLowerCase().split(/[^a-z0-9+#]+/).filter(Boolean);
+
+// A summary first, then sections in the given order, then any others in cv.md order. A title matches an order entry
+// exactly, else when it holds the entry's words, so "Work Experience" and "Technical Skills" rank as Experience and
+// Skills instead of falling to the end.
+export function rankSections(sections, order = DEFAULT_ORDER) {
   const rank = (t) => {
-    const i = order.findIndex((o) => o.toLowerCase() === t.toLowerCase());
+    if (LEAD_SECTION.test(t.trim())) return -1;
+    const exact = order.findIndex((o) => o.toLowerCase() === t.toLowerCase());
+    if (exact !== -1) return exact;
+    const have = new Set(wordsOf(t));
+    const i = order.findIndex((o) => wordsOf(o).every((w) => have.has(w)));
     return i === -1 ? order.length : i;
   };
-  const sections = [...cv.sections].sort((a, b) => rank(a.title) - rank(b.title));
+  return [...sections].sort((a, b) => rank(a.title) - rank(b.title));
+}
+
+export function renderHtml(cv, order = DEFAULT_ORDER, template = readFileSync(TEMPLATE, 'utf8')) {
+  const sections = rankSections(cv.sections, order);
   const contact = cv.contact.map(linkOf).join(' | ');
   return template.replace(/\{\{name\}\}/g, esc(cv.name)).replace('{{contact}}', contact).replace('{{sections}}', sections.map(renderSection).join('\n'));
 }
