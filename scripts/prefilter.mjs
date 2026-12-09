@@ -14,14 +14,20 @@ import { resolvePaths } from '../lib/paths.mjs';
 import { effectiveTitleRules, loadMerged } from '../lib/presets.mjs';
 import { INTERN_TITLE, NEWGRAD_TITLE } from '../lib/title-patterns.mjs';
 import { anyDealbreaker, locationMismatch } from '../lib/jd-rules.mjs';
+import { LEAD_TITLE, MANAGER_TITLE, STAFF_TITLE } from '../lib/shared/job-filters.mjs';
 
 const ABOVE_ENTRY = [
-  [/\b(senior|sr\.?|staff|principal|distinguished|director|manager|head of)\b/i, 'above entry level'],
+  [/\b(senior|sr\.?|principal|distinguished|director|head of)\b/i, 'above entry level'],
+  // Staff and manager are read in context by the shared seniority rule: Staff Accountant, Staff Nurse, Product Manager
+  // Intern and Associate Product Manager are entry roles the presets search for.
+  [STAFF_TITLE, 'above entry level'],
+  [MANAGER_TITLE, 'above entry level'],
   // These follow "Associate" in senior titles that the early-career pattern would otherwise accept. Anchored to the start so
   // "Legal Intern, Office of the General Counsel" stays an internship; a reason of their own lets the parity harness tell
   // this pack-only rule apart from the shared one above.
   [/^\W*(?:(?:associate|assistant|deputy|executive)\s+)?(vice president|vp|chief|professor|general counsel)\b/i, 'senior title'],
-  [/\b(technical lead(er)?|tech lead|team lead|lead)\b/i, 'lead role'],
+  // A bare "lead" (Lead Generation Intern) is not a lead role.
+  [LEAD_TITLE, 'lead role'],
   [/\b(engineer|developer|analyst|scientist|level|grade)\s*(iii|iv|v|3|4|5)\b|\b(iii|iv)\b/i, 'level III+'],
 ];
 // Nursing programs name the student's school year "senior" ("Senior Nursing Student Extern"); that is not seniority.
