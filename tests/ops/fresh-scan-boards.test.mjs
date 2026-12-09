@@ -142,6 +142,7 @@ test('M-001-S7 when upstream scan.mjs lacks the filters rows are staged without 
     const digest = r.read(`data/digest/fresh-${TODAY}.md`);
     assert.equal(digest.match(/location_filter not applied \(upstream scan\.mjs has no buildLocationFilter\)/g)?.length, 1);
     assert.equal(digest.match(/max_posting_age_days not applied \(upstream scan\.mjs has no buildPostingAgeFilter\)/g)?.length, 1);
+    assert.equal(digest.match(/title_filter read as plain substrings \(upstream scan\.mjs has no buildTitleFilter\)/g)?.length, 1);
     assert.doesNotMatch(digest, /^-?\s*warning:/m);
   }, { scan: 'export const somethingElse = 1;\n' }));
 

@@ -609,6 +609,8 @@ export function upstreamFilter(jobs, { root, portalsDoc, runner, today }) {
   return { kept: jobs.filter((_, i) => !res.why[i]), filtered, dropped, missing: Array.isArray(res.missing) ? res.missing : [], titleOk: res.titleOk === true };
 }
 
+// Upstream reads short terms as words ("rn" never matches inside "Intern"); the substring fallback does not, so say so.
+const TITLE_FALLBACK_NOTE = 'fresh scan: title_filter read as plain substrings (upstream scan.mjs has no buildTitleFilter); update career-ops for word-anchored terms';
 const missingFilterNote = (name) => `fresh scan: ${name} not applied (upstream scan.mjs has no ${FILTER_NAMES[name]}); rows were staged without it`;
 
 // Appends the scan's lines to data/digest/fresh-<today>.md, a file of its own so the daily digest never erases them.
@@ -678,6 +680,8 @@ async function filterJobs({ paths, config, today, portalsDoc, runner, notes, job
   const loggedToday = new Set((await readDrops(paths.dataDir)).filter((r) => r.date === today).map((r) => `${r.rule}\t${r.url}`));
   await appendDrops(paths.dataDir, today, [...titleDrops, ...placeDrops].filter((d) => !loggedToday.has(`${d.rule}\t${d.row.url}`)));
   notes.push(...places.missing.map(missingFilterNote));
+  const tf = portalsDoc?.title_filter;
+  if (!places.titleOk && titles.kept.length && [tf?.positive, tf?.negative].some((l) => Array.isArray(l) && l.length)) notes.push(TITLE_FALLBACK_NOTE);
   return { jobs: [...known, ...kept], titles: titleDrops.length, places: placeDrops.length };
 }
 

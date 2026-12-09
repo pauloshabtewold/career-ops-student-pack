@@ -9,7 +9,7 @@ const ROLE = String.raw`(?:software |data |ml |machine learning |research |secur
 const SENIOR_RULES = [
   /\b(senior|sr\.?|principal|distinguished|director|head of|vice president|vp)\b/i,
   new RegExp(`\\bstaff ${ROLE}`, 'i'),
-  /\bnurse manager\b|^(?!.*\b(associate|assistant|junior|jr\.?|intern(ship)?|trainee|apm|co-?op|new[ -]?grad(uate)?|university|graduate|rotational)\b).*\bmanager\b/i,
+  /\bnurse manager\b|^(?!.*\b(associate|assistant|junior|jr\.?|intern(ship)?|trainee|apm|co-?op|new[ -]?grad(uate)?|university grad(uate)?|grad(uate)? (scheme|programme|rotation)|rotational)\b).*\bmanager\b/i,
   new RegExp(`\\b(tech lead|team lead|technical lead(?:er)?|lead ${ROLE})\\b`, 'i'),
   /\b(engineer|developer|analyst|scientist|level)\s*(iii|iv|v|3|4|5)\b/i,
 ];

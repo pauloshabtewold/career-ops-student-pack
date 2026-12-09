@@ -17,7 +17,8 @@ const ENTRY = ['Staff Accountant', 'Audit Staff - Assurance', 'Staff Nurse - New
   'Associate Marketing Manager', 'Program Manager Intern', 'Solutions Architect Intern', 'Lead Generation Intern', 'Product Manager Co-op',
   'Product Manager, New Grad', 'Technical Program Manager - University Graduate', 'Rotational Program Manager'];
 const SENIOR = ['Senior Software Engineer', 'Staff Software Engineer', 'Engineering Manager', 'Nurse Manager, New Grad Program', 'Lead Data Engineer',
-  'Tech Lead, Payments', 'Director of Finance', 'Software Engineer III'];
+  'Tech Lead, Payments', 'Director of Finance', 'Software Engineer III', 'University Recruiting Manager', 'Graduate Admissions Manager',
+  'Manager, University Relations', 'Graduate Program Manager'];
 
 const CYCLE = { today: '2026-12-09', phase: 'student', terms: [], newgrad_years: [2027], internship_years: [2027], experience_ceiling_years: 1 };
 const CONFIG = { dealbreakers: [], tracks: [{ kind: 'internship', graduation: '2027-05', resume_variant: 'a' }, { kind: 'newgrad', graduation: '2027-05', resume_variant: 'b' }] };
