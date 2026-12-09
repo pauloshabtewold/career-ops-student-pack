@@ -57,7 +57,7 @@ function setup({ apps = APPS, seen = [] } = {}) {
 const at = (user, domain) => `${user}@${domain}`;
 const msg = (id, from, subject, snippet, date = FRESH) => ({ id, from, subject, snippet, date });
 
-async function run(s, messages, { extra = [], backend = 'connector' } = {}) {
+async function run(s, messages, { extra = [], backend = 'connector', classify } = {}) {
   const input = join(s.root, 'msgs.json');
   writeFileSync(input, JSON.stringify(messages));
   const calls = [];
@@ -67,7 +67,7 @@ async function run(s, messages, { extra = [], backend = 'connector' } = {}) {
     return { code: 0, stdout: '' };
   };
   const argv = ['--backend', backend, '--input', input, '--root', s.root, '--data-dir', s.data, '--today', TODAY, ...extra];
-  const code = await main(argv, { runner, assessmentDomains: ASSESS, out: (l) => lines.push(String(l)) });
+  const code = await main(argv, { runner, assessmentDomains: ASSESS, out: (l) => lines.push(String(l)), ...(classify ? { classify } : {}) });
   const statusCalls = calls.filter((c) => c.argv[0] === 'set-status.mjs');
   return { code, calls, statusCalls, lines, text: lines.join('\n') };
 }
@@ -105,16 +105,28 @@ test('M-008-S6 a preset assessment sender gets set-status Assessment with an OA 
 });
 
 // M-008-S6
+// OD-09: Responded also needs a person's sender (not a role mailbox like recruiting@) and the agent's reply class.
 test('M-008-S6 a plain reply from a tracker company that asks nothing gets set-status Responded', async () => {
   const s = setup();
   try {
-    const m = msg('m-102', 'Contoso Analytics Recruiting <recruiting@contosoanalytics.example.com>', 'Re: question about the Analyst Intern role', 'Thanks for your note. The team sits in Austin and works hybrid, and the role is paid.');
-    const res = await run(s, [m]);
+    const m = msg('m-102', 'Dana Fixture <dana@contosoanalytics.example.com>', 'Re: question about the Analyst Intern role', 'Thanks for your note. The team sits in Austin and works hybrid, and the role is paid.');
+    const res = await run(s, [m], { classify: async () => 'reply' });
     assert.equal(res.statusCalls.length, 1);
     assert.ok(res.statusCalls[0].argv.includes('Responded'));
     assert.ok(!res.statusCalls[0].argv.includes('Assessment'));
   } finally {
     s.cleanup();
+  }
+  for (const [label, from, classify] of [['role mailbox', 'Contoso Analytics Recruiting <recruiting@contosoanalytics.example.com>', async () => 'reply'], ['no agent', 'Dana Fixture <dana@contosoanalytics.example.com>', undefined]]) {
+    const t = setup();
+    try {
+      const m = msg('m-102', from, 'Re: question about the Analyst Intern role', 'Thanks for your note. The team sits in Austin and works hybrid, and the role is paid.');
+      const res = await run(t, [m], { classify });
+      assert.equal(res.statusCalls.length, 0, label);
+      assert.ok(section(res.lines, /proposed status changes/i).some((l) => l.includes('m-102')), label);
+    } finally {
+      t.cleanup();
+    }
   }
 });
 
@@ -308,18 +320,19 @@ test('M-008-S11 the gmail-plugin backend runs plugins.mjs run gmail and says rep
   }
 });
 
-async function runWithStatusCode(s, messages, statusCode) {
+async function runWithStatusCode(s, messages, statusCode, classify = async () => 'reply') {
   const input = join(s.root, 'msgs.json');
   writeFileSync(input, JSON.stringify(messages));
   const lines = [];
   const runner = async (argv) => ({ code: argv[0] === 'set-status.mjs' ? statusCode : 0, stdout: '' });
   const argv = ['--backend', 'connector', '--input', input, '--root', s.root, '--data-dir', s.data, '--today', TODAY];
-  const code = await main(argv, { runner, assessmentDomains: ASSESS, out: (l) => lines.push(String(l)) });
+  const code = await main(argv, { runner, assessmentDomains: ASSESS, out: (l) => lines.push(String(l)), classify });
   return { code, lines };
 }
 
 const ASSESS_MSG = () => msg('m-201', 'Assessments <no-reply@mail.assess.example.com>', 'Northwind Robotics: your online assessment', 'Please complete the coding assessment by 2026-11-02.');
-const REPLY_MSG = () => msg('m-202', 'Contoso Analytics Recruiting <recruiting@contosoanalytics.example.com>', 'Re: question about the Analyst Intern role', 'Thanks for your note. The team sits in Austin and works hybrid, and the role is paid.');
+// A person's address: OD-09 keeps a role mailbox (recruiting@) reply a proposal.
+const REPLY_MSG = () => msg('m-202', 'Dana Fixture <dana@contosoanalytics.example.com>', 'Re: question about the Analyst Intern role', 'Thanks for your note. The team sits in Austin and works hybrid, and the role is paid.');
 
 // M-002-S1
 test('M-002-S1 a failed set-status for an assessment prints no marked notice and lists the failure', async () => {

@@ -193,12 +193,13 @@ test('OUT-05 OD-02 a reply for the older of two applications sets Responded on i
     writeFileSync(join(root, 'config', 'student.yml'), 'timezone: America/Chicago\npresets: []\n');
     writeFileSync(join(root, 'config', 'levers.yml'), 'T7: off\n');
     writeFileSync(join(root, 'data', 'applications.md'), ['# Applications', '', '| # | Date | Company | Role | Score | Status | PDF | Report | Notes |', '|---|---|---|---|---|---|---|---|---|', '| 1 | 2026-10-10 | Contoso Analytics | Analyst Intern | 4.0/5 | Applied | no | none | |', '| 2 | 2026-10-20 | Contoso Analytics | Data Engineering Intern | 4.1/5 | Applied | no | none | |', ''].join('\n'));
+    // OD-09: a Responded set needs a person's sender and the agent's reply class, so this run has both.
     const run = async (snippet, id) => {
       const input = join(root, `${id}.json`);
-      writeFileSync(input, JSON.stringify([{ id, from: 'Contoso Analytics Recruiting <recruiting@contosoanalytics.example.com>', subject: 'Re: your question', snippet, date: '2026-10-26T15:00:00.000Z' }]));
+      writeFileSync(input, JSON.stringify([{ id, from: 'Dana Fixture <dana@contosoanalytics.example.com>', subject: 'Re: your question', snippet, date: '2026-10-26T15:00:00.000Z' }]));
       const calls = [];
       const lines = [];
-      await inboxMain(['--backend', 'connector', '--input', input, '--root', root, '--data-dir', join(root, 'data'), '--today', '2026-10-27'], { runner: async (argv) => (calls.push(argv), { code: 0, stdout: '' }), assessmentDomains: [], out: (l) => lines.push(String(l)) });
+      await inboxMain(['--backend', 'connector', '--input', input, '--root', root, '--data-dir', join(root, 'data'), '--today', '2026-10-27'], { runner: async (argv) => (calls.push(argv), { code: 0, stdout: '' }), assessmentDomains: [], out: (l) => lines.push(String(l)), classify: async () => 'reply' });
       return { status: calls.filter((c) => c[0] === 'set-status.mjs'), text: lines.join('\n') };
     };
     const named = await run('Thanks for your note about the Analyst Intern role. The team sits in Austin and works hybrid.', 'm-g4-1');
