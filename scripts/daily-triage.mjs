@@ -49,8 +49,9 @@ import { leverOpts, resolve as resolveLever } from '../lib/levers.mjs';
 import { isRisky, riskReason, riskRules } from '../lib/posting-risk.mjs';
 import { loadCache, record as recordCache, status as cacheStatus } from '../lib/triage-cache.mjs';
 import { urlKey } from '../lib/url-key.mjs';
+import { postingId } from '../lib/shared/url-key.mjs';
 import { LockTimeoutError, acquireLock } from '../lib/dir-lock.mjs';
-import { parsePipeline, sectionRows } from '../lib/pipeline-md.mjs';
+import { SECTION_ORDER, parsePipeline, sectionRows } from '../lib/pipeline-md.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { createRobotsChecker } from '../lib/robots.mjs';
 import { withTempDir } from '../lib/temp-dir.mjs';
@@ -61,10 +62,11 @@ import { VERDICT_RE } from '../lib/triage-verdict.mjs';
 import { defaultRunner } from '../lib/upstream.mjs';
 import { formatCostLine } from '../lib/usage-cost.mjs';
 import { effectiveLimits } from './budget.mjs';
+import { isAggregatorUrl } from './merge-post.mjs';
 import { loadBank } from '../lib/bank-store.mjs';
 import { appendDrops, keyOfFromConfig, prefsFromConfig } from '../lib/job-prefs.mjs';
 import { activeBullets, bankFromCv, cvEducation } from '../lib/shared/bullet-bank.mjs';
-import { filterRows, parsePay, parseTracker, ruleHit, trackerIndex } from '../lib/shared/job-filters.mjs';
+import { companyTitleKey, filterRows, normName, parsePay, parseTracker, ruleHit, trackerIndex } from '../lib/shared/job-filters.mjs';
 import { PROMPT_VERSION, bankFingerprint, buildScorePrompt, readAnswer, scorePosting } from '../lib/shared/job-score.mjs';
 import * as likelihood from '../lib/shared/likelihood.mjs';
 import { amazonJobId, amazonJobText, amazonSearchUrl } from '../lib/shared/amazon-jobs.mjs';
@@ -383,6 +385,63 @@ export function dedupeRows(rows) {
   return { keep, dupes };
 }
 
+// Ported from personal's daily-triage knownPostings/knownDuplicates: merge-post keeps every Pending row and lets a
+// staged row through unless it repeats a twin it can see, so the twin already triaged, flagged, skipped, processed or in
+// the tracker is caught here, before a model call, not by a second triage of one opening.
+const DEAD_RE = /\bexpired=|\bexpired\b|\bclosed\b|\b404\b/i;
+// Company+title, or null when the company is unknown: a card whose company was not captured never merges on a common title.
+const knownKey = (company, title) => (normName(company) && normName(company) !== 'unknown' && title ? companyTitleKey(company, title) : null);
+const siteOf = (url) => {
+  try {
+    return new URL(urlKey(url) ?? '').hostname.replace(/^www\./, '');
+  } catch {
+    return '';
+  }
+};
+// A job board or alert host names no employer board, as merge-post's boardOf: a twin there never knocks out the
+// employer row, or the employer row queued next to a Flagged aggregator row is lost when that row expires.
+const boardOf = (url) => (isAggregatorUrl(url) ? '' : siteOf(url));
+// The shared filterRows rule: the same company and title on another employer board is one opening listed twice; on the
+// same board it is another opening (two reqs of one title) unless both carry one posting id (two spellings of one URL),
+// and a twin with no employer board proves neither.
+const samePosting = (a, b) => (urlKey(a) ?? a) === (urlKey(b) ?? b) || (postingId(a) !== null && postingId(a) === postingId(b));
+export const isTwinOf = (twin, url) => twin !== url && (samePosting(twin, url) || (Boolean(boardOf(twin)) && Boolean(siteOf(url)) && boardOf(twin) !== siteOf(url)));
+
+// company+title -> urls of every posting known outside the untriaged batch: triaged Pending, Flagged, Skipped and
+// Processed rows, and every tracker row (its number when it has no URL). An expired, closed or 404 pipeline row is left
+// out, so a live repost of its title under a new URL is scored.
+export function knownPostings(pipelineText, applicationsText = '') {
+  const known = new Map();
+  const add = (key, url) => key && known.set(key, [...(known.get(key) ?? []), url]);
+  const doc = parsePipeline(pipelineText || '# Pipeline\n');
+  for (const name of SECTION_ORDER) {
+    for (const { line, row } of sectionRows(doc, name)) {
+      if (name === 'Pending' && !row.notes.has('triage')) continue;
+      if (DEAD_RE.test(line)) continue;
+      add(knownKey(row.company, row.title), row.url);
+    }
+  }
+  for (const r of parseTracker(applicationsText)) add(knownKey(r.company, r.role), /^https?:\/\//.test(r.url) ? r.url : `tracker #${r.num}`);
+  return known;
+}
+
+// Untriaged rows that repeat a known posting (its url under another spelling, or its company+title on another employer
+// board) get a FAIL duplicate line and no model call; dropped holds the same rows for the drop log.
+export function knownDuplicates(rows, known) {
+  const lines = [];
+  const rest = [];
+  const dropped = [];
+  for (const r of rows) {
+    const key = knownKey(r.company, r.title);
+    const twin = key ? (known.get(key) ?? []).find((u) => isTwinOf(u, r.url)) : undefined;
+    if (twin) {
+      lines.push(ruleLine(r.url, `duplicate of ${twin}`));
+      dropped.push({ row: r, rule: 'duplicate', reason: `duplicate of ${twin}` });
+    } else rest.push(r);
+  }
+  return { lines, rest, dropped };
+}
+
 // The ghost rule's inputs from a row's notes: reposts= (fresh-scan's repost count) and the title's age in days, from
 // title_since= (the title's earliest scan date) or else posted=. A row without them, such as an alert-mail or Handshake
 // row, gives 0 for each.
@@ -690,15 +749,16 @@ export function freeFilters({ config, root, dataDir, today, left, levers }) {
   const exempt = new Set(Object.keys(config.rank?.company_caps ?? {}).map(keyOf));
   const index = trackerIndex(parseTracker(readIf(join(dataDir, 'applications.md'))), { today, keyOf, urlKeyOf: (u) => urlKey(u) ?? u, exempt });
   const { profile } = prefsFromConfig(config);
-  const res = filterRows(t13.keep, { profile, index, keyOf, urlKeyOf: (u) => urlKey(u) ?? u });
+  const known = knownDuplicates(t13.keep, knownPostings(readIf(join(dataDir, 'pipeline.md')), readIf(join(dataDir, 'applications.md'))));
+  const res = filterRows(known.rest, { profile, index, keyOf, urlKeyOf: (u) => urlKey(u) ?? u });
   const keep = res.kept.slice(0, Math.max(0, left));
-  const failLines = [...t13.dupes, ...res.dropped.map((d) => ruleLine(d.row.url, `rule ${d.rule}: ${d.reason}`))];
+  const failLines = [...t13.dupes, ...known.lines, ...res.dropped.map((d) => ruleLine(d.row.url, `rule ${d.rule}: ${d.reason}`))];
   const t13Drops = t13.dupes.map((l) => {
     const m = VERDICT_RE.exec(l);
     const row = all.find((r) => r.url === m?.[2]) ?? { url: m?.[2] ?? '', company: '', title: '' };
     return { row, rule: 'duplicate', reason: m?.[4] ?? 'duplicate' };
   });
-  return { keep, selected: keep, failLines, drops: [...t13Drops, ...res.dropped, ...res.held], heldCount: res.held.length };
+  return { keep, selected: keep, failLines, drops: [...t13Drops, ...known.dropped, ...res.dropped, ...res.held], heldCount: res.held.length };
 }
 
 async function triageToday({ config, configured, file, note, root, dataDir, packRoot, today, runner, platform, deadline, now, mayFetch, levers, source }) {

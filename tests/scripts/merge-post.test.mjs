@@ -1,7 +1,7 @@
 // Assumed CLI: node scripts/merge-post.mjs [--dry-run] --root R --data-dir D --today T. Files under data/:
 // pipeline.md, pipeline.staging.md, applications.md (markdown table), blacklist.md (urls anywhere in text),
 // scan-history.tsv (column order read from its header, columns url first_seen portal title company status),
-// student-rows.tsv (sidecar from lib/sidecar.mjs). Dropped rows are removed outright. Flagged rows keep their url text.
+// student-rows.tsv (sidecar from lib/sidecar.mjs). Skipped staged rows are not written. Flagged rows keep their url text.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { makeRoot, runScript, line, pipelineText, urlsOf, rowsOf, sectionText, jobUrl, TODAY } from '../helpers/script-harness.mjs';
@@ -104,19 +104,21 @@ test('M-004-S9 sidecar src, imported and extid join Pending notes where missing'
   }
 });
 
-// M-004-S9
-test('M-004-S9 rows whose company and title are already in applications.md or Pending are dropped, case and punctuation folded', () => {
+// M-004-S9. F-04: a Pending row is never removed, even one whose company and title were applied to; only staged rows
+// are skipped. The staged twin of a Pending row is on another board, since a same-board twin is a second opening.
+test('M-004-S9 staged rows whose company and title were applied to, or sit on another board in Pending, are skipped, case and punctuation folded', () => {
+  const lever = (n) => `https://jobs.lever.co/samplelabs/${n}`;
   const r = setup({
     pending: [
       line(jobUrl(1), 'EXAMPLE ROBOTICS', 'Software Engineer Intern'),
       line(jobUrl(2), 'Sample Labs', 'Backend Intern'),
       line(jobUrl(3), 'Fresh Co', 'Data Intern'),
     ],
-    staging: [line(jobUrl(4), 'sample labs', 'Backend  Intern!'), line(jobUrl(5), 'Other Co', 'Data Intern')],
+    staging: [line(lever(4), 'sample labs', 'Backend  Intern!'), line(jobUrl(5), 'Other Co', 'Data Intern'), line(lever(6), 'Example Robotics', 'Software Engineer, Intern')],
   });
   try {
     merge(r);
-    assert.deepEqual(urlsOf(r.read('data/pipeline.md'), 'Pending').sort(), [jobUrl(2), jobUrl(3), jobUrl(5)].sort());
+    assert.deepEqual(urlsOf(r.read('data/pipeline.md'), 'Pending').sort(), [jobUrl(1), jobUrl(2), jobUrl(3), jobUrl(5)].sort());
   } finally {
     r.cleanup();
   }
@@ -165,11 +167,13 @@ test('rows merge-post moves to Flagged carry flagged=<today>', () => {
   }
 });
 
-// M-004-S10
-test('M-004-S10 a Workday repost with a new requisition id is skipped', () => {
+// M-004-S10. F-02: another requisition id on the same tenant is another opening (one title, several reqs), so it is
+// queued; the -2 copy of a known requisition on another career site of the tenant is the repost that is skipped.
+test('M-004-S10 a Workday repost of a known requisition is skipped and a new requisition id is queued', () => {
   const r = setup({
     pending: [line(WD('examplecorp', 'R1001'), 'Example Corp', 'Software Engineer Intern', 'Austin, TX')],
     staging: [
+      line(WD('examplecorp', 'R1001-2'), 'Example Corp', 'Software Engineer Intern', 'Austin, TX'),
       line(WD('examplecorp', 'R2002'), 'Example Corp', 'Software Engineer Intern', 'Austin, TX'),
       line(WD('samplecorp', 'R3003'), 'Sample Corp', 'Software Engineer Intern', 'Austin, TX'),
     ],
@@ -177,8 +181,8 @@ test('M-004-S10 a Workday repost with a new requisition id is skipped', () => {
   try {
     merge(r);
     const text = r.read('data/pipeline.md');
-    assert.deepEqual(urlsOf(text, 'Pending').sort(), [WD('examplecorp', 'R1001'), WD('samplecorp', 'R3003')].sort());
-    assert.ok(!text.includes('R2002'));
+    assert.deepEqual(urlsOf(text, 'Pending').sort(), [WD('examplecorp', 'R1001'), WD('examplecorp', 'R2002'), WD('samplecorp', 'R3003')].sort());
+    assert.ok(!text.includes('R1001-2'));
   } finally {
     r.cleanup();
   }
