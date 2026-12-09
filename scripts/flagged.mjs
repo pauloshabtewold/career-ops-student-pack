@@ -115,8 +115,8 @@ export function resolveRow(doc, url, employerUrl) {
   const guardHeld = row.notes.get('flag') === 'review';
   for (const key of ['flag', 'flagged', 'reason', 'triage']) row.notes.delete(key);
   if (/^https?:\/\//.test(row.url)) row.notes.set('orig', row.url);
-  // A flag=review row is one the posting guard held and the student read: guard=cleared keeps the same flag from holding
-  // it again when daily-triage fetches it next, which would loop it back here and expire it to Skipped.
+  // A flag=review row is one the posting guard held and the student read: guard=cleared keeps any guard flag from
+  // holding it again when daily-triage fetches it next, which would loop it back here and expire it to Skipped.
   if (guardHeld) row.notes.set('guard', 'cleared');
   const moved = { ...row, bullet: true, checkbox: ' ', url: employerUrl };
   block.lines.splice(hit.index, 1);

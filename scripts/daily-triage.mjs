@@ -266,8 +266,9 @@ const expiredLine = (url, evidence) => `TRIAGE: EXPIRED | ${url} | 0.0 | ${oneLi
 // flagged posting before the call instead (preModel), so this serves the one-posting --recheck.
 const GUARD_REASON_CHARS = 160;
 const anomalyReason = (flags) => oneLine(`ANOMALY: posting text addresses the reader: ${flags.map((f) => `"${f}"`).join(' / ').replace(/\|/g, '/')}`, GUARD_REASON_CHARS);
-// guard=cleared is the note flagged.mjs resolve leaves on a row a person read and released after the guard held it, so
-// the same guard flag on the next fetch does not hold it again.
+// guard=cleared is the note flagged.mjs resolve leaves on a row a person read and released after the guard held it:
+// from then on no guard flag holds that row again, the one they cleared or any a later edit of the posting adds. The
+// flagged lines are still dropped from the text (withoutFlagged), so a one-line injection never reaches the model.
 export const guardCleared = (row) => row.notes?.get('guard') === 'cleared';
 export function holdFlagged(lines, flagsByUrl) {
   let passed = 0;

@@ -28,11 +28,13 @@ export function judgmentPattern(keywords, match = 'word') {
 // Whether a Skipped row's reason is a judgment call worth a second look. Shared with tools/parity-compare.mjs so the
 // parity explanation applies exactly what pickRows applies. Mechanical title filters are not judgment calls, so this
 // always rejects them; no config key re-enables them. excludeReasons only narrow the set. A reason that named only weak
-// scam rules (lib/posting-risk.mjs WEAK_ONLY_REASON) is re-checked too: those rules no longer fail a posting alone.
+// scam rules (lib/posting-risk.mjs WEAK_ONLY_REASON) is re-checked too: those rules no longer fail a posting alone. Any
+// other scam FAIL stays out, even where a keyword matches inside a rule name ('pay' in scam-payment): the scam rules are
+// deterministic and not a judgment call.
 export function reasonPredicate({ keywords = DEFAULT_JUDGMENT_KEYWORDS, keywordMatch = 'word', excludeReasons = [] } = {}) {
   const re = judgmentPattern(keywords, keywordMatch);
   const excluded = excludeReasons.map((p) => new RegExp(p, 'i'));
-  return (reason) => Boolean(reason) && !/^Title pre-filter/i.test(reason) && (re.test(reason) || WEAK_ONLY_REASON.test(reason)) && !excluded.some((x) => x.test(reason));
+  return (reason) => Boolean(reason) && !/^Title pre-filter/i.test(reason) && (WEAK_ONLY_REASON.test(reason) || (!/^rule scam:/i.test(reason) && re.test(reason))) && !excluded.some((x) => x.test(reason));
 }
 
 // The pick options for a loaded config; tools/parity.mjs hands the same object to compareFailAudit.
