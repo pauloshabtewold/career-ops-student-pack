@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Hourly fresh-jobs scan with zero model calls. It reads the public Greenhouse, Lever, Ashby, Workday, SmartRecruiters,
 // Workable and Recruitee boards of the companies in portals.yml (lib/ats-boards.mjs), keeps only postings not seen before
-// (data/fresh-seen.tsv), drops rows already in the queue by url key or company plus title, drops titles the free title
+// (data/fresh-seen.tsv), drops rows already in the queue by url key or by company plus title on the same board host on
+// an open Pending row, drops titles the free title
 // rules reject (prefilter.mjs's rules with the merged preset title_rules, plus the portals title_filter) and rows outside
 // the portals location_filter or older than max_posting_age_days, then merges the rest into Pending under the pipeline
 // lock and runs the free prefilter rules on them. Every drop is logged in data/filter-drops.tsv (rules fresh-title,
@@ -25,7 +26,8 @@
 // the title's earliest scan date is kept (title_since= note) beside the posting's own date (posted= note); daily-triage
 // passes the count and the title's age to the ghost rule. A repost dropped by the company-plus-title dedupe is still
 // recorded in the seen file and refreshes those notes on its title's Pending row. The first scan of a board adds only
-// the newest fresh_first_scan (default 25) open postings and marks the rest seen.
+// the newest fresh_first_scan (default 25) open postings that pass the filters and marks the rest seen. A filtered-out
+// posting is never marked seen: it is read again on the next scan, so a widened filter brings it back.
 // Usage: fresh-scan.mjs [--linkedin] [--first-scan N] [--linkedin-window hour|week --search TEXT] [--root R] [--data-dir D] [--today YYYY-MM-DD] [--log-file F]
 // --first-scan N replaces fresh_first_scan for this run (scripts/backfill.mjs passes backfill.first_scan).
 // --linkedin-window with --search reads one LinkedIn page for that search text, looking back an hour or a week, in place
@@ -48,7 +50,7 @@ import { createClock } from '../lib/clock.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { readCycle } from '../lib/cycle-file.mjs';
 import { withLock } from '../lib/dir-lock.mjs';
-import { appendDrops } from '../lib/job-prefs.mjs';
+import { appendDrops, readDrops } from '../lib/job-prefs.mjs';
 import { isOn } from '../lib/levers.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { appendLines, ensureSections, formatRow, getSection, parsePipeline, sectionRows, serializePipeline } from '../lib/pipeline-md.mjs';
@@ -83,6 +85,9 @@ const SECTIONS = ['Pending', 'Flagged', 'Skipped', 'Processed'];
 // Multi-page boards read per run; a Workday board costs one POST per page, and an hourly run must end well inside its
 // 0 to 10 minute jitter window even with dozens of hospital boards tracked.
 export const MULTI_PAGE_CAP = 15;
+// One board request's time limit. Workday and SmartRecruiters pages can take well over the 8 s robots.txt limit, and a
+// timed-out board is skipped for the whole run.
+const BOARD_TIMEOUT_MS = 30 * 1000;
 // config fresh_multi_page_boards (0 or more) when set, else MULTI_PAGE_CAP: the multi-page boards one run reads.
 export const multiPageCap = (config) => (Number.isInteger(config?.fresh_multi_page_boards) && config.fresh_multi_page_boards >= 0 ? config.fresh_multi_page_boards : MULTI_PAGE_CAP);
 // The multi-page board the next run starts at, so every tracked board is read in turn.
@@ -132,19 +137,36 @@ const knownCompany = (c) => Boolean(String(c ?? '').trim()) && !/^unknown$/i.tes
 // Company plus title, or null when the company is unknown (a LinkedIn card whose company neither a company link nor the
 // page text named): those rows dedupe on their job id alone, so two different postings with one common title both stay.
 export const titleKey = (r) => (knownCompany(r.company) ? `${String(r.company).toLowerCase().trim()}|${String(r.title).toLowerCase().trim()}` : null);
+const hostKey = (url) => {
+  try {
+    return new URL(String(url)).hostname.toLowerCase().replace(/^www\./, '');
+  } catch {
+    return '';
+  }
+};
+// titleKey on one board host: one title on two sites can be two different openings, so the queue dedupe keys on the
+// host too. The seen file keeps titleKey, so the repost history still counts a title across hosts.
+export const siteTitleKey = (r) => {
+  const tk = titleKey(r);
+  return tk && hostKey(r.url) ? `${hostKey(r.url)}|${tk}` : null;
+};
 
 // Splits postings not seen by an earlier scan and not in the pipeline by url key into new rows and title repeats (T13).
-// A repeat is a new url key whose company plus title is already in the pipeline or taken earlier in this scan: it stays
-// out of the queue but is recorded in the seen file, so a title reposted on later scan dates builds up a repost count.
+// A repeat is a new url key whose site title key is already on an open Pending row or taken earlier in this scan: it
+// stays out of the queue but is recorded in the seen file, so a title reposted on later scan dates builds up a repost
+// count. Url keys come from every section; the site title key only from open Pending rows, the rows mergeRows can raise
+// a reposts= note on. A title that sits in Skipped, Flagged or Processed and comes back under a new URL is a relisting
+// and is queued, not swallowed. A row with no section (a test fixture) counts as Pending.
 // Company plus title is compared here, before rows enter the queue, and not in daily-triage (RULING SHOULD-9).
 export function splitNew(jobs, { seen, pipelineRows }) {
-  const inPipeline = new Set(pipelineRows.flatMap((r) => [urlKey(r.url), titleKey(r)]).filter(Boolean));
+  const open = (r) => (r.section ?? 'Pending') === 'Pending' && !['x', '!'].includes(r.checkbox);
+  const inPipeline = new Set(pipelineRows.flatMap((r) => [urlKey(r.url), open(r) ? siteTitleKey(r) : null]).filter(Boolean));
   const fresh = [];
   const repeats = [];
   const taken = new Set();
   for (const j of jobs) {
     const key = urlKey(j.url);
-    const tk = titleKey(j);
+    const tk = siteTitleKey(j);
     if (!key || seen.has(key) || inPipeline.has(key) || taken.has(key)) continue;
     taken.add(key);
     if (tk && (inPipeline.has(tk) || taken.has(tk))) {
@@ -289,7 +311,7 @@ async function mergeRows(dataDir, rows, today, { repeatTitles = new Set(), allSe
     const fresh = rows.filter((r) => !present.has(urlKey(r.url)));
     const pending = getSection(doc, 'Pending');
     for (const { index, row } of sectionRows(doc, 'Pending')) {
-      const hist = repeatTitles.has(titleKey(row)) && queuedHistory(row, allSeen);
+      const hist = repeatTitles.has(siteTitleKey(row)) && queuedHistory(row, allSeen);
       if (!hist) continue;
       row.notes.set('reposts', String(hist.reposts));
       row.notes.set('title_since', hist.titleSince);
@@ -436,34 +458,48 @@ function readPipelineRows(dataDir) {
   const file = join(dataDir, 'pipeline.md');
   if (!existsSync(file)) return [];
   const doc = parsePipeline(readFileSync(file, 'utf8'));
-  return SECTIONS.flatMap((s) => sectionRows(doc, s).map(({ row }) => row));
+  return SECTIONS.flatMap((s) => sectionRows(doc, s).map(({ row }) => ({ ...row, section: s })));
 }
 
 function boardKey(b) {
   return `${b.kind}:${b.slug}`;
 }
 
-// Board rows tagged with their board key. On the first scan of a board (no seen row names it) only the newest
-// `firstMax` postings go on; the rest come back in `seedOnly`, to be marked seen without entering the queue.
-async function readBoards(boards, fetchFn, notes, { seenBoards, firstMax, today }) {
+// Board rows tagged with their board key, and the keys of the boards no seen row names yet (their first scan).
+async function readBoards(boards, fetchFn, notes, { seenBoards, today }) {
   const jobs = [];
-  const seedOnly = [];
+  const firstBoards = new Set();
   let boardFailures = 0;
   for (const b of boards) {
     try {
       const rows = (await readBoard(b, fetchFn, { today })).map((j) => ({ ...j, board: boardKey(b) }));
-      if (seenBoards.has(boardKey(b)) || rows.length <= firstMax) jobs.push(...rows);
-      else {
-        const newest = [...rows].sort((x, y) => String(y.posted ?? '').localeCompare(String(x.posted ?? '')));
-        jobs.push(...newest.slice(0, firstMax));
-        seedOnly.push(...newest.slice(firstMax));
-      }
+      jobs.push(...rows);
+      if (!seenBoards.has(boardKey(b))) firstBoards.add(boardKey(b));
     } catch (err) {
       boardFailures += 1;
       notes.push(`fresh scan: ${b.company} board failed (${String(err.message).split('\n')[0]}); the other boards still scanned`);
     }
   }
-  return { jobs, seedOnly, boardFailures };
+  return { jobs, firstBoards, boardFailures };
+}
+
+// On the first scan of a board only its newest `firstMax` postings that passed the filters go on; the rest come back in
+// `seedOnly`, to be marked seen without entering the queue. It runs after the filters, so the newest matching postings
+// are kept even when newer off-filter postings fill the board.
+export function firstScanSplit(jobs, { firstBoards, firstMax }) {
+  const keep = [];
+  const byBoard = new Map();
+  for (const j of jobs) {
+    if (!firstBoards.has(j.board)) keep.push(j);
+    else byBoard.set(j.board, [...(byBoard.get(j.board) ?? []), j]);
+  }
+  const seedOnly = [];
+  for (const rows of byBoard.values()) {
+    const newest = rows.length <= firstMax ? rows : [...rows].sort((x, y) => String(y.posted ?? '').localeCompare(String(x.posted ?? '')));
+    keep.push(...newest.slice(0, firstMax));
+    seedOnly.push(...newest.slice(firstMax));
+  }
+  return { keep, seedOnly };
 }
 
 const FRESH_TITLE_RULE = 'fresh-title';
@@ -519,11 +555,12 @@ export const FILTER_SCRIPT = [
   "const loc = input.location_filter === undefined ? null : typeof m.buildLocationFilter === 'function' ? m.buildLocationFilter(input.location_filter) : (missing.push('location_filter'), null);",
   "const age = input.max_posting_age_days === undefined ? null : typeof m.buildPostingAgeFilter === 'function' ? m.buildPostingAgeFilter(input.max_posting_age_days, input.now) : (missing.push('max_posting_age_days'), null);",
   // The row goes in as the offer too, as upstream's scan passes the job, so workplace_policy reads the same fields.
-  "const why = input.rows.map((r) => (loc && !loc(r.location, r.url, r.title, r) ? 'location' : age && !age(r.postedMs ?? undefined) ? 'age' : null));",
+  "const why = input.rows.map((r) => (loc && !r.skipLocation && !loc(r.location, r.url, r.title, r) ? 'location' : age && !age(r.postedMs ?? undefined) ? 'age' : null));",
   `process.stdout.write('${FILTER_MARK}' + JSON.stringify({ why, missing }) + '\\n');`,
 ].join('\n');
 
-// The portals location_filter and max_posting_age_days applied through upstream scan.mjs. Returns { kept, filtered,
+// The portals location_filter and max_posting_age_days applied through upstream scan.mjs. A row marked check=location
+// (Workday's "N Locations") skips the location test: its place is one city from the URL path, not its real list. Returns { kept, filtered,
 // dropped ({ row, rule, reason } for the drop log), missing } where missing names each configured filter that could
 // not be loaded (rows then pass it).
 export function upstreamFilter(jobs, { root, portalsDoc, runner, today }) {
@@ -534,7 +571,7 @@ export function upstreamFilter(jobs, { root, portalsDoc, runner, today }) {
   const scanFile = join(root, 'scan.mjs');
   if (!existsSync(scanFile)) return { kept: jobs, filtered: [], dropped: [], missing: Object.keys(config) };
   const now = Date.parse(`${today}T23:59:59Z`);
-  const rows = jobs.map((j) => ({ location: j.location ?? '', url: j.url, title: j.title, postedMs: isDay(j.posted) ? Date.parse(`${j.posted}T12:00:00Z`) : null }));
+  const rows = jobs.map((j) => ({ location: j.location ?? '', url: j.url, title: j.title, postedMs: isDay(j.posted) ? Date.parse(`${j.posted}T12:00:00Z`) : null, skipLocation: j.check === 'location' }));
   let out;
   try {
     out = withTempDir('fresh-filter-', (dir) => {
@@ -589,16 +626,17 @@ async function runPrefilter(paths, config, today) {
 // The new postings among jobs go into Pending (with their repost history), every posting read is marked seen, and the
 // free rules run on what was added. The fresh scan and a LinkedIn page read in a session (lib/linkedin-read.mjs) both
 // end here, so a job card is queued the same way whichever read found it. Returns { fresh, seed, added, failed }.
-// dropped: postings a filter kept out of the queue; they are marked seen so the next scan does not judge them again.
-export async function ingestJobs({ paths, config, today, jobs, seedOnly = [], dropped = [], seenRows: given = null }) {
+// Postings a filter kept out never get here, so they are read and judged again on the next scan: a widened filter, a
+// changed preset or the next cycle brings them back.
+export async function ingestJobs({ paths, config, today, jobs, seedOnly = [], seenRows: given = null }) {
   const seenFile = join(paths.dataDir, SEEN_FILE);
   const seenRows = given ?? (await readTsv(seenFile)).rows;
   const seen = new Set(seenRows.map((r) => r.url_key));
   const split = freshOf(jobs, { seen, pipelineRows: readPipelineRows(paths.dataDir) });
   const fresh = withHistory(split.fresh, seenRows, today);
   const seed = seedOnly.filter((j) => !seen.has(urlKey(j.url)));
-  const newSeen = [...fresh, ...split.repeats, ...seed, ...dropped.filter((j) => !seen.has(urlKey(j.url)))].map((j) => seenRow(j, today));
-  const repeatTitles = new Set(split.repeats.map(titleKey).filter(Boolean));
+  const newSeen = [...fresh, ...split.repeats, ...seed].map((j) => seenRow(j, today));
+  const repeatTitles = new Set(split.repeats.map(siteTitleKey).filter(Boolean));
   const added = fresh.length || repeatTitles.size ? await mergeRows(paths.dataDir, fresh, today, { repeatTitles, allSeen: [...seenRows, ...newSeen] }) : 0;
   await appendTsv(seenFile, SEEN_HEADER, newSeen);
   const failed = added ? await runPrefilter(paths, config, today) : 0;
@@ -606,18 +644,19 @@ export async function ingestJobs({ paths, config, today, jobs, seedOnly = [], dr
 }
 
 // The board postings not seen before, run through the title rules, then the upstream location and age filters. Every
-// drop is logged for the filter report (fresh-title, fresh-location, fresh-age). Returns { jobs (kept, plus every
-// posting seen before, which ingestJobs skips), dropped, titles, places }.
+// drop is logged for the filter report (fresh-title, fresh-location, fresh-age). Dropped rows are read again every
+// hour, so each url and rule is logged once a day; the weekly report counts a url once per rule anyway. Returns
+// { jobs (kept, plus every posting seen before, which ingestJobs skips), titles, places }.
 async function filterJobs({ paths, config, today, portalsDoc, runner, notes, jobs, seen }) {
   const unseen = jobs.filter((j) => !seen.has(urlKey(j.url)));
   const known = jobs.filter((j) => seen.has(urlKey(j.url)));
   const merged = loadMerged(config.presets ?? [], { root: paths.root });
   const titles = titleSplit(unseen, { merged, config, cycle: readCycle(join(paths.dataDir, 'student-cycle.json')), titleFilter: portalsDoc?.title_filter });
-  await appendDrops(paths.dataDir, today, titles.dropped);
   const places = upstreamFilter(titles.kept, { root: paths.root, portalsDoc, runner, today });
-  await appendDrops(paths.dataDir, today, places.dropped);
+  const loggedToday = new Set((await readDrops(paths.dataDir)).filter((r) => r.date === today).map((r) => `${r.rule}\t${r.url}`));
+  await appendDrops(paths.dataDir, today, [...titles.dropped, ...places.dropped].filter((d) => !loggedToday.has(`${d.rule}\t${d.row.url}`)));
   notes.push(...places.missing.map(missingFilterNote));
-  return { jobs: [...known, ...places.kept], dropped: [...titles.dropped.map((d) => d.row), ...places.filtered], titles: titles.dropped.length, places: places.filtered.length };
+  return { jobs: [...known, ...places.kept], titles: titles.dropped.length, places: places.filtered.length };
 }
 
 /**
@@ -634,6 +673,7 @@ export async function freshScan({ paths, today, deps = {}, linkedinOnly = false,
     ...(deps.robots ? { checker: deps.robots } : {}),
     ...(deps.sleep ? { sleep: deps.sleep } : {}),
     gapMs: effectiveLimits(config).values.request_gap_ms,
+    timeoutMs: BOARD_TIMEOUT_MS,
   });
   const portalsText = existsSync(paths.portalsFile) ? readFileSync(paths.portalsFile, 'utf8') : '';
   const portalsDoc = portalsText.trim() ? yaml.load(portalsText) : {};
@@ -654,14 +694,14 @@ export async function freshScan({ paths, today, deps = {}, linkedinOnly = false,
   const seenFile = join(paths.dataDir, SEEN_FILE);
   const seenRows = (await readTsv(seenFile)).rows;
   const seenBoards = new Set(seenRows.map((r) => r.board).filter(Boolean));
-  const read = await readBoards(boards, fetchFn, notes, { seenBoards, firstMax: firstScan ?? config.fresh_first_scan ?? 25, today });
-  const { seedOnly, boardFailures } = read;
+  const read = await readBoards(boards, fetchFn, notes, { seenBoards, today });
+  const { boardFailures } = read;
   const filtered = await filterJobs({ paths, config, today, portalsDoc, runner, notes, jobs: read.jobs, seen: new Set(seenRows.map((r) => r.url_key)) });
-  const jobs = filtered.jobs;
+  const { keep: jobs, seedOnly } = firstScanSplit(filtered.jobs, { firstBoards: read.firstBoards, firstMax: firstScan ?? config.fresh_first_scan ?? 25 });
   const probe = deps.probe !== undefined ? deps.probe : readProbeRecord(paths);
   const linkedin = await linkedinFresh({ paths, config, runner, notes, sleep, rng: deps.rng, nowFn: deps.now ?? (() => new Date()), force: linkedinOnly, linkedinGuard: deps.linkedinGuard ?? null, explicit: linkedinSearch ? explicitSearch({ config, ...linkedinSearch }) : null, probe, today, deps });
   // finishFresh already queued the LinkedIn cards and appended them to the seen file, so the boards re-read it.
-  const { seed, added: boardAdded, failed } = await ingestJobs({ paths, config, today, jobs, seedOnly, dropped: filtered.dropped, seenRows: linkedin.pages ? null : seenRows });
+  const { seed, added: boardAdded, failed } = await ingestJobs({ paths, config, today, jobs, seedOnly, seenRows: linkedin.pages ? null : seenRows });
   const newLinkedin = linkedin.added ?? 0;
   const added = boardAdded + newLinkedin;
   const linkedinLine = linkedin.pages && linkedin.read !== undefined ? [`fresh LinkedIn page: ${linkedin.read} job card(s) read, ${newLinkedin} new row(s) in Pending noted src=fresh-linkedin`] : [];
