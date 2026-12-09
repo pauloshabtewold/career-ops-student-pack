@@ -40,7 +40,7 @@ const HOUR_MS = 3600000;
 const DAY_MS = 86400000;
 const LAST_PASS = '.student-inbox-last-pass';
 const STUCK_DAYS = 7;
-// Ids a pass read while it left mail unread at the cap (one per line). The window holds while this file exists, and the
+// Ids a pass handled while it left mail unread at the cap (one per line). The window holds while this file exists, and the
 // next pass skips these ids so its cap goes to the mail left unread; a pass that reads everything removes it.
 const OVERFLOW_FILE = '.student-inbox-overflow';
 const OVERFLOW_IDS = 200;
@@ -315,7 +315,12 @@ async function stageAndApply({ paths, today, answer, runner, now, last, inboxDep
     const holdFailed = Boolean(result.counts?.failed) && !stuck;
     const holdOverflow = answer.notRead > 0;
     if (holdOverflow) {
-      appendFileSync(overflow, `${messages.map((m) => m.id).join('\n')}\n`);
+      // Only ids inbox.mjs marked seen are skipped next time: a mail whose status update failed stays unseen so the next
+      // pass reads it again (the ISS-16 retry), and skipping it would lose it once the window moves.
+      const seenFile = join(paths.dataDir, '.student-inbox-seen');
+      const seen = new Set(existsSync(seenFile) ? readFileSync(seenFile, 'utf8').split('\n').map((l) => l.trim()) : []);
+      const handled = messages.map((m) => m.id).filter((id) => seen.has(id));
+      if (handled.length) appendFileSync(overflow, `${handled.join('\n')}\n`);
       lines.push(`- ${answer.notRead} left unread at the cap; window not moved, so the next pass skips the mail read now and reads them`);
     }
     if (holdFailed) lines.push(`- ${result.counts.failed} status update(s) failed; window not moved, so the next pass reads this mail again`);

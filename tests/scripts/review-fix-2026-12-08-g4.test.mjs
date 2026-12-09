@@ -232,6 +232,28 @@ test('OUT-07 mail left unread at the cap holds the window, and the next pass ski
   }
 });
 
+test('OUT-07 ISS-16 on a cap day a mail whose status update failed stays out of the skip list, so the next pass retries it', async () => {
+  const r = makeInboxRoot();
+  try {
+    const reject = msg('o-1701', 'Northwind Robotics Recruiting <recruiting@northwindrobotics.example.com>', 'Update on your application', 'We have decided to move forward with other candidates for this role.');
+    const plain = msg('p-702', 'Friend <friend@example.org>', 'Hello', 'Lunch on Friday?');
+    const classifier = JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'rejection', usage: { input_tokens: 10, output_tokens: 1 } });
+    const agent = (messages, notRead) => ({ claude: (args) => (args.includes('stream-json') ? claudeStream({ answer: answerText(messages, notRead) }) : classifier) });
+    const failing = { runner: async (argv) => ({ code: argv[0] === 'set-status.mjs' ? 1 : 0, stdout: '' }) };
+    await runPass(r, { inboxPass, handlers: agent([reject, plain], 5), inboxDeps: failing });
+    assert.equal(r.exists('data/.student-inbox-last-pass'), false, 'the window did not move');
+    assert.deepEqual(r.read('data/.student-inbox-overflow').trim().split('\n'), ['p-702'], 'only the handled mail is skipped next time');
+    const second = await runPass(r, { inboxPass, handlers: agent([reject], 0) });
+    const prompt = JSON.stringify(second.calls.claude[0]);
+    assert.match(prompt, /were read already: leave them out and do not count them toward the 40-message cap: p-702/);
+    assert.doesNotMatch(prompt, /o-1701/, 'the failed mail is not on the skip list');
+    assert.ok(second.statusCalls.some((c) => c.argv[0] === 'set-status.mjs'), 'the rejection is retried');
+    assert.equal(r.exists('data/.student-inbox-last-pass'), true, 'the retried pass moves the window');
+  } finally {
+    r.cleanup();
+  }
+});
+
 // ---- OUT-08 ----
 
 test('OUT-08 OD-04 a session round drafts nothing for a contact with an outreach item waiting', async () => {
