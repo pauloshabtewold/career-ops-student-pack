@@ -409,7 +409,7 @@ test('a rejection from the tracked company domain, confirmed by the classifier, 
     await main(['--backend', 'connector', '--input', input, '--root', s.root, '--data-dir', s.data, '--today', TODAY], { runner, assessmentDomains: ASSESS, out: (l) => lines.push(String(l)), classify: async () => 'rejection' });
     const status = calls.filter((c) => c.argv[0] === 'set-status.mjs');
     assert.equal(status.length, 1, lines.join('\n'));
-    assert.deepEqual(status[0].argv.slice(1, 3), ['1', 'Rejected']);
+    assert.deepEqual(status[0].argv.slice(1, 4), ['--row', '1', 'Rejected']);
     assert.match(status[0].argv[status[0].argv.indexOf('--note') + 1], /prior status Applied/);
   } finally {
     s.cleanup();

@@ -23,6 +23,7 @@
       "--no-record"
     ],
     "set-status": [
+      "--row",
       "--note",
       "--dry-run"
     ],

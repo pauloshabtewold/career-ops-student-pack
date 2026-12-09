@@ -8,7 +8,8 @@
 //                  [--root R] [--data-dir D] [--today YYYY-MM-DD] [--dry-run] [--propose-only] [--resolve] [--classify-outcomes]
 // --resolve looks each alert job up on the employer's own public board (Greenhouse, Lever or Ashby), so the row can
 // reach Pending with the employer's URL; it reads robots.txt first and makes at most RESOLVE_LOOKUPS requests per run.
-// Status changes go only through upstream set-status.mjs. Seen message ids live in data/.student-inbox-seen.
+// Status changes go only through upstream set-status.mjs, always with --row: a bare tracker number is refused (exit 3)
+// once the row and report counters have drifted apart. Seen message ids live in data/.student-inbox-seen.
 // Outcome mail (rejection, interview, offer) sets the status itself when lib/outcome-rules.mjs decides it, logging the
 // prior status in the note; anything less certain stays a proposal. --classify-outcomes lets the configured agent
 // classify outcome-candidate mail (the T7-off path); callers that may spend tokens pass it, so a plain run stays zero-AI.
@@ -172,7 +173,7 @@ async function applyStatus({ m, c }, env) {
   else if (!UPGRADABLE.test(row.status)) out.proposed.push(`- ${m.id} ${c.company}: ${PROPOSAL_TEXT.held}`);
   else if (flags.proposeOnly || flags.dryRun) out.proposed.push(`- ${m.id} ${c.company}: set ${status}`);
   else {
-    const args = ['set-status.mjs', row.num, status, '--note', c.note];
+    const args = ['set-status.mjs', '--row', String(row.num), status, '--note', c.note];
     const res = await runner(args, { cwd: paths.root });
     if (res.code !== 0) out.failedIds.add(m.id);
     out.applied.push(res.code === 0 ? `- ${m.id} ${c.company}: ${status}` : `- ${m.id} ${c.company}: set-status failed (exit ${res.code})`);
@@ -207,7 +208,7 @@ async function applyReply({ m, c }, env) {
   const agent = await env.classify(mail, { role: row.role });
   if (agent !== 'reply') return hold(agent === null ? 'the agent call failed' : `agent said ${agent}`);
   const prior = row.status;
-  const res = await runner(['set-status.mjs', row.num, 'Responded', '--note', `prior status ${prior}; from mail ${m.id}`], { cwd: paths.root });
+  const res = await runner(['set-status.mjs', '--row', String(row.num), 'Responded', '--note', `prior status ${prior}; from mail ${m.id}`], { cwd: paths.root });
   if (res.code !== 0) out.failedIds.add(m.id);
   out.applied.push(res.code === 0 ? `- ${m.id} ${c.company}: Responded (was ${prior})` : `- ${m.id} ${c.company}: set-status failed (exit ${res.code})`);
   // A failed set-status already shows in applied and failedIds; a marked notice would contradict it.
@@ -455,7 +456,7 @@ async function applyOutcome({ m, c }, company, env) {
     return propose(m, company, PROPOSAL_TEXT[kind] ?? (status ? `looks like ${status}; consider ${status}` : 'check by hand'), out);
   }
   const prior = row.status || 'none';
-  const res = await runner(['set-status.mjs', row.num, decision.status, '--note', `prior status ${prior}; from mail ${m.id}`], { cwd: paths.root });
+  const res = await runner(['set-status.mjs', '--row', String(row.num), decision.status, '--note', `prior status ${prior}; from mail ${m.id}`], { cwd: paths.root });
   if (res.code !== 0) out.failedIds.add(m.id);
   out.applied.push(res.code === 0 ? `- ${m.id} ${company}: ${decision.status} (was ${prior})` : `- ${m.id} ${company}: set-status failed (exit ${res.code})`);
   if (res.code === 0) {

@@ -262,7 +262,7 @@ export async function runAfterApply(command, input, opts = {}) {
     if (removals.length) res.lines.push(`calendar: ${removals.length} added event(s) no longer apply; delete them by iCalUID (data/calendar/remove.json), then calendar --mark-removed UID`);
   } else written.push(...calendarFiles);
   for (const ch of res.statusChanges) {
-    const out = await runner(['set-status.mjs', String(ch.num), ch.status, '--note', ch.note], { cwd: paths.root });
+    const out = await runner(['set-status.mjs', '--row', String(ch.num), ch.status, '--note', ch.note], { cwd: paths.root });
     const code = typeof out === 'number' ? out : (out?.code ?? 1);
     res.lines.push(code === 0 ? `set: #${ch.num} ${ch.status}` : `stale: set-status.mjs exit ${code} for #${ch.num}; status unchanged`);
     if (code === 0) notices.push(`#${ch.num} marked ${ch.status} (stale)`);

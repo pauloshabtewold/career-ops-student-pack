@@ -48,7 +48,7 @@ test('R2-S1 the newest message gives the id, sender and date, so a seen receipt 
       classify: async () => 'rejection',
       out: () => {},
     });
-    assert.deepEqual(calls.filter((c) => c.startsWith('set-status')), ['set-status.mjs 1 Rejected --note prior status Applied; from mail id-bbb2']);
+    assert.deepEqual(calls.filter((c) => c.startsWith('set-status')), ['set-status.mjs --row 1 Rejected --note prior status Applied; from mail id-bbb2']);
   } finally {
     r.cleanup();
   }
