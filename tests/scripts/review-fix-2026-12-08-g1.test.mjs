@@ -47,6 +47,12 @@ test('APPLY-05 ordinary questions naming Swift, a PIN code or a visa expiration 
   for (const label of ['SWIFT code', 'PIN number', 'Card expiration date', 'Routing number', 'Bank account number', 'Passport number']) assert.equal(isSensitive({ label }), true, label);
 });
 
+test('APPLY-05 bank routing and a bare SWIFT stay hand-offs; Swift the language and network routing do not', () => {
+  for (const label of ['Routing #', 'Routing/Transit Number', 'Bank routing', 'ABA routing number', 'Routing no.', 'SWIFT', 'SWIFT/BIC']) assert.equal(isSensitive({ label }), true, label);
+  assert.equal(isSensitive({ label: 'Routing', name: 'routing' }), true, 'a box labelled only Routing');
+  for (const label of ['Swift', 'Years of Swift experience', 'SwiftUI', 'Network routing number of hops', 'Do you have experience with BGP routing?']) assert.equal(isSensitive({ label }), false, label);
+});
+
 test('APPLY-04 APPLY-05 the gate passes a hand-off the student filled (read as secret and present) and asks for an empty required one', () => {
   // The read shape the page script returns (tests/shared/page-read-form.test.mjs runs it in Chrome on the same form).
   const fields = [

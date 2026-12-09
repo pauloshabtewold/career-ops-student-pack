@@ -180,5 +180,7 @@ test('APPLY-04 the read keeps a question that names passport or bank and marks a
   assert.deepEqual([by.pp.text, by.bank.value], ['Yes', 'No'], 'a question that names the word keeps its answer');
   assert.deepEqual([by.ssn.value, by.ssn.secret, by.ssn.present], ['', true, true], 'a filled secret says only that it is filled');
   assert.deepEqual([by.ppn.value, by.ppn.secret, by.ppn.present], ['', true, false]);
+  for (const id of ['rt', 'rtn', 'brt', 'sw']) assert.deepEqual([by[id].value, by[id].secret, by[id].present], ['', true, true], `bank field ${by[id].label} is blanked`);
+  assert.deepEqual([by.lang.value, by.net.value], ['3', 'Yes'], 'Swift the language and network routing are ordinary questions');
   assert.equal(JSON.stringify(read).includes('FAKE'), false, 'the secret value never leaves the page');
 });

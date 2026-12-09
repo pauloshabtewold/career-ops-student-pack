@@ -6,7 +6,7 @@ The reviewer is a second reader that has not seen this conversation, so it canno
 
 ## A planned application: already reviewed in code
 
-`fill-plan.mjs` runs this review for every planned application before the batch exists, on the tailored resume and the letter it uploads. An answer the reviewer could not ground is dropped from the plan and asked; a letter fix goes into the uploaded `First_Last_cover_letter.txt` and any cover text box; a review that still says `REVISE` holds the item out of the batch with the reason in its flags. The result is in the plan (`selfCheck`, `flags`, `notes`).
+`fill-plan.mjs` runs this review for every planned application before the batch exists, on the tailored resume and the letter it uploads. An answer the reviewer could not ground is dropped from the plan and asked; a letter fix goes into the uploaded `First_Last_cover_letter.txt` and any cover text box; a review that still says `REVISE` fails the self-check (`selfCheck.ok` false), with the reason in `selfCheck.flags`, and that holds the item out of the batch. The result is in the plan (`selfCheck`, `flags`, `notes`).
 
 Do not run a second review of a planned application. Its `EDIT`s would change only scratch copies: the package PDF and the letter file the plan uploads are never rebuilt from them, so the fix would not reach what is sent. Show the batch with one line per application from the plan's review result. To change a planned letter or resume, plan the application again, or ask the student.
 
