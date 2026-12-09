@@ -59,7 +59,9 @@ test('M-003-S2 Part D asks plan and both budgets and shows the triage-budget cos
 
 test('M-003-S2 Part D batches stop at the first-run budget and log with --first-run', () => {
   const p6 = section('Part D');
-  assert.match(p6, /node student\/scripts\/triage-budget\.mjs log <n> --first-run/);
+  // S-35 (review 2026-12-09): daily-triage.mjs --first-run sends and logs the rows against the first-run budget itself.
+  assert.match(p6, /node student\/scripts\/daily-triage\.mjs --first-run/);
+  assert.match(p6, /logs the rows sent against the first-run budget/);
   assert.match(p6, /first-run budget/i);
   assert.match(p6, /triage-budget\.mjs set <n\|all> --first-run/);
   assert.doesNotMatch(p6, /two extra batches/);
