@@ -1,14 +1,22 @@
 #!/usr/bin/env node
 // Builds the one ATS-safe resume from cv.md: a small markdown subset into templates/resume/resume.template.html, then a
 // one-page PDF through upstream generate-pdf.mjs as a child process (the pack never imports upstream code).
-// cv.md subset: "# Name", one contact line, "## Section", "### Title | Dates", "- bullet", plain paragraphs.
-// After a render the CLI reads the PDF back with pdf.js and prints the line checks; a pdf.js
-// problem fails the build. fill-plan's atsCheck runs the same read on every per-job render.
+// cv.md subset: "# Name" (a "CV -- " prefix is cut), contact as one "a | b | c" line or "**Label:** value" lines,
+// "## Section", "- bullet", plain paragraphs, and entries in either of two forms:
+// - the upstream cv.md layout (examples/cv-example.md, what onboarding writes): "### Org -- Location" (an em or en dash
+//   works too), then a "**Title** (extra)" line and a dates line, and in Projects "- **Name** (stack) -- link" lines;
+//   rendered as in the personal resume: the org bold with its location on the right, the title italic with its dates on
+//   the right (an Education degree plain, with its GPA), a project "Name | stack" with its link on the right;
+// - the short form "### Title | Dates": a last part that reads as dates, or as a link, goes to the right.
+// A right-hand cell is a flex sibling of the left one, so text order stays left then right on one line.
+// The render goes to resume.draft.pdf; promoteResume moves it over resume.pdf only after its read passes (the CLI's
+// pdf.js read here, setup's and fill-plan's ATS check), so a failed build never leaves a new-looking resume.pdf that the
+// freshness gate (lib/ats-read.mjs staleness) would take as current.
 // Usage: build-resume.mjs [--cv FILE] [--out DIR] [--order "Education,Experience,Projects,Skills"] [--html-only] [--root R]
 // The PDF render launches a headless browser, so the configured browser-slot command (BROWSER_SLOT_CMD, else
 // config browser.slot_cmd) runs first; any non-zero exit means no render is spawned this time.
-// Exit 0 ok, 1 render failed, 2 usage, 4 waiting for a browser slot.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+// Exit 0 ok, 1 render or read failed, 2 usage, 4 waiting for a browser slot.
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { UsageError, isMain, parseArgs, runCli } from '../lib/args.mjs';
@@ -32,28 +40,80 @@ const labeled = (s, plain = false) => {
   return m ? `<b>${esc(m[1])}:</b> ${keepWhole(m[2].replace(/\*\*/g, ''))}` : keepWhole(s.replace(/\*\*/g, ''));
 };
 const DATES = /\b(19|20)\d{2}\b|\bPresent\b/i;
-// An email or a web address in the contact line becomes a link; anything else stays text.
-const contactItem = (v) => {
-  const href = /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v) ? `mailto:${v}` : /^(https?:\/\/)?([\w-]+\.)+[a-z]{2,}(\/\S*)?$/i.test(v) ? (/^https?:/i.test(v) ? v : `https://${v}`) : '';
+const WEB = /^(https?:\/\/)?([\w-]+\.)+[a-z]{2,}(\/\S*)?$/i;
+// An email or a web address becomes a link; anything else stays text.
+const linkOf = (v) => {
+  const href = /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v) ? `mailto:${v}` : WEB.test(v) ? (/^https?:/i.test(v) ? v : `https://${v}`) : '';
   return href ? `<a href="${esc(href)}">${esc(v)}</a>` : keepWhole(v);
 };
+// The org line's separator: two or more hyphens, an em dash or an en dash, with spaces around it.
+const ORG_SEP = /\s+(?:-{2,}|\u2014|\u2013)\s+/;
 
-// Parses cv.md into name, contact line and sections; HTML comments are dropped.
+// Parses cv.md into name, contact items and sections; HTML comments are dropped.
 export function parseCv(text) {
   const lines = String(text).replace(/<!--[\s\S]*?-->/g, '').split(/\r?\n/);
-  const cv = { name: '', contact: '', sections: [] };
+  const cv = { name: '', contact: [], sections: [] };
   let section = null;
+  let org = null;
+  let pending = null;
   for (const raw of lines) {
     const line = raw.trim();
     if (!line || line === 'SYNTHETIC FIXTURE') continue;
-    if (line.startsWith('# ')) cv.name = line.slice(2).trim();
-    else if (line.startsWith('## ')) cv.sections.push((section = { title: line.slice(3).trim(), items: [] }));
-    else if (!section && !cv.contact) cv.contact = line;
-    else if (section && line.startsWith('### ')) section.items.push({ kind: 'entry', text: line.slice(4).trim() });
-    else if (section && /^[-*] /.test(line)) section.items.push({ kind: 'bullet', text: line.slice(2).trim() });
-    else if (section) section.items.push({ kind: 'para', text: line });
+    const projects = /project/i.test(section?.title ?? '');
+    if (line.startsWith('# ')) cv.name = line.slice(2).replace(/^CV\s*-+\s*/i, '').trim();
+    else if (line.startsWith('## ')) {
+      cv.sections.push((section = { title: line.slice(3).trim(), items: [] }));
+      org = null;
+      pending = null;
+    } else if (!section) {
+      const m = /^\*\*([^*]+):\*\*\s*(.+)$/.exec(line);
+      if (m) cv.contact.push(m[2].trim());
+      else if (!cv.contact.length) cv.contact.push(...line.split(/\s*\|\s*/).filter(Boolean));
+    } else if (line.startsWith('### ')) {
+      const head = line.slice(4).trim();
+      // A " | " part marks the short form, whose dates may hold the same dash ("Jun 2025 -- Aug 2025").
+      const [name, ...place] = /\s\|\s/.test(head) ? [head] : head.split(ORG_SEP);
+      org = place.length ? { name: name.trim(), place: place.join(', ').trim() } : null;
+      if (org) section.items.push({ kind: 'org', ...org });
+      else section.items.push({ kind: 'entry', text: head });
+    } else if (org && /^\*\*[^*]+\*\*/.test(line) && !/^\*\*[^*]+:\*\*/.test(line)) {
+      const m = /^\*\*([^*]+)\*\*\s*(?:\(([^)]*)\))?\s*(.*)$/.exec(line);
+      // A title line that carries its own dates ("**Intern** Jun 2025 - Aug 2025") needs no dates line.
+      if (m[3] && DATES.test(m[3])) section.items.push({ kind: 'role', role: m[1].trim(), extra: (m[2] ?? '').trim(), dates: m[3].trim() });
+      else pending = { role: m[1].trim(), extra: (m[2] ?? '').trim() };
+    } else if (pending && DATES.test(line) && !/^[-*] /.test(line)) {
+      section.items.push({ kind: 'role', ...pending, dates: line });
+      pending = null;
+    } else if (projects && /^[-*] \*\*[^*]+\*\*/.test(line) && !/^[-*] \*\*[^*]+?(?::\*\*|\*\*:)/.test(line)) {
+      const m = /^[-*] \*\*([^*]+)\*\*\s*(?:\(([^)]*)\))?\s*(?:(?:-{2,}|\u2014|\u2013)\s*(.*))?$/.exec(line);
+      if (m) section.items.push({ kind: 'project', name: m[1].trim(), stack: (m[2] ?? '').trim(), link: (m[3] ?? '').trim() });
+      else section.items.push({ kind: 'bullet', text: line.slice(2).trim() });
+    } else if (/^[-*] /.test(line)) section.items.push({ kind: 'bullet', text: line.slice(2).trim() });
+    else {
+      if (pending) section.items.push({ kind: 'role', ...pending, dates: '' });
+      pending = null;
+      section.items.push({ kind: 'para', text: line });
+    }
   }
   return cv;
+}
+
+const row = (left, right, cls = 'row') => `<div class="${cls}"><span>${left}</span>${right ? `<span class="r">${right}</span>` : ''}</div>`;
+// "Acme (Contract via Example Staffing)" -> bold name, plain parenthetical, as in the personal resume.
+const orgName = (name) => {
+  const m = /^(.*?)\s*(\([^)]*\))\s*$/.exec(name);
+  return m ? `<b>${keepWhole(m[1])}</b> ${keepWhole(m[2])}` : `<b>${keepWhole(name)}</b>`;
+};
+// A project's link cell: the bare address, shown and linked.
+const projectLink = (link) => (WEB.test(link) ? linkOf(link) : keepWhole(link));
+
+function roleHtml(item, education) {
+  const right = item.dates ? `<span class="nowrap">${esc(item.dates)}</span>` : '';
+  if (education) {
+    const gpa = item.extra ? `, ${item.extra.replace(/^GPA\s*:?\s*/i, 'GPA ')}` : '';
+    return row(`${keepWhole(item.role)}${esc(gpa)}`, right);
+  }
+  return row(`<i>${keepWhole(item.extra ? `${item.role} (${item.extra})` : item.role)}</i>`, right);
 }
 
 function renderSection(section) {
@@ -71,12 +131,18 @@ function renderSection(section) {
       continue;
     }
     flush();
-    if (item.kind === 'entry') {
-      // "Title | Dates": a last part that reads as dates goes to the right; the other parts stay on the left.
+    if (item.kind === 'org') out.push(row(orgName(item.name), keepWhole(item.place), 'row org'));
+    else if (item.kind === 'role') out.push(roleHtml(item, education));
+    else if (item.kind === 'project') {
+      const left = [`<b>${keepWhole(item.name)}</b>`, ...(item.stack ? [keepWhole(item.stack)] : [])].join(' | ');
+      out.push(row(left, item.link && projectLink(item.link), 'row org'));
+    } else if (item.kind === 'entry') {
+      // "Title | Dates": a last part that reads as dates (or as a link) goes to the right; the other parts stay left.
       const parts = item.text.split(/\s+\|\s+/);
-      const dates = parts.length > 1 && DATES.test(parts.at(-1)) ? parts.pop() : '';
+      const last = parts.length > 1 ? parts.at(-1) : '';
+      const right = DATES.test(last) ? esc(parts.pop()) : WEB.test(last) ? linkOf(parts.pop()) : '';
       const left = parts.map((p, i) => (i === 0 ? `<b>${keepWhole(p)}</b>` : keepWhole(p))).join(' | ');
-      out.push(`<div class="row"><span>${left}</span>${dates ? `<span class="r">${esc(dates)}</span>` : ''}</div>`);
+      out.push(row(left, right));
     } else out.push(`<p>${labeled(item.text, education)}</p>`);
   }
   flush();
@@ -90,7 +156,7 @@ export function renderHtml(cv, order = DEFAULT_ORDER, template = readFileSync(TE
     return i === -1 ? order.length : i;
   };
   const sections = [...cv.sections].sort((a, b) => rank(a.title) - rank(b.title));
-  const contact = cv.contact.split(/\s*\|\s*/).map(contactItem).join(' | ');
+  const contact = cv.contact.map(linkOf).join(' | ');
   return template.replace(/\{\{name\}\}/g, esc(cv.name)).replace('{{contact}}', contact).replace('{{sections}}', sections.map(renderSection).join('\n'));
 }
 
@@ -167,18 +233,35 @@ export function slotRefusal({ env = process.env, config = null, runSlot = runSlo
 }
 
 // Parses the cv, writes the template HTML into outDir, and renders the PDF unless htmlOnly is set. The render runs only
-// after the browser-slot gate passes; a refused slot returns code 4 (waiting) and spawns nothing.
+// after the browser-slot gate passes; a refused slot returns code 4 (waiting) and spawns nothing. pdf is the draft
+// render (resume.draft.pdf) and final the resume.pdf it replaces once its read passes (promoteResume); a failed render
+// leaves no draft behind.
 export function buildResume({ root, cvFile, outDir, order = DEFAULT_ORDER, htmlOnly = false, runner, config = null, env = process.env, runSlot = runSlotCommand }) {
   const cv = parseCv(readFileSync(cvFile, 'utf8'));
   mkdirSync(outDir, { recursive: true });
   const html = join(outDir, 'resume.html');
-  const pdf = join(outDir, 'resume.pdf');
+  const final = join(outDir, 'resume.pdf');
+  const pdf = join(outDir, 'resume.draft.pdf');
   writeFileSync(html, renderHtml(cv, order));
   if (htmlOnly) return { code: 0, html, pdf: null };
   const refused = slotRefusal({ env, config, runSlot });
   if (refused !== null) return { code: EXIT_WAIT, html, pdf: null, error: `waiting for a browser slot (hook exit ${refused}); run this again in a few minutes` };
   const res = renderPdf({ root, html, pdf, runner });
-  return { code: res.code === 0 ? 0 : 1, html, pdf, tagged: Boolean(res.tagged), taggedError: res.taggedError ?? null, error: res.code === 0 ? null : failureLine(res.stderr || res.stdout) };
+  if (res.code !== 0) rmSync(pdf, { force: true });
+  return { code: res.code === 0 ? 0 : 1, html, pdf, final, tagged: Boolean(res.tagged), taggedError: res.taggedError ?? null, error: res.code === 0 ? null : failureLine(res.stderr || res.stdout) };
+}
+
+// A draft whose read passed replaces resume.pdf; returns the build with pdf naming the promoted file. A build with no
+// draft (a test double that wrote resume.pdf itself) is returned as it is.
+export function promoteResume(built) {
+  if (!built?.pdf || !built.final || built.pdf === built.final || !existsSync(built.pdf)) return built;
+  renameSync(built.pdf, built.final);
+  return { ...built, pdf: built.final };
+}
+
+// A draft whose read failed is removed, so the previous resume.pdf (if any) stays the current one.
+export function discardResume(built) {
+  if (built?.pdf && built.final && built.pdf !== built.final) rmSync(built.pdf, { force: true });
 }
 
 // The line naming why a render failed: generate-pdf marks it with a cross, and warnings it printed first (an unchecked
@@ -197,10 +280,19 @@ async function main() {
   const config = await loadStudentConfig({ root: paths.root }).catch(() => null);
   const res = buildResume({ root: paths.root, cvFile, outDir: flags.out ?? join(paths.dataDir, 'resume'), order, htmlOnly: Boolean(flags.htmlOnly), config });
   if (res.code === EXIT_WAIT) console.log(`build-resume: ${res.error}`);
-  else console.log(res.code === 0 ? `build-resume: wrote ${res.pdf ?? res.html}` : `build-resume: PDF render failed: ${res.error}`);
+  else if (res.code !== 0) console.log(`build-resume: PDF render failed: ${res.error}`);
+  else if (!res.pdf) console.log(`build-resume: wrote ${res.html}`);
   if (res.taggedError) console.log(`build-resume: kept the untagged PDF; the tagged pass failed: ${res.taggedError}`);
   if (res.code !== 0 || !res.pdf) return res.code;
-  return reportRead({ pdf: res.pdf, html: res.html });
+  const code = await reportRead({ pdf: res.pdf, html: res.html });
+  if (code !== 0) {
+    discardResume(res);
+    console.log(`build-resume: kept ${existsSync(res.final) ? 'the previous' : 'no'} PDF at ${res.final}`);
+    return code;
+  }
+  promoteResume(res);
+  console.log(`build-resume: wrote ${res.final}`);
+  return 0;
 }
 
 // The two-reader read of a fresh render (lib/ats-read.mjs), printed. A pdf.js problem means the render is wrong: exit 1.

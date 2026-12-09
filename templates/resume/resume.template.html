@@ -1,6 +1,7 @@
 <!DOCTYPE html>
 <!-- ATS-safe resume template in the reference layout: one column, Arial 10pt body, centered 18pt name, contact line with
-     blue links, bold caps section heads with a full rule under each, entry lines with the dates on the right, bullets
+     blue links, bold caps section heads with a full rule under each, org lines with the location on the right, italic
+     title lines and entry lines with the dates on the right, project lines with the link on the right, bullets
      with a hanging indent, no letter-spacing or justify, so the PDF text layer reads in order with real spaces. The
      right-hand date cell is a flex sibling (no tables, floats or columns), so extracted text reads title then dates on
      one line. --page-margin feeds the @page rule generate-pdf.mjs injects last. scripts/build-resume.mjs fills the
@@ -19,8 +20,9 @@
   .contact a { white-space: nowrap; }
   h2 { font-size: 11pt; font-weight: bold; text-transform: uppercase; margin: 6px 0 3px; padding-bottom: 1px; border-bottom: 0.75pt solid #000; }
   .row { display: flex; justify-content: space-between; gap: 12px; margin-top: 3px; }
-  h2 + .row { margin-top: 0; }
+  h2 + .row, .org + .row:not(.org) { margin-top: 0; }
   .row .r { white-space: nowrap; }
+  .r a { font-size: 9.5pt; }
   p { margin: 0; text-align: left; }
   ul { margin: 0 0 0 0.21in; padding: 0; list-style: none; }
   li { padding-left: 0.09in; text-indent: -0.09in; text-align: left; }
