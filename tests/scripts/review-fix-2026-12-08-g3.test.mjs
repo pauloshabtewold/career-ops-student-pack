@@ -15,6 +15,9 @@ import { feedHealth, feedOf } from '../../lib/feed-health.mjs';
 import { knownState } from '../../scripts/bigtech-feed.mjs';
 import plugin, { firstRunSplit } from '../../plugins/github-lists/index.mjs';
 import { readTsv } from '../../lib/tsv.mjs';
+import { loadSidecar, lookup } from '../../lib/sidecar.mjs';
+import { plan as mergePlan } from '../../scripts/merge-post.mjs';
+import { parsePipeline, sectionRows } from '../../lib/pipeline-md.mjs';
 import * as H from '../helpers/feed-harness.mjs';
 import { line, makeRoot, pipelineText, rowsOf } from '../helpers/script-harness.mjs';
 
@@ -188,5 +191,36 @@ test('FD-11 github-lists: a first read past the cap seeds the rest in the sideca
     assert.deepEqual(second.map((j) => j.url), first.map((j) => j.url));
   } finally {
     s.cleanup();
+  }
+});
+
+test('QR g3 github-lists + merge-post: a seeded sidecar row keeps the list company on a Pending row with the same URL', async () => {
+  const s = H.scratch();
+  try {
+    H.writeJson(join(s.data, 'student-github-sources.json'), { sources: [{ name: 'list-a', repo: 'example-org/list-a', path: 'listings.json', format: 'simplify-json', kind: 'internship', status: 'active' }] });
+    H.writeJson(join(s.data, 'student-cycle.json'), H.CYCLE);
+    const stub = H.stubFetch([[(u) => u.startsWith('https://raw.githubusercontent.com/example-org/list-a/'), () => H.text(H.SIMPLIFY_JSON, 200)]]);
+    await plugin.ingest({ dataRoot: s.data, fetch: stub.fetch, sleep: async () => {}, today: H.TODAY, dryRun: false, preset: H.PRESET, firstRunMax: 1 });
+    const data = await loadSidecar(join(s.data, 'student-rows.tsv'));
+    const seededRow = (await readTsv(join(s.data, 'student-rows.tsv'))).rows.find((r) => /seeded=/.test(r.notes));
+    assert.ok(seededRow, 'one row is seeded');
+    assert.match(seededRow.notes, new RegExp(`seeded=${H.TODAY}`));
+    const listCompany = H.SIMPLIFY_JSON_EXPECTED.find((j) => j.url === seededRow.url).company;
+    // The same posting reaches Pending later through another feed, under the company upstream rebuilt from the address.
+    const doc = parsePipeline(`# Pipeline\n\n## Pending\n\n- [ ] ${seededRow.url} | Rebuilt Name | Intern | Remote | note: src=fresh-scan\n\n## Flagged\n\n## Skipped\n\n## Processed\n`);
+    mergePlan({ doc, stagingText: '', applicationsText: '', blacklistText: '', sidecar: { lookup: (u) => lookup(data, u) }, today: H.TODAY });
+    assert.deepEqual(sectionRows(doc, 'Pending').map(({ row }) => row.company), [listCompany]);
+  } finally {
+    s.cleanup();
+  }
+});
+
+test('QR g3 merge-post: the list company ends at the next note token, with or without a value', () => {
+  const url = 'https://jobs.lever.co/acme/1111';
+  for (const notes of ['company=Acme Robotics; seeded', 'company=Acme Robotics; seeded=2026-12-09', 'company=Acme Robotics']) {
+    const doc = parsePipeline(`# Pipeline\n\n## Pending\n\n- [ ] ${url} | Acme | Software Engineer Intern | Remote | note: src=fresh-scan\n\n## Flagged\n\n## Skipped\n\n## Processed\n`);
+    const hit = { url_key: url, url, src: 'github:list-a', imported: '2026-12-01', extid: '', notes };
+    mergePlan({ doc, stagingText: '', applicationsText: '', blacklistText: '', sidecar: { lookup: (u) => (u === url ? hit : null) }, today: '2026-12-09' });
+    assert.deepEqual(sectionRows(doc, 'Pending').map(({ row }) => row.company), ['Acme Robotics'], notes);
   }
 });

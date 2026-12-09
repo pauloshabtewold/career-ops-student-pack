@@ -23,7 +23,8 @@ const REAL_SLEEP = (ms) => new Promise((r) => setTimeout(r, ms));
 // A list never fully read before holds its whole backlog, so all such lists together return at most this many new rows
 // in one run; the rest are kept in the sidecar as seeded and never returned, so a first run cannot flood Pending.
 export const FIRST_RUN_MAX = 200;
-export const SEEDED_NOTE = 'seeded';
+// A key=value token, so merge-post's key=value notes parsing never reads it as part of the company.
+export const seededNote = (today) => `seeded=${today}`;
 
 export function rawUrl(source) {
   return `https://raw.githubusercontent.com/${source.repo}/${source.branch || 'HEAD'}/${source.path}`;
@@ -216,7 +217,7 @@ export default {
     if (seeded.size) {
       const lists = [...new Set(acc.jobs.filter((j) => seeded.has(j.key)).map((j) => j.source))].join(', ');
       ctx.log?.(`github-lists: first read of ${lists}, ${seeded.size} older row(s) marked seen and not queued (at most ${ctx.firstRunMax ?? FIRST_RUN_MAX} new rows from first reads per run)`);
-      for (const row of acc.sidecarRows) if (seeded.has(urlKey(row.url))) row.notes = [row.notes, SEEDED_NOTE].filter(Boolean).join('; ');
+      for (const row of acc.sidecarRows) if (seeded.has(urlKey(row.url))) row.notes = [row.notes, seededNote(today)].filter(Boolean).join('; ');
     }
 
     if (!ctx.dryRun) {

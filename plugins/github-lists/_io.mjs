@@ -71,9 +71,9 @@ export function loadSidecarKeys(file) {
   return new Set(readTsvRows(file).map((r) => r.url_key));
 }
 
-// Url keys of rows an earlier first read marked seen without queueing them (a `seeded` token in the notes column).
+// Url keys of rows an earlier first read marked seen without queueing them (a `seeded=YYYY-MM-DD` token in the notes column).
 export function loadSeededKeys(file) {
-  return new Set(readTsvRows(file).filter((r) => /(?:^|;\s*)seeded(?:;|$)/.test(r.notes ?? '')).map((r) => r.url_key));
+  return new Set(readTsvRows(file).filter((r) => /(?:^|;\s*)seeded=/.test(r.notes ?? '')).map((r) => r.url_key));
 }
 
 // Same merge as lib/sidecar.mjs upsertRows: the first imported date wins, so a re-import never makes an old posting look new.
