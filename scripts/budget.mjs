@@ -38,7 +38,7 @@ import { LOG_HEADER, appendAction, readActionLog, detailValue } from '../lib/act
 import { withLock } from '../lib/dir-lock.mjs';
 import { readBatch } from '../lib/batch-file.mjs';
 import { FOLLOWUP_MAX_DAYS, FOLLOWUP_MIN_DAYS, closedStage, contactRecords, isAppFollowup, isMessage, isNudge, lower, withPendingSends } from '../lib/outreach-state.mjs';
-import { escapeCell, readTsv } from '../lib/tsv.mjs';
+import { appendTsv, escapeCell, readTsv } from '../lib/tsv.mjs';
 import { companyKey } from '../lib/company-key.mjs';
 import { ackGiven, guardMode, guardRefusal } from '../lib/shared/linkedin-guard.mjs';
 import { submitApprovalRefusal } from '../lib/shared/submit-words.mjs';
@@ -851,8 +851,14 @@ function actionFrom({ command, positionals, flags }) {
   return action;
 }
 
+// The send (or the pending row of an email) of an approved referral-ask item. Its log row carries ask=1 and the send adds
+// a referral-ask row to contacts.tsv, so outreach-state stops recommending a second ask once the contact replies again
+// (repeatAskRefusal only holds while no reply came since), and the rank-queue hold and the style stats see the ask.
+const isAskItem = ({ flags, paths }, action) => ['linkedin.message', 'gmail.send', 'gmail.pending'].includes(action) && Boolean(flags.batchId) && readBatch(paths.dataDir, flags.batchId)?.items?.[flags.item - 1]?.action === 'referral-ask';
+
 async function logAllowed({ action, now, env, res, overCap = null }) {
   const { flags, config, write, mkRow, rng } = env;
+  const ask = isAskItem(env, action);
   const details = [];
   if (groupOf(action) === 'linkedin') {
     if (flags.length > 0 && action === 'linkedin.connect') details.push(`note=${flags.length}`);
@@ -864,6 +870,7 @@ async function logAllowed({ action, now, env, res, overCap = null }) {
   if (flags.email) details.push(`email=${flags.email}`);
   if (flags.nudge) details.push('nudge=1');
   if (flags.followup) details.push('followup=1');
+  if (ask) details.push('ask=1');
   const searchId = flags.search ?? flags.target ?? '';
   if (action === 'handshake.page') details.push(`search=${searchId}`);
   if (overCap) details.push('over_cap=yes');
@@ -875,6 +882,7 @@ async function logAllowed({ action, now, env, res, overCap = null }) {
       detail: details.join(';'),
     }),
   ]);
+  if (ask && !flags.dryRun) await appendTsv(join(env.paths.dataDir, 'contacts.tsv'), ['date', 'company', 'name', 'stage'], [{ date: env.clock.today(), company: flags.company ?? '', name: flags.target ?? '', stage: 'referral-ask' }]);
   console.log(flags.json ? JSON.stringify(res) : `logged ${action}${overCap ? overCapNote(overCap) : ''}`);
   return 0;
 }
@@ -1077,7 +1085,7 @@ function logGmailPending(env) {
     const res = evaluate({ action: 'gmail.send', args, history: rows, contacts, config, session, now: clock.now(), interviewer: interviewerOf(paths, flags, args) });
     return res.status === 'ok' ? null : res;
   };
-  return logPendingRow(env, 'gmail.pending', check, [`batch=${flags.batchId}`, `item=${flags.item}`, flags.email && `email=${flags.email}`, flags.nudge && 'nudge=1', flags.followup && 'followup=1']);
+  return logPendingRow(env, 'gmail.pending', check, [`batch=${flags.batchId}`, `item=${flags.item}`, flags.email && `email=${flags.email}`, flags.nudge && 'nudge=1', flags.followup && 'followup=1', isAskItem(env, 'gmail.pending') && 'ask=1']);
 }
 
 // linkedin.pending, logged by scripts/linkedin-send.mjs before the agent's Connect or Send click: the full check of its

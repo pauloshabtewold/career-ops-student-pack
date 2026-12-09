@@ -137,6 +137,7 @@ async function cmdPending(ctx) {
   // The guard reads every LinkedIn page first: a stop or sign-in page is recorded and nothing is clicked.
   const seen = await observeLinkedIn({ paths, config, page, now, today, deps });
   if (seen.mode !== 'run') return refuse(`LinkedIn showed a ${seen.verdict.state} page${seen.ping ? ` (${seen.ping})` : ''}`);
+  if (seen.weeklyLimit) return refuse('LinkedIn shows its weekly invitation limit notice; a LinkedIn warning is logged and nothing more goes on LinkedIn today');
   const problem = itemProblem(q.item, { notesOn: notesOn(config) });
   if (problem) return refuse(problem);
   if (q.kind === 'linkedin.connect' && !Number.isInteger(flags.pending)) return refuse(`a connection request needs --pending with the count on ${SENT_INVITES}`);

@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { LIMITS } from './_limits.mjs';
-import { appendStats, loadSidecarKeys, readJson, upsertSidecar, urlKey, writeJsonAtomic } from './_io.mjs';
+import { appendStats, loadSeededKeys, loadSidecarKeys, readJson, upsertSidecar, urlKey, writeJsonAtomic } from './_io.mjs';
 import { parseSource } from './_parsers.mjs';
 import { isEligible } from './_eligibility.mjs';
 import { resolveAggregator } from './_resolve.mjs';
@@ -20,6 +20,11 @@ const HOST_BUDGET_MS = 11000;
 // many rows left over cannot take the whole budget and starve the lists behind it.
 const RESOLVE_CAP_MS = 3000;
 const REAL_SLEEP = (ms) => new Promise((r) => setTimeout(r, ms));
+// A list never fully read before holds its whole backlog, so all such lists together return at most this many new rows
+// in one run; the rest are kept in the sidecar as seeded and never returned, so a first run cannot flood Pending.
+export const FIRST_RUN_MAX = 200;
+// A key=value token, so merge-post's key=value notes parsing never reads it as part of the company.
+export const seededNote = (today) => `seeded=${today}`;
 
 export function rawUrl(source) {
   return `https://raw.githubusercontent.com/${source.repo}/${source.branch || 'HEAD'}/${source.path}`;
@@ -72,14 +77,15 @@ function collectUnique(resolved, source, stat, env, acc) {
     const key = urlKey(row.url);
     if (!key) continue;
     // Already in the queue: another list added it earlier in this run, or it is in the sidecar from an earlier run.
-    if (acc.seen.has(key)) {
+    // A row seeded by an earlier first read was marked seen without being queued, so it stays out.
+    if (acc.seen.has(key) || env.seeded.has(key)) {
       stat.already_queued++;
       continue;
     }
     acc.seen.add(key);
     if (env.known.has(key)) stat.already_queued++;
     if (!env.known.has(key)) stat.unique_new++;
-    acc.jobs.push({ title: row.title, url: row.url, company: row.company, location: row.location });
+    acc.jobs.push({ title: row.title, url: row.url, company: row.company, location: row.location, key, source: source.name, isNew: !env.known.has(key) });
     acc.sidecarRows.push({ url: row.url, src: `github:${source.name}`, imported: env.today, extid: row.extid ?? '', notes: row.company ? `company=${row.company}` : '' });
   }
 }
@@ -146,6 +152,23 @@ function runDate(ctx) {
   return /^\d{4}-\d{2}-\d{2}$/.test(pinned ?? '') ? pinned : localDate();
 }
 
+// The jobs to return: every row of a list read in full before, and at most firstMax new rows from first-read lists, in
+// list order. seeded holds the url keys of the first-read rows left out.
+export function firstRunSplit(jobs, { firstRead, firstMax }) {
+  const seeded = new Set();
+  let kept = 0;
+  const out = jobs.filter((j) => {
+    if (!j.isNew || !firstRead.has(j.source)) return true;
+    if (kept < firstMax) {
+      kept += 1;
+      return true;
+    }
+    seeded.add(j.key);
+    return false;
+  });
+  return { jobs: out, seeded };
+}
+
 export default {
   async ingest(ctx) {
     const sleep = ctx.sleep ?? REAL_SLEEP;
@@ -159,11 +182,13 @@ export default {
     }
     const sidecarFile = join(dataDir, 'student-rows.tsv');
     const deadline = Date.now() + (ctx.budgetMs ?? HOST_BUDGET_MS);
-    const env = { deadline, resolveCapMs: ctx.resolveCapMs ?? RESOLVE_CAP_MS, sleep, today, dataDir, cycle, titleRules: titleRulesFor(ctx, registry), earlyCareer: ctx.preset?.early_career ?? registry.rules?.early_career, known: loadSidecarKeys(sidecarFile) };
+    const env = { deadline, resolveCapMs: ctx.resolveCapMs ?? RESOLVE_CAP_MS, sleep, today, dataDir, cycle, titleRules: titleRulesFor(ctx, registry), earlyCareer: ctx.preset?.early_career ?? registry.rules?.early_career, known: loadSidecarKeys(sidecarFile), seeded: loadSeededKeys(sidecarFile) };
     const acc = { seen: new Set(), jobs: [], sidecarRows: [] };
     const stats = [];
 
     const sources = (registry.sources ?? []).filter((s) => s.status === 'active' || s.status === 'trial');
+    // Taken before the reads, which set last_ingest on a list read in full.
+    const firstRead = new Set(sources.filter((s) => !s.last_ingest).map((s) => s.name));
     // Order: research-added lists nobody has touched, other untouched lists, lists whose last attempt failed, lists with rows
     // the time budget deferred, then lists already fully read; inside a tier the least recently touched goes first and
     // equal ones keep their registry position. A failed list is retried before deferred ones so one broken or slow list
@@ -188,11 +213,18 @@ export default {
       if (stat && !stat.failed) source.last_unique = stat.unique_new > 0 ? today : (source.last_unique ?? today);
     }
 
+    const { jobs, seeded } = firstRunSplit(acc.jobs, { firstRead, firstMax: ctx.firstRunMax ?? FIRST_RUN_MAX });
+    if (seeded.size) {
+      const lists = [...new Set(acc.jobs.filter((j) => seeded.has(j.key)).map((j) => j.source))].join(', ');
+      ctx.log?.(`github-lists: first read of ${lists}, ${seeded.size} older row(s) marked seen and not queued (at most ${ctx.firstRunMax ?? FIRST_RUN_MAX} new rows from first reads per run)`);
+      for (const row of acc.sidecarRows) if (seeded.has(urlKey(row.url))) row.notes = [row.notes, seededNote(today)].filter(Boolean).join('; ');
+    }
+
     if (!ctx.dryRun) {
       writeJsonAtomic(join(dataDir, 'student-github-sources.json'), registry);
       await appendStats(join(dataDir, 'student-github-stats.tsv'), STATS_HEADER, stats);
       await upsertSidecar(sidecarFile, acc.sidecarRows);
     }
-    return acc.jobs;
+    return jobs.map(({ title, url, company, location }) => ({ title, url, company, location }));
   },
 };

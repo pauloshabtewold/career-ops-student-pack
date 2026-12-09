@@ -2,7 +2,8 @@
 // The setup checklist after install, run by plain code with zero model calls: install state, interview done, resume
 // built from the template and passing check-resume, the browser extension set up (Claude in Chrome, or the Codex Chrome
 // plugin, in the student's own Chrome; confirmed with --browser-ready, never opened or probed here), the student's
-// one-time sign-ins in that Chrome (LinkedIn, Gmail, Handshake), schedule installed (an unset chrome_in_schedule is then
+// one-time sign-ins in that Chrome (LinkedIn, Gmail, Handshake), schedule installed (or, for automation: manual, no job
+// needed; once a job is installed an unset chrome_in_schedule is
 // recorded as no: scheduled reads stay off until tools/read-probe.mjs passes). It fixes what it can itself (folders,
 // defaults, the resume build) and stops only at a step that is the student's: the extension or a sign-in. Every run ends
 // with the Next/Type/Why block.
@@ -191,7 +192,10 @@ export async function setupFlow({ paths: given, flags = {}, today, deps = {} }) 
       const built = await d.buildResume({ root: paths.root, cvFile, outDir: resumeDir, config });
       if (!built?.pdf || (built.code !== undefined && built.code !== 0)) return say(`setup: resume could not be built (${lastLine(built)})`), false;
       const check = await d.atsCheck({ pdf: built.pdf, html: built.html });
-      if (!check?.ok) return say(`setup: resume built but failed the ATS check: ${(check?.problems ?? []).join('; ')}`), false;
+      // Only a resume that passed the check replaces resume.pdf, so a failed one is never marked fresh on the next run.
+      const { discardResume, promoteResume } = await import('./build-resume.mjs');
+      if (!check?.ok) return discardResume(built), say(`setup: resume built but failed the ATS check: ${(check?.problems ?? []).join('; ')}`), false;
+      promoteResume(built);
       say('setup: resume built from the template and passed the ATS check');
       // A near-empty bullet bank cannot fill a page, so setup points at the guided intake; it never blocks setup.
       const cvText = readFileSync(cvFile, 'utf8');
@@ -209,7 +213,13 @@ export async function setupFlow({ paths: given, flags = {}, today, deps = {} }) 
     ['signins', async () => SIGN_IN_SITES.every((s) => state.signins[s])],
     ['schedule', async () => {
       const res = await d.schedule({ root: paths.root });
-      if (res?.code !== 0) return false;
+      if (res?.code !== 0) {
+        // A manual student installs no job (interview Part D step 3), so a missing job is the expected end state; without
+        // this, setup never completes and every session start repeats the SETUP line.
+        if (config?.automation !== 'manual') return false;
+        say('setup: automation is manual, so no schedule is installed; runs happen when you ask in a session');
+        return true;
+      }
       const reach = await recordChromeReach(paths.root);
       if (reach) say(reach);
       return true;

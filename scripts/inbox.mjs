@@ -155,11 +155,15 @@ function conflictChecker(results) {
 async function applyStatus({ m, c }, env) {
   const { companies, flags, runner, paths, out } = env;
   const entry = companies.find((x) => x.name === c.company);
-  const row = entry?.rows[entry.rows.length - 1];
+  // The same row choice as an outcome (outcomeRow): the role the mail names, else the only open application, so an OA
+  // or a reply for the older of two applications never lands on the newer row.
+  const picked = outcomeRow(entry?.rows ?? [], m);
+  const { row } = picked;
   const status = c.kind === 'assessment' ? 'Assessment' : 'Responded';
   // An OA gets its deadline, reminders and calendar entry whether its status is set or only proposed.
   if (c.kind === 'assessment' && c.company) out.followups.push({ command: 'oa', company: c.company, role: row?.role ?? '', text: `${m.subject} ${m.snippet}`, received: m.date, vendor: c.note });
-  if (!row) out.proposed.push(`- ${m.id} ${PROPOSAL_TEXT.assessment}`);
+  if (picked.ambiguous) out.proposed.push(`- ${m.id} ${c.company}: ${PROPOSAL_TEXT.ambiguous} (looks like ${status})`);
+  else if (!row) out.proposed.push(`- ${m.id} ${PROPOSAL_TEXT.assessment}`);
   else if (!UPGRADABLE.test(row.status)) out.proposed.push(`- ${m.id} ${c.company}: ${PROPOSAL_TEXT.held}`);
   else if (flags.proposeOnly || flags.dryRun) out.proposed.push(`- ${m.id} ${c.company}: set ${status}`);
   else {
@@ -168,7 +172,10 @@ async function applyStatus({ m, c }, env) {
     if (res.code !== 0) out.failedIds.add(m.id);
     out.applied.push(res.code === 0 ? `- ${m.id} ${c.company}: ${status}` : `- ${m.id} ${c.company}: set-status failed (exit ${res.code})`);
     // A failed set-status already shows in applied and failedIds; a marked notice would contradict it.
-    if (res.code === 0) out.notices.push(`${c.company}: marked ${status}`);
+    if (res.code === 0) {
+      row.status = status;
+      out.notices.push(`${c.company}: marked ${status}`);
+    }
   }
 }
 

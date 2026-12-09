@@ -106,8 +106,10 @@ test('M-002-S21 compat-hash --write rewrites only budgetSha256, keeping key orde
 // --go next to the reply, refuses a go the words contradict and marks the row go=1) moved it again (was 0492b535507196e6...).
 // Fix-all 2026-12-08 G2 (ISS-04: a submit the student clicked is logged past a cap with over_cap=yes; DIF-065: the
 // per-company and Easy Apply caps re-checked under the lock) moved it again (was 3a32abaa415db8e1...).
+// Review fix 2026-12-08 G4 (OUT-01: a logged referral-ask send carries ask=1 and adds a referral-ask contacts row, so
+// outreach-state never recommends a second ask) moved it again (was 20738026c83af96d...).
 test('M-001-S13-vuak keep: scripts/budget.mjs and compat.json budgetSha256 stay byte-identical', () => {
-  const PINNED = '20738026c83af96db5b510aa17d249bc83e3665cd19493d8db7fe13e2f14c42f';
+  const PINNED = '6f62d9b91b9057b75cfea023111f598bc48dd499cde806b67d133ec60a7b9d93';
   assert.equal(sha(join(PACK_ROOT, 'scripts', 'budget.mjs')), PINNED);
   assert.equal(JSON.parse(readFileSync(join(PACK_ROOT, 'compat.json'), 'utf8')).budgetSha256, PINNED);
 });

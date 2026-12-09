@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Local cache of company research notes with an age limit (modes/apply-loop.md, cover letter step). Notes live in
+// Local cache of company research notes with an age limit (modes/inbox.md, interview prep). Notes live in
 // data/research/<company-key>.md under a short header that records the company name and the date fetched. Nothing leaves
 // the computer. A note older than config research_cache_days (default 30) is stale: `get` refuses it, `prune` deletes it.
 // Usage: research-cache.mjs get <company> | put <company> [FILE|-] | list | prune

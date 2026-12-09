@@ -21,7 +21,7 @@ import { basename, join } from 'node:path';
 import * as yaml from 'js-yaml';
 import { isMain, parseArgs, runCli } from '../lib/args.mjs';
 import { atsTextProblems, htmlSections } from '../lib/ats-text.mjs';
-import { EMPTY_READ_TRIES, FIELDS_DIR, SALARY_KEY, SENSITIVE_KEY, atsOf, formGaveUp, mapField, mapForm, readFormDoc } from '../lib/ats-fields.mjs';
+import { COVER_TEXT_KEY, EMPTY_READ_TRIES, FIELDS_DIR, SALARY_KEY, SENSITIVE_KEY, atsOf, formGaveUp, mapField, mapForm, readFormDoc } from '../lib/ats-fields.mjs';
 import { loadOrSync } from '../lib/bank-store.mjs';
 import { writeBatches, updateBatch } from '../lib/batch-file.mjs';
 import { createClock } from '../lib/clock.mjs';
@@ -43,6 +43,7 @@ import { runResult } from '../lib/run.mjs';
 import { withTempDir } from '../lib/temp-dir.mjs';
 import { parseLiveness } from './liveness-sweep.mjs';
 import { check as factCheck } from '../lib/fact-gate.mjs';
+import { clean } from '../lib/clean-text.mjs';
 import { checkAndReview } from '../lib/self-check.mjs';
 import { activeBullets, cvBullets, cvVocabulary, insertBankBullets } from '../lib/shared/bullet-bank.mjs';
 import { pageFill, shortWrapLines, softChecks, FILL_MIN } from '../lib/shared/resume-checks.mjs';
@@ -63,7 +64,7 @@ import { dailyCap, referredContact } from './rank-queue.mjs';
 import { keyOfFromConfig } from '../lib/job-prefs.mjs';
 import { handlingAnswer, readHandling, readRules, ruleAnswer, ruleProblems } from '../lib/shared/answer-rules.mjs';
 import { savedProtectedAnswer } from '../lib/shared/protected-answer.mjs';
-import { DEFAULT_ORDER, EXIT_WAIT, buildResume } from './build-resume.mjs';
+import { DEFAULT_ORDER, EXIT_WAIT, buildResume, discardResume, promoteResume } from './build-resume.mjs';
 import { sourceContacts, sourceWords, textLayerProblems } from './check-resume.mjs';
 import { ensureBaseLetter, markBaseShown, personalTies, writeCover, writingRules } from './cover.mjs';
 import { createFetchGate, fetchPosting } from './daily-triage.mjs';
@@ -319,14 +320,68 @@ async function renderAndCheck(ctx, text) {
   if (built?.code === EXIT_WAIT) return { wait: true, error: built.error };
   if (!built?.pdf || (built.code ?? 0) !== 0) return { built, problems: [`render: ${built?.error ?? 'PDF render failed'}`], res: {}, overflow: pageOverflow(built?.error) };
   const res = await ctx.checker(built);
-  return { built, problems: Array.isArray(res) ? res : res?.problems ?? [], res: Array.isArray(res) ? {} : res ?? {} };
+  const problems = Array.isArray(res) ? res : res?.problems ?? [];
+  if (problems.length) discardResume(built);
+  return { built: problems.length ? built : promoteResume(built), problems, res: Array.isArray(res) ? {} : res ?? {} };
 }
 
 // The page fit of one job: base is the cv with bank bullets, ranked the writing call's order, drops how many
 // lowest-ranked bullets are left out (0 until a render overflows) and cap resume.max_drops. Every render of the job,
 // first, repair and restore, builds its text here, so the rewrites always land on the same fitted bullets. Skill items
 // the posting names lead their line (reordered only), so an ATS and a recruiter see them first.
-const fitText = (fit, passed) => applyRewrites(orderSkills(orderAndDrop(fit.base, fit.ranked, { drops: fit.drops }), fit.jobText), passed);
+const fitText = (fit, passed) => applyRewrites(orderSkills(orderAndDrop(fitBase(fit), fit.ranked, { drops: fit.drops }), fit.jobText), passed);
+
+// The text the fit drops bullets from: from the first drop on, also without what a one-page resume needs least
+// (fitExtras), so that space is freed before a ranked bullet is cut. A resume that fits keeps every project and section.
+const fitBase = (fit) => (fit.drops > 0 ? fitExtras(fit.base, fit.ranked, fit.jobText).text : fit.base);
+
+const wholeTerm = (text, term) => new RegExp(`(?<![\\p{L}\\p{N}])${term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}])`, 'iu').test(text);
+
+/**
+ * fitExtras(cvText, rankedIds, jobText) -> { text, dropped }: a project whose one bullet the writing call did not rank
+ * goes whole, last in cv order first, while another project remains (its lone bullet can never drop on its own, since no
+ * drop empties an entry), and an Interests section whose items the posting names none of goes too (with no posting text
+ * there is nothing to judge, so it stays). dropped lists "project: <name>" and "section: <title>". Port of the personal
+ * lib/tailor.mjs dropProjects and dropInterests.
+ */
+export function fitExtras(cvText, rankedIds, jobText = '') {
+  const lines = String(cvText).split('\n');
+  const ranked = new Set(rankedIds);
+  const ids = new Map(cvBullets(cvText).map((b) => [b.line, b.id]));
+  const gone = new Set();
+  const dropped = [];
+  const sections = [];
+  lines.forEach((l, i) => {
+    if (l.startsWith('## ')) sections.push({ title: l.slice(3).trim(), start: i, end: lines.length });
+    if (sections.length > 1 && l.startsWith('## ')) sections.at(-2).end = i;
+  });
+  for (const s of sections.filter((x) => /project/i.test(x.title))) {
+    const blocks = [];
+    for (let i = s.start + 1; i < s.end; i++) {
+      const l = lines[i];
+      if (l.startsWith('### ') || /^[-*]\s+\*\*[^*]+\*\*/.test(l)) blocks.push({ name: l.replace(/^(?:###\s+|[-*]\s+)/, '').replace(/\*\*/g, '').split(/\s+(?:\||-{2,}|\u2014|\u2013|\()/)[0].trim(), start: i, end: s.end, bullets: [] });
+      else if (blocks.length && /^\s*[-*]\s+/.test(l)) blocks.at(-1).bullets.push(i + 1);
+      if (blocks.length > 1 && blocks.at(-1).start === i) blocks.at(-2).end = i;
+    }
+    let left = blocks.length;
+    for (const b of [...blocks].reverse()) {
+      if (left <= 1) break;
+      if (b.bullets.length !== 1 || ranked.has(ids.get(b.bullets[0]))) continue;
+      for (let i = b.start; i < b.end; i++) gone.add(i);
+      dropped.push(`project: ${b.name}`);
+      left -= 1;
+    }
+  }
+  const interests = sections.find((x) => /^interests?$/i.test(x.title));
+  if (interests && String(jobText ?? '').trim()) {
+    const items = lines.slice(interests.start + 1, interests.end).flatMap((l) => l.replace(/^\s*[-*]\s+/, '').split(',')).map((t) => t.replace(/^and\s+/i, '').replace(/\.$/, '').trim()).filter(Boolean);
+    if (!items.some((t) => wholeTerm(jobText, t))) {
+      for (let i = interests.start; i < interests.end; i++) gone.add(i);
+      dropped.push(`section: ${interests.title}`);
+    }
+  }
+  return { text: lines.filter((_, i) => !gone.has(i)).join('\n'), dropped };
+}
 
 // Renders with the fit's drop count; while the render fails only on page overflow, one more lowest-ranked bullet drops
 // and it renders again, until it fits, the cap is reached or every entry is down to its last bullet. A resume that
@@ -388,18 +443,39 @@ function leadVerb(text) {
 
 // Rewrites with a word the cv (bank bullets included) does not back (lib/fact-gate.mjs) fail like a locked-fact bullet.
 // The opening verb is read lowercased, so the word after it is checked on its own, as anywhere else in the bullet.
-export function factGate(passed, bankById, cv) {
+// job ({ posting, company, role }) makes the posting's requirement terms risk words in any case, so a tool the posting
+// names and the cv lacks ("playwright", "selenium webdriver") fails even written lower-case.
+export function factGate(passed, bankById, cv, job = {}) {
   const kept = new Map();
   const failed = [];
   for (const [id, text] of passed) {
-    const lead = leadVerb(text);
-    const read = lead ? `${lead.toLowerCase()}${text.slice(lead.length)}` : text;
-    const tokens = factCheck(read, { cv }).filter((t) => !lead || t.toLowerCase() !== lead.toLowerCase());
+    const tokens = unbackedTerms(text, cv, job);
     if (!tokens.length) kept.set(id, text);
     else failed.push({ id, source: bankById.get(id).text, attempt: text, problems: tokens.map((t) => `fact-gate: "${t}" is not in cv.md`) });
   }
   return { passed: kept, failed };
 }
+
+function unbackedTerms(text, cv, { posting = '', company = '', role = '' } = {}) {
+  const lead = leadVerb(text);
+  const read = lead ? `${lead.toLowerCase()}${text.slice(lead.length)}` : text;
+  return factCheck(read, { cv, posting, company, role }).filter((t) => !lead || t.toLowerCase() !== lead.toLowerCase());
+}
+
+// The bank bullets the resume may carry. A user or ai-approved bullet lives only in the bank, while the render's fact
+// gate (upstream generate-pdf) checks against cv.md alone, so a number or name of such a bullet that cv.md lacks blocked
+// every render and held every job with no word on why. Such a bullet is left out, and leftOut names it and the terms
+// cv.md is missing, so the plan can say what to add to cv.md.
+export function backedBank(bank, cv) {
+  const extra = activeBullets(bank).filter((b) => b.source?.kind === 'user' || b.source?.kind === 'ai-approved');
+  const leftOut = extra.map((b) => ({ id: b.id, text: b.text, missing: unbackedTerms(b.text, cv) })).filter((b) => b.missing.length);
+  if (!leftOut.length) return { bank, leftOut };
+  const gone = new Set(leftOut.map((b) => b.id));
+  return { bank: { ...bank, bullets: bank.bullets.filter((b) => !gone.has(b.id)) }, leftOut };
+}
+
+// The plan note for each bank bullet backedBank left out.
+const leftOutNotes = (leftOut = []) => leftOut.map((b) => `bank bullet left out of the resume: "${b.text}" (${b.missing.join(', ')} not in cv.md); add it to cv.md in your own words to use it`);
 
 // A repair call that failed or whose reply did not parse: its rewrites went back to their source wording.
 function logRepairError(dataDir, row, error) {
@@ -413,7 +489,7 @@ function logRepairError(dataDir, row, error) {
  * about together; a repaired bullet still failing goes back to its source wording, and the resume renders once more. Returns { passed, restored, repaired, repairError, out },
  * out being { wait } when the browser slot refused that render.
  */
-async function repairOnce(ctx, { row, settings, vocabulary, bankById, base, fit }, { passed, failed, out, slotUsed }) {
+async function repairOnce(ctx, { row, settings, vocabulary, bankById, base, fit, job }, { passed, failed, out, slotUsed }) {
   const none = { passed, restored: failed.map((f) => f.id), repaired: false, repairError: null, out };
   if (slotUsed || (!failed.length && !out.problems.length)) return none;
   const suspects = out.problems.length ? repairIds(passed, bankById, out.problems).filter((id) => !failed.some((f) => f.id === id)) : [];
@@ -427,7 +503,7 @@ async function repairOnce(ctx, { row, settings, vocabulary, bankById, base, fit 
   const repairError = reply.error ?? (parsedRepair.ok ? null : parsedRepair.error);
   if (repairError) logRepairError(ctx.dataDir, row, repairError);
   const merged = mergeRepair(passed, parsedRepair?.picks ?? [], bankById, { vocabulary, ids });
-  const regated = factGate(merged.passed, bankById, base);
+  const regated = factGate(merged.passed, bankById, base, job);
   const unbacked = ids.filter((id) => merged.passed.has(id) && !regated.passed.has(id));
   const next = restoreBullets(merged.passed, unbacked);
   return { passed: next, restored: [...new Set([...merged.restored, ...unbacked])], repaired: !repairError, repairError, out: await renderFitting(ctx, fit, next) };
@@ -444,26 +520,27 @@ async function repairOnce(ctx, { row, settings, vocabulary, bankById, base, fit 
  */
 async function resumeFor({ row, cv, outDir, root, deps, date, dataDir, agent, settings, writing = null, counter = null }) {
   const ctx = { agent, dataDir, date, outDir, root, deps, counter, build: deps.buildResume ?? buildResume, checker: deps.atsCheck ?? atsCheck, headless: deps.headless ?? runHeadless };
-  const { bank } = loadOrSync({ dataDir, cvText: cv });
+  const { bank, leftOut } = backedBank(loadOrSync({ dataDir, cvText: cv }).bank, cv);
   ctx.bank = bank;
   const base = insertBankBullets(cv, bank);
+  const job = { posting: row.jobText ?? '', company: row.company ?? '', role: row.role ?? row.title ?? '' };
   const vocabulary = cvVocabulary(cv);
   const bankById = new Map(activeBullets(bank).map((b) => [b.id, b]));
   const bullets = cvBullets(base).filter((b) => bankById.has(b.id));
-  if (!bullets.length) return finishResume(ctx, row, base, settings, vocabulary, { status: 'tailored', repaired: false, restored: [] });
+  if (!bullets.length) return finishResume(ctx, row, base, settings, vocabulary, { status: 'tailored', repaired: false, restored: [], leftOut });
   // The one writing call also writes what the form needs (letter, answers, talk notes, question matches): writing holds
   // the extra prompt lines and reply shape, and its parts are read from the same reply.
   const { parsed, slotUsed, text: replyText } = await writeRewrites(ctx, tailorPrompt({ bullets, posting: row.jobText, settings, extra: writing?.extra ?? [], reply: writing?.reply ?? null }), bullets.map((b) => b.id));
   const written = { draft: writing ? parseWritingReply(replyText) : null, sourceOf: Object.fromEntries(bullets.map((b) => [b.id, bankById.get(b.id).text])) };
   const locked = checkRewrites(parsed.picks, bankById, { vocabulary });
-  const gated = factGate(locked.passed, bankById, base);
+  const gated = factGate(locked.passed, bankById, base, job);
   let passed = gated.passed;
   const failed = [...locked.failed, ...gated.failed];
   const ranked = parsed.picks.map((p) => p.id);
   const fit = { base, ranked, jobText: row.jobText, drops: 0, cap: settings.max_drops };
   const first = await renderFitting(ctx, fit, passed);
   if (first.wait) return { wait: true, flags: [`resume not rendered: ${first.error}`] };
-  const state = await repairOnce(ctx, { row, settings, vocabulary, bankById, base, fit }, { passed, failed, out: first, slotUsed });
+  const state = await repairOnce(ctx, { row, settings, vocabulary, bankById, base, fit, job }, { passed, failed, out: first, slotUsed });
   let { restored, out } = state;
   const { repaired, repairError } = state;
   passed = state.passed;
@@ -480,8 +557,8 @@ async function resumeFor({ row, cv, outDir, root, deps, date, dataDir, agent, se
   }
   // The bullets the page fit left out go on the plan (tailoring.dropped and a note), so the batch page shows them.
   const goneIds = dropIds(base, ranked, fit.drops);
-  const dropped = goneIds.map((id) => bankById.get(id)?.text ?? id);
-  return { ...(await resumeResult(ctx, row, fitText(fit, passed), out, settings, vocabulary, { status: 'tailored', repaired, restored, dropped, ...(repairError ? { repairError } : {}) })), ...written, bulletIds: ranked.filter((id) => !goneIds.includes(id)) };
+  const dropped = [...goneIds.map((id) => bankById.get(id)?.text ?? id), ...(fit.drops > 0 ? fitExtras(base, ranked, row.jobText).dropped : [])];
+  return { ...(await resumeResult(ctx, row, fitText(fit, passed), out, settings, vocabulary, { status: 'tailored', repaired, restored, dropped, leftOut, ...(repairError ? { repairError } : {}) })), ...written, bulletIds: ranked.filter((id) => !goneIds.includes(id)) };
 }
 
 // A CV with no bank bullets has nothing to reword: it is rendered and checked as-is, with no model call.
@@ -531,9 +608,13 @@ async function resumeResult(ctx, row, rendered, first, settings, vocabulary, tai
   if (!fill) notes.push('page fill not measured');
   else if (fill.pages === 1 && fill.fill < FILL_MIN) notes.push(`page fill ${fill.fill.toFixed(2)} (under ${FILL_MIN})`);
   if (coursework) notes.push(`page fill: added Relevant Coursework from your own courses (${coursework.join(', ')})`);
-  if (questions.length) notes.push(`page fill: ${questions.length} question(s) for you in resumeChecks.fillQuestions; answers become bullets with node student/scripts/bank.mjs add`);
+  if (questions.length) notes.push(`page fill: ${questions.length} question(s) for you in resumeChecks.fillQuestions; answers become bullets with node student/scripts/bank.mjs add (a bullet whose number or name cv.md lacks is left out until cv.md states it)`);
+  notes.push(...leftOutNotes(tailoring.leftOut));
   for (const w of out.res.wraps ?? []) notes.push(`short wrap line: "${w}"`);
-  if (tailoring.dropped?.length) notes.push(`page fit: left out ${tailoring.dropped.length} lowest-ranked bullet(s) to fit one page: ${tailoring.dropped.map((t) => `"${t}"`).join(', ')}`);
+  const extras = (tailoring.dropped ?? []).filter((t) => /^(?:project|section): /.test(t));
+  const cut = (tailoring.dropped ?? []).filter((t) => !extras.includes(t));
+  if (cut.length) notes.push(`page fit: left out ${cut.length} lowest-ranked bullet(s) to fit one page: ${cut.map((t) => `"${t}"`).join(', ')}`);
+  if (extras.length) notes.push(`page fit: also left out ${extras.map((t) => `"${t}"`).join(', ')} to fit one page`);
   return { ok: true, path: out.built.pdf, text, tailoring, checks: { notes, fill: fill?.fill ?? null, wraps: out.res.wraps ?? [], ...(questions.length ? { fillQuestions: questions } : {}) } };
 }
 
@@ -594,7 +675,7 @@ async function coverFor({ row, jobText, ctx, agent, writing = null }) {
 // match to a saved answer worded differently. EEO, demographic, health, accommodation and sensitive questions never reach
 // the call: questionKind makes them traps, and a protected saved question is never offered as a match target.
 export function formNeeds(fields, { ties = [], answers = {} } = {}) {
-  const coverField = fields.find((f) => !f.slot && f.value === undefined && questionKind(f) === 'cover');
+  const coverField = fields.find((f) => !f.slot && f.value === undefined && (f.key === COVER_TEXT_KEY || questionKind(f) === 'cover'));
   const coverSlot = fields.some((f) => f.slot === 'cover');
   const letter = coverField || coverSlot ? letterShape(coverField ? readLimit(coverField) : {}) : null;
   const questions = [];
@@ -633,7 +714,13 @@ export async function draftAnswers(ctx, { needs, draft, counter, jobText, row, r
   const notes = [];
   if (!needs.questions.length) return { draft, answers: new Map(), sources: new Map(), notes };
   const actx = { sources: [ctx.cv, ...ctx.ties], names: [row.company, role, ctx.candidate?.full_name].filter(Boolean), company: row.company, role, vocabulary: cvVocabulary(ctx.cv), companyText: jobText, ties: ctx.ties };
-  const judge = (d) => needs.questions.map((q) => ({ q, a: d?.answers?.get(q.id), res: checkAnswer(d?.answers?.get(q.id), q, actx) }));
+  // A drafted answer gets the letter's writing-rule cleanup before its checks, so the text checked is the text filled.
+  const cleaned = (a) => (a && typeof a.text === 'string' ? { ...a, text: clean(a.text) } : a);
+  const judge = (d) =>
+    needs.questions.map((q) => {
+      const a = cleaned(d?.answers?.get(q.id));
+      return { q, a, res: checkAnswer(a, q, actx) };
+    });
   let judged = judge(draft);
   const failed = judged.filter((j) => j.res.hard.length);
   if (failed.length && counter.calls < 2) {

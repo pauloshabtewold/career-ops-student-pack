@@ -43,6 +43,7 @@ import { evaluate } from './budget.mjs';
 import { BOUNCES_FILE, splitName } from './email-address.mjs';
 import { guardSkip, linkedinGate } from './linkedin-guard.mjs';
 import { FOUND_FILE, appliedPostings, draftProblems, notAfterOf, readTemplates, recordStop, studentFacts } from './outreach-day.mjs';
+import { outreachState } from './outreach-state.mjs';
 import { append as appendLedger, runSource, zeroRow } from '../lib/usage-ledger.mjs';
 
 export const SEEN_FILE = join('outreach', 'reply-seen.json');
@@ -101,6 +102,9 @@ async function logObserved({ paths, actionRows, now, today }, action, who, key =
 }
 
 const DRAFT_KIND = { thanks: 'thanks', 'invite-reply': 'invite-reply', reply: 'reply' };
+
+// True when outreach-state's due list holds a referral ask for this contact.
+const askDue = async (dataDir, who, now) => (await outreachState(dataDir, now)).due.some((d) => d.action === 'referral-ask' && lower(d.name) === lower(who.name) && lower(d.company) === lower(who.company));
 
 // One drafting call for one reply, in the contact's tone, checked like every outreach draft; held when it still fails.
 // A LinkedIn reply keeps the contact's stored conversation style; reply-watch only reads the styles ledger, since a style
@@ -211,6 +215,13 @@ export async function poll({ paths, config, today, now, input, messages: given =
     }
     if (dryRun) {
       notes.push(`${who.name} at ${who.company}: ${event}; would draft a ${reaction.draft}`);
+      continue;
+    }
+    // With this reply logged, outreach-state may now recommend the referral ask. A no-ask reply drafted here would take
+    // that turn (once it is sent, no ask is due) or race the ask outreach-day drafts, so the outreach round drafts the
+    // ask instead. A call request still gets its times now.
+    if (reaction.draft === 'reply' && !reaction.proposeTimes && (await askDue(paths.dataDir, who, now))) {
+      notes.push(`${who.name} at ${who.company}: outreach-state recommends the referral ask now; the next outreach round drafts it, so no separate reply is drafted`);
       continue;
     }
     const badName = contactNameProblem(who.name);

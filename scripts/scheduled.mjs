@@ -27,8 +27,10 @@ import { clearDailyRun, lastSuccess, markDailyRun, missedLine, missedSlots, paus
 import { oneLine, stepErrorText } from '../lib/text.mjs';
 import { defaultRunner } from '../lib/upstream.mjs';
 import { startSweepIfDue } from './ats-sweep.mjs';
+import { HOURLY_STOPPED_LINE } from './autopilot.mjs';
 import { effectiveLimits } from './budget.mjs';
 import { plannedChunks, triageChildTimeoutMs } from './daily-triage.mjs';
+import { FRESH_ALL_FAILED_LINE, FRESH_STOPPED_LINE } from './fresh-scan.mjs';
 import { PAUSE_FILE } from './schedule.mjs';
 
 const CHILD_TIMEOUT_MS = 60 * 60 * 1000;
@@ -145,23 +147,24 @@ export async function freshRun({ root, packRoot, passThrough, dataDir = resolveP
     return 0;
   }
   const start = new Date().toISOString();
-  let failed = 0;
+  // Any failed part fails the row, as the personal scheduled.mjs records it: a child that throws, a scan whose every
+  // board failed, or a scan or hourly read that stopped. Both children exit 0 on those, so their output decides; an
+  // outage recorded as ok would hide it from run health (FRESH_FAIL_RUN).
+  let failed = false;
+  const child = (script, extra, failLines) => {
+    try {
+      const text = String(runner(process.execPath, [join(packRoot, 'scripts', script), ...extra, ...passThrough], { cwd: root, timeout: CHILD_TIMEOUT_MS }) ?? '');
+      if (text.trim()) out(text.trimEnd());
+      if (text.split('\n').some((l) => failLines.some((f) => l.startsWith(f)))) failed = true;
+    } catch (err) {
+      failed = true;
+      out(`scheduled: ${script} stopped (${stepErrorText(err)})`);
+    }
+  };
+  child('fresh-scan.mjs', [], [FRESH_ALL_FAILED_LINE, FRESH_STOPPED_LINE]);
+  child('autopilot.mjs', ['--hourly'], [HOURLY_STOPPED_LINE]);
   try {
-    const text = runner(process.execPath, [join(packRoot, 'scripts', 'fresh-scan.mjs'), ...passThrough], { cwd: root, timeout: CHILD_TIMEOUT_MS });
-    if (String(text).trim()) out(String(text).trimEnd());
-  } catch (err) {
-    failed++;
-    out(`scheduled: fresh-scan.mjs stopped (${stepErrorText(err)})`);
-  }
-  try {
-    const text = runner(process.execPath, [join(packRoot, 'scripts', 'autopilot.mjs'), '--hourly', ...passThrough], { cwd: root, timeout: CHILD_TIMEOUT_MS });
-    if (String(text).trim()) out(String(text).trimEnd());
-  } catch (err) {
-    failed++;
-    out(`scheduled: autopilot.mjs --hourly stopped (${stepErrorText(err)})`);
-  }
-  try {
-    await recordRun(dataDir, { start, end: new Date().toISOString(), kind: 'fresh', status: failed === 2 ? 'failed' : 'ok' });
+    await recordRun(dataDir, { start, end: new Date().toISOString(), kind: 'fresh', status: failed ? 'failed' : 'ok' });
   } catch (err) {
     out(`scheduled: hourly run not recorded (${stepErrorText(err)})`);
   }
