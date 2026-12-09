@@ -25,7 +25,7 @@ test('R3-M1 the outcome search excludes no phrase, and a rejection opening "Than
       classify: async () => 'rejection',
       out: () => {},
     });
-    assert.deepEqual(calls.filter((c) => c.startsWith('set-status')), ['set-status.mjs 1 Rejected --note prior status Applied; from mail id-rej9']);
+    assert.deepEqual(calls.filter((c) => c.startsWith('set-status')), ['set-status.mjs --row 1 Rejected --note prior status Applied; from mail id-rej9']);
   } finally {
     r.cleanup();
   }

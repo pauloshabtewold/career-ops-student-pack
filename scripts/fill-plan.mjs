@@ -42,7 +42,7 @@ import { blank, matchQuestion, readProfileAnswers, valueAt } from '../lib/profil
 import { runResult } from '../lib/run.mjs';
 import { withTempDir } from '../lib/temp-dir.mjs';
 import { parseLiveness } from './liveness-sweep.mjs';
-import { check as factCheck } from '../lib/fact-gate.mjs';
+import { check as factCheck, claimSentences, claimsName } from '../lib/fact-gate.mjs';
 import { clean } from '../lib/clean-text.mjs';
 import { checkAndReview } from '../lib/self-check.mjs';
 import { activeBullets, cvBullets, cvVocabulary, insertBankBullets } from '../lib/shared/bullet-bank.mjs';
@@ -707,6 +707,29 @@ export function previousLetters(dataDir, except) {
 // A file field's stated size limit ("PDF, max 2 MB", "max 500 KB"), else the default limit.
 const sizeLimit = (field) => sizeLimitBytes(`${field?.label ?? ''} ${field?.hint ?? ''}`);
 
+// checkAnswer grounds tools only in the cv vocabulary and lets a why-us answer name what the posting names, so "I ran
+// our services on Kubernetes" passed when the posting said Kubernetes. lib/fact-gate.mjs reads the cv as the letter's
+// gate does (cover.mjs): every sentence of an open answer, and the first-person claim sentences of a why-us answer.
+// A why-us claim sentence often carries the company fact itself ("I am drawn to how Acme runs software for 40
+// hospitals"), whose numbers and tools come from the posting, so once checkAnswer has found the fact quoted from the
+// posting the fact's text is left out of what the gate reads. Only the one quoted copy is left out, and only when the
+// fact stands in no experience claim: a posting fact restated as the candidate's own work ("I built <fact>", "I spent
+// <requirement line>") is still read. Such a sentence also names the company or "your team" next to the tie; those
+// findings are dropped unless the name stands in an experience claim ("I interned at Acme").
+const escapeText = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const withoutFact = (text, fact) => {
+  const words = String(fact ?? '').trim().split(/\s+/).filter(Boolean);
+  return words.length && !claimsName(text, fact) ? text.replace(new RegExp(words.map(escapeText).join('\\s+'), 'iu'), ' ') : text;
+};
+const companyRef = (term, gate, checked) =>
+  /^your\b/i.test(term) || ([gate.company, gate.role].some((n) => n && term.toLowerCase() === String(n).toLowerCase()) && !claimsName(checked, term));
+function answerGate(a, need, gate, factQuoted) {
+  const why = need.kind === 'why-us';
+  const checked = why ? claimSentences(factQuoted ? withoutFact(a.text, a.company_fact) : a.text).join('\n') : a.text;
+  const terms = checked ? factCheck(checked, gate) : [];
+  return terms.filter((t) => !why || !companyRef(t, gate, checked)).map((t) => `fact-gate: "${t}" is not in cv.md`);
+}
+
 // The writing call's drafts, checked: answers that pass become field values, the rest are asked; the letter and the
 // failed answers share one repair call while the job still has a write slot (two writing calls in all; the third call
 // of the reserve is the review). Returns { draft, answers: Map(id -> text), notes }.
@@ -714,12 +737,15 @@ export async function draftAnswers(ctx, { needs, draft, counter, jobText, row, r
   const notes = [];
   if (!needs.questions.length) return { draft, answers: new Map(), sources: new Map(), notes };
   const actx = { sources: [ctx.cv, ...ctx.ties], names: [row.company, role, ctx.candidate?.full_name].filter(Boolean), company: row.company, role, vocabulary: cvVocabulary(ctx.cv), companyText: jobText, ties: ctx.ties };
+  const gate = { cv: [ctx.cv, ...ctx.ties].join('\n'), posting: jobText, company: row.company, role, extra: ctx.candidate?.full_name ? [ctx.candidate.full_name] : [] };
   // A drafted answer gets the letter's writing-rule cleanup before its checks, so the text checked is the text filled.
   const cleaned = (a) => (a && typeof a.text === 'string' ? { ...a, text: clean(a.text) } : a);
   const judge = (d) =>
     needs.questions.map((q) => {
       const a = cleaned(d?.answers?.get(q.id));
-      return { q, a, res: checkAnswer(a, q, actx) };
+      const res = checkAnswer(a, q, actx);
+      if (a?.text) res.hard.push(...answerGate(a, q, gate, !res.hard.some((p) => p.includes('company fact'))).map((p) => `answer ${q.id}: ${p}`));
+      return { q, a, res };
     });
   let judged = judge(draft);
   const failed = judged.filter((j) => j.res.hard.length);
@@ -799,6 +825,27 @@ export async function sessionDraft(plan, ctx) {
  * selfCheck, and fillPlans batches an item only when inBatch and selfCheck.ok are both true. A read with a recorded form
  * and no submit gives { ..., finish: reason, inBatch: false } with no resume, letter or uploads.
  */
+/**
+ * planFieldsFromRead({ paths, plan, read }) -> { fields, unknown, blocked, notes, uploads } for a plan built before its
+ * form was read (it carries no fields): the read's fields mapped and answered by code the way planRow does (saved
+ * answers, rules, handling, salary), with the package resume and letter as uploads. Without them session-fill letter
+ * finds no cover slot and page-script fills nothing. Letters and why-us answers are written afterwards by session-fill
+ * letter and draft.
+ */
+export async function planFieldsFromRead({ paths, plan, read }) {
+  const config = (await loadStudentConfig({ root: paths.root })) ?? {};
+  const profile = readProfileDoc(paths.root);
+  const cvFile = join(paths.root, 'cv.md');
+  const cv = existsSync(cvFile) ? readFileSync(cvFile, 'utf8') : '';
+  const answers = readProfileAnswers(paths.root) ?? {};
+  const form = mapForm(read.fields ?? [], { url: plan.url, dataDir: paths.dataDir, learnedOn: isOn('T3', { overrides: readOverrides(paths.root) }) });
+  const rules = { rules: readRules(answers), handling: readHandling(answers), referral: referralFor(paths.dataDir, plan.company, config), cvNamesCompany: namesCompany(cv, plan.company), company: plan.company ?? '' };
+  const resolved = resolveFields({ url: plan.url, fields: form.fields }, { answers, candidate: profile.candidate ?? {}, comp: { ...(profile.compensation ?? {}), ...(config.compensation ?? {}) }, intern: plan.track ? /intern/i.test(plan.track) : undefined, posted: postedRange(loadJd(paths.dataDir, plan.url)), ...rules });
+  const onDisk = (p) => (typeof p === 'string' && p && existsSync(p) ? p : null);
+  const uploads = resolved.fields.filter((f) => f.slot && f.selector).map((f) => ({ selector: f.selector, path: f.slot === 'resume' ? onDisk(plan.resume) : onDisk(plan.cover) })).filter((u) => u.path);
+  return { fields: resolved.fields, unknown: resolved.unknown, blocked: resolved.blocked, notes: resolved.notes, uploads };
+}
+
 export async function planRow(row, ctx) {
   const { root, dataDir, today, answers, candidate, cv } = ctx;
   const agent = ctx.config?.agent ?? 'claude';
@@ -807,7 +854,9 @@ export async function planRow(row, ctx) {
   const guarded = guardPosting(String(posting ?? ''));
   const jobText = guarded.text.slice(0, JD_CHARS);
   const overrides = readOverrides(root);
-  const form = mapForm(ctx.form?.fields ?? [], { url: row.url, dataDir, learnedOn: isOn('T3', { overrides }) });
+  // ctx.learnedOn stands in for the T3 lever in tests; a real run reads the lever.
+  const learnedOn = ctx.learnedOn ?? isOn('T3', { overrides });
+  const form = mapForm(ctx.form?.fields ?? [], { url: row.url, dataDir, learnedOn });
   // The tab the session opens and the apply gate checks: a Lever or Ashby posting page holds no form, so the plan names
   // the form route, never the posting link alone.
   const tab = { url: formUrlOf(ctx.form?.url ?? row.url) };
@@ -910,7 +959,10 @@ export async function planRow(row, ctx) {
     return u && sv ? { ats: form.ats ?? atsOf(row.url), label: u.label, key: `questions.${sv.label}`, saved: sv.label, url: row.url, date: today } : null;
   }).filter(Boolean);
   const added = matchEntries.length ? addMatches(dataDir, matchEntries) : [];
-  if (added.length) notes.push(`${added.length} reworded question(s) match a saved answer; confirm once with profile-answers.mjs matches`);
+  // With T3 off a confirmation saves nothing (profile-answers.mjs exits 1), so the note does not ask for one.
+  if (added.length) notes.push(learnedOn
+    ? `${added.length} reworded question(s) match a saved answer; confirm once with profile-answers.mjs matches`
+    : `${added.length} reworded question(s) match a saved answer; learned maps (T3) are off, so they wait in profile-answers.mjs matches and a confirmation is saved only once T3 is on`);
   // One talk note per bullet, kept only when it names nothing the resume does not back.
   const talk = {};
   for (const [id, line] of draft?.talk ?? []) {

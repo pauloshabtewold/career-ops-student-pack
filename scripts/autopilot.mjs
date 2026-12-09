@@ -450,6 +450,7 @@ async function sectionFooter({ paths, waiting }) {
 
 // scheduled.mjs --fresh reads this line to record the hourly run as failed, since --hourly catches the throw and exits 0.
 export const HOURLY_STOPPED_LINE = 'autopilot: hourly stopped';
+export const AUTOPILOT_STOPPED_LINE = 'autopilot: stopped';
 
 async function main() {
   const { flags } = parseArgs(process.argv.slice(2), { flags: { 'log-file': 'string', hourly: 'boolean' } });
@@ -465,7 +466,7 @@ async function main() {
     console.log(`autopilot: ${res.lines.length} line(s) in the digest at data/digest/student-${today}.md`);
     for (const l of res.footer) console.log(l);
   } catch (err) {
-    console.log(`autopilot: stopped (${stepErrorText(err)})`);
+    console.log(`${AUTOPILOT_STOPPED_LINE} (${stepErrorText(err)})`);
   }
   return 0;
 }

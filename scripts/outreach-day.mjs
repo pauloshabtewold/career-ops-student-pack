@@ -206,7 +206,8 @@ export function planDay({ queue, found, records, contactRows = [], actionRows = 
       skipped.push({ company: ref.company, reason: !jobId ? 'referral after applying, but the posting has no job id' : 'referral after applying, but no sourced recruiter address' });
       continue;
     }
-    if (actionRows.some((a) => a.action === 'gmail.send' && lower(a.company) === k && /(?:^|;)kind=referral-link/.test(a.detail ?? ''))) continue;
+    // An unconfirmed gmail.pending row may already have been clicked, so it counts as sent.
+    if (actionRows.some((a) => ['gmail.send', 'gmail.pending'].includes(a.action) && lower(a.company) === k && /(?:^|;)kind=referral-link/.test(a.detail ?? ''))) continue;
     if (waiting.has(keyOf(recruiter.name, recruiter.company))) continue;
     jobs.push({ company: ref.company, title: app.title, url: app.url, jobId, contact: recruiter, referrer: ref.name, channel: 'email', kind: 'referral-link', sameDay: false });
   }

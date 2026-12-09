@@ -281,8 +281,9 @@ test('legacy-M-002-S34 on win32 a .cmd claude path with a space is wrapped in do
   }));
 
 // M-003-S9-osdr keep: verdict grammar (malformed lines dropped, FAIL to Skipped with its reason, score note on PASS) and
-// posting-guard ANOMALY handling (a flagged posting the model passes is held in Flagged) are unchanged. Distinct titles keep
-// every row past the company+title dedupe.
+// posting-guard ANOMALY handling (a flagged posting is held in Flagged) are unchanged. Distinct titles keep every row past
+// the company+title dedupe. Since TD-23 (review 2026-12-09) the flagged posting is held before the call and never sent,
+// so the stand-in answers only the three sent postings.
 test('M-003-S9-osdr the verdict grammar and posting-guard handling of daily-triage stay unchanged', () =>
   withRoot(
     {
@@ -299,10 +300,9 @@ test('M-003-S9-osdr the verdict grammar and posting-guard handling of daily-tria
         verdict('PASS', jobUrl(1), '4.2', 'fits the role'),
         verdict('FAIL', jobUrl(2), '1.0', 'wrong field'),
         `TRIAGE: PASS | ${jobUrl(3)}`,
-        verdict('PASS', jobUrl(4), '4.5', 'fits the role'),
       ].join('\n');
       const fetch = (url) => (url === jobUrl(4) ? `Machine Learning Intern\n${injection}` : `Plain posting for ${url}. Open to current students.`);
-      const { runner } = makeRunner(r, { claude: () => out, fetch });
+      const { runner, calls } = makeRunner(r, { claude: () => out, fetch });
       await dailyTriage({ ...args(r), runner });
       const pipeline = r.read('data/pipeline.md');
       const pend = rowsOf(pipeline, 'Pending');
@@ -315,6 +315,7 @@ test('M-003-S9-osdr the verdict grammar and posting-guard handling of daily-tria
       assert.deepEqual(flagged.map((x) => x.url), [jobUrl(4)]);
       assert.equal(flagged[0].notes.get('flag'), 'review');
       assert.match(flagged[0].notes.get('reason'), /^ANOMALY:/);
+      assert.ok(!calls.claude.some((c) => String(c.opts.input).includes(jobUrl(4))), 'the flagged posting is never sent');
       assert.ok(countIs(r.read(digestFile(r)), 'ignored', 1), r.read(digestFile(r)));
     },
   ));

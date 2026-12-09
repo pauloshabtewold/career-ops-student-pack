@@ -79,7 +79,7 @@ async function status({ config, paths, today, out, ...ctx }) {
   out(`Rows sent today (${today}, counted against the budget): ${usage.today} (scheduled ${usage.scheduled}, session ${usage.session})`);
   out(`Rows left today: ${unlimited(rowsLeft(budget.daily, usage.today))}`);
   out(`First-run rows sent: ${usage.firstRun}; left: ${unlimited(rowsLeft(budget.firstRun, usage.firstRun))}`);
-  if (usage.stoppedToday) out('Daily triage stopped earlier today after a failure; the next scheduled run is tomorrow');
+  if (usage.stoppedToday) out('Daily triage stopped earlier today after a failure; the next scheduled run is tomorrow, and daily-triage.mjs --on-request in a session still runs today');
   if (usage.skipped) out(`${usage.skipped} unreadable row(s) in data/triage-usage.tsv were skipped`);
   const rows = budget.daily === ALL ? (untriagedCount(paths.dataDir) ?? 0) : budget.daily;
   out(costLine({ config, flags: ctx.flags }, rows));

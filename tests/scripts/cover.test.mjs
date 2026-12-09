@@ -1,4 +1,4 @@
-// scripts/cover.mjs writeCover: the body-only letter (three paragraphs, 200 to 250 words) in the tone of the student's
+// scripts/cover.mjs writeCover: the body-only letter (three paragraphs, 180 to 220 words) in the tone of the student's
 // base letter for their field, checked with the shared locked facts, the fact gate and clean-text; one repair call at
 // most. The headless call is a fake (no agent runs); fake person and companies only.
 import { test } from 'node:test';
@@ -14,7 +14,7 @@ const filler = (n) => Array.from({ length: n }, () => 'work').join(' ');
 const LETTER = [
   `I am applying for the Software Engineering Intern role at Example Robotics, where I want to build tools \u2014 the \u201cfast\u201d kind. ${filler(60)}.`,
   `I built a Python scheduling tool for the robotics lab and wrote SQL reports for 3 lab teams. ${filler(55)}.`,
-  `Thank you for reading. ${filler(70)}.`,
+  `Thank you for reading. ${filler(58)}.`,
 ];
 const reply = (paragraphs) => JSON.stringify({ letter: paragraphs });
 
@@ -29,7 +29,7 @@ test('M-002-S4-osdr cover.mjs writes a three-paragraph body-only letter that pas
     const headless = async (opts) => (calls.push(opts), { text: reply(LETTER), usage: null, model: 'sonnet' });
     const res = await writeCover({ cv: CV, posting: POSTING, answers: {}, company: 'Example Robotics', role: 'Software Engineering Intern', presets: ['software-cs'], signature: 'Jordan Testwell', dataDir, date: '2026-11-03', headless });
     assert.equal(calls.length, 1, 'one writing call when the letter passes');
-    assert.match(calls[0].prompt, /exactly 3 paragraphs, 200 to 250 words/);
+    assert.match(calls[0].prompt, /exactly 3 paragraphs, 180 to 220 words/);
     assert.match(calls[0].prompt, /BASE LETTER/);
     assert.ok(res.ok && existsSync(res.path), JSON.stringify(res));
     const letter = readFileSync(res.path, 'utf8');

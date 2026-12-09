@@ -4,7 +4,8 @@
 //    data/blacklist.md, recording them in data/scan-history.tsv with that file's own column order
 // 2. joins sidecar tokens (src, imported, extid) into Pending notes where missing, because upstream's ingest
 //    keeps only title, url, company, location and salary
-// 3. drops company+title duplicates already in applications.md or earlier in Pending
+// 3. skips staged rows whose company+title was applied to in applications.md, or sits on another employer board in
+//    Pending or earlier in the staging file; rows already in Pending are never removed
 // 4. skips Workday reposts of a requisition already known
 // 5. moves needs-url and aggregator-host rows to Flagged, job-alert rows included: the pack's Pending parser reads only
 //    http rows and nothing downstream honours a check=employer-url note, so the browser queue's flagged items, where
@@ -25,7 +26,9 @@ import { appendLines, ensureSections, formatRow, getSection, parsePipeline, pars
 import { resolvePaths } from '../lib/paths.mjs';
 import { politeFetch } from '../lib/robots.mjs';
 import { blacklistDomains } from '../lib/shared/board-proposals.mjs';
+import { companyTitleKey, parseTracker, trackerIndex } from '../lib/shared/job-filters.mjs';
 import { expandShortLink, isShortLink } from '../lib/shared/short-links.mjs';
+import { postingId } from '../lib/shared/url-key.mjs';
 import { loadSidecar, lookup } from '../lib/sidecar.mjs';
 import { escapeCell } from '../lib/tsv.mjs';
 import { urlKey } from '../lib/url-key.mjs';
@@ -47,6 +50,23 @@ const isAggregator = (host) => AGGREGATORS.some((a) => host === a || host.endsWi
 // True for a URL on an aggregator host (flagged.mjs refuses one as an employer URL).
 export const isAggregatorUrl = (url) => isAggregator(hostOf(url));
 const ctKey = (company, title) => `${compact(company)}|${compact(title)}`;
+// The employer board a row's URL is on, or '' for a needs-url placeholder or an aggregator URL: those name no employer
+// board, so they can neither prove two rows are one opening nor that they are two.
+const boardOf = (url) => {
+  const host = /^https?:\/\//i.test(url) ? hostOf(url).replace(/^www\./, '') : '';
+  return host && !isAggregator(host) ? host : '';
+};
+// Whether a row on this board repeats one of the known boards for the same company+title, the shared rule
+// (lib/shared/job-filters.mjs filterRows): the same title on another employer board is one opening listed twice, but on
+// the same board it is two openings (two requisitions, one title in two cities), and a twin with no employer board never
+// knocks out an employer row. A row with no employer board of its own repeats any twin: nothing tells it apart. A
+// same-board twin with the same posting id is one posting under two URL spellings ('/uuid' and '/uuid/apply').
+const repeatsTwin = (url, twins) => {
+  const board = boardOf(url);
+  if (!board) return twins.length > 0;
+  const id = postingId(url);
+  return twins.some((t) => boardOf(t) && (boardOf(t) !== board || (id !== null && postingId(t) === id)));
+};
 const readIf = (file) => (existsSync(file) ? readFileSync(file, 'utf8') : '');
 
 // Workday appends -1 or -2 when one requisition is posted to several career sites of the same tenant.
@@ -65,11 +85,12 @@ function tableFirstCells(text) {
     .filter((c) => !c.every((x) => /^:?-+:?$/.test(x)));
 }
 
+// Every URL in applications.md, and the company+title pairs applied to, the statuses the shared trackerIndex counts: a
+// SKIP, Discarded or Evaluated row is no application, and an annual internship comes back under the same title each
+// cycle (F-03), so only its URL blocks it.
 function applicationsKeys(text) {
   const urls = new Set([...text.matchAll(/https?:\/\/[^\s|)\]>]+/g)].map((m) => urlKey(m[0])).filter(Boolean));
-  const cts = new Set();
-  for (const c of tableFirstCells(text).slice(1)) if (/^\d+$/.test(c[0]) && c.length >= 4) cts.add(ctKey(c[2], c[3]));
-  return { urls, cts };
+  return { urls, applied: trackerIndex(parseTracker(text)).applied };
 }
 
 export function blacklistMatcher(text) {
@@ -112,8 +133,10 @@ function parseStaging(text) {
   return rows;
 }
 
-// Existing Pending rows: join sidecar tokens, drop company+title duplicates, flag rows that cannot be applied to.
-// today stamps flagged=<day> on a row moved to Flagged (scripts/flagged.mjs expires it 14 days later).
+// Existing Pending rows: join sidecar tokens and flag rows that cannot be applied to. A row is never removed: a row the
+// student queued, or one fresh-scan kept as a separate opening, would vanish with no trace (F-04); triage judges
+// duplicates and logs them. today stamps flagged=<day> on a row moved to Flagged (scripts/flagged.mjs expires it 14 days
+// later).
 function reviewPending(doc, sidecar, known, stats, changes, today) {
   const pending = getSection(doc, 'Pending');
   const flagged = [];
@@ -121,13 +144,7 @@ function reviewPending(doc, sidecar, known, stats, changes, today) {
     const row = parseLoose(line);
     if (!row || row.checkbox === null) return [line];
     const changed = joinSidecar(row, sidecar, stats);
-    const placeholder = needsEmployer(row);
-    if (!placeholder && known.ct.has(ctKey(row.company, row.title))) {
-      stats.dropped++;
-      changes.push(`drop duplicate ${row.company} | ${row.title}`);
-      return [];
-    }
-    if (placeholder) {
+    if (needsEmployer(row)) {
       row.checkbox = null;
       row.notes.set('flag', 'needs-url');
       if (today && !row.notes.has('flagged')) row.notes.set('flagged', today);
@@ -174,7 +191,8 @@ function skipReason(row, known, blacklisted) {
   const key = isPlaceholder(row.url) ? null : urlKey(row.url);
   if (key && known.urls.has(key)) return 'dupUrl';
   if (key && known.blacklistedUrls.has(key)) return 'blacklisted';
-  if (known.ct.has(ctKey(row.company, row.title))) return workdayReq(row.url) ? 'workdayRepost' : 'dupCT';
+  const twins = known.ct.get(ctKey(row.company, row.title)) ?? [];
+  if (known.applied.has(companyTitleKey(row.company, row.title)) || repeatsTwin(row.url, twins)) return workdayReq(row.url) ? 'workdayRepost' : 'dupCT';
   if (blacklisted(row.company)) return 'blacklisted';
   const req = workdayReq(row.url);
   if (req && known.req.has(req)) return 'workdayRepost';
@@ -204,15 +222,16 @@ export async function expandStaged(stagingText, fetchFn) {
 }
 
 export function plan({ doc, stagingText, applicationsText, blacklistText, sidecar, expansions = new Map(), today = '' }) {
-  const stats = { staged: 0, dupUrl: 0, dupCT: 0, workdayRepost: 0, blacklisted: 0, malformed: 0, joined: 0, dropped: 0, flagged: 0, added: 0 };
+  const stats = { staged: 0, dupUrl: 0, dupCT: 0, workdayRepost: 0, blacklisted: 0, malformed: 0, joined: 0, flagged: 0, added: 0 };
   const apps = applicationsKeys(applicationsText);
   const blacklisted = blacklistMatcher(blacklistText);
   const blacklistedUrls = new Set([...blacklistText.matchAll(/https?:\/\/[^\s|)\]>]+/g)].map((m) => urlKey(m[0])).filter(Boolean));
-  const known = { urls: new Set(apps.urls), ct: new Set(apps.cts), req: new Set(), blacklistedUrls };
+  const known = { urls: new Set(apps.urls), applied: apps.applied, ct: new Map(), req: new Set(), blacklistedUrls };
   known.remember = (row) => {
     const key = isPlaceholder(row.url) ? null : urlKey(row.url);
     if (key) known.urls.add(key);
-    known.ct.add(ctKey(row.company, row.title));
+    const ct = ctKey(row.company, row.title);
+    known.ct.set(ct, [...(known.ct.get(ct) ?? []), row.url]);
     const req = workdayReq(row.url);
     if (req) known.req.add(req);
   };

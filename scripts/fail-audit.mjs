@@ -2,7 +2,8 @@
 // Weekly second look at judgment-based FAILs: a stronger pass re-checks recent Skipped rows whose reason was a
 // judgment call (graduation window, term, experience, level, start date, clearance, contract, pay, location).
 // pick [--n 20]      JSON of the newest unaudited judgment FAIL rows
-// apply <results>    consumes 'AUDIT: KEEP|WRONG | url | X.X/5 | reason'; WRONG rows return to Pending
+// apply <results>    consumes 'AUDIT: KEEP|WRONG | url | X.X/5 | reason' lines only (any other non-blank line refuses the
+//                    file, exit 2); WRONG rows return to Pending
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { UsageError, parseArgs, runCli, isMain } from '../lib/args.mjs';
@@ -11,6 +12,7 @@ import { loadStudentConfig } from '../lib/config.mjs';
 import { LockTimeoutError, withLock } from '../lib/dir-lock.mjs';
 import { appendLines, ensureSections, formatRow, getSection, parsePipeline, parseRow, rowNoteEntries, serializePipeline } from '../lib/pipeline-md.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
+import { WEAK_ONLY_REASON } from '../lib/posting-risk.mjs';
 import { appendTsv } from '../lib/tsv.mjs';
 import { writeAtomic } from '../lib/tsv.mjs';
 
@@ -26,11 +28,14 @@ export function judgmentPattern(keywords, match = 'word') {
 
 // Whether a Skipped row's reason is a judgment call worth a second look. Shared with tools/parity-compare.mjs so the
 // parity explanation applies exactly what pickRows applies. Mechanical title filters are not judgment calls, so this
-// always rejects them; no config key re-enables them. excludeReasons only narrow the set.
+// always rejects them; no config key re-enables them. excludeReasons only narrow the set. A reason that named only weak
+// scam rules (lib/posting-risk.mjs WEAK_ONLY_REASON) is re-checked too: those rules no longer fail a posting alone. Any
+// other scam FAIL stays out, even where a keyword matches inside a rule name ('pay' in scam-payment): the scam rules are
+// deterministic and not a judgment call.
 export function reasonPredicate({ keywords = DEFAULT_JUDGMENT_KEYWORDS, keywordMatch = 'word', excludeReasons = [] } = {}) {
   const re = judgmentPattern(keywords, keywordMatch);
   const excluded = excludeReasons.map((p) => new RegExp(p, 'i'));
-  return (reason) => Boolean(reason) && !/^Title pre-filter/i.test(reason) && re.test(reason) && !excluded.some((x) => x.test(reason));
+  return (reason) => Boolean(reason) && !/^Title pre-filter/i.test(reason) && (WEAK_ONLY_REASON.test(reason) || (!/^rule scam:/i.test(reason) && re.test(reason))) && !excluded.some((x) => x.test(reason));
 }
 
 // The pick options for a loaded config; tools/parity.mjs hands the same object to compareFailAudit.
@@ -90,6 +95,21 @@ export function applyAudit(doc, verdicts, today) {
   return { auditRows, returned: back.length };
 }
 
+export const AUDIT_FORMAT = 'AUDIT: KEEP|WRONG | <url> | <score>/5 | <reason>';
+export const FORMAT_HINT = `fail-audit: write one line per row you re-read to a results file, nothing else: ${AUDIT_FORMAT} (KEEP: the FAIL was right; WRONG: it was wrong, with your 0.0-5.0 score), then run fail-audit.mjs apply <results.txt>`;
+
+// verdicts by url, plus the 1-based numbers of the non-blank lines that are not in AUDIT_FORMAT.
+export function parseAudit(text) {
+  const verdicts = new Map();
+  const bad = [];
+  String(text).split('\n').forEach((line, i) => {
+    const m = AUDIT_RE.exec(line.trim());
+    if (m) verdicts.set(m[2], { verdict: m[1], score: Number(m[3]).toFixed(1), reason: m[4].replace(/[|;\n]/g, ',').trim() });
+    else if (line.trim()) bad.push(i + 1);
+  });
+  return { verdicts, bad };
+}
+
 async function main() {
   const { command, positionals, flags } = parseArgs(process.argv.slice(2), { commands: ['pick', 'apply'], flags: { n: 'int' } });
   const paths = resolvePaths({ root: flags.root, dataDir: flags.dataDir });
@@ -98,14 +118,15 @@ async function main() {
   const today = createClock({ today: flags.today, timezone: config?.timezone }).today();
   if (command === 'pick') {
     console.log(JSON.stringify(pickRows(parsePipeline(readFileSync(pipelineFile, 'utf8')), { n: flags.n ?? 20, ...auditOptions(config) }), null, 2));
+    // stderr, so stdout stays plain JSON for a caller that parses it.
+    console.error(FORMAT_HINT);
     return 0;
   }
   if (positionals.length !== 1) throw new UsageError('usage: fail-audit.mjs apply <results.txt>');
-  const verdicts = new Map();
-  for (const line of readFileSync(positionals[0], 'utf8').split('\n')) {
-    const m = AUDIT_RE.exec(line);
-    if (m) verdicts.set(m[2], { verdict: m[1], score: Number(m[3]).toFixed(1), reason: m[4].replace(/[|;\n]/g, ',').trim() });
-  }
+  // A line in another shape would otherwise be skipped without a word, leaving a wrongly failed row in Skipped while
+  // the step looks done; the whole file is refused so no verdict is half applied.
+  const { verdicts, bad } = parseAudit(readFileSync(positionals[0], 'utf8'));
+  if (bad.length) throw new UsageError(`fail-audit: line(s) ${bad.join(', ')} of ${positionals[0]} are not in the format ${AUDIT_FORMAT}; pipeline.md left unchanged. Rewrite them and run apply again`);
   let result;
   try {
     result = await withLock(pipelineFile, () => {

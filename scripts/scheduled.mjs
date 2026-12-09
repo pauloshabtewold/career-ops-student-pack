@@ -27,7 +27,7 @@ import { clearDailyRun, lastSuccess, markDailyRun, missedLine, missedSlots, paus
 import { oneLine, stepErrorText } from '../lib/text.mjs';
 import { defaultRunner } from '../lib/upstream.mjs';
 import { startSweepIfDue } from './ats-sweep.mjs';
-import { HOURLY_STOPPED_LINE } from './autopilot.mjs';
+import { AUTOPILOT_STOPPED_LINE, HOURLY_STOPPED_LINE } from './autopilot.mjs';
 import { effectiveLimits } from './budget.mjs';
 import { plannedChunks, triageChildTimeoutMs } from './daily-triage.mjs';
 import { FRESH_ALL_FAILED_LINE, FRESH_STOPPED_LINE } from './fresh-scan.mjs';
@@ -43,6 +43,8 @@ const INBOX_DEADLINE_MARGIN_MS = 60 * 1000;
 const agentFlagsFor = ({ agent, agentPath, claude }) => (agentPath ? ['--agent', agent, '--agent-path', agentPath] : claude ? ['--claude', claude] : []);
 
 export const MISSED_FILE = '.missed-runs.txt';
+// The start of both lines daily.mjs prints when it stops early (a config parse error, a failed lock or snapshot).
+export const DAILY_STOPPED_LINE = 'student-daily: stopped';
 
 // The autopilot runs on every non-manual schedule once setup is done. Setup records chrome_in_schedule with the schedule
 // probe (yes or no); a key still unset after onboarding counts as no, so the batches are prepared and only the Chrome
@@ -94,17 +96,24 @@ async function dailySteps({ root, packRoot, passThrough, agent, agentPath, claud
   await catchUp({ dataDir, config: early, kind: 'daily', start, out });
   let ran = 0;
   let failed = 0;
-  const child = (script, extra = [], timeout = CHILD_TIMEOUT_MS) => {
+  // Every child exits 0 after catching its own errors, so its stop line, not its exit code, says it did nothing.
+  const child = (script, extra = [], timeout = CHILD_TIMEOUT_MS, failLines = []) => {
     ran++;
     try {
-      const text = runner(process.execPath, [join(packRoot, 'scripts', script), ...extra, ...passThrough], { cwd: root, timeout });
-      if (String(text).trim()) out(String(text).trimEnd());
+      const text = String(runner(process.execPath, [join(packRoot, 'scripts', script), ...extra, ...passThrough], { cwd: root, timeout }) ?? '');
+      if (text.trim()) out(text.trimEnd());
+      const stop = text.split('\n').find((l) => failLines.some((f) => l.startsWith(f)));
+      if (!stop) return true;
+      failed++;
+      return stop.trim();
     } catch (err) {
       failed++;
       out(`scheduled: ${script} stopped (${stepErrorText(err)})`);
+      return `${script} stopped (${stepErrorText(err)})`;
     }
   };
-  child('daily.mjs', ['--via-scheduled']);
+  const daily = child('daily.mjs', ['--via-scheduled'], CHILD_TIMEOUT_MS, [DAILY_STOPPED_LINE]);
+  if (daily !== true) stoppedDigest({ dataDir, today: today ?? createClock({ timezone: early?.timezone }).today(), why: daily, out });
   // The digest has read the missed runs; a later manual daily run must not repeat them.
   rmSync(join(dataDir, MISSED_FILE), { force: true });
   let config = null;
@@ -122,14 +131,30 @@ async function dailySteps({ root, packRoot, passThrough, agent, agentPath, claud
     const timeout = triageTimeout({ config, dataDir, today });
     child('daily-triage.mjs', [...agentFlags, '--deadline', String(Date.now() + timeout)], timeout);
   }
-  if (runsAutopilot(config)) child('autopilot.mjs');
+  if (runsAutopilot(config)) child('autopilot.mjs', [], CHILD_TIMEOUT_MS, [AUTOPILOT_STOPPED_LINE]);
   try {
-    // A run whose every step stopped is not a success, so the next run lists this day as missed.
-    await recordRun(dataDir, { start, end: new Date().toISOString(), kind: 'daily', status: ran && failed === ran ? 'failed' : 'ok' });
+    // A run whose daily step or every step stopped did nothing the day needed, so it is not a success: run health
+    // reports it and the next run lists this day as missed. The ledger has no detail column for the personal
+    // failed=<step> note, so the status carries it.
+    const status = daily !== true || (ran && failed === ran) ? 'failed' : 'ok';
+    await recordRun(dataDir, { start, end: new Date().toISOString(), kind: 'daily', status });
   } catch (err) {
     out(`scheduled: run not recorded (${oneLine(err.message)})`);
   }
   return 0;
+}
+
+// daily.mjs stopped before its digest, so the day would otherwise have no digest and the health line nothing to read;
+// one it already wrote is kept as it is.
+function stoppedDigest({ dataDir, today, why, out }) {
+  const file = join(dataDir, 'digest', `student-${today}.md`);
+  if (existsSync(file)) return;
+  try {
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, [`# Student daily run ${today}`, '', '## Failures', `- daily run: ${why}; nothing else in the daily run ran`, ''].join('\n'));
+  } catch (err) {
+    out(`scheduled: digest not written (${oneLine(err.message)})`);
+  }
 }
 
 // The hourly entry: the fresh-jobs scan, then autopilot.mjs --hourly (the reply watch, which drafts only, and the

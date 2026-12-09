@@ -111,7 +111,7 @@ const REGRET = 'We regret to inform you that we decided to move forward with oth
 test('M-2 a Chrome-read rejection from the tracked domain reaches set-status; a row with no sender is a proposal, never silence', async () => {
   const apps = ['| 1 | 2026-10-10 | Northwind Robotics | Data Intern | 4.2/5 | Applied | no | none | |'];
   const own = await inboxRun(apps, [{ id: 'id-1', from: OWN, subject: 'Update on your application', snippet: REGRET, date: D2 }], { classes: { 'id-1': 'rejection' } });
-  assert.deepEqual(own.setStatus, ['set-status.mjs 1 Rejected --note prior status Applied; from mail id-1']);
+  assert.deepEqual(own.setStatus, ['set-status.mjs --row 1 Rejected --note prior status Applied; from mail id-1']);
   assert.ok(own.lines.includes('inbox: 1 read, 0 proposal(s), 1 set'), own.lines.join('\n'));
   const text = `Northwind Robotics Recruiting, Update on your application - ${REGRET}`;
   const bare = await inboxRun(apps, [{ id: 'h-1', from: '', subject: text, snippet: text, date: D2 }]);
@@ -125,7 +125,7 @@ test('M-4 more than one open row with no single role named stays a proposal; a n
   assert.deepEqual(vague.setStatus, []);
   assert.ok(vague.lines.some((l) => /m1 Northwind Robotics: more than one open application/.test(l)), vague.lines.join('\n'));
   const named = await inboxRun(apps, [{ id: 'm2', from: OWN, subject: 'Your Data Intern application', snippet: REGRET, date: D2 }], { classes: { m2: 'rejection' } });
-  assert.deepEqual(named.setStatus, ['set-status.mjs 1 Rejected --note prior status Applied; from mail m2']);
+  assert.deepEqual(named.setStatus, ['set-status.mjs --row 1 Rejected --note prior status Applied; from mail m2']);
 });
 
 test('M-4 same-company same-day conflicting outcome mail stays a proposal; a row past the target is held', async () => {
@@ -150,7 +150,7 @@ test('M-4 the prior status is read again after each applied change', async () =>
     { id: 'c2', from: OWN, subject: 'Application update', snippet: REGRET, date: D3 },
   ];
   const out = await inboxRun(apps, msgs, { classes: { c1: 'interview', c2: 'rejection' } });
-  assert.deepEqual(out.setStatus, ['set-status.mjs 1 Interview --note prior status Applied; from mail c1', 'set-status.mjs 1 Rejected --note prior status Interview; from mail c2']);
+  assert.deepEqual(out.setStatus, ['set-status.mjs --row 1 Interview --note prior status Applied; from mail c1', 'set-status.mjs --row 1 Rejected --note prior status Interview; from mail c2']);
 });
 
 // Sender shapes on relay and lookalike hosts are joined at run time: they are synthetic header shapes, no person's

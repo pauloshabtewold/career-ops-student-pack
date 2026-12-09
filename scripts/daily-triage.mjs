@@ -29,6 +29,8 @@
 //        [--claude PATH] [--log-file F] [--deadline EPOCH_MS]
 //        daily-triage.mjs --on-request [--root R] [--data-dir D]   (triage the student asks for in a session, under any
 //        automation value and within today's budget; refused unattended)
+//        daily-triage.mjs --first-run [--root R] [--data-dir D]   (the interview's first scoring, the same run against the
+//        one-time first-run budget; refused unattended)
 //        daily-triage.mjs --recheck URL [--model sonnet|opus]   (one posting, on request in a session; refused unattended)
 //        (--claude PATH is the older spelling of --agent claude --agent-path PATH; --deadline is the time scheduled.mjs
 //        will kill this process, and no chunk starts that could not finish before it)
@@ -41,7 +43,7 @@ import { UsageError, parseArgs, runCli, isMain } from '../lib/args.mjs';
 import { createClock } from '../lib/clock.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { aiSummaryLine } from '../lib/digest.mjs';
-import { HeadlessError, runHeadless } from '../lib/headless.mjs';
+import { HeadlessError, parseClaude, runHeadless } from '../lib/headless.mjs';
 import { jdRule, levelFacts, studentFromConfig } from '../lib/jd-rules.mjs';
 import { save as saveJd } from '../lib/jd-store.mjs';
 import { trimJobText, DEFAULT_WORDS as TRIM_WORDS } from '../lib/jd-trim.mjs';
@@ -49,22 +51,24 @@ import { leverOpts, resolve as resolveLever } from '../lib/levers.mjs';
 import { isRisky, riskReason, riskRules } from '../lib/posting-risk.mjs';
 import { loadCache, record as recordCache, status as cacheStatus } from '../lib/triage-cache.mjs';
 import { urlKey } from '../lib/url-key.mjs';
+import { postingId } from '../lib/shared/url-key.mjs';
 import { LockTimeoutError, acquireLock } from '../lib/dir-lock.mjs';
-import { parsePipeline, sectionRows } from '../lib/pipeline-md.mjs';
+import { SECTION_ORDER, parsePipeline, sectionRows } from '../lib/pipeline-md.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { createRobotsChecker } from '../lib/robots.mjs';
 import { withTempDir } from '../lib/temp-dir.mjs';
-import { EMPTY_REMOVED, addRemoved, guardPosting, removedSummary, removedTotal } from '../lib/posting-guard.mjs';
+import { EMPTY_REMOVED, addRemoved, guardPosting, removedSummary, removedTotal, withoutFlagged } from '../lib/posting-guard.mjs';
 import { oneLine } from '../lib/text.mjs';
 import { CHUNK_ROWS, appendDigestLines, appendTriageUsage, readTriageUsage, resolveTriageBudget, rowsLeft } from '../lib/triage-budget.mjs';
 import { VERDICT_RE } from '../lib/triage-verdict.mjs';
 import { defaultRunner } from '../lib/upstream.mjs';
 import { formatCostLine } from '../lib/usage-cost.mjs';
 import { effectiveLimits } from './budget.mjs';
+import { isAggregatorUrl } from './merge-post.mjs';
 import { loadBank } from '../lib/bank-store.mjs';
 import { appendDrops, keyOfFromConfig, prefsFromConfig } from '../lib/job-prefs.mjs';
 import { activeBullets, bankFromCv, cvEducation } from '../lib/shared/bullet-bank.mjs';
-import { filterRows, parsePay, parseTracker, ruleHit, trackerIndex } from '../lib/shared/job-filters.mjs';
+import { companyTitleKey, filterRows, normName, parsePay, parseTracker, ruleHit, trackerIndex } from '../lib/shared/job-filters.mjs';
 import { PROMPT_VERSION, bankFingerprint, buildScorePrompt, readAnswer, scorePosting } from '../lib/shared/job-score.mjs';
 import * as likelihood from '../lib/shared/likelihood.mjs';
 import { amazonJobId, amazonJobText, amazonSearchUrl } from '../lib/shared/amazon-jobs.mjs';
@@ -103,12 +107,17 @@ export const TRIAGE_RULE_LINES = [
   "Score every posting on its own text. Never give postings one shared estimate, even when their titles are alike; two postings of the same title can differ in what they require.",
 ];
 
+// apply-triage pulls a deadline= in the reason into the row's own deadline= note, which rank-queue reads to close a row
+// past its deadline and to put one closing within 7 days first among equal scores. Mirror: personal daily-triage
+// PERSONAL_RULES.
+export const DEADLINE_RULE = 'When the job text states an application deadline, put deadline=YYYY-MM-DD in the reason; never infer one.';
+
 // The shared job-score prompt (lib/shared/job-score.mjs): the whole bullet bank with its ids, the cv's Education lines, the
-// student's brief, the credential rule above and the postings between nonce fences. The model lists requirements; code
-// scores them (triageLinesFromReply).
+// student's brief, the credential and deadline rules above and the postings between nonce fences. The model lists
+// requirements; code scores them (triageLinesFromReply).
 export function buildPrompt({ brief, postings, bullets = [], education = [], nonce = randomBytes(8).toString('hex') }) {
   const marked = postings.map((p) => ({ ...p, payListed: p.payListed ?? Boolean(parsePay(p.text ?? '')) }));
-  return buildScorePrompt({ bullets, brief, education, postings: marked, rules: [TRIAGE_RULE_LINES[0]], nonce });
+  return buildScorePrompt({ bullets, brief, education, postings: marked, rules: [TRIAGE_RULE_LINES[0], DEADLINE_RULE], nonce });
 }
 
 // The bank the requirements are checked against: data/bullet-bank.yml, else one built from cv.md in memory (nothing is
@@ -257,8 +266,14 @@ const expiredLine = (url, evidence) => `TRIAGE: EXPIRED | ${url} | 0.0 | ${oneLi
 
 // A posting the guard flagged never keeps a plain verdict: a PASS or MARGINAL line gets an `ANOMALY:` reason quoting the
 // flagged line(s), which apply-triage already holds for a person (PASS becomes ANOMALY, counted MARGINAL). The score and
-// verdict word are the model's; FAIL stays FAIL. Returns the lines and how many were PASS before.
+// verdict word are the model's; FAIL stays FAIL. Returns the lines and how many were PASS before. Daily triage holds a
+// flagged posting before the call instead (preModel), so this serves the one-posting --recheck.
 const GUARD_REASON_CHARS = 160;
+const anomalyReason = (flags) => oneLine(`ANOMALY: posting text addresses the reader: ${flags.map((f) => `"${f}"`).join(' / ').replace(/\|/g, '/')}`, GUARD_REASON_CHARS);
+// guard=cleared is the note flagged.mjs resolve leaves on a row a person read and released after the guard held it:
+// from then on no guard flag holds that row again, the one they cleared or any a later edit of the posting adds. The
+// flagged lines are still dropped from the text (withoutFlagged), so a one-line injection never reaches the model.
+export const guardCleared = (row) => row.notes?.get('guard') === 'cleared';
 export function holdFlagged(lines, flagsByUrl) {
   let passed = 0;
   const out = lines.map((line) => {
@@ -266,9 +281,7 @@ export function holdFlagged(lines, flagsByUrl) {
     const flags = m && flagsByUrl.get(m[2]);
     if (!flags?.length || m[1] === 'FAIL' || m[1] === 'SKIP' || m[1] === 'EXPIRED' || m[1] === 'BROWSER') return line;
     if (m[1] === 'PASS') passed++;
-    const quoted = flags.map((f) => `"${f}"`).join(' / ').replace(/\|/g, '/');
-    const reason = oneLine(`ANOMALY: posting text addresses the reader: ${quoted}`, GUARD_REASON_CHARS);
-    return `TRIAGE: ${m[1]} | ${m[2]} | ${m[3]} | ${reason}`;
+    return `TRIAGE: ${m[1]} | ${m[2]} | ${m[3]} | ${anomalyReason(flags)}`;
   });
   return { lines: out, passed };
 }
@@ -383,6 +396,63 @@ export function dedupeRows(rows) {
   return { keep, dupes };
 }
 
+// Ported from personal's daily-triage knownPostings/knownDuplicates: merge-post keeps every Pending row and lets a
+// staged row through unless it repeats a twin it can see, so the twin already triaged, flagged, skipped, processed or in
+// the tracker is caught here, before a model call, not by a second triage of one opening.
+const DEAD_RE = /\bexpired=|\bexpired\b|\bclosed\b|\b404\b/i;
+// Company+title, or null when the company is unknown: a card whose company was not captured never merges on a common title.
+const knownKey = (company, title) => (normName(company) && normName(company) !== 'unknown' && title ? companyTitleKey(company, title) : null);
+const siteOf = (url) => {
+  try {
+    return new URL(urlKey(url) ?? '').hostname.replace(/^www\./, '');
+  } catch {
+    return '';
+  }
+};
+// A job board or alert host names no employer board, as merge-post's boardOf: a twin there never knocks out the
+// employer row, or the employer row queued next to a Flagged aggregator row is lost when that row expires.
+const boardOf = (url) => (isAggregatorUrl(url) ? '' : siteOf(url));
+// The shared filterRows rule: the same company and title on another employer board is one opening listed twice; on the
+// same board it is another opening (two reqs of one title) unless both carry one posting id (two spellings of one URL),
+// and a twin with no employer board proves neither.
+const samePosting = (a, b) => (urlKey(a) ?? a) === (urlKey(b) ?? b) || (postingId(a) !== null && postingId(a) === postingId(b));
+export const isTwinOf = (twin, url) => twin !== url && (samePosting(twin, url) || (Boolean(boardOf(twin)) && Boolean(siteOf(url)) && boardOf(twin) !== siteOf(url)));
+
+// company+title -> urls of every posting known outside the untriaged batch: triaged Pending, Flagged, Skipped and
+// Processed rows, and every tracker row (its number when it has no URL). An expired, closed or 404 pipeline row is left
+// out, so a live repost of its title under a new URL is scored.
+export function knownPostings(pipelineText, applicationsText = '') {
+  const known = new Map();
+  const add = (key, url) => key && known.set(key, [...(known.get(key) ?? []), url]);
+  const doc = parsePipeline(pipelineText || '# Pipeline\n');
+  for (const name of SECTION_ORDER) {
+    for (const { line, row } of sectionRows(doc, name)) {
+      if (name === 'Pending' && !row.notes.has('triage')) continue;
+      if (DEAD_RE.test(line)) continue;
+      add(knownKey(row.company, row.title), row.url);
+    }
+  }
+  for (const r of parseTracker(applicationsText)) add(knownKey(r.company, r.role), /^https?:\/\//.test(r.url) ? r.url : `tracker #${r.num}`);
+  return known;
+}
+
+// Untriaged rows that repeat a known posting (its url under another spelling, or its company+title on another employer
+// board) get a FAIL duplicate line and no model call; dropped holds the same rows for the drop log.
+export function knownDuplicates(rows, known) {
+  const lines = [];
+  const rest = [];
+  const dropped = [];
+  for (const r of rows) {
+    const key = knownKey(r.company, r.title);
+    const twin = key ? (known.get(key) ?? []).find((u) => isTwinOf(u, r.url)) : undefined;
+    if (twin) {
+      lines.push(ruleLine(r.url, `duplicate of ${twin}`));
+      dropped.push({ row: r, rule: 'duplicate', reason: `duplicate of ${twin}` });
+    } else rest.push(r);
+  }
+  return { lines, rest, dropped };
+}
+
 // The ghost rule's inputs from a row's notes: reposts= (fresh-scan's repost count) and the title's age in days, from
 // title_since= (the title's earliest scan date) or else posted=. A row without them, such as an alert-mail or Handshake
 // row, gives 0 for each.
@@ -398,15 +468,18 @@ export function rowHistory(row, today) {
 // ?gh_src=); apply-triage matches the raw url, so the line names this row's url or the row would never be triaged.
 export const withUrl = (line, url) => String(line).replace(/^(TRIAGE:\s*\w+\s*\|\s*)\S+/, (_, head) => `${head}${url}`);
 
-// Free rules on fetched postings: job-text rules, the text-hash cache (T1) and, with T16 on, scam rules. Returns the
-// lines decided without a call, the postings still to send, and risk hits to apply after the call when T16 is off.
-// A recheck row (already triaged) with no text or an unchanged text keeps its verdict and gets no line.
+// Free rules on fetched postings: job-text rules, the posting guard, the text-hash cache (T1) and, with T16 on, scam
+// rules. Returns the lines decided without a call, the postings still to send, and risk hits to apply after the call
+// when T16 is off. A recheck row (already triaged) with no text, an unchanged text or a guard flag keeps its verdict and
+// gets no line. A posting the guard flagged is held for a person (a PASS 0.0 line with an `ANOMALY:` reason, which
+// apply-triage sends to Flagged) before any call, so no model call is paid for a row that is held anyway; a row a person
+// released (guardCleared) is sent without the flagged lines.
 export function preModel(open, { student, cache, t1On, t16On, recheck = new Set(), today = null, profile = null, bank = null }) {
   const decided = [];
   const send = [];
   const riskAfter = new Map();
   const drops = [];
-  for (const f of open) {
+  for (let f of open) {
     const again = recheck.has(f.row.url);
     if (again && !f.text) continue;
     const rule = f.text ? jdRule({ text: f.text, location: f.row.location }, student) : null;
@@ -421,6 +494,11 @@ export function preModel(open, { student, cache, t1On, t16On, recheck = new Set(
       drops.push({ row: f.row, ...hit });
       continue;
     }
+    if (f.flagged?.length && !guardCleared(f.row)) {
+      if (!again) decided.push(`TRIAGE: PASS | ${f.row.url} | 0.0 | ${anomalyReason(f.flagged)}`);
+      continue;
+    }
+    if (f.flagged?.length) f = { ...f, text: withoutFlagged(f.text, f.flagged), flagged: [] };
     const cached = t1On && f.text ? cacheStatus(cache, f.row.url, f.text, bank) : { state: 'new' };
     if (cached.state === 'unchanged') {
       if (!again) decided.push(withUrl(cached.verdict, f.row.url));
@@ -451,19 +529,31 @@ export function applyRiskAfter(lines, riskAfter) {
 function agentFailure(configured, err) {
   if (configured === 'codex') return codexFailure(err);
   if (cannotStart(err)) return startFailure('claude', err);
-  const reason = oneLine(err.stderr) || (err.code === 'ETIMEDOUT' ? 'claude timed out after 15 minutes' : oneLine(err.message)) || 'claude failed';
+  // A usage-limit or sign-in reply can arrive as is_error JSON on stdout with a non-zero exit; its text is the reason.
+  const reported = err?.stdout ? parseClaude(String(err.stdout)).error : undefined;
+  const reason = oneLine(reported) || oneLine(err.stderr) || (err.code === 'ETIMEDOUT' ? 'claude timed out after 15 minutes' : oneLine(err.message)) || 'claude failed';
   return `${reason}; ${signInHint('claude')}; the scheduled call ignores your Claude settings (--setting-sources project --strict-mcp-config in an empty folder): see docs/usage-cost.md`;
 }
 
 // Why today's run sends nothing, or null when it may send rows. A failed scheduled chunk ends the day's scheduled
-// triage so a sign-in or timeout failure is not repeated by every rerun; its rows go out again on a later day.
-function budgetGate({ config, dataDir, today }) {
-  const { daily, calibration } = resolveTriageBudget(config);
+// triage so a sign-in or timeout failure is not repeated by every rerun; its rows go out again on a later day. It does
+// not stop triage the student asks for in a session (source session): that is the documented re-run after the student
+// fixed the sign-in or saw the digest say the scheduled triage was skipped.
+// A first-run source reads the one-time first-run budget and every first-run row sent so far, in place of today's daily budget.
+function budgetGate({ config, dataDir, today, source = 'scheduled' }) {
+  const firstRun = source === 'first-run';
+  const { daily: dailyBudget, firstRun: firstBudget, calibration } = resolveTriageBudget(config);
   const usage = readTriageUsage(dataDir, today);
+  if (firstRun) {
+    const left = rowsLeft(firstBudget, usage.firstRun);
+    const stop = firstBudget === 0 ? 'first-run triage off (first-run budget 0)' : left === 0 ? `first-run triage: budget of ${firstBudget} rows already used (${usage.firstRun} sent); the daily run scores the rest` : null;
+    return { daily: firstBudget, calibration, left, stop };
+  }
+  const daily = dailyBudget;
   const left = rowsLeft(daily, usage.today);
   let stop = null;
   if (daily === 0) stop = 'daily triage off (triage budget 0)';
-  else if (usage.stoppedToday) stop = 'daily triage stopped earlier today after a failure; the next run is tomorrow';
+  else if (usage.stoppedToday && source === 'scheduled') stop = 'daily triage stopped earlier today after a failure; the next run is tomorrow';
   else if (left === 0) stop = `daily triage: budget of ${daily} rows already used today (${usage.today} sent); the next run is tomorrow`;
   return { daily, calibration, left, stop };
 }
@@ -526,11 +616,11 @@ async function prepareChunk({ chunk, config, root, dataDir, runner, mayFetch, ca
 }
 
 // Applies the verdicts and, when that worked, caches each sent row's verdict by its job-text hash.
-async function finishChunk({ held, expired, open, lines, passed, ignored, guard, apply, record, dataDir, today, bank }) {
-  const reason = apply([...held.lines, ...expired]);
+async function finishChunk({ expired, open, lines, passed, ignored, guard, apply, record, dataDir, today, bank }) {
+  const reason = apply([...lines, ...expired]);
   await record(reason ? 'failed' : 'ok');
   if (reason) return { failure: { kind: 'apply', reason }, sent: open.length };
-  const byUrl = new Map(held.lines.map((l) => [VERDICT_RE.exec(l)?.[2], l]));
+  const byUrl = new Map(lines.map((l) => [VERDICT_RE.exec(l)?.[2], l]));
   await recordCache(dataDir, open.filter((f) => f.text && byUrl.has(f.row.url)).map((f) => ({ url: f.row.url, text: f.text, verdict: byUrl.get(f.row.url), bank: bank?.fingerprint ?? '' })), today);
   return { triaged: lines.length + expired.length, passed, ignored, guard, sent: open.length };
 }
@@ -543,7 +633,6 @@ async function triageChunk({ chunk, configured, file, config, root, dataDir, pac
     const reason = apply(expired);
     return reason ? { failure: { kind: 'apply', reason }, sent: 0 } : { triaged: expired.length, passed: 0, ignored: 0, guard, sent: 0 };
   }
-  const flagsByUrl = new Map(open.filter((f) => f.flagged.length).map((f) => [f.row.url, f.flagged]));
   const words = trimWords(levers);
   const postingsOf = (list) => list.map(({ row, text }) => ({ url: row.url, company: row.company, title: row.title, location: row.location, payListed: Boolean(parsePay(text ?? '')), text: words && text ? trimJobText(text, { words }) : text }));
   const brief = readIf(join(root, 'modes', '_brief.md'));
@@ -551,7 +640,9 @@ async function triageChunk({ chunk, configured, file, config, root, dataDir, pac
   const student = studentFromConfig(config);
   const convert = { open, bank: bank?.records ?? [], bankIds: bank?.ids ?? [], level: (f) => levelFacts({ text: f.text ?? '', title: f.row.title }, student), scorePrefs: prefsFromConfig(config).score };
   // Each reply is turned into final TRIAGE lines (triageLinesFromReply) before any reader sees it.
-  const call = async (list, tier) => triageLinesFromReply(await callAgent({ configured, file, config, prompt: buildPrompt({ brief, bullets: bank?.records ?? bank?.bullets ?? [], education: bank?.education ?? [], postings: postingsOf(list) }), packRoot, runner, platform, dataDir, today, rows: list.length, tier, source }), convert);
+  // The token ledger knows only scheduled and session; a first-run call is a session call there.
+  const callSource = source === 'first-run' ? 'session' : source;
+  const call = async (list, tier) => triageLinesFromReply(await callAgent({ configured, file, config, prompt: buildPrompt({ brief, bullets: bank?.records ?? bank?.bullets ?? [], education: bank?.education ?? [], postings: postingsOf(list) }), packRoot, runner, platform, dataDir, today, rows: list.length, tier, source: callSource }), convert);
   const record = (outcome) => appendTriageUsage(dataDir, { date: today, source, rows: open.length, outcome });
   let output;
   try {
@@ -568,16 +659,15 @@ async function triageChunk({ chunk, configured, file, config, root, dataDir, pac
   guard.flagged += kept.conflicts.length;
   const scored = twoStep ? await finalScores({ lines: kept.lines, open, call }) : kept.lines;
   const lines = applyRiskAfter(scored, pre.riskAfter);
-  const held = holdFlagged(lines, flagsByUrl);
-  // PASS verdicts are counted after applyRiskAfter turned risky ones into FAIL, minus the ones held for a person.
-  const passed = lines.filter((l) => VERDICT_RE.exec(l)?.[1] === 'PASS').length - held.passed;
+  // PASS verdicts are counted after applyRiskAfter turned risky ones into FAIL.
+  const passed = lines.filter((l) => VERDICT_RE.exec(l)?.[1] === 'PASS').length;
   // A refusal, limit or login message arrives as prose with exit 0; counting it as a good chunk would send every later chunk too.
   if (!lines.length) {
     await record('failed');
     const reason = !kept.lines.length && kept.conflicts.length ? `${configured} gave more than one verdict line for ${kept.conflicts.length} posting(s) and none for the rest; they stay untriaged` : kept.lines.length ? `the standard-tier re-check scored none of the ${kept.lines.length} pre-screened top or borderline rows; they stay untriaged` : `${configured} answered with no verdict lines (${oneLine(output) || 'empty answer'})`;
     return { failure: { kind: 'call', reason }, sent: open.length };
   }
-  return finishChunk({ held, expired, open, lines, passed, ignored, guard, apply, record, dataDir, today, bank });
+  return finishChunk({ expired, open, lines, passed, ignored, guard, apply, record, dataDir, today, bank });
 }
 
 // Chunks run one after another; the digest gets a progress line after each so a parent kill keeps the counts so far.
@@ -640,13 +730,16 @@ async function finalScores({ lines, open, call }) {
 // onRequest is triage the student asks for in a session (modes/daily-run.md "Triage on request"): it runs under any
 // automation value, on the same budget, tier and line form as the scheduled run, so session and scheduled scores share
 // one scale, and its ledger rows say session. It is refused inside the scheduled run or a headless batch.
-export async function dailyTriage({ root, dataDir, packRoot, today, runner = defaultRunner, agent = null, agentPath = null, claude = null, platform = process.platform, say = () => {}, deadline = null, now = Date.now, robots = createRobotsChecker(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)), onRequest = false, env = process.env }) {
-  if (onRequest && unattended(env)) {
+// firstRun is the interview's first scoring (interview/interview.md): the same run as onRequest, against the one-time
+// first-run budget, with ledger rows that say first-run, so the first top 10 is on the scale every later day uses.
+export async function dailyTriage({ root, dataDir, packRoot, today, runner = defaultRunner, agent = null, agentPath = null, claude = null, platform = process.platform, say = () => {}, deadline = null, now = Date.now, robots = createRobotsChecker(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)), onRequest = false, firstRun = false, env = process.env }) {
+  const asked = onRequest || firstRun;
+  if (asked && unattended(env)) {
     say(ON_REQUEST_REFUSAL);
     return { ran: false };
   }
   const config = await loadStudentConfig({ root });
-  if (!onRequest && config?.automation !== 'scheduled-discovery-plus-triage') {
+  if (!asked && config?.automation !== 'scheduled-discovery-plus-triage') {
     say('daily-triage: automation is not scheduled-discovery-plus-triage; nothing to do');
     return { ran: false };
   }
@@ -673,7 +766,7 @@ export async function dailyTriage({ root, dataDir, packRoot, today, runner = def
   try {
     const mayFetch = createFetchGate({ robots, sleep, now, gapMs: effectiveLimits(config).values.request_gap_ms });
     const levers = leverOpts(packRoot, root);
-    return await triageToday({ config, configured, file, note, root, dataDir, packRoot, today, runner, platform, deadline, now, mayFetch, levers, source: onRequest ? 'session' : 'scheduled' });
+    return await triageToday({ config, configured, file, note, root, dataDir, packRoot, today, runner, platform, deadline, now, mayFetch, levers, source: firstRun ? 'first-run' : onRequest ? 'session' : 'scheduled' });
   } finally {
     lock.release();
   }
@@ -690,21 +783,27 @@ export function freeFilters({ config, root, dataDir, today, left, levers }) {
   const exempt = new Set(Object.keys(config.rank?.company_caps ?? {}).map(keyOf));
   const index = trackerIndex(parseTracker(readIf(join(dataDir, 'applications.md'))), { today, keyOf, urlKeyOf: (u) => urlKey(u) ?? u, exempt });
   const { profile } = prefsFromConfig(config);
-  const res = filterRows(t13.keep, { profile, index, keyOf, urlKeyOf: (u) => urlKey(u) ?? u });
+  const known = knownDuplicates(t13.keep, knownPostings(readIf(join(dataDir, 'pipeline.md')), readIf(join(dataDir, 'applications.md'))));
+  const res = filterRows(known.rest, { profile, index, keyOf, urlKeyOf: (u) => urlKey(u) ?? u });
   const keep = res.kept.slice(0, Math.max(0, left));
-  const failLines = [...t13.dupes, ...res.dropped.map((d) => ruleLine(d.row.url, `rule ${d.rule}: ${d.reason}`))];
+  const failLines = [...t13.dupes, ...known.lines, ...res.dropped.map((d) => ruleLine(d.row.url, `rule ${d.rule}: ${d.reason}`))];
   const t13Drops = t13.dupes.map((l) => {
     const m = VERDICT_RE.exec(l);
     const row = all.find((r) => r.url === m?.[2]) ?? { url: m?.[2] ?? '', company: '', title: '' };
     return { row, rule: 'duplicate', reason: m?.[4] ?? 'duplicate' };
   });
-  return { keep, selected: keep, failLines, drops: [...t13Drops, ...res.dropped, ...res.held], heldCount: res.held.length };
+  return { keep, selected: keep, failLines, drops: [...t13Drops, ...known.dropped, ...res.dropped, ...res.held], heldCount: res.held.length };
 }
 
 async function triageToday({ config, configured, file, note, root, dataDir, packRoot, today, runner, platform, deadline, now, mayFetch, levers, source }) {
-  const { daily, calibration, left, stop } = budgetGate({ config, dataDir, today });
-  // Rows sent today come from the ledger after this run's chunks are written to it.
-  const costLine = (rows) => `daily triage cost: ${readTriageUsage(dataDir, today).today} rows sent today (counted against the budget of ${daily}); ${formatCostLine({ agent: configured, plan: config.plan, rows, spendTier: config.spend_tier, calibration })}`;
+  const firstRun = source === 'first-run';
+  const { daily, calibration, left, stop } = budgetGate({ config, dataDir, today, source });
+  // Rows sent come from the ledger after this run's chunks are written to it.
+  const costLine = (rows) => {
+    const usage = readTriageUsage(dataDir, today);
+    const sent = firstRun ? `${usage.firstRun} first-run rows sent (counted against the first-run budget of ${daily})` : `${usage.today} rows sent today (counted against the budget of ${daily})`;
+    return `daily triage cost: ${sent}; ${formatCostLine({ agent: configured, plan: config.plan, rows, spendTier: config.spend_tier, calibration })}`;
+  };
   if (stop) {
     note([stop]);
     return { ran: false };
@@ -758,7 +857,7 @@ async function digestSummaryLine({ configured, file, config, packRoot, runner, p
 
 export const RECHECK_MODELS = Object.freeze(['sonnet', 'opus']);
 export const RECHECK_REFUSAL = 'daily-triage --recheck runs only when you ask for it in a session, never inside the scheduled run or a headless batch; nothing was sent';
-export const ON_REQUEST_REFUSAL = 'daily-triage --on-request runs only when you ask for triage in a session, never inside the scheduled run or a headless batch; nothing was sent';
+export const ON_REQUEST_REFUSAL = 'daily-triage --on-request and --first-run run only when you ask for triage in a session, never inside the scheduled run or a headless batch; nothing was sent';
 
 // True inside the scheduled run (scheduled.mjs sets CAREER_OPS_SCHEDULED=1) or a headless batch (CAREER_OPS_HEADLESS=1,
 // or a Claude Code print-mode/SDK run, CLAUDE_CODE_ENTRYPOINT sdk-*): the on-demand re-check is refused there.
@@ -806,14 +905,14 @@ export async function recheckPosting({ root, dataDir, packRoot, url, model = 'so
     say(`daily-triage --recheck: ${configured} gave no readable answer for ${url}; the row keeps its verdict`);
     return { ran: true, reason: 'unreadable' };
   }
-  const line = holdFlagged(kept.lines, new Map(fetched.flagged.length ? [[row.url, fetched.flagged]] : [])).lines[0];
+  const line = holdFlagged(kept.lines, new Map(fetched.flagged.length && !guardCleared(row) ? [[row.url, fetched.flagged]] : [])).lines[0];
   const failed = runApplyTriage({ lines: [line], root, dataDir, packRoot, runner });
   say(failed ? `daily-triage --recheck: could not apply the verdict: ${failed}` : `daily-triage --recheck (${model}): ${line}`);
   return { ran: true, line };
 }
 
 async function main() {
-  const { flags } = parseArgs(process.argv.slice(2), { flags: { agent: 'string', 'agent-path': 'string', claude: 'string', 'log-file': 'string', deadline: 'int', recheck: 'string', model: 'string', 'on-request': 'boolean' } });
+  const { flags } = parseArgs(process.argv.slice(2), { flags: { agent: 'string', 'agent-path': 'string', claude: 'string', 'log-file': 'string', deadline: 'int', recheck: 'string', model: 'string', 'on-request': 'boolean', 'first-run': 'boolean' } });
   if (flags.agent && !AGENTS.includes(flags.agent)) throw new UsageError(`--agent expects ${AGENTS.join(' or ')}, got "${flags.agent}"`);
   if (flags.model && !flags.recheck) throw new UsageError('--model applies only to --recheck URL; the scheduled triage always runs on sonnet');
   const paths = resolvePaths({ root: flags.root, dataDir: flags.dataDir });
@@ -835,7 +934,7 @@ async function main() {
     const today = createClock({ today: flags.today, timezone: config?.timezone }).today();
     // A deadline means scheduled.mjs started this process, so it is never a session request.
     const env = flags.deadline ? { ...process.env, CAREER_OPS_SCHEDULED: '1' } : process.env;
-    await dailyTriage({ root: paths.root, dataDir: paths.dataDir, packRoot: paths.packRoot, today, agent: flags.agent ?? (flags.claude ? 'claude' : null), agentPath: flags.agentPath ?? flags.claude ?? null, deadline: flags.deadline ?? null, onRequest: Boolean(flags.onRequest), env, say });
+    await dailyTriage({ root: paths.root, dataDir: paths.dataDir, packRoot: paths.packRoot, today, agent: flags.agent ?? (flags.claude ? 'claude' : null), agentPath: flags.agentPath ?? flags.claude ?? null, deadline: flags.deadline ?? null, onRequest: Boolean(flags.onRequest), firstRun: Boolean(flags.firstRun), env, say });
   } catch (err) {
     if (err instanceof UsageError) throw err;
     say(`daily-triage: stopped (${oneLine(err.message)})`);

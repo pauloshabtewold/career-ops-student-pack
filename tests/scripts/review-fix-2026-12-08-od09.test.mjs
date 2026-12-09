@@ -60,7 +60,7 @@ test('OD-09 a plain reply from the company sets Responded on the row it names wh
     ]);
     const r = await run(root, [{ id: `p-${t7On}`, from: FROM, subject: 'Re: Software Intern', text: PLAIN }], { t7On });
     assert.deepEqual(r.asked, [{ id: `p-${t7On}`, role: 'Software Intern' }], 'the agent is asked once, with the tracked role');
-    assert.deepEqual(r.status.map((c) => c.slice(1, 3)), [['2', 'Responded']], r.text);
+    assert.deepEqual(r.status.map((c) => c.slice(1, 4)), [['--row', '2', 'Responded']], r.text);
     assert.match(r.status[0][r.status[0].indexOf('--note') + 1], /^prior status Applied; from mail p-/);
     assert.match(r.text, /notice: Example Robotics: marked Responded/);
   }
@@ -156,7 +156,7 @@ test('OD-09 the classifier prompt carries the reply class, the cut-off rule and 
 test('OD-09 a plain reply whose text opens with "I" right after a subject naming the role still sets Responded', async (t) => {
   const m = { id: 'i-1', from: 'Jo Bsmith <jobsmith@examplerobotics.example.com>', subject: 'Re: Software Intern', text: 'I have passed your resume for the Software Intern role to the hiring manager.' };
   const r = await run(makeRoot(t, ONE), [m]);
-  assert.deepEqual(r.status.map((c) => c.slice(1, 3)), [['1', 'Responded']], r.text);
+  assert.deepEqual(r.status.map((c) => c.slice(1, 4)), [['--row', '1', 'Responded']], r.text);
 });
 
 test('OD-09 a plain reply about a longer title or a word containing the role is not about the tracked row; the agent is not asked', async (t) => {

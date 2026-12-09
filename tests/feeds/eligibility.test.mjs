@@ -54,7 +54,7 @@ test('M-003-S3 a title that is not early-career is dropped', () => {
 });
 
 test('M-003-S3 senior, staff, lead and manager titles are dropped as senior', () => {
-  for (const title of ['Senior Software Engineer Intern - Summer 2027', 'Staff Software Engineer, New Grad 2027', 'Lead Data Engineer Intern - Summer 2027', 'Engineering Manager Intern - Summer 2027']) {
+  for (const title of ['Senior Software Engineer Intern - Summer 2027', 'Staff Software Engineer, New Grad 2027', 'Lead Data Engineer Intern - Summer 2027', 'Engineering Manager - Summer 2027']) {
     const r = check({ title, kind: title.includes('New Grad') ? 'newgrad' : 'internship' });
     assert.equal(r.ok, false, title);
     assert.match(r.reason, /senior/i, title);

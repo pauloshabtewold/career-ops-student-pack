@@ -204,7 +204,7 @@ test('OUT-05 OD-02 a reply for the older of two applications sets Responded on i
     };
     const named = await run('Thanks for your note about the Analyst Intern role. The team sits in Austin and works hybrid.', 'm-g4-1');
     assert.equal(named.status.length, 1, named.text);
-    assert.deepEqual(named.status[0].slice(0, 3), ['set-status.mjs', '1', 'Responded']);
+    assert.deepEqual(named.status[0].slice(0, 4), ['set-status.mjs', '--row', '1', 'Responded']);
     const unnamed = await run('Thanks for your note. The team sits in Austin and works hybrid.', 'm-g4-2');
     assert.equal(unnamed.status.length, 0, 'two open applications and no role named: a proposal, not a guess');
     assert.match(unnamed.text, /more than one open application here/);

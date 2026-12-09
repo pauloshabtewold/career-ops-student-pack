@@ -52,6 +52,7 @@ import { readBatch } from '../lib/batch-file.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { runHeadless, usageCapStatus } from '../lib/headless.mjs';
 import { load as loadJd } from '../lib/jd-store.mjs';
+import { isOn, readOverrides } from '../lib/levers.mjs';
 import { ProfileAnswerError, ProfileParseError, isSensitive, learn, learnHandling, learnRule, matchQuestion, mergeProfileAnswers, readProfileAnswers, valueAt } from '../lib/profile-answers.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { writeAtomic } from '../lib/tsv.mjs';
@@ -63,7 +64,7 @@ import { formReadFromPage, pageFillScript, pageReadFormScript } from '../lib/sha
 import { checkSessionAnswer, markSession, parseSource } from '../lib/shared/session-answer.mjs';
 import { remainingCalls } from '../lib/shared/usage-cap.mjs';
 import { ensureBaseLetter, personalTies, writeCover, writingRules } from './cover.mjs';
-import { namesCompany, previousLetters, referralFor, sessionDraft } from './fill-plan.mjs';
+import { namesCompany, planFieldsFromRead, previousLetters, referralFor, sessionDraft } from './fill-plan.mjs';
 
 const { HANDLING_CATEGORIES, RULE_CATEGORIES, handlingCategoryOf, readHandling, readRules, ruleAnswer, ruleCategoryOf, ruleProblems } = answerRules;
 
@@ -97,11 +98,12 @@ function readProfileDoc(paths) {
 
 const readCv = (paths) => (existsSync(join(paths.root, 'cv.md')) ? readFileSync(join(paths.root, 'cv.md'), 'utf8') : '');
 
-// The plan of one batch item: { file, plan, line } or null when the batch, its line or the plan file is missing.
+// The plan of one batch item, the batch line's plan path first: { file, plan, line } or null when the batch, its line or
+// the plan file is missing.
 export function loadItem(paths, batchId, item) {
   const line = readBatch(paths.dataDir, batchId)?.items?.[item - 1];
-  const file = planFile(paths.dataDir, batchId, item);
-  if (!line || !existsSync(file)) return null;
+  const file = [line?.plan, planFile(paths.dataDir, batchId, item)].find((f) => f && existsSync(f)) ?? null;
+  if (!line || !file) return null;
   return { file, plan: JSON.parse(readFileSync(file, 'utf8')), line };
 }
 
@@ -180,11 +182,12 @@ function handlingOf(field, handling, rule = null) {
   return { handling: category, handlingSaved: entry ? (entry.ask ? 'ask' : entry.how ? 'how' : 'value') : null };
 }
 
-// The required fields still blank (never an optional one, never a sensitive one), each plan.unknown question with no
-// field of its own, and the cover slot with no letter.
+// The required fields still blank that are not slots, file pickers or hand-offs (never an optional one, never a sensitive
+// one), each plan.unknown question with no field of its own, and the cover slot with no letter.
 // decide is saveDecision, or null when the shared module does not export it.
 export function leftoversOf(plan, rules = {}, handling = {}, decide = null) {
-  const fields = (plan.fields ?? []).filter((f) => !f.slot && f.key !== SENSITIVE_KEY && f.required && empty(f.value) && (f.label || f.selector));
+  const handoff = new Set([...(plan.handoff ?? []), ...(plan.blocked ?? [])]);
+  const fields = (plan.fields ?? []).filter((f) => !f.slot && String(f.kind ?? f.type ?? '').toLowerCase() !== 'file' && f.key !== SENSITIVE_KEY && !handoff.has(f.label) && f.required && empty(f.value) && (f.label || f.selector));
   const rows = fields.map((f) => leftoverOf(f, rules, plan.company, handling, decide));
   // A plan.unknown question with no field of its own has no required flag to read, so it is asked rather than missed;
   // a label that belongs to an optional field stays blank.
@@ -345,7 +348,11 @@ export function answerItem({ paths, flags, config, deps = {}, now = () => new Da
   const src = parseSource(source);
   if (src.kind === 'saved' && src.key.startsWith('questions.') && !isProtectedQuestion(field.label) && flat(src.key.slice(10)).toLowerCase() !== flat(field.label).toLowerCase()) {
     const [id] = addMatches(paths.dataDir, [{ ats: atsOf(plan.url), label: field.label, key: src.key, saved: src.key.slice(10), url: plan.url, date: now().slice(0, 10) }]);
-    if (id) say(`session-fill: ${JSON.stringify(field.label)} reuses a saved answer worded differently; confirm it once with profile-answers.mjs confirm ${id}`);
+    // With T3 off a confirmation saves nothing (profile-answers.mjs exits 1), so the line does not ask for one.
+    const learnedOn = deps.learnedOn ?? isOn('T3', { overrides: readOverrides(paths.root) });
+    if (id) say(learnedOn
+      ? `session-fill: ${JSON.stringify(field.label)} reuses a saved answer worded differently; confirm it once with profile-answers.mjs confirm ${id}`
+      : `session-fill: ${JSON.stringify(field.label)} reuses a saved answer worded differently; learned maps (T3) are off, so match ${id} waits and a confirmation is saved only once T3 is on`);
   }
   return EXIT.ok;
 }
@@ -631,8 +638,9 @@ export async function draftItem({ paths, batchId, item, today, deps = {}, now = 
 
 const draft = ({ paths, flags, deps, now, say }) => draftItem({ paths, batchId: flags.batchId, item: flags.item, today: flags.today ?? now().slice(0, 10), deps, now, say });
 
-// The plan fields holding a link (a LinkedIn, portfolio or website answer), as the read script's checks.
-const LINK_VALUE = /^(?:https?:\/\/|www\.)|^[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}\//i;
+// The plan fields holding a link (a LinkedIn, portfolio or website answer, or text with a URL in it), as the read script's
+// checks: the read blanks any value it would treat as a link (shared LINKISH), so only a check can show it was kept.
+const LINK_VALUE = /^(?:https?:\/\/|www\.)|^[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}\/|:\/\//i;
 export const linkChecksOf = (plan) => (plan.fields ?? []).filter((f) => f.selector && typeof f.value === 'string' && LINK_VALUE.test(f.value.trim())).map((f) => ({ selector: f.selector, value: f.value }));
 
 // The batch and item of a command that takes them as <batchId> <item> or as --batch-id ID --item N.
@@ -725,7 +733,7 @@ function readScript({ paths, flags, say }) {
 // Saves a page read (the read script's JSON, saved to --read FILE) as the form read of a posting, where fill-plan looks
 // for it: under --url, else under the plan URL of --batch-id/--item. Only the form's shape is kept (formReadFromPage);
 // nothing the page held is saved. A read that does not parse writes nothing (exit 2).
-function importRead({ paths, flags, say }) {
+async function importRead({ paths, flags, say, now }) {
   if (!flags.read) throw new UsageError('import-read needs --read FILE');
   const planned = !flags.url && flags.batchId && Number.isInteger(flags.item) ? loadItem(paths, flags.batchId, flags.item) : null;
   const url = flags.url ?? planned?.plan?.url;
@@ -743,7 +751,21 @@ function importRead({ paths, flags, say }) {
   const file = formFieldsFile(join(paths.dataDir, FIELDS_DIR), url);
   writeAtomic(file, `${JSON.stringify({ ats: atsOf(read.url || url), url, ...(read.url && read.url !== url ? { pageUrl: read.url } : {}), form: read.form, submit: read.submit, ...(read.submitText ? { submitText: read.submitText } : {}), fields: read.fields }, null, 2)}\n`);
   say(`session-fill: saved the page read of ${read.fields.length} field(s) as the form read of ${url}${read.submit ? '' : ' (no submit button found)'}; fill-plan builds the plan's fields from it; a plan already in a batch is filled in the session from the page (session-fill.mjs answer)`);
+  if (planned && !(planned.plan.fields ?? []).length && read.fields.length) await fieldsIntoPlan({ paths, planned, read, item: flags.item, at: now(), say });
   return EXIT.ok;
+}
+
+// A plan built before its form was read gets the read's fields, answered by code as fill-plan would, so letter finds the
+// cover slot, page-script fills the saved answers and leftovers lists what is still blank. A plan that already has
+// fields keeps them: the batch was built from those.
+async function fieldsIntoPlan({ paths, planned, read, item, at, say }) {
+  const { file, plan } = planned;
+  const got = await planFieldsFromRead({ paths, plan, read });
+  backupOnce(file);
+  const answered = got.fields.filter((f) => !f.slot && !empty(f.value)).map((f) => f.label || f.selector);
+  const next = markSession({ ...plan, fields: got.fields, unknown: [...new Set([...(plan.unknown ?? []), ...got.unknown])], blocked: [...new Set([...(plan.blocked ?? []), ...got.blocked])], uploads: got.uploads, notes: [...new Set([...(plan.notes ?? []), ...got.notes])] }, answered, at);
+  writePlan(file, next);
+  say(`session-fill: item ${item} (${flat(plan.company)}): the plan now holds the ${got.fields.length} field(s) of this read, ${answered.length} answered by code; run letter for a cover slot, draft for why-us boxes, then page-script`);
 }
 
 export const HANDLERS = { leftovers, answer: answerItem, save: saveAnswer, rule: saveRule, handle: saveHandling, rules: listRules, letter, resume, draft, 'read-script': readScript, 'import-read': importRead, 'page-script': pageScript, change: changeAnswer };
