@@ -146,3 +146,33 @@ test('QR-4 splitNew: one title as LinkedIn cards in two cities is one requisitio
   assert.deepEqual(fresh, []);
   assert.deepEqual(repeats.map((j) => j.url), [`${LI}/4002`, `${LI}/4003`]);
 });
+
+// Workday puts the city and the title in the path, and internship titles often start with the year, so a leading number
+// there is free text: two requisitions sharing '2026-...' or a street-number city segment stay two openings.
+const WD = 'https://acmerobotics.wd5.myworkdayjobs.com/Acme_Careers/job';
+const YEAR_A = `${WD}/Austin-TX/2026-Summer-QA-Internship_R220001`;
+const YEAR_B = `${WD}/Denver-CO/2026-Summer-QA-Internship_R220077`;
+const STREET_A = `${WD}/1600-Robot-Way/QA-Intern_R1`;
+const STREET_B = `${WD}/1600-Robot-Way/QA-Intern_R2`;
+test('QR2-1 two Workday requisitions whose slugs start with the same year or street number both queue, at merge and at triage', (t) => {
+  const doc = pipe([]);
+  const res = merge(doc, [YEAR_A, YEAR_B, STREET_A, STREET_B].map((u, i) => `- [ ] ${u} | Acme Robotics | ${i < 2 ? '2026 Summer QA Internship' : 'QA Intern'} | ${i % 2 ? 'Denver, CO' : 'Austin, TX'} | note: src=github-lists`).join('\n'));
+  assert.deepEqual(pendingUrls(doc), [YEAR_A, YEAR_B, STREET_A, STREET_B]);
+  assert.equal(res.stats.workdayRepost, 0, JSON.stringify(res.stats));
+  assert.equal(res.stats.dupCT, 0, JSON.stringify(res.stats));
+  const root = mkdtempSync(join(tmpdir(), 'g2-wd-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const data = join(root, 'data');
+  mkdirSync(data);
+  writeFileSync(join(data, 'pipeline.md'), [
+    '# Pipeline', '', '## Pending', '',
+    `- [ ] ${YEAR_A} | Acme Robotics | 2026 Summer QA Internship | Austin, TX | note: src=github-lists; triage=top; score=4.2`,
+    `- [ ] ${YEAR_B} | Acme Robotics | 2026 Summer QA Internship | Denver, CO | note: src=github-lists`,
+    `- [ ] ${STREET_A} | Acme Robotics | QA Intern | Austin, TX | note: src=github-lists; triage=top; score=4.0`,
+    `- [ ] ${STREET_B} | Acme Robotics | QA Intern | Denver, CO | note: src=github-lists`,
+    '', '## Flagged', '', '## Skipped', '', '## Processed', '',
+  ].join('\n'));
+  const ff = freeFilters({ config: {}, root, dataDir: data, today: '2026-12-09', left: 100, levers: undefined });
+  assert.deepEqual(ff.keep.map((r) => r.url), [YEAR_B, STREET_B]);
+  assert.deepEqual(ff.failLines, []);
+});
