@@ -58,7 +58,7 @@ import { SECTION_ORDER, formatNotes, parsePipeline, sectionRows } from '../lib/p
 import { archiveMessage } from '../lib/thread-archive.mjs';
 import { readTsv } from '../lib/tsv.mjs';
 import { append as appendLedger, ledgerRow, read as readLedger, runSource, zeroRow } from '../lib/usage-ledger.mjs';
-import { approvedItem, effectiveLimits, outreachRefusal } from './budget.mjs';
+import { approvedItem, effectiveLimits, outreachRefusal, withLinkedInPending } from './budget.mjs';
 import { outreachState } from './outreach-state.mjs';
 import { jobIdOf, pickStyle } from '../lib/shared/outreach-plan.mjs';
 import { REFERRAL_ASK_INSTRUCTION, REPLY_ASK_PROBLEM, STYLE_IDS, checkEmail, hasFirstMessageAsk, hasReplyAsk, referralAskCheck, referralAskFrame, styleGuidance } from '../lib/shared/outreach-text.mjs';
@@ -923,10 +923,12 @@ const DAILY_CAPS = /^(?:(?:connect requests today|connect requests in the rollin
 export function planRound({ due = [], replies = [], actionRows = [], contactRows = [], waiting = [], config = {}, today, nowMs = Date.parse(`${today}T12:00:00Z`) }) {
   const { values: L } = effectiveLimits(config);
   const weekStart = new Date(Date.parse(`${today}T00:00:00Z`) - 7 * DAY_MS).toISOString().slice(0, 10);
-  const connects = actionRows.filter((r) => r.action === 'linkedin.connect');
+  // An unconfirmed click may have gone out, so its room is taken here, as the send it stands for.
+  const sends = withLinkedInPending(actionRows);
+  const connects = sends.filter((r) => r.action === 'linkedin.connect');
   const room = {
     connect: Math.min(L.connect_per_day - connects.filter((r) => r.date === today).length, L.connect_per_rolling_7d - connects.filter((r) => r.date >= weekStart && r.date <= today).length),
-    message: L.message_per_day - actionRows.filter((r) => (r.action === 'linkedin.message' || r.action === 'linkedin.nudge') && r.date === today).length,
+    message: L.message_per_day - sends.filter((r) => (r.action === 'linkedin.message' || r.action === 'linkedin.nudge') && r.date === today).length,
     email: Infinity,
   };
   for (const w of waiting) room[groupOfDraft(w.action, w.channel)] -= 1;
@@ -948,7 +950,8 @@ export function planRound({ due = [], replies = [], actionRows = [], contactRows
     const heard = c.rep ? [{ ts: new Date(nowMs).toISOString(), date: today, action: 'linkedin.reply', target: c.who.name, company: c.who.company, approval: '', detail: '', ms: nowMs }] : [];
     const stop = outreachRefusal({ action: send.kind, args: send.args, history: [...actionRows, ...heard], contacts: contactRows, config, now: new Date(nowMs) });
     if (stop) {
-      out[DAILY_CAPS.test(stop.reason) ? 'deferred' : 'refused'] += 1;
+      // A paused or stopped LinkedIn guard (scope linkedin) ends with the pause, so its contacts wait like a daily cap.
+      out[DAILY_CAPS.test(stop.reason) || stop.scope === 'linkedin' ? 'deferred' : 'refused'] += 1;
       continue;
     }
     room[group] -= 1;

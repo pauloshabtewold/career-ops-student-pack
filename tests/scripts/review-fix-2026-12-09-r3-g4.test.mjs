@@ -8,7 +8,13 @@ import { writeBatches } from '../../lib/batch-file.mjs';
 import { contactRecords, nextAction } from '../../lib/outreach-state.mjs';
 import { planDay } from '../../scripts/outreach-day.mjs';
 import { planRound } from '../../scripts/outreach-drafts.mjs';
-import { matchContact } from '../../scripts/reply-watch.mjs';
+import { main as replyWatchMain, matchContact } from '../../scripts/reply-watch.mjs';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { readActionLog } from '../../lib/action-log.mjs';
+import { serializeTsv } from '../../lib/tsv.mjs';
+import { FOUND_FILE, FOUND_HEADER } from '../../scripts/outreach-day.mjs';
+import { makeRoot } from '../helpers/script-harness.mjs';
 import { makePack, readLog, run } from '../helpers/budget-harness.mjs';
 import { A, ACME, EMAIL, OB, approve, contact, out, writeContacts } from '../helpers/outreach-harness.mjs';
 
@@ -87,4 +93,69 @@ test('O-08 a LinkedIn reply from a name known at two companies is not matched to
   assert.deepEqual(matchContact(m, { actionRows }), { name: 'Ann Lee', ambiguous: ['Acme Example', 'Globex Example'] });
   assert.equal(matchContact(m, { actionRows: actionRows.slice(1) }).company, 'Globex Example', 'one company: matched');
   assert.equal(matchContact(m, { actionRows: actionRows.slice(1), found: [{ name: 'Ann Lee', company: 'Globex Example Inc.' }] }).company, 'Globex Example', 'the same company spelled two ways is one');
+});
+
+test('O-08 M-1 a namesake found by search but never written to does not hide the reply of the contact who was messaged', () => {
+  const actionRows = [{ action: 'linkedin.message', target: 'Ann Lee', company: 'Acme Example' }];
+  const found = [{ name: 'Ann Lee', company: 'Globex Example', headline: 'Engineer at Globex Example' }, { name: 'Ann Lee', company: 'Acme Example', headline: 'Recruiter at Acme Example' }];
+  const m = { channel: 'linkedin', from: 'Ann Lee', text: 'Please stop messaging me.' };
+  const who = matchContact(m, { actionRows, found });
+  assert.equal(who.ambiguous, undefined);
+  assert.equal(who.company, 'Acme Example');
+  assert.equal(who.headline, 'Recruiter at Acme Example', 'the headline of the matched company, not the namesake');
+  assert.deepEqual(matchContact(m, { actionRows: [], found }).ambiguous, ['Globex Example', 'Acme Example'], 'with no send, two found companies are still not guessed');
+  assert.equal(matchContact(m, { actionRows: [{ action: 'linkedin.pending', target: 'Ann Lee', company: 'Acme Example', detail: 'kind=linkedin.message' }], found }).company, 'Acme Example', 'an unconfirmed click counts as the send');
+});
+
+test('O-08 M-1 a stop request is logged as declined despite a found-only namesake, and a still-ambiguous reply stays unread for the next read', async () => {
+  const LOG_HEADER = ['ts', 'date', 'session', 'action', 'target', 'company', 'approval', 'detail'];
+  const r = makeRoot();
+  try {
+    r.write('cv.md', '# Sam Placeholder\n\n- Built a Python service\n');
+    const sent = (company) => ({ ts: '2026-11-20T15:00:00Z', date: '2026-11-20', session: 's', action: 'linkedin.message', target: 'Ann Lee', company, approval: 'send all', detail: 'batch=b0;item=1' });
+    const log = join(r.data, 'action-log.tsv');
+    writeFileSync(join(r.data, FOUND_FILE), serializeTsv(FOUND_HEADER, [{ found: '2026-11-19', company: 'Globex Example', name: 'Ann Lee', headline: 'Engineer at Globex Example' }]));
+    const poll = async (id) => {
+      const input = join(r.root, `${id}.json`);
+      writeFileSync(input, JSON.stringify([{ id, ts: '2026-12-03T14:00:00Z', channel: 'linkedin', from: 'Ann Lee', subject: '', text: 'Please stop messaging me.' }]));
+      const lines = [];
+      const code = await replyWatchMain(['poll', '--input', input, '--root', r.root, '--data-dir', r.data, '--today', '2026-12-03'], { say: (l) => lines.push(String(l)), nowFn: () => new Date('2026-12-03T15:00:00Z'), headless: async () => assert.fail('no drafting call') });
+      return { code, out: lines.join('\n') };
+    };
+    writeFileSync(log, serializeTsv(LOG_HEADER, [sent('Acme Example')]));
+    const one = await poll('li-1');
+    assert.equal(one.code, 0, one.out);
+    assert.ok((await readActionLog(log)).some((x) => x.action === 'linkedin.declined' && x.target === 'Ann Lee' && x.company === 'Acme Example'), one.out);
+    writeFileSync(log, serializeTsv(LOG_HEADER, [sent('Acme Example'), sent('Globex Example')]));
+    for (let i = 0; i < 2; i++) {
+      const res = await poll('li-2');
+      assert.match(res.out, /Ann Lee: that name was written to at .* stays unread/, `read ${i + 1}`);
+    }
+    assert.ok(!(await readActionLog(log)).some((x) => x.action === 'linkedin.reply' || x.action === 'linkedin.declined'), 'nothing is guessed for either company');
+  } finally {
+    r.cleanup();
+  }
+});
+
+test('S-3 parity: an unconfirmed linkedin.pending message takes its message room in planRound, once', () => {
+  const today = '2026-03-10';
+  const nowMs = Date.parse(`${today}T15:00:00Z`);
+  const at = (action, item, detail = '') => ({ ts: `${today}T12:00:00.000Z`, date: today, action, target: `Sent Person${item}`, company: `Sco${item} Example`, detail: `batch=b1;item=${item}${detail}`, ms: Date.parse(`${today}T12:00:00Z`) });
+  const logged = [at('linkedin.message', 1), at('linkedin.message', 2)];
+  const openers = Array.from({ length: 3 }, (_, i) => ({ name: `Wren Opener${i}`, company: `Wco${i} Example`, action: 'warm-opener' }));
+  const plan = (actionRows) => planRound({ due: openers, actionRows, config: { timezone: 'America/Chicago', limits: { message_per_day: 4 } }, today, nowMs });
+  assert.equal(plan(logged).due.length, 2);
+  const pending = at('linkedin.pending', 3, ';kind=linkedin.message');
+  assert.equal(plan([...logged, pending]).due.length, 1, 'the click may have gone out');
+  assert.equal(plan([...logged, pending, at('linkedin.message', 3)]).due.length, 1, 'its confirming send is not counted twice');
+});
+
+test('S-2 a paused LinkedIn guard defers due LinkedIn contacts instead of counting them refused', () => {
+  const today = '2026-03-10';
+  const nowMs = Date.parse(`${today}T15:00:00Z`);
+  const guard = { ts: `${today}T10:00:00.000Z`, date: today, action: 'linkedin.guard', target: '', company: '', detail: 'state=logged-out', ms: Date.parse(`${today}T10:00:00Z`) };
+  const plan = planRound({ due: [{ name: 'Wren Opener', company: 'Wco Example', action: 'warm-opener' }], actionRows: [guard], config: { timezone: 'America/Chicago' }, today, nowMs });
+  assert.deepEqual(plan.due, [], 'nothing is drafted while the guard is paused');
+  assert.equal(plan.deferred, 1);
+  assert.equal(plan.refused, 0);
 });
