@@ -107,9 +107,27 @@ test('R-03 a quoted company fact with a number and a tool in a claim sentence is
     const res = await draftFor(FACT_POSTING, WHY, { text, company_fact: fact, tie: TIE });
     assert.ok(res.answers.has('q2'), res.notes.join('\n'));
   }
-  const unquoted = `I am drawn to the way Initrode runs routing software for 50 hospitals on Kubernetes. ${TIE}. ${filler} ${filler}`;
-  const held = await draftFor(FACT_POSTING, WHY, { text: unquoted, company_fact: 'runs routing software for 50 hospitals on Kubernetes', tie: TIE });
-  assert.equal(held.answers.has('q2'), false, 'a fact not quoted from the posting is still read by the gate');
+  // No new number or name, so only the gate reading the unquoted fact's text finds "Kubernetes".
+  const unquotedFact = 'runs routing software for hospitals on Kubernetes';
+  const unquoted = `I am drawn to the way Initrode ${unquotedFact}. ${TIE}. ${filler} ${filler}`;
+  // The repair prompt lists every problem of the held answer; the notes show only the first.
+  let repairPrompt = '';
+  const held = await draftAnswers({ cv: CV, ties: [TIE], candidate: { full_name: 'Casey Placeholder' }, headless: async ({ prompt }) => { repairPrompt = prompt; return { text: '' }; } }, { needs: { questions: [WHY] }, draft: { answers: new Map([['q2', { text: unquoted, company_fact: unquotedFact, tie: TIE }]]) }, counter: { calls: 1 }, jobText: FACT_POSTING, row: { company: 'Initrode' }, role: 'Platform Intern', facts: [] });
+  assert.equal(held.answers.has('q2'), false);
+  assert.match(repairPrompt, /problem: answer q2: the company fact is not quoted from the posting/);
+  assert.match(repairPrompt, /problem: answer q2: fact-gate: "Kubernetes" is not in cv\.md/, 'a fact not quoted from the posting is still read by the gate');
+});
+
+test('R-03 a quoted posting fact restated as the candidate\'s own work is not drafted', async () => {
+  const posting = `${FACT_POSTING}\n- 3 years running Terraform clusters in production`;
+  for (const [fact, text, term] of [
+    ['routing software for 40 hospitals on Kubernetes', `Initrode runs routing software for 40 hospitals on Kubernetes. ${TIE}. Last summer I built routing software for 40 hospitals on Kubernetes. ${filler} ${filler}`, '40'],
+    ['3 years running Terraform clusters in production', `Initrode wants 3 years running Terraform clusters in production. ${TIE}. I spent 3 years running Terraform clusters in production. ${filler} ${filler}`, '3'],
+  ]) {
+    const res = await draftFor(posting, WHY, { text, company_fact: fact, tie: TIE });
+    assert.equal(res.answers.has('q2'), false, fact);
+    assert.match(res.notes.join('\n'), new RegExp(`fact-gate: "${term}" is not in cv\\.md`), fact);
+  }
 });
 
 test('R-03 a why-us answer claiming past work at the target company is not drafted', async () => {

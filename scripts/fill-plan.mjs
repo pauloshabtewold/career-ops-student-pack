@@ -712,12 +712,14 @@ const sizeLimit = (field) => sizeLimitBytes(`${field?.label ?? ''} ${field?.hint
 // gate does (cover.mjs): every sentence of an open answer, and the first-person claim sentences of a why-us answer.
 // A why-us claim sentence often carries the company fact itself ("I am drawn to how Acme runs software for 40
 // hospitals"), whose numbers and tools come from the posting, so once checkAnswer has found the fact quoted from the
-// posting the fact's text is left out of what the gate reads. Such a sentence also names the company or "your team"
-// next to the tie; those findings are dropped unless the name stands in an experience claim ("I interned at Acme").
+// posting the fact's text is left out of what the gate reads. Only the one quoted copy is left out, and only when the
+// fact stands in no experience claim: a posting fact restated as the candidate's own work ("I built <fact>", "I spent
+// <requirement line>") is still read. Such a sentence also names the company or "your team" next to the tie; those
+// findings are dropped unless the name stands in an experience claim ("I interned at Acme").
 const escapeText = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const withoutFact = (text, fact) => {
   const words = String(fact ?? '').trim().split(/\s+/).filter(Boolean);
-  return words.length ? text.replace(new RegExp(words.map(escapeText).join('\\s+'), 'giu'), ' ') : text;
+  return words.length && !claimsName(text, fact) ? text.replace(new RegExp(words.map(escapeText).join('\\s+'), 'iu'), ' ') : text;
 };
 const companyRef = (term, gate, checked) =>
   /^your\b/i.test(term) || ([gate.company, gate.role].some((n) => n && term.toLowerCase() === String(n).toLowerCase()) && !claimsName(checked, term));
