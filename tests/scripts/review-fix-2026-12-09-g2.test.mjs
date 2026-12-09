@@ -9,6 +9,10 @@ import { splitNew } from '../../scripts/fresh-scan.mjs';
 import { plan as mergePlan } from '../../scripts/merge-post.mjs';
 import { parsePipeline, sectionRows } from '../../lib/pipeline-md.mjs';
 import { filterRows } from '../../lib/shared/job-filters.mjs';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { freeFilters } from '../../scripts/daily-triage.mjs';
 
 const GH = 'https://job-boards.greenhouse.io/acmerobotics/jobs';
 const LEVER = 'https://jobs.lever.co/acmerobotics';
@@ -77,4 +81,68 @@ test('T-35 filterRows: a needs-url row ahead of the real posting never knocks it
   const { kept, dropped } = filterRows(rows);
   assert.ok(kept.some((r) => r.url === `${GH}/40`), JSON.stringify(dropped));
   assert.deepEqual(dropped.map((d) => d.row.url), [`${LEVER}/41`]);
+});
+
+// merge-post keeps every Pending row, so a cross-board twin of a triaged, flagged or tracked posting reaches triage. The
+// free filters FAIL it as a duplicate with a logged reason and no model call, as personal's knownDuplicates does.
+test('F-04 F-03 freeFilters: a cross-board twin of a triaged Pending or tracker row is FAILed as a duplicate; same-board and aggregator twins are not', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'g2-free-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const data = join(root, 'data');
+  mkdirSync(data);
+  writeFileSync(join(data, 'pipeline.md'), [
+    '# Pipeline', '', '## Pending', '',
+    `- [ ] ${GH}/10 | Acme Robotics | QA Intern | Austin, TX | note: src=fresh-scan; triage=top; score=4.2`,
+    `- [ ] ${LEVER}/11 | Acme Robotics | QA Intern | Austin, TX | note: src=fresh-scan`,
+    `- [ ] ${GH}/12 | Acme Robotics | QA Intern | Denver, CO | note: src=fresh-scan`,
+    '- [ ] https://jobs.lever.co/initrode/7 | Initrode | Data Intern | Remote | note: src=github-lists',
+    '- [ ] https://jobs.lever.co/globex/77 | Globex | Data Intern | Remote | note: src=github-lists',
+    '', '## Flagged', '', '- https://simplify.jobs/p/xyz | Initrode | Data Intern | Remote | note: flag=needs-url', '', '## Skipped', '', '## Processed', '',
+  ].join('\n'));
+  writeFileSync(join(data, 'applications.md'), [
+    '| # | Date | Company | Role | Score | Status | PDF | Report | Notes | URL |', '|---|---|---|---|---|---|---|---|---|---|',
+    '| 1 | 2026-12-01 | Globex | Data Intern | 2.0/5 | SKIP | n | - | | https://job-boards.greenhouse.io/globex/jobs/5 |',
+  ].join('\n'));
+  const res = freeFilters({ config: {}, root, dataDir: data, today: '2026-12-09', left: 100, levers: undefined });
+  assert.deepEqual(res.keep.map((r) => r.url), [`${GH}/12`, 'https://jobs.lever.co/initrode/7']);
+  assert.deepEqual(res.failLines, [
+    `TRIAGE: FAIL | ${LEVER}/11 | 0.0 | duplicate of ${GH}/10`,
+    'TRIAGE: FAIL | https://jobs.lever.co/globex/77 | 0.0 | duplicate of https://job-boards.greenhouse.io/globex/jobs/5',
+  ]);
+  assert.deepEqual(res.drops.filter((d) => d.rule === 'duplicate').map((d) => d.row.url), [`${LEVER}/11`, 'https://jobs.lever.co/globex/77']);
+});
+
+const UUID = '0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b';
+test('QR-3 one posting under two URL spellings on one board is one opening at merge and at triage; another id stays two', (t) => {
+  const doc = pipe([`- [ ] ${LEVER}/${UUID} | Acme Robotics | QA Intern | Austin, TX | note: src=fresh-scan`]);
+  const res = merge(doc, [
+    `- [ ] ${LEVER}/${UUID}/apply | Acme Robotics | QA Intern | Austin, TX | note: src=github-lists`,
+    '- [ ] https://amazon.jobs/jobs/2800001 | Amazon | SDE Intern | Seattle, WA | note: src=github-lists',
+    '- [ ] https://www.amazon.jobs/en/jobs/2800001/sde-intern | Amazon | SDE Intern | Seattle, WA | note: src=bigtech',
+    '- [ ] https://www.amazon.jobs/en/jobs/2800999/sde-intern | Amazon | SDE Intern | Austin, TX | note: src=bigtech',
+  ].join('\n'));
+  assert.deepEqual(pendingUrls(doc), [`${LEVER}/${UUID}`, 'https://amazon.jobs/jobs/2800001', 'https://www.amazon.jobs/en/jobs/2800999/sde-intern']);
+  assert.equal(res.stats.dupCT, 2, JSON.stringify(res.stats));
+  const root = mkdtempSync(join(tmpdir(), 'g2-id-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const data = join(root, 'data');
+  mkdirSync(data);
+  writeFileSync(join(data, 'pipeline.md'), [
+    '# Pipeline', '', '## Pending', '',
+    `- [ ] ${LEVER}/${UUID} | Acme Robotics | QA Intern | Austin, TX | note: src=fresh-scan; triage=top; score=4.2`,
+    `- [ ] ${LEVER}/${UUID}/apply | Acme Robotics | QA Intern | Austin, TX | note: src=github-lists`,
+    `- [ ] ${LEVER}/1f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b | Acme Robotics | QA Intern | Denver, CO | note: src=fresh-scan`,
+    '', '## Flagged', '', '## Skipped', '', '## Processed', '',
+  ].join('\n'));
+  const ff = freeFilters({ config: {}, root, dataDir: data, today: '2026-12-09', left: 100, levers: undefined });
+  assert.deepEqual(ff.keep.map((r) => r.url), [`${LEVER}/1f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b`]);
+});
+
+test('QR-4 splitNew: one title as LinkedIn cards in two cities is one requisition, a repeat; on an employer board it is two', () => {
+  const LI = 'https://www.linkedin.com/jobs/view';
+  const queued = [{ url: `${LI}/4001`, company: 'Acme Robotics', title: 'ML Intern', location: 'New York, NY', section: 'Pending', checkbox: ' ' }];
+  const jobs = [{ url: `${LI}/4002`, company: 'Acme Robotics', title: 'ML Intern', location: 'New York City Metropolitan Area' }, { url: `${LI}/4003`, company: 'Acme Robotics', title: 'ML Intern', location: 'Austin, TX' }];
+  const { fresh, repeats } = splitNew(jobs, { seen: new Set(), pipelineRows: queued });
+  assert.deepEqual(fresh, []);
+  assert.deepEqual(repeats.map((j) => j.url), [`${LI}/4002`, `${LI}/4003`]);
 });

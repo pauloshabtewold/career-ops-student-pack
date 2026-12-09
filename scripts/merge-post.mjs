@@ -28,6 +28,7 @@ import { politeFetch } from '../lib/robots.mjs';
 import { blacklistDomains } from '../lib/shared/board-proposals.mjs';
 import { companyTitleKey, parseTracker, trackerIndex } from '../lib/shared/job-filters.mjs';
 import { expandShortLink, isShortLink } from '../lib/shared/short-links.mjs';
+import { postingId } from '../lib/shared/url-key.mjs';
 import { loadSidecar, lookup } from '../lib/sidecar.mjs';
 import { escapeCell } from '../lib/tsv.mjs';
 import { urlKey } from '../lib/url-key.mjs';
@@ -58,8 +59,14 @@ const boardOf = (url) => {
 // Whether a row on this board repeats one of the known boards for the same company+title, the shared rule
 // (lib/shared/job-filters.mjs filterRows): the same title on another employer board is one opening listed twice, but on
 // the same board it is two openings (two requisitions, one title in two cities), and a twin with no employer board never
-// knocks out an employer row. A row with no employer board of its own repeats any twin: nothing tells it apart.
-const repeatsTwin = (board, twins) => (board ? twins.some((b) => b && b !== board) : twins.length > 0);
+// knocks out an employer row. A row with no employer board of its own repeats any twin: nothing tells it apart. A
+// same-board twin with the same posting id is one posting under two URL spellings ('/uuid' and '/uuid/apply').
+const repeatsTwin = (url, twins) => {
+  const board = boardOf(url);
+  if (!board) return twins.length > 0;
+  const id = postingId(url);
+  return twins.some((t) => boardOf(t) && (boardOf(t) !== board || (id !== null && postingId(t) === id)));
+};
 const readIf = (file) => (existsSync(file) ? readFileSync(file, 'utf8') : '');
 
 // Workday appends -1 or -2 when one requisition is posted to several career sites of the same tenant.
@@ -185,7 +192,7 @@ function skipReason(row, known, blacklisted) {
   if (key && known.urls.has(key)) return 'dupUrl';
   if (key && known.blacklistedUrls.has(key)) return 'blacklisted';
   const twins = known.ct.get(ctKey(row.company, row.title)) ?? [];
-  if (known.applied.has(companyTitleKey(row.company, row.title)) || repeatsTwin(boardOf(row.url), twins)) return workdayReq(row.url) ? 'workdayRepost' : 'dupCT';
+  if (known.applied.has(companyTitleKey(row.company, row.title)) || repeatsTwin(row.url, twins)) return workdayReq(row.url) ? 'workdayRepost' : 'dupCT';
   if (blacklisted(row.company)) return 'blacklisted';
   const req = workdayReq(row.url);
   if (req && known.req.has(req)) return 'workdayRepost';
@@ -224,7 +231,7 @@ export function plan({ doc, stagingText, applicationsText, blacklistText, sideca
     const key = isPlaceholder(row.url) ? null : urlKey(row.url);
     if (key) known.urls.add(key);
     const ct = ctKey(row.company, row.title);
-    known.ct.set(ct, [...(known.ct.get(ct) ?? []), boardOf(row.url)]);
+    known.ct.set(ct, [...(known.ct.get(ct) ?? []), row.url]);
     const req = workdayReq(row.url);
     if (req) known.req.add(req);
   };
