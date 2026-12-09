@@ -144,11 +144,18 @@ const hostKey = (url) => {
     return '';
   }
 };
-// titleKey on one board host: one title on two sites can be two different openings, so the queue dedupe keys on the
-// host too. The seen file keeps titleKey, so the repost history still counts a title across hosts.
+// A location as a key part: '' when the board named none, so an unnamed place only matches another unnamed one.
+const placeKey = (loc) => {
+  const k = String(loc ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+  return k === 'unknown' ? '' : k;
+};
+// titleKey on one board host and in one place: one title on two sites can be two different openings, so the queue
+// dedupe keys on the host too, and one title in two cities on one board is two openings, not a repeat (F-01): a repeat is
+// marked seen and never queued, so a second city keyed as one would be lost once the first row leaves Pending. The seen
+// file keeps titleKey, so the repost history still counts a title across hosts.
 export const siteTitleKey = (r) => {
   const tk = titleKey(r);
-  return tk && hostKey(r.url) ? `${hostKey(r.url)}|${tk}` : null;
+  return tk && hostKey(r.url) ? `${hostKey(r.url)}|${tk}|${placeKey(r.location)}` : null;
 };
 
 // Splits postings not seen by an earlier scan and not in the pipeline by url key into new rows and title repeats (T13).
