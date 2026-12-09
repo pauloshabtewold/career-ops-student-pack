@@ -5,7 +5,9 @@
 //   list                                  prints the Flagged rows, oldest first, each with its row id
 //   resolve --id ID --employer-url U      moves the row to Pending with U as its URL and orig=<its old URL> in its note;
 //                                         an aggregator, short-link or non-https U is refused and the row stays. A row
-//                                         that expired to Skipped ('flagged, not resolved') can still be resolved.
+//                                         that expired to Skipped ('flagged, not resolved') can still be resolved. A
+//                                         row the posting guard held (flag=review) also gets guard=cleared, so the
+//                                         next triage scores it instead of holding it again.
 //   drop --id ID --reason TEXT            moves the row to Skipped with that reason
 // A row is addressed by its id (rowId: a hash of its URL cell, company, title, location and imported= note), because
 // every needs-url row has the same URL cell and a row URL comes from alert mail or an aggregator, so it never belongs
@@ -110,8 +112,12 @@ export function resolveRow(doc, url, employerUrl) {
   if (!hit) return { refused: `${url} names no Flagged row (or Skipped row with reason '${EXPIRED_REASON}')` };
   if (otherKeys(doc, { block, index: hit.index }).has(urlKey(employerUrl))) return { refused: `${employerUrl} is already in the pipeline; drop the flagged row instead` };
   const { row } = hit;
+  const guardHeld = row.notes.get('flag') === 'review';
   for (const key of ['flag', 'flagged', 'reason', 'triage']) row.notes.delete(key);
   if (/^https?:\/\//.test(row.url)) row.notes.set('orig', row.url);
+  // A flag=review row is one the posting guard held and the student read: guard=cleared keeps any guard flag from
+  // holding it again when daily-triage fetches it next, which would loop it back here and expire it to Skipped.
+  if (guardHeld) row.notes.set('guard', 'cleared');
   const moved = { ...row, bullet: true, checkbox: ' ', url: employerUrl };
   block.lines.splice(hit.index, 1);
   appendLines(doc, 'Pending', [formatRow(moved)]);

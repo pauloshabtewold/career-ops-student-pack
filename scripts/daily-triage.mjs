@@ -41,7 +41,7 @@ import { UsageError, parseArgs, runCli, isMain } from '../lib/args.mjs';
 import { createClock } from '../lib/clock.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { aiSummaryLine } from '../lib/digest.mjs';
-import { HeadlessError, runHeadless } from '../lib/headless.mjs';
+import { HeadlessError, parseClaude, runHeadless } from '../lib/headless.mjs';
 import { jdRule, levelFacts, studentFromConfig } from '../lib/jd-rules.mjs';
 import { save as saveJd } from '../lib/jd-store.mjs';
 import { trimJobText, DEFAULT_WORDS as TRIM_WORDS } from '../lib/jd-trim.mjs';
@@ -55,7 +55,7 @@ import { SECTION_ORDER, parsePipeline, sectionRows } from '../lib/pipeline-md.mj
 import { resolvePaths } from '../lib/paths.mjs';
 import { createRobotsChecker } from '../lib/robots.mjs';
 import { withTempDir } from '../lib/temp-dir.mjs';
-import { EMPTY_REMOVED, addRemoved, guardPosting, removedSummary, removedTotal } from '../lib/posting-guard.mjs';
+import { EMPTY_REMOVED, addRemoved, guardPosting, removedSummary, removedTotal, withoutFlagged } from '../lib/posting-guard.mjs';
 import { oneLine } from '../lib/text.mjs';
 import { CHUNK_ROWS, appendDigestLines, appendTriageUsage, readTriageUsage, resolveTriageBudget, rowsLeft } from '../lib/triage-budget.mjs';
 import { VERDICT_RE } from '../lib/triage-verdict.mjs';
@@ -105,12 +105,17 @@ export const TRIAGE_RULE_LINES = [
   "Score every posting on its own text. Never give postings one shared estimate, even when their titles are alike; two postings of the same title can differ in what they require.",
 ];
 
+// apply-triage pulls a deadline= in the reason into the row's own deadline= note, which rank-queue reads to close a row
+// past its deadline and to put one closing within 7 days first among equal scores. Mirror: personal daily-triage
+// PERSONAL_RULES.
+export const DEADLINE_RULE = 'When the job text states an application deadline, put deadline=YYYY-MM-DD in the reason; never infer one.';
+
 // The shared job-score prompt (lib/shared/job-score.mjs): the whole bullet bank with its ids, the cv's Education lines, the
-// student's brief, the credential rule above and the postings between nonce fences. The model lists requirements; code
-// scores them (triageLinesFromReply).
+// student's brief, the credential and deadline rules above and the postings between nonce fences. The model lists
+// requirements; code scores them (triageLinesFromReply).
 export function buildPrompt({ brief, postings, bullets = [], education = [], nonce = randomBytes(8).toString('hex') }) {
   const marked = postings.map((p) => ({ ...p, payListed: p.payListed ?? Boolean(parsePay(p.text ?? '')) }));
-  return buildScorePrompt({ bullets, brief, education, postings: marked, rules: [TRIAGE_RULE_LINES[0]], nonce });
+  return buildScorePrompt({ bullets, brief, education, postings: marked, rules: [TRIAGE_RULE_LINES[0], DEADLINE_RULE], nonce });
 }
 
 // The bank the requirements are checked against: data/bullet-bank.yml, else one built from cv.md in memory (nothing is
@@ -259,8 +264,14 @@ const expiredLine = (url, evidence) => `TRIAGE: EXPIRED | ${url} | 0.0 | ${oneLi
 
 // A posting the guard flagged never keeps a plain verdict: a PASS or MARGINAL line gets an `ANOMALY:` reason quoting the
 // flagged line(s), which apply-triage already holds for a person (PASS becomes ANOMALY, counted MARGINAL). The score and
-// verdict word are the model's; FAIL stays FAIL. Returns the lines and how many were PASS before.
+// verdict word are the model's; FAIL stays FAIL. Returns the lines and how many were PASS before. Daily triage holds a
+// flagged posting before the call instead (preModel), so this serves the one-posting --recheck.
 const GUARD_REASON_CHARS = 160;
+const anomalyReason = (flags) => oneLine(`ANOMALY: posting text addresses the reader: ${flags.map((f) => `"${f}"`).join(' / ').replace(/\|/g, '/')}`, GUARD_REASON_CHARS);
+// guard=cleared is the note flagged.mjs resolve leaves on a row a person read and released after the guard held it:
+// from then on no guard flag holds that row again, the one they cleared or any a later edit of the posting adds. The
+// flagged lines are still dropped from the text (withoutFlagged), so a one-line injection never reaches the model.
+export const guardCleared = (row) => row.notes?.get('guard') === 'cleared';
 export function holdFlagged(lines, flagsByUrl) {
   let passed = 0;
   const out = lines.map((line) => {
@@ -268,9 +279,7 @@ export function holdFlagged(lines, flagsByUrl) {
     const flags = m && flagsByUrl.get(m[2]);
     if (!flags?.length || m[1] === 'FAIL' || m[1] === 'SKIP' || m[1] === 'EXPIRED' || m[1] === 'BROWSER') return line;
     if (m[1] === 'PASS') passed++;
-    const quoted = flags.map((f) => `"${f}"`).join(' / ').replace(/\|/g, '/');
-    const reason = oneLine(`ANOMALY: posting text addresses the reader: ${quoted}`, GUARD_REASON_CHARS);
-    return `TRIAGE: ${m[1]} | ${m[2]} | ${m[3]} | ${reason}`;
+    return `TRIAGE: ${m[1]} | ${m[2]} | ${m[3]} | ${anomalyReason(flags)}`;
   });
   return { lines: out, passed };
 }
@@ -457,15 +466,18 @@ export function rowHistory(row, today) {
 // ?gh_src=); apply-triage matches the raw url, so the line names this row's url or the row would never be triaged.
 export const withUrl = (line, url) => String(line).replace(/^(TRIAGE:\s*\w+\s*\|\s*)\S+/, (_, head) => `${head}${url}`);
 
-// Free rules on fetched postings: job-text rules, the text-hash cache (T1) and, with T16 on, scam rules. Returns the
-// lines decided without a call, the postings still to send, and risk hits to apply after the call when T16 is off.
-// A recheck row (already triaged) with no text or an unchanged text keeps its verdict and gets no line.
+// Free rules on fetched postings: job-text rules, the posting guard, the text-hash cache (T1) and, with T16 on, scam
+// rules. Returns the lines decided without a call, the postings still to send, and risk hits to apply after the call
+// when T16 is off. A recheck row (already triaged) with no text, an unchanged text or a guard flag keeps its verdict and
+// gets no line. A posting the guard flagged is held for a person (a PASS 0.0 line with an `ANOMALY:` reason, which
+// apply-triage sends to Flagged) before any call, so no model call is paid for a row that is held anyway; a row a person
+// released (guardCleared) is sent without the flagged lines.
 export function preModel(open, { student, cache, t1On, t16On, recheck = new Set(), today = null, profile = null, bank = null }) {
   const decided = [];
   const send = [];
   const riskAfter = new Map();
   const drops = [];
-  for (const f of open) {
+  for (let f of open) {
     const again = recheck.has(f.row.url);
     if (again && !f.text) continue;
     const rule = f.text ? jdRule({ text: f.text, location: f.row.location }, student) : null;
@@ -480,6 +492,11 @@ export function preModel(open, { student, cache, t1On, t16On, recheck = new Set(
       drops.push({ row: f.row, ...hit });
       continue;
     }
+    if (f.flagged?.length && !guardCleared(f.row)) {
+      if (!again) decided.push(`TRIAGE: PASS | ${f.row.url} | 0.0 | ${anomalyReason(f.flagged)}`);
+      continue;
+    }
+    if (f.flagged?.length) f = { ...f, text: withoutFlagged(f.text, f.flagged), flagged: [] };
     const cached = t1On && f.text ? cacheStatus(cache, f.row.url, f.text, bank) : { state: 'new' };
     if (cached.state === 'unchanged') {
       if (!again) decided.push(withUrl(cached.verdict, f.row.url));
@@ -510,19 +527,23 @@ export function applyRiskAfter(lines, riskAfter) {
 function agentFailure(configured, err) {
   if (configured === 'codex') return codexFailure(err);
   if (cannotStart(err)) return startFailure('claude', err);
-  const reason = oneLine(err.stderr) || (err.code === 'ETIMEDOUT' ? 'claude timed out after 15 minutes' : oneLine(err.message)) || 'claude failed';
+  // A usage-limit or sign-in reply can arrive as is_error JSON on stdout with a non-zero exit; its text is the reason.
+  const reported = err?.stdout ? parseClaude(String(err.stdout)).error : undefined;
+  const reason = oneLine(reported) || oneLine(err.stderr) || (err.code === 'ETIMEDOUT' ? 'claude timed out after 15 minutes' : oneLine(err.message)) || 'claude failed';
   return `${reason}; ${signInHint('claude')}; the scheduled call ignores your Claude settings (--setting-sources project --strict-mcp-config in an empty folder): see docs/usage-cost.md`;
 }
 
 // Why today's run sends nothing, or null when it may send rows. A failed scheduled chunk ends the day's scheduled
-// triage so a sign-in or timeout failure is not repeated by every rerun; its rows go out again on a later day.
-function budgetGate({ config, dataDir, today }) {
+// triage so a sign-in or timeout failure is not repeated by every rerun; its rows go out again on a later day. It does
+// not stop triage the student asks for in a session (source session): that is the documented re-run after the student
+// fixed the sign-in or saw the digest say the scheduled triage was skipped.
+function budgetGate({ config, dataDir, today, source = 'scheduled' }) {
   const { daily, calibration } = resolveTriageBudget(config);
   const usage = readTriageUsage(dataDir, today);
   const left = rowsLeft(daily, usage.today);
   let stop = null;
   if (daily === 0) stop = 'daily triage off (triage budget 0)';
-  else if (usage.stoppedToday) stop = 'daily triage stopped earlier today after a failure; the next run is tomorrow';
+  else if (usage.stoppedToday && source === 'scheduled') stop = 'daily triage stopped earlier today after a failure; the next run is tomorrow';
   else if (left === 0) stop = `daily triage: budget of ${daily} rows already used today (${usage.today} sent); the next run is tomorrow`;
   return { daily, calibration, left, stop };
 }
@@ -585,11 +606,11 @@ async function prepareChunk({ chunk, config, root, dataDir, runner, mayFetch, ca
 }
 
 // Applies the verdicts and, when that worked, caches each sent row's verdict by its job-text hash.
-async function finishChunk({ held, expired, open, lines, passed, ignored, guard, apply, record, dataDir, today, bank }) {
-  const reason = apply([...held.lines, ...expired]);
+async function finishChunk({ expired, open, lines, passed, ignored, guard, apply, record, dataDir, today, bank }) {
+  const reason = apply([...lines, ...expired]);
   await record(reason ? 'failed' : 'ok');
   if (reason) return { failure: { kind: 'apply', reason }, sent: open.length };
-  const byUrl = new Map(held.lines.map((l) => [VERDICT_RE.exec(l)?.[2], l]));
+  const byUrl = new Map(lines.map((l) => [VERDICT_RE.exec(l)?.[2], l]));
   await recordCache(dataDir, open.filter((f) => f.text && byUrl.has(f.row.url)).map((f) => ({ url: f.row.url, text: f.text, verdict: byUrl.get(f.row.url), bank: bank?.fingerprint ?? '' })), today);
   return { triaged: lines.length + expired.length, passed, ignored, guard, sent: open.length };
 }
@@ -602,7 +623,6 @@ async function triageChunk({ chunk, configured, file, config, root, dataDir, pac
     const reason = apply(expired);
     return reason ? { failure: { kind: 'apply', reason }, sent: 0 } : { triaged: expired.length, passed: 0, ignored: 0, guard, sent: 0 };
   }
-  const flagsByUrl = new Map(open.filter((f) => f.flagged.length).map((f) => [f.row.url, f.flagged]));
   const words = trimWords(levers);
   const postingsOf = (list) => list.map(({ row, text }) => ({ url: row.url, company: row.company, title: row.title, location: row.location, payListed: Boolean(parsePay(text ?? '')), text: words && text ? trimJobText(text, { words }) : text }));
   const brief = readIf(join(root, 'modes', '_brief.md'));
@@ -627,16 +647,15 @@ async function triageChunk({ chunk, configured, file, config, root, dataDir, pac
   guard.flagged += kept.conflicts.length;
   const scored = twoStep ? await finalScores({ lines: kept.lines, open, call }) : kept.lines;
   const lines = applyRiskAfter(scored, pre.riskAfter);
-  const held = holdFlagged(lines, flagsByUrl);
-  // PASS verdicts are counted after applyRiskAfter turned risky ones into FAIL, minus the ones held for a person.
-  const passed = lines.filter((l) => VERDICT_RE.exec(l)?.[1] === 'PASS').length - held.passed;
+  // PASS verdicts are counted after applyRiskAfter turned risky ones into FAIL.
+  const passed = lines.filter((l) => VERDICT_RE.exec(l)?.[1] === 'PASS').length;
   // A refusal, limit or login message arrives as prose with exit 0; counting it as a good chunk would send every later chunk too.
   if (!lines.length) {
     await record('failed');
     const reason = !kept.lines.length && kept.conflicts.length ? `${configured} gave more than one verdict line for ${kept.conflicts.length} posting(s) and none for the rest; they stay untriaged` : kept.lines.length ? `the standard-tier re-check scored none of the ${kept.lines.length} pre-screened top or borderline rows; they stay untriaged` : `${configured} answered with no verdict lines (${oneLine(output) || 'empty answer'})`;
     return { failure: { kind: 'call', reason }, sent: open.length };
   }
-  return finishChunk({ held, expired, open, lines, passed, ignored, guard, apply, record, dataDir, today, bank });
+  return finishChunk({ expired, open, lines, passed, ignored, guard, apply, record, dataDir, today, bank });
 }
 
 // Chunks run one after another; the digest gets a progress line after each so a parent kill keeps the counts so far.
@@ -762,7 +781,7 @@ export function freeFilters({ config, root, dataDir, today, left, levers }) {
 }
 
 async function triageToday({ config, configured, file, note, root, dataDir, packRoot, today, runner, platform, deadline, now, mayFetch, levers, source }) {
-  const { daily, calibration, left, stop } = budgetGate({ config, dataDir, today });
+  const { daily, calibration, left, stop } = budgetGate({ config, dataDir, today, source });
   // Rows sent today come from the ledger after this run's chunks are written to it.
   const costLine = (rows) => `daily triage cost: ${readTriageUsage(dataDir, today).today} rows sent today (counted against the budget of ${daily}); ${formatCostLine({ agent: configured, plan: config.plan, rows, spendTier: config.spend_tier, calibration })}`;
   if (stop) {
@@ -866,7 +885,7 @@ export async function recheckPosting({ root, dataDir, packRoot, url, model = 'so
     say(`daily-triage --recheck: ${configured} gave no readable answer for ${url}; the row keeps its verdict`);
     return { ran: true, reason: 'unreadable' };
   }
-  const line = holdFlagged(kept.lines, new Map(fetched.flagged.length ? [[row.url, fetched.flagged]] : [])).lines[0];
+  const line = holdFlagged(kept.lines, new Map(fetched.flagged.length && !guardCleared(row) ? [[row.url, fetched.flagged]] : [])).lines[0];
   const failed = runApplyTriage({ lines: [line], root, dataDir, packRoot, runner });
   say(failed ? `daily-triage --recheck: could not apply the verdict: ${failed}` : `daily-triage --recheck (${model}): ${line}`);
   return { ran: true, line };

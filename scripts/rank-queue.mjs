@@ -190,8 +190,8 @@ function sidecarCloses(text) {
   return out;
 }
 
-// The posting's close date: the row's own closes= (or deadline=, the triage reason's form) note first, else the feed
-// sidecar; null when absent or not a real date.
+// The posting's close date: the row's own closes= (or deadline=, which apply-triage pulls out of the triage reason) note
+// first, else the feed sidecar; null when absent or not a real date.
 function closeDate(row, fromSidecar) {
   const own = CLOSES_DATE.exec(row.notes.get('closes') ?? '')?.[1] ?? CLOSES_DATE.exec(row.notes.get('deadline') ?? '')?.[1];
   const date = own ?? fromSidecar.get(urlKey(row.url));
