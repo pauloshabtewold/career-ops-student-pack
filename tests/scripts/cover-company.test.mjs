@@ -20,7 +20,7 @@ const filler = (n) => Array.from({ length: n }, () => 'work').join(' ');
 // DIF-053: the opening sentence is the honest frame alone; a clause after the name would fail closed.
 const P0 = `I am applying for the ${ROLE} role at ${COMPANY}. I want to build tools. ${filler(60)}.`;
 const P1 = `I built a Python scheduling tool for the robotics lab and wrote SQL reports for 3 lab teams. ${filler(55)}.`;
-const P2 = `Thank you for reading. ${filler(70)}.`;
+const P2 = `Thank you for reading. ${filler(52)}.`;
 const REWRITE = 'I built a scheduler in Python.';
 const CLEAN = [P0, P1, `${P2} ${REWRITE}`];
 const BAD = `${COMPANY} has a strong engineering culture.`;
@@ -186,7 +186,7 @@ test('a company-only repair whose new sentence refers to the employer is refused
 // A kept sentence moved out of its draft order is new and checked; here the moved "Thank you" refers to the employer.
 // A rewrite whose words are not in the CV or the draft's passing sentences is refused too.
 test('a moved draft sentence or an out-of-CV rewrite in a company-only repair is refused and nothing is written', async (t) => {
-  const moved = [P0, `Thank you for reading. ${P1}`, `${filler(70)}.`];
+  const moved = [P0, `Thank you for reading. ${P1}`, `${filler(52)}.`];
   const cases = [
     { reply: moved, line: 'Thank you for reading.', why: 'refers to the employer' },
     { reply: [P0, P1, `${P2} I interned last summer.`], line: 'I interned last summer.', why: 'absent from the CV (interned, last, summer)' },

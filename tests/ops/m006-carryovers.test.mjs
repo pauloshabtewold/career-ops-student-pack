@@ -497,8 +497,8 @@ test('R3-S1: config/levers.yml off reaches the T10 and T11 (runHeadless, cover) 
     const words = [];
     const headless = async ({ prompt }) => (words.push(/at most (\d+) words|(\d+) words/.exec(prompt)?.slice(1).find(Boolean)), { text: 'x' });
     for (const r of [root, off]) await writeCover({ cv: '# Sam', posting: 'p', answers: {}, company: 'Example Co', role: 'Analyst', presets: [], signature: 'Sam', dataDir: join(r, 'data'), headless, root: r, packRoot: farm.dir, out: join(r, 'c.txt') });
-    // The letter size is the owner's rule (200 to 250 words), so T11 leaves the cover letter's length alone.
-    assert.deepEqual([words[0], words.at(-1)], ['250', '250'], 'cover letter size is fixed whatever T11 says');
+    // The letter size is the owner's rule (about 200 words, 180 to 220), so T11 leaves the cover letter's length alone.
+    assert.deepEqual([words[0], words.at(-1)], ['220', '220'], 'cover letter size is fixed whatever T11 says');
     assert.deepEqual([t5Setting(root, { packRoot: farm.dir }), t5Setting(off, { packRoot: farm.dir })], [true, false]);
   } finally {
     farm.cleanup();

@@ -42,7 +42,7 @@ import { blank, matchQuestion, readProfileAnswers, valueAt } from '../lib/profil
 import { runResult } from '../lib/run.mjs';
 import { withTempDir } from '../lib/temp-dir.mjs';
 import { parseLiveness } from './liveness-sweep.mjs';
-import { check as factCheck } from '../lib/fact-gate.mjs';
+import { check as factCheck, claimSentences, claimsName } from '../lib/fact-gate.mjs';
 import { clean } from '../lib/clean-text.mjs';
 import { checkAndReview } from '../lib/self-check.mjs';
 import { activeBullets, cvBullets, cvVocabulary, insertBankBullets } from '../lib/shared/bullet-bank.mjs';
@@ -707,6 +707,29 @@ export function previousLetters(dataDir, except) {
 // A file field's stated size limit ("PDF, max 2 MB", "max 500 KB"), else the default limit.
 const sizeLimit = (field) => sizeLimitBytes(`${field?.label ?? ''} ${field?.hint ?? ''}`);
 
+// checkAnswer grounds tools only in the cv vocabulary and lets a why-us answer name what the posting names, so "I ran
+// our services on Kubernetes" passed when the posting said Kubernetes. lib/fact-gate.mjs reads the cv as the letter's
+// gate does (cover.mjs): every sentence of an open answer, and the first-person claim sentences of a why-us answer.
+// A why-us claim sentence often carries the company fact itself ("I am drawn to how Acme runs software for 40
+// hospitals"), whose numbers and tools come from the posting, so once checkAnswer has found the fact quoted from the
+// posting the fact's text is left out of what the gate reads. Only the one quoted copy is left out, and only when the
+// fact stands in no experience claim: a posting fact restated as the candidate's own work ("I built <fact>", "I spent
+// <requirement line>") is still read. Such a sentence also names the company or "your team" next to the tie; those
+// findings are dropped unless the name stands in an experience claim ("I interned at Acme").
+const escapeText = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const withoutFact = (text, fact) => {
+  const words = String(fact ?? '').trim().split(/\s+/).filter(Boolean);
+  return words.length && !claimsName(text, fact) ? text.replace(new RegExp(words.map(escapeText).join('\\s+'), 'iu'), ' ') : text;
+};
+const companyRef = (term, gate, checked) =>
+  /^your\b/i.test(term) || ([gate.company, gate.role].some((n) => n && term.toLowerCase() === String(n).toLowerCase()) && !claimsName(checked, term));
+function answerGate(a, need, gate, factQuoted) {
+  const why = need.kind === 'why-us';
+  const checked = why ? claimSentences(factQuoted ? withoutFact(a.text, a.company_fact) : a.text).join('\n') : a.text;
+  const terms = checked ? factCheck(checked, gate) : [];
+  return terms.filter((t) => !why || !companyRef(t, gate, checked)).map((t) => `fact-gate: "${t}" is not in cv.md`);
+}
+
 // The writing call's drafts, checked: answers that pass become field values, the rest are asked; the letter and the
 // failed answers share one repair call while the job still has a write slot (two writing calls in all; the third call
 // of the reserve is the review). Returns { draft, answers: Map(id -> text), notes }.
@@ -714,12 +737,15 @@ export async function draftAnswers(ctx, { needs, draft, counter, jobText, row, r
   const notes = [];
   if (!needs.questions.length) return { draft, answers: new Map(), sources: new Map(), notes };
   const actx = { sources: [ctx.cv, ...ctx.ties], names: [row.company, role, ctx.candidate?.full_name].filter(Boolean), company: row.company, role, vocabulary: cvVocabulary(ctx.cv), companyText: jobText, ties: ctx.ties };
+  const gate = { cv: [ctx.cv, ...ctx.ties].join('\n'), posting: jobText, company: row.company, role, extra: ctx.candidate?.full_name ? [ctx.candidate.full_name] : [] };
   // A drafted answer gets the letter's writing-rule cleanup before its checks, so the text checked is the text filled.
   const cleaned = (a) => (a && typeof a.text === 'string' ? { ...a, text: clean(a.text) } : a);
   const judge = (d) =>
     needs.questions.map((q) => {
       const a = cleaned(d?.answers?.get(q.id));
-      return { q, a, res: checkAnswer(a, q, actx) };
+      const res = checkAnswer(a, q, actx);
+      if (a?.text) res.hard.push(...answerGate(a, q, gate, !res.hard.some((p) => p.includes('company fact'))).map((p) => `answer ${q.id}: ${p}`));
+      return { q, a, res };
     });
   let judged = judge(draft);
   const failed = judged.filter((j) => j.res.hard.length);

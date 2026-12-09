@@ -47,12 +47,12 @@ const row = (n = 1, url = `https://boards.greenhouse.io/globex/jobs/${9000 + n}`
 // Plain filler words in a cycle, never the same word twice in a row (the letter cleaner folds a repeated word).
 const FILL = ['and', 'the', 'work', 'team', 'with', 'every', 'day', 'so', 'that', 'it', 'helps', 'people', 'plan', 'better', 'routes', 'for', 'each', 'week'];
 const words = (n) => Array.from({ length: n }, (_, i) => FILL[i % FILL.length]).join(' ');
-// A body-only letter of 3 paragraphs and 210 words that names the company and the role and states only cv facts.
+// A body-only letter of 3 paragraphs and about 200 words that names the company and the role and states only cv facts.
 const LETTER = [
   // DIF-053: the company is named only in the honest opening frame; the rest says "your team".
   `I am applying for the ${ROLE} role at ${COMPANY}. Your team writes Python services for real dispatch work, and I want to help. ${words(47)}.`,
   `In my internship I built a Python scheduling tool used by 3 teams, and I wrote 40 SQL queries for the weekly robot fleet report. ${words(45)}.`,
-  `I would bring that same care to your dispatch team and to each report it needs. ${words(65)}.`,
+  `I would bring that same care to your dispatch team and to each report it needs. ${words(54)}.`,
 ];
 const answer = (fact = FACT) => `${COMPANY} builds ${fact}, and that matters to me because ${TIE.toLowerCase()}. I would bring the Python scheduling tool work I did for 3 teams to your dispatch team. ${words(52)}.`;
 
@@ -94,7 +94,7 @@ test('P3-W1 one tailoring call writes the letter, the why-us answer within its l
   const s = stubs({ replies: [(o) => reply(o.prompt)] });
   const plan = await planRow(row(), ctxFor(r, s.deps));
   assert.equal(writes(s.calls).length, 1, 'one writing call: the tailoring call');
-  assert.match(writes(s.calls)[0].prompt, /LETTER: .*exactly 3 paragraphs, 200 to 250 words/);
+  assert.match(writes(s.calls)[0].prompt, /LETTER: .*exactly 3 paragraphs, 180 to 220 words/);
   assert.match(writes(s.calls)[0].prompt, /\[q1\] \(why-us, 90 to 100 words\)/);
   assert.doesNotMatch(writes(s.calls)[0].prompt, /current salary/, 'a trap question never reaches the call');
   assert.equal(plan.inBatch, true, JSON.stringify(plan.flags));

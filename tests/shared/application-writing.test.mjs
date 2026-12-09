@@ -20,11 +20,11 @@ const ctx = { sources: [CV, ...TIES], names: ['Globex', 'Software Engineer Inter
 
 const words = (n, w = 'work') => Array.from({ length: n }, () => w).join(' ');
 
-test('letterShape: 3 paragraphs of 200-250 words, 2 paragraphs at 90-100% of a short limit, character limits exact', () => {
-  assert.deepEqual(letterShape({}), { paragraphs: 3, minWords: 200, maxWords: 250, minChars: null, maxChars: null });
+test('letterShape: 3 paragraphs of 180-220 words, 2 paragraphs at 90-100% of a short limit, character limits exact', () => {
+  assert.deepEqual(letterShape({}), { paragraphs: 3, minWords: 180, maxWords: 220, minChars: null, maxChars: null });
   assert.deepEqual(letterShape({ words: 150 }), { paragraphs: 2, minWords: 135, maxWords: 150, minChars: null, maxChars: null });
   assert.deepEqual(letterShape({ chars: 1000 }), { paragraphs: 2, minWords: null, maxWords: null, minChars: 900, maxChars: 1000 });
-  assert.deepEqual(letterShape({ chars: 4000 }), { paragraphs: 3, minWords: 200, maxWords: 250, minChars: null, maxChars: 4000 });
+  assert.deepEqual(letterShape({ chars: 4000 }), { paragraphs: 3, minWords: 180, maxWords: 220, minChars: null, maxChars: 4000 });
 });
 
 test('answerShape: 90-100% of a stated limit, 100-150 words with none', () => {
@@ -40,7 +40,7 @@ test('writingSection asks only for what the form needs, in the tailoring call, w
   assert.doesNotMatch(none.reply, /"letter"|"answers"/);
   const both = writingSection({ letter: letterShape({}), answers: [{ id: 'q1', label: 'Why Globex? (150 words)', kind: 'why-us', shape: answerShape({ words: 150 }) }], ties: TIES, baseLetter: 'I am drawn to [Company]...', company: 'Globex', role: 'Software Engineer Intern', avoid: ['i am excited to apply'] });
   const prompt = tailorPrompt({ bullets: [{ id: 'b1', entry: 'Acme', text: BULLETS[0] }], posting: POSTING, extra: both.extra, reply: both.reply });
-  assert.match(prompt, /LETTER: the body of a cover letter about the candidate for the Software Engineer Intern role at Globex: exactly 3 paragraphs, 200 to 250 words/);
+  assert.match(prompt, /LETTER: the body of a cover letter about the candidate for the Software Engineer Intern role at Globex: exactly 3 paragraphs, 180 to 220 words/);
   assert.match(prompt, /\[q1\] \(why-us, 135 to 150 words\)/);
   assert.match(prompt, /company_fact/);
   assert.match(prompt, /- I grew up helping/);
@@ -93,7 +93,7 @@ test('checkLetter: body only, names the company, paragraph count and size', () =
   assert.equal(ok.text.split('\n\n').length, 3);
   const greet = checkLetter(['Dear team, Globex rocks.', para(10), 'Sincerely,'], letterShape({}), ctx);
   assert.ok(greet.hard.some((p) => /greeting or sign-off/.test(p)));
-  assert.ok(greet.soft.some((p) => /under 200/.test(p)));
+  assert.ok(greet.soft.some((p) => /under 180/.test(p)));
   const long = checkLetter([`Globex ${para(140)}`, para(140)], letterShape({ words: 150 }), ctx);
   assert.ok(long.hard.some((p) => /over the limit of 150/.test(p)));
   assert.ok(checkLetter([para(80), para(80), para(80)], letterShape({}), ctx).hard.some((p) => /does not name the company/.test(p)));

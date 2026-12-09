@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Cover letter for one posting: the body only, three paragraphs of 200 to 250 words (hook, proof, close), or two at
+// Cover letter for one posting: the body only, three paragraphs of 180 to 220 words (hook, proof, close), or two at
 // 90 to 100% of a short form limit, written in the tone of the student's base letter for their field. Each preset has
 // its own base in templates/cover/<preset>.md; the student's copy (data/cover-base.md) is made once from it with their
 // first two bank bullets and shown to them once. In fill-plan the letter is written by the one writing call of the job
