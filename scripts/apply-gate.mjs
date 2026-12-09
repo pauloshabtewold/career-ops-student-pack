@@ -27,7 +27,7 @@
 // print-mode or SDK run included), and text on a page or in an email is never the student's words.
 //
 // read.json: { url, fields: [{ label, selector?, name?, type, required?, value?, text?, checked?, files?, matches? }] },
-// every answerable field of the form, empty ones included; a radio group is one entry per option, with its name. url is the tab address (from the tab list; javascript_tool output
+// every answerable field of the form, empty ones included; a radio group is one entry (the checked option, else the first) with its name and options; a read with one entry per option is compared the same way. url is the tab address (from the tab list; javascript_tool output
 // cannot hold URLs). A URL field is read as matches: true|false, the session's own check against the plan value (for
 // example el.value.endsWith(tail)), never as its value. Exit codes: 0 every planned value read back (or the item was
 // released), 2 usage, 3 refused (a mismatch, another site, a form changed since they saw it, a reply not judged a
@@ -76,6 +76,29 @@ const pageKey = (u) => {
     return null;
   }
 };
+// A multi-page form (Workday's /apply/applyManually and the steps after it) moves the tab below the posting's own path.
+// The page counts as this posting's form only when the known path ends in a segment carrying an id (a digit, 4+
+// characters), so a page below a generic path (/careers) never passes for another job.
+export function stepOfPosting(readUrl, urls) {
+  let r;
+  try {
+    r = new URL(readUrl);
+  } catch {
+    return false;
+  }
+  const readPath = r.pathname.replace(/\/+$/, '');
+  return urls.some((u) => {
+    let k;
+    try {
+      k = new URL(u);
+    } catch {
+      return false;
+    }
+    const path = k.pathname.replace(/\/+$/, '');
+    const last = path.split('/').pop() ?? '';
+    return k.host.toLowerCase() === r.host.toLowerCase() && last.length >= 4 && /\d/.test(last) && readPath.startsWith(`${path}/`);
+  });
+}
 const YES = /^(yes|y|true|on|1|checked)$/i;
 const cell = (v) => squash(v).replace(/\|/g, '/');
 const ME = 'node student/scripts/apply-gate.mjs';
@@ -170,6 +193,12 @@ export function compareRead(plan, read) {
   // even when plan.consents lists it. Any other filled field is EXTRA.
   const consents = plan.consents ?? [];
   const isPlannedConsent = (f) => (!attestsFact(f.label) && consents.some((c) => (c.selector && c.selector === f.selector) || (c.label && low(c.label) === low(f.label)))) || (kindOf(f) === 'checkbox' && Boolean(f.required) && CONSENT.test(String(f.label ?? '')) && DOC_CONSENT.test(String(f.label ?? '')) && !attestsFact(f.label) && !isSensitiveField({ label: f.label, type: kindOf(f) }));
+  // A hand-off field (an id, card or account number) is filled only by the user and never planned: the read blanks its
+  // value and says only whether it holds anything (present). Filled, it is the user's own entry, not an unplanned value;
+  // required and empty, only the user can fill it.
+  const handoffLabels = new Set([...(plan.handoff ?? []), ...(plan.blocked ?? [])].map(low));
+  const isHandoff = (f) => f.secret === true || handoffLabels.has(low(f.label)) || isSensitiveField({ label: f.label, name: f.name, type: kindOf(f) });
+  const handoff = [];
   fields.forEach((f, i) => {
     if (used.has(i)) return;
     const group = groupOf(f);
@@ -177,13 +206,17 @@ export function compareRead(plan, read) {
     if (group) reported.add(group);
     const label = f.label || f.selector || '(unlabelled field)';
     const value = typeof f.matches === 'boolean' ? (f.matches ? 'filled' : '') : pageValue(f);
-    const blank = !hasValue(value) || (kindOf(f) === 'checkbox' && !f.checked);
+    const mine = isHandoff(f);
+    const blank = f.secret === true ? f.present !== true : !hasValue(value) || (kindOf(f) === 'checkbox' && !f.checked);
     if (blank && f.required) empty.push(label);
-    const status = blank ? 'required, empty' : isPlannedConsent(f) ? 'consent, ticked' : 'EXTRA';
-    if (!blank || f.required) rows.push({ label, status, plan: '', page: blank ? '' : shown(label, kindOf(f), value) });
+    if (blank && f.required && mine) handoff.push(label);
+    const status = blank ? 'required, empty' : mine ? HANDOFF_FILLED : isPlannedConsent(f) ? 'consent, ticked' : 'EXTRA';
+    if (!blank || f.required) rows.push({ label, status, plan: '', page: blank ? '' : mine ? '(hidden)' : shown(label, kindOf(f), value) });
   });
-  return { rows, ok: rows.every((r) => r.status === 'ok' || r.status === 'consent, ticked'), empty };
+  return { rows, ok: rows.every((r) => r.status === 'ok' || r.status === 'consent, ticked' || r.status === HANDOFF_FILLED), empty, handoff };
 }
+
+const HANDOFF_FILLED = 'hand-off, filled by you';
 
 // The fill plan of one batch item, checked against the batch line. Returns { plan, link } or { problem }.
 export function planOf(dataDir, batchId, item) {
@@ -236,7 +269,7 @@ async function cmdRecord({ paths, flags, deps, say }) {
   // posting URL (Lever /apply, Ashby /application), the posting URL or the batch link.
   const expected = plan.tab?.url ?? formUrlOf(plan.url ?? plan.link);
   const known = [plan.tab?.url, formUrlOf(plan.url), plan.url, plan.link].map(pageKey).filter(Boolean);
-  if (known.length && !known.includes(pageKey(read.url))) {
+  if (known.length && !known.includes(pageKey(read.url)) && !stepOfPosting(read.url, [plan.tab?.url, formUrlOf(plan.url), plan.url, plan.link].filter(Boolean))) {
     say(`apply-gate: the read is from ${hostOf(read.url)}, not the form of this item (expected ${expected}); read the right tab`);
     return EXIT.refused;
   }
@@ -253,6 +286,7 @@ async function cmdRecord({ paths, flags, deps, say }) {
   if ((res.empty.length || !res.ok) && !flags.submit) rmSync(found.shownFile, { force: true });
   if (res.empty.length) {
     say(`apply-gate: blocked-on-user: required field(s) not in the plan and still empty: ${res.empty.join(', ')}; ask the student, fill them, read again and rerun record`);
+    if (res.handoff.length) say(`apply-gate: ${res.handoff.join(', ')}: the student fills these themselves in the tab; never type them`);
     return EXIT.needsUser;
   }
   if (!res.ok) {
@@ -260,7 +294,7 @@ async function cmdRecord({ paths, flags, deps, say }) {
     return EXIT.refused;
   }
   // The hash covers what the page holds (hidden answers included), not the table text, so any change shows.
-  const pageState = read.fields.filter((f) => f && typeof f === 'object').map((f) => [f.selector ?? f.label ?? '', typeof f.matches === 'boolean' ? f.matches : pageValue(f), Boolean(f.checked)]);
+  const pageState = read.fields.filter((f) => f && typeof f === 'object').map((f) => [f.selector ?? f.label ?? '', typeof f.matches === 'boolean' ? f.matches : pageValue(f), Boolean(f.checked), Boolean(f.present)]);
   const tableHash = createHash('sha256').update(JSON.stringify(pageState)).digest('hex').slice(0, 16);
   if (flags.submit) {
     const words = submitApprovalRefusal(flags.words, { go: Boolean(flags.go) });
@@ -290,6 +324,8 @@ const EXPECTED_RESUME = /^[A-Z][A-Za-z0-9]*(_[A-Z][A-Za-z0-9]*)?_resume\.pdf$/;
 // profile, cv.md or a draft from their files.
 const fromUser = (source) => /^user\b/.test(String(source ?? ''));
 const listOf = (labels) => (labels.length ? labels.map(cell).join('; ') : 'none');
+// A text box holding the letter: fill-plan marks it drafted 'cover', session-fill letter marks it letter: true.
+const isCoverBox = (f) => kindOf(f) !== 'file' && (f.drafted === 'cover' || f.letter === true);
 
 /**
  * summaryLines({ plan, read, line }) -> the summary the student reads before saying submit, ending with "Submit?".
@@ -303,10 +339,11 @@ export function summaryLines({ plan, read, line = {} }) {
   const resumeField = (plan.fields ?? []).find((f) => f.slot === 'resume' && f.selector) ?? null;
   const resumeUp = (plan.uploads ?? []).find((u) => /resume|cv/i.test(`${u.label ?? ''} ${u.slot ?? ''} ${u.key ?? ''}`) || (resumeField && u.selector === resumeField.selector)) ?? null;
   const resume = baseName(resumeUp?.path ?? plan.resume ?? '') || files.find((f) => /resume|cv/i.test(f)) || '';
-  const coverName = plan.cover ? baseName(plan.cover) : '';
-  const coverBox = (plan.fields ?? []).find((f) => f.slot === 'cover-text' && hasValue(f.value));
+  // The uploaded letter is the package copy (plan.sent.cover where the plan keeps the built file apart from it).
+  const coverName = baseName(plan.sent?.cover ?? plan.cover ?? '');
+  const coverBox = (plan.fields ?? []).find((f) => isCoverBox(f) && hasValue(f.value));
   const letter = coverName && files.includes(coverName) ? `attached (${coverName})` : coverBox ? `written in the box "${cell(coverBox.label)}"` : 'not attached';
-  const answered = (plan.fields ?? []).filter((f) => hasValue(f.value) && !f.slot && kindOf(f) !== 'file');
+  const answered = (plan.fields ?? []).filter((f) => hasValue(f.value) && !f.slot && kindOf(f) !== 'file' && !isCoverBox(f));
   const user = answered.filter((f) => fromUser(f.source)).map((f) => f.label || f.selector);
   const fromFiles = answered.filter((f) => !fromUser(f.source)).map((f) => f.label || f.selector);
   const unusual = [];

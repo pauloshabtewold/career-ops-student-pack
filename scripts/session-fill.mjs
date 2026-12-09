@@ -47,7 +47,7 @@ import { copyFileSync, existsSync, readFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import * as yaml from 'js-yaml';
 import { UsageError, isMain, parseArgs, runCli } from '../lib/args.mjs';
-import { EEO_PATTERNS, FIELDS_DIR, SENSITIVE_KEY, atsOf, formFieldsFile } from '../lib/ats-fields.mjs';
+import { COVER_TEXT_KEY, EEO_PATTERNS, FIELDS_DIR, SENSITIVE_KEY, atsOf, formFieldsFile } from '../lib/ats-fields.mjs';
 import { readBatch } from '../lib/batch-file.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { runHeadless, usageCapStatus } from '../lib/headless.mjs';
@@ -134,7 +134,7 @@ const eeoOf = (field) => (String(field.key ?? '').startsWith('eeo.') ? field.key
 const isTextBox = (f) => ['text', 'textarea', ''].includes(String(f.type ?? '').toLowerCase());
 
 // A cover slot of the plan: the cover file upload, else a text box asking for a cover letter.
-const coverSlot = (plan) => (plan.fields ?? []).find((f) => f.slot === 'cover') ?? (plan.fields ?? []).find((f) => !f.slot && isTextBox(f) && questionKind(f) === 'cover') ?? null;
+const coverSlot = (plan) => (plan.fields ?? []).find((f) => f.slot === 'cover') ?? (plan.fields ?? []).find((f) => !f.slot && isTextBox(f) && (f.key === COVER_TEXT_KEY || questionKind(f) === 'cover')) ?? null;
 function slotHoldsLetter(plan, slot) {
   if (slot.slot !== 'cover') return !empty(slot.value);
   const up = (plan.uploads ?? []).find((u) => u.selector === slot.selector);

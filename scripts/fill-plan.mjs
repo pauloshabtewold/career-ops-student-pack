@@ -21,7 +21,7 @@ import { basename, join } from 'node:path';
 import * as yaml from 'js-yaml';
 import { isMain, parseArgs, runCli } from '../lib/args.mjs';
 import { atsTextProblems, htmlSections } from '../lib/ats-text.mjs';
-import { EMPTY_READ_TRIES, FIELDS_DIR, SALARY_KEY, SENSITIVE_KEY, atsOf, formGaveUp, mapField, mapForm, readFormDoc } from '../lib/ats-fields.mjs';
+import { COVER_TEXT_KEY, EMPTY_READ_TRIES, FIELDS_DIR, SALARY_KEY, SENSITIVE_KEY, atsOf, formGaveUp, mapField, mapForm, readFormDoc } from '../lib/ats-fields.mjs';
 import { loadOrSync } from '../lib/bank-store.mjs';
 import { writeBatches, updateBatch } from '../lib/batch-file.mjs';
 import { createClock } from '../lib/clock.mjs';
@@ -594,7 +594,7 @@ async function coverFor({ row, jobText, ctx, agent, writing = null }) {
 // match to a saved answer worded differently. EEO, demographic, health, accommodation and sensitive questions never reach
 // the call: questionKind makes them traps, and a protected saved question is never offered as a match target.
 export function formNeeds(fields, { ties = [], answers = {} } = {}) {
-  const coverField = fields.find((f) => !f.slot && f.value === undefined && questionKind(f) === 'cover');
+  const coverField = fields.find((f) => !f.slot && f.value === undefined && (f.key === COVER_TEXT_KEY || questionKind(f) === 'cover'));
   const coverSlot = fields.some((f) => f.slot === 'cover');
   const letter = coverField || coverSlot ? letterShape(coverField ? readLimit(coverField) : {}) : null;
   const questions = [];
