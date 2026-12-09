@@ -75,7 +75,9 @@ test('fix 11 A "circling back on my earlier note" passes when the action log hol
 
 test('fix 11 A "circling back on my earlier note" is flagged when no earlier message is logged', async () => {
   const body = 'I wanted to circle back on my earlier note in case it got buried. Would a short chat in the next few weeks work?';
-  const out = await roundFor(NORA, { drafts: [body], verdict: strictVerifier });
+  // A due follow-up with no logged message is never drafted (planRound leaves out what budget.mjs refuses), so the
+  // contact with no earlier message is a first-message one.
+  const out = await roundFor(person('Nora Nudge', 'Umbrella Example'), { drafts: [body], verdict: strictVerifier });
   assert.equal(out.items.length, 0, 'kept out');
   assert.match(out.res.flagged[0].flags.join('; '), /"I wanted to circle back on my earlier note in case it got buried\."/);
   assert.ok(knownIn(out.verifies[0].prompt), 'the verify prompt has a KNOWN TRUE block');

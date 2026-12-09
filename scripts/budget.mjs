@@ -605,6 +605,16 @@ export function evaluateCheck(opts) {
 }
 
 /**
+ * The LinkedIn guard, the warning stop, the caps and the hygiene rules of one outreach send, with no approval, switch,
+ * window, gap or pending-invite count, for outreach-drafts.mjs planRound: a draft this refuses would be refused at send
+ * time, so it is not drafted. Returns the refusal result, or null when the send would pass.
+ */
+export function outreachRefusal({ action, args = {}, history = [], contacts = [], config = {}, now }) {
+  const ctx = makeContext({ action, args: { ...args, recheck: true }, history, contacts, config, session: '', now });
+  return guardPreflight(ctx) || warningRefusal(ctx) || ACTION_RULES[action](ctx) || null;
+}
+
+/**
  * Decides one action. history is the action-log rows, contacts the data/contacts.tsv rows; gaps are drawn at log time, not
  * here. interviewer is interviewerItem()'s answer for the item checked: { action } when it is a recorded interviewer's
  * item, else null.
@@ -855,6 +865,9 @@ function actionFrom({ command, positionals, flags }) {
 // a referral-ask row to contacts.tsv, so outreach-state stops recommending a second ask once the contact replies again
 // (repeatAskRefusal only holds while no reply came since), and the rank-queue hold and the style stats see the ask.
 const isAskItem = ({ flags, paths }, action) => ['linkedin.message', 'gmail.send', 'gmail.pending'].includes(action) && Boolean(flags.batchId) && readBatch(paths.dataDir, flags.batchId)?.items?.[flags.item - 1]?.action === 'referral-ask';
+// The send (or pending row) of an approved referral-link email carries kind=referral-link, which outreach-day planDay
+// reads to stop redrafting that email once it went out.
+const isReferralLinkItem = ({ flags, paths }, action) => ['gmail.send', 'gmail.pending'].includes(action) && Boolean(flags.batchId) && readBatch(paths.dataDir, flags.batchId)?.items?.[flags.item - 1]?.action === 'referral-link';
 
 async function logAllowed({ action, now, env, res, overCap = null }) {
   const { flags, config, write, mkRow, rng } = env;
@@ -871,6 +884,7 @@ async function logAllowed({ action, now, env, res, overCap = null }) {
   if (flags.nudge) details.push('nudge=1');
   if (flags.followup) details.push('followup=1');
   if (ask) details.push('ask=1');
+  if (isReferralLinkItem(env, action)) details.push('kind=referral-link');
   const searchId = flags.search ?? flags.target ?? '';
   if (action === 'handshake.page') details.push(`search=${searchId}`);
   if (overCap) details.push('over_cap=yes');
@@ -1085,7 +1099,7 @@ function logGmailPending(env) {
     const res = evaluate({ action: 'gmail.send', args, history: rows, contacts, config, session, now: clock.now(), interviewer: interviewerOf(paths, flags, args) });
     return res.status === 'ok' ? null : res;
   };
-  return logPendingRow(env, 'gmail.pending', check, [`batch=${flags.batchId}`, `item=${flags.item}`, flags.email && `email=${flags.email}`, flags.nudge && 'nudge=1', flags.followup && 'followup=1', isAskItem(env, 'gmail.pending') && 'ask=1']);
+  return logPendingRow(env, 'gmail.pending', check, [`batch=${flags.batchId}`, `item=${flags.item}`, flags.email && `email=${flags.email}`, flags.nudge && 'nudge=1', flags.followup && 'followup=1', isAskItem(env, 'gmail.pending') && 'ask=1', isReferralLinkItem(env, 'gmail.pending') && 'kind=referral-link']);
 }
 
 // linkedin.pending, logged by scripts/linkedin-send.mjs before the agent's Connect or Send click: the full check of its

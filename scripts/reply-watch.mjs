@@ -45,8 +45,11 @@ import { guardSkip, linkedinGate } from './linkedin-guard.mjs';
 import { FOUND_FILE, appliedPostings, draftProblems, notAfterOf, readTemplates, recordStop, studentFacts } from './outreach-day.mjs';
 import { outreachState } from './outreach-state.mjs';
 import { append as appendLedger, runSource, zeroRow } from '../lib/usage-ledger.mjs';
+import { companyKey } from '../lib/company-key.mjs';
 
 export const SEEN_FILE = join('outreach', 'reply-seen.json');
+// The rows of a LinkedIn message the owner sent or may have sent (an unconfirmed click).
+const OUTBOUND_LINKEDIN = ['linkedin.connect', 'linkedin.message', 'linkedin.nudge', 'linkedin.pending'];
 export const INBOX_ACTION = 'linkedin.inbox_read';
 const MESSAGING_URL = 'https://www.linkedin.com/messaging/';
 const ACCEPTED_URL = 'https://www.linkedin.com/mynetwork/invite-connect/connections/';
@@ -70,15 +73,25 @@ function writeSeen(dataDir, seen) {
  * matchContact(message, { actionRows, found }) -> { name, company, channel, email, headline } | null
  * An email reply matches the address an outreach email went to (gmail.send email=) or a found contact's address; a LinkedIn
  * notification email matches by the sender's name. Anything else is not an outreach reply and is left to inbox.mjs.
+ * A LinkedIn sender whose name belongs to contacts at more than one company is returned as { name, ambiguous: [companies] }
+ * instead: the message names no company, so a guess would log the reply, and draft the answer, for the wrong person.
  */
 export function matchContact(m, { actionRows = [], found = [] }) {
   // A thread read from the LinkedIn messaging page names the sender in from.
   const note = m.channel === 'linkedin' ? { name: String(m.from ?? '').trim(), preview: m.text } : linkedinNotification(m);
   if (note) {
     const k = lower(note.name);
-    const sent = [...actionRows].reverse().find((r) => r.action.startsWith('linkedin.') && lower(r.target) === k);
-    const f = found.find((x) => lower(x.name) === k);
-    const company = sent?.company ?? f?.company ?? '';
+    const keyOf = (company) => companyKey(company) || lower(company);
+    const named = actionRows.filter((r) => r.action.startsWith('linkedin.') && lower(r.target) === k && r.company);
+    const foundNamed = found.filter((x) => lower(x.name) === k && x.company);
+    // found.tsv also holds people a search turned up and nobody wrote to; a namesake there must not hide the reply of the
+    // person who was actually written to, so a send decides the company and found.tsv counts only when there is none.
+    const sends = named.filter((r) => OUTBOUND_LINKEDIN.includes(r.action));
+    const pool = sends.length ? sends : named.length ? named : foundNamed;
+    const companies = new Map(pool.map((r) => [keyOf(r.company), r.company]));
+    if (companies.size > 1) return { name: note.name, ambiguous: [...companies.values()] };
+    const company = (pool === foundNamed ? pool[0] : pool.at(-1))?.company ?? '';
+    const f = foundNamed.find((x) => keyOf(x.company) === keyOf(company));
     return company ? { name: note.name, company, channel: 'linkedin', email: '', headline: f?.headline ?? '', text: note.preview } : null;
   }
   const addr = emailIn(m.from);
@@ -177,6 +190,13 @@ export async function poll({ paths, config, today, now, input, messages: given =
     }
     const who = matchContact(m, { actionRows, found });
     if (!who) continue;
+    if (who.ambiguous) {
+      // Left unseen so every later read shows it again: a scheduled run keeps only the exit code, and a stop request
+      // marked seen here would never be read again.
+      seen.delete(m.key);
+      notes.push(`LinkedIn reply from ${who.name}: that name was written to at ${who.ambiguous.join(' and ')}, so it is not logged or drafted and stays unread; read it yourself`);
+      continue;
+    }
     replies++;
     const log = { paths, actionRows, now, today };
     if (!dryRun) await logObserved(log, 'linkedin.reply', who, m.key);
