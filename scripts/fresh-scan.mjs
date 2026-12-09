@@ -708,8 +708,16 @@ export async function freshScan({ paths, today, deps = {}, linkedinOnly = false,
   const summary = `fresh scan: ${boards.length} board(s), ${added} new row(s), ${failed} failed the free rules${filtered.titles ? `, ${filtered.titles} dropped by the title rules` : ''}${filtered.places ? `, ${filtered.places} outside location_filter or max_posting_age_days` : ''}${seed.length ? `, ${seed.length} older posting(s) marked seen on a first scan` : ''}`;
   appendFreshDigest({ dataDir: paths.dataDir, today, lines: [summary, ...linkedinLine, ...notes] });
   await appendLedger(paths.dataDir, [zeroRow({ date: today, step: 'fresh-scan', feature: 'U1', rows: boards.length }), zeroRow({ date: today, step: 'fresh-linkedin', feature: 'M12', rows: linkedin.pages })]);
-  return { added, failed, boardFailures, linkedinPages: linkedin.pages, linkedinNew: newLinkedin, notes };
+  return { added, failed, boards: boards.length, boardFailures, linkedinPages: linkedin.pages, linkedinNew: newLinkedin, notes };
 }
+
+// True when the scan tried at least one board, every one failed, and no LinkedIn page was read either (the personal
+// scheduled.mjs allBoardsFailed).
+export const allBoardsFailed = (res) => Number(res?.boards) > 0 && Number(res?.boardFailures) >= Number(res.boards) && !Number(res?.linkedinPages);
+// The lines scheduled.mjs --fresh reads from this child's output to record the hourly run as failed: the scan returns
+// normally when every board fetch failed, and main() catches a throw, so the exit code alone reads an outage as ok.
+export const FRESH_ALL_FAILED_LINE = 'fresh-scan: every board failed';
+export const FRESH_STOPPED_LINE = 'fresh-scan: stopped';
 
 async function main() {
   const { flags } = parseArgs(process.argv.slice(2), { flags: { 'log-file': 'string', linkedin: 'boolean', 'first-scan': 'int', 'linkedin-window': 'string', search: 'string' } });
@@ -725,8 +733,9 @@ async function main() {
     const res = await freshScan({ paths, today, linkedinOnly: Boolean(flags.linkedin), firstScan: flags.firstScan ?? null, linkedinSearch });
     console.log(`fresh-scan: ${res.added} new row(s)`);
     for (const note of res.notes) console.log(note);
+    if (allBoardsFailed(res)) console.log(`${FRESH_ALL_FAILED_LINE} (${res.boardFailures} of ${res.boards}) and no LinkedIn page was read`);
   } catch (err) {
-    console.log(`fresh-scan: stopped (${String(err.message).split('\n')[0]})`);
+    console.log(`${FRESH_STOPPED_LINE} (${String(err.message).split('\n')[0]})`);
   }
   return 0;
 }

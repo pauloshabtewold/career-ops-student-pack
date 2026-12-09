@@ -448,13 +448,16 @@ async function sectionFooter({ paths, waiting }) {
   return footerLines({ waitingChrome: waiting, ...counts });
 }
 
+// scheduled.mjs --fresh reads this line to record the hourly run as failed, since --hourly catches the throw and exits 0.
+export const HOURLY_STOPPED_LINE = 'autopilot: hourly stopped';
+
 async function main() {
   const { flags } = parseArgs(process.argv.slice(2), { flags: { 'log-file': 'string', hourly: 'boolean' } });
   const paths = resolvePaths({ root: flags.root, dataDir: flags.dataDir });
   const config = await loadStudentConfig({ root: paths.root }).catch(() => null);
   const today = createClock({ today: flags.today, timezone: config?.timezone }).today();
   if (flags.hourly) {
-    await hourly({ paths, today }).catch((err) => console.log(`autopilot: hourly stopped (${stepErrorText(err)})`));
+    await hourly({ paths, today }).catch((err) => console.log(`${HOURLY_STOPPED_LINE} (${stepErrorText(err)})`));
     return 0;
   }
   try {

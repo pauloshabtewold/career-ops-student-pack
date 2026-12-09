@@ -101,7 +101,10 @@ export async function sessionStart({ root, packRoot, dataDir = resolvePaths({ ro
   }
   // The last lines decide what the agent does next, so they are never the ones cut by the line cap.
   let tail;
-  if (!config || !config.onboarding.complete) tail = ['INTERVIEW: run student/interview/interview.md before anything else'];
+  // A file that exists but does not load is a typo to fix, not a missing setup: the interview re-run reads the file first
+  // and could not offer the student's own values back, so it is not started over a broken file.
+  if (problem) tail = ['CONFIG: config/student.yml does not load (the config problem line names it); ask the student to fix that line in the file, then run session-start again. Do not start the interview over it'];
+  else if (!config || !config.onboarding.complete) tail = ['INTERVIEW: run student/interview/interview.md before anything else'];
   else {
     const on = t14On ?? isOn('T14', { overrides: readOverrides(root) });
     tail = [`outreach=${config.switches.outreach} handshake=${config.switches.handshake} submission=${config.switches.submission}`, ...guidedLines({ dataDir, root, t14On: on, oneLine: true })];
