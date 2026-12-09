@@ -9,7 +9,7 @@
 //        (--log-file is accepted because scheduled.mjs passes it to every child; this script writes the digest instead)
 // Exit 0 always, so a scheduler never retries; --check exits 0 when the agent used Gmail read tools only and searched,
 // 1 otherwise. Without config/student.yml only --check runs, and it needs --agent.
-import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   AGENTS, AGENT_TIMEOUT_MS, CLAUDE_GMAIL_READ_TOOLS, CLAUDE_GMAIL_WRITE_TOOLS, CODEX_DISABLED_FEATURES, CODEX_EXTRA_FLAGS,
@@ -40,6 +40,10 @@ const HOUR_MS = 3600000;
 const DAY_MS = 86400000;
 const LAST_PASS = '.student-inbox-last-pass';
 const STUCK_DAYS = 7;
+// Ids a pass read while it left mail unread at the cap (one per line). The window holds while this file exists, and the
+// next pass skips these ids so its cap goes to the mail left unread; a pass that reads everything removes it.
+const OVERFLOW_FILE = '.student-inbox-overflow';
+const OVERFLOW_IDS = 200;
 
 // ---- prompt ----
 
@@ -59,7 +63,7 @@ const chunks = (list, n) => Array.from({ length: Math.ceil(list.length / n) }, (
 
 // Assessment and company-reply searches come first so a busy day of alerts cannot use up the message cap before the
 // replies that change a status are read.
-export function buildPrompt({ epoch, assessmentDomains = [], companies = [], check = false }) {
+export function buildPrompt({ epoch, assessmentDomains = [], companies = [], check = false, skipIds = [] }) {
   if (check) {
     return ['Run exactly one Gmail search with the query newer_than:2d and read at most 1 result. Do not read any message and call no other tool.', 'Answer with only this JSON object: {"messages":[],"not_read":0}'].join('\n');
   }
@@ -72,6 +76,7 @@ export function buildPrompt({ epoch, assessmentDomains = [], companies = [], che
     `Run these Gmail searches in this order and stop collecting after ${MESSAGE_CAP} messages in total:`,
     ...searches.map((q, i) => `${i + 1}. ${q}`),
     `${searches.length + 1}. ${alertSearch}  (job alerts)`,
+    ...(skipIds.length ? [`These message ids were read already: leave them out and do not count them toward the ${MESSAGE_CAP}-message cap: ${skipIds.join(' ')}`] : []),
     'Read a message body only for job alert senders, to find each job title, company, location, the job id shown in the job link text and the link target (href) of each job link. Copy link targets as text; never open or follow one. For every other message use the sender, subject and snippet from the search result.',
     `Answer with only one JSON object and no other text: {"messages":[{"id":"...","from":"...","subject":"...","snippet":"at most ${SNIPPET_CHARS} characters","date":"...","jobs":[{"title":"","company":"","location":"","job_id":"","site":"","link":""}],"links":["..."]}],"not_read":N}`,
     `Give jobs and links only for job alert senders; links lists every job link target in the body, in order. not_read is the number of matching messages you did not read because of the ${MESSAGE_CAP}-message cap.`,
@@ -221,6 +226,11 @@ function callAgent({ agent, agentPath, prompt, config, packRoot, runner, platfor
 
 // ---- the pass ----
 
+const overflowIds = (dataDir) => {
+  const file = join(dataDir, OVERFLOW_FILE);
+  return existsSync(file) ? readFileSync(file, 'utf8').split('\n').map((l) => l.trim()).filter((l) => SAFE_ID.test(l)).slice(-OVERFLOW_IDS) : [];
+};
+
 const lastPassMs = (dataDir) => {
   const n = Number(existsSync(join(dataDir, LAST_PASS)) ? readFileSync(join(dataDir, LAST_PASS), 'utf8').trim() : NaN);
   return Number.isFinite(n) ? n : null;
@@ -251,6 +261,7 @@ export async function inboxPass({ paths, config, agent, agentPath, today, deadli
     check,
     assessmentDomains: inboxDeps.assessmentDomains ?? loadMerged(config?.presets ?? [])?.assessment_domains ?? [],
     companies: recentCompanies(existsSync(appsFile) ? readFileSync(appsFile, 'utf8') : '', COMPANY_LIMIT),
+    skipIds: check ? [] : overflowIds(paths.dataDir),
   });
   const timeout = Math.max(1000, Math.min(AGENT_TIMEOUT_MS, deadline - now()));
   const run = callAgent({ agent, agentPath, prompt, config, packRoot: paths.packRoot, runner, platform, timeout });
@@ -277,8 +288,8 @@ export async function inboxPass({ paths, config, agent, agentPath, today, deadli
 }
 
 // Stages the pass's messages, runs inbox.mjs on them and merge-post, then writes the digest lines. The window moves only
-// when every status update succeeded: a failed set-status leaves its message unseen, and a moved window would never
-// search it again.
+// when every status update succeeded and no mail was left unread at the cap: a failed set-status leaves its message
+// unseen, and a moved window would never search it, or the unread mail, again.
 // --classify-outcomes lets the scheduled pass classify outcome mail with the pass's own agent while lever T7 is off (G3).
 async function stageAndApply({ paths, today, answer, runner, now, last, inboxDeps, digest }) {
   mkdirSync(paths.dataDir, { recursive: true });
@@ -299,10 +310,19 @@ async function stageAndApply({ paths, today, answer, runner, now, last, inboxDep
     // A status update that keeps failing (a deleted row, a damaged tracker) would hold the window forever and widen every
     // search past the message cap, so after STUCK_DAYS the window moves anyway and the digest says so.
     const stuck = result.counts?.failed && last !== null && now() - last > STUCK_DAYS * DAY_MS;
-    if (result.counts?.failed && !stuck) lines.push(`- ${result.counts.failed} status update(s) failed; window not moved, so the next pass reads this mail again`);
-    else {
-      if (stuck) lines.push(`- ${result.counts.failed} status update(s) still failing after ${STUCK_DAYS} days; window moved, so check those applications in the tracker yourself`);
+    // Mail left unread at the cap is older than the newest mail read, so a moved window would never search it again.
+    const overflow = join(paths.dataDir, OVERFLOW_FILE);
+    const holdFailed = Boolean(result.counts?.failed) && !stuck;
+    const holdOverflow = answer.notRead > 0;
+    if (holdOverflow) {
+      appendFileSync(overflow, `${messages.map((m) => m.id).join('\n')}\n`);
+      lines.push(`- ${answer.notRead} left unread at the cap; window not moved, so the next pass skips the mail read now and reads them`);
+    }
+    if (holdFailed) lines.push(`- ${result.counts.failed} status update(s) failed; window not moved, so the next pass reads this mail again`);
+    else if (stuck) lines.push(`- ${result.counts.failed} status update(s) still failing after ${STUCK_DAYS} days; ${holdOverflow ? 'the window waits only for the unread mail' : 'window moved'}, so check those applications in the tracker yourself`);
+    if (!holdFailed && !holdOverflow) {
       writeFileSync(join(paths.dataDir, LAST_PASS), `${now()}\n`);
+      rmSync(overflow, { force: true });
     }
     // Proposals and warnings name a message id, a company and a fixed phrase, never message text, so they are safe to keep.
     digest([summaryLine({ counts: result.counts, notRead: answer.notRead, dropped }), ...lines.filter((l) => l.startsWith('- ')).map((l) => l.slice(2))]);

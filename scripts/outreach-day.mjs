@@ -34,6 +34,7 @@ import { resolvePaths } from '../lib/paths.mjs';
 import { parsePipeline } from '../lib/pipeline-md.mjs';
 import { appendTsv, readTsv } from '../lib/tsv.mjs';
 import { checkBullet, problemText } from '../lib/shared/locked-facts.mjs';
+import { resolveZone } from '../lib/shared/local-day.mjs';
 import { emailNotBefore, jobIdOf, linkedinKind, outreachAhead, pickStyle, rankContacts, splitBudget, spreadTimes, warmTargets } from '../lib/shared/outreach-plan.mjs';
 import { DEFAULT_TEMPLATES, OUTREACH_STYLES, STYLE_IDS, TEMPLATES_FILE, assembleEmail, assembleLinkedIn, checkEmail, checkLinkedIn, contactNameProblem, draftPrompt, messageFeatures, parseDrafts, parseTemplates, referralAskFrame, referralLinkEmail, signature } from '../lib/shared/outreach-text.mjs';
 import { isStopRequest } from '../lib/shared/reply-watch.mjs';
@@ -393,10 +394,12 @@ export async function outreachDay({ paths, today, flags = {}, deps = {}, say = c
     return { ids: [], items: [], flagged: [], skipped: plan.skipped, planned: plan.jobs.length };
   }
   // LinkedIn sends spread through the day; emails on the recipient's weekday morning (thanks and invite replies go now).
+  // A contact's zone is typed by hand (contact-search --timezone): an alias such as "PT" resolves, and one Intl rejects
+  // falls back to the student's zone instead of ending the whole run.
   const li = done.filter((j) => j.channel === 'linkedin');
   const slots = spreadTimes(li.length, { date: today, nowMs, timeZone: zone, start: '09:00', end: '17:00' });
   const notBefore = new Map(li.map((j, i) => [j, slots[i]]));
-  for (const j of done.filter((x) => x.channel === 'email')) notBefore.set(j, emailNotBefore({ nowMs, timeZone: j.contact.timezone || zone, kind: j.kind }));
+  for (const j of done.filter((x) => x.channel === 'email')) notBefore.set(j, emailNotBefore({ nowMs, timeZone: resolveZone(j.contact.timezone, zone), kind: j.kind }));
   const items = done.map((j) => itemOf(j, { sign, studentName, notBefore: notBefore.get(j) }));
   let ids = [];
   let draftsFile;
