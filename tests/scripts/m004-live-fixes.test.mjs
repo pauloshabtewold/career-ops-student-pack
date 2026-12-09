@@ -86,6 +86,8 @@ function liveRoot({ config = '' } = {}) {
     { date: shiftDate(DAY, -10), company: ACME, name: 'Alice Alpha', stage: 'accepted', role: 'Data Engineer' },
   ]));
   r.write('data/pipeline.md', `# Pipeline\n\n## Processed\n\n- [x] ${GLOBEX_APP} | ${GLOBEX} | Software Engineering Intern | Remote\n`);
+  // Nora's follow-up follows a logged message; budget.mjs refuses (so planRound skips) a follow-up with none.
+  r.write('data/action-log.tsv', serializeTsv([...LOG_HEADER], [row({ ts: at(shiftDate(DAY, -10), 12, 0), action: 'linkedin.message', target: 'Nora Nudge', company: UMBRELLA })]));
   return r;
 }
 

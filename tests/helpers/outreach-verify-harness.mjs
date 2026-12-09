@@ -4,6 +4,7 @@
 // that answers drafting steps from `drafts` and the 'outreach-verify' step from `verdict`; every call is recorded with
 // its step and prompt. No real model, network, Gmail or LinkedIn.
 import { join } from 'node:path';
+import { LOG_HEADER } from '../../lib/action-log.mjs';
 import { readBatch } from '../../lib/batch-file.mjs';
 import { resolvePaths } from '../../lib/paths.mjs';
 import { serializeTsv } from '../../lib/tsv.mjs';
@@ -50,6 +51,10 @@ export async function round({ due = [], followups = [], replies = [], drafts, ve
   r.write('config/profile.yml', PROFILE);
   r.write('data/contacts.tsv', serializeTsv(['date', 'company', 'name', 'stage', 'role'], []));
   r.write('data/pipeline.md', `# Pipeline\n\n## Processed\n\n- [x] ${GLOBEX_APP} | ${GLOBEX} | ${TITLE} | Remote\n`);
+  // A due follow-up follows an earlier message, and budget.mjs refuses (so planRound skips) one with none logged; unless
+  // the test brings its own log, each due follow-up gets the LinkedIn message it follows, ten days back.
+  const earlier = due.filter((d) => d.action === 'follow-up').map((d) => ({ ts: '2026-11-12T12:00:00.000Z', date: '2026-11-12', session: 'fixture', action: 'linkedin.message', target: d.name, company: d.company, approval: '', detail: '' }));
+  if (earlier.length && !('data/action-log.tsv' in extraFiles)) r.write('data/action-log.tsv', serializeTsv([...LOG_HEADER], earlier));
   for (const [file, text] of Object.entries(extraFiles)) r.write(file, text);
   const calls = [];
   let nDraft = 0;

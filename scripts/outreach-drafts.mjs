@@ -58,7 +58,7 @@ import { SECTION_ORDER, formatNotes, parsePipeline, sectionRows } from '../lib/p
 import { archiveMessage } from '../lib/thread-archive.mjs';
 import { readTsv } from '../lib/tsv.mjs';
 import { append as appendLedger, ledgerRow, read as readLedger, runSource, zeroRow } from '../lib/usage-ledger.mjs';
-import { approvedItem, effectiveLimits } from './budget.mjs';
+import { approvedItem, effectiveLimits, outreachRefusal } from './budget.mjs';
 import { outreachState } from './outreach-state.mjs';
 import { jobIdOf, pickStyle } from '../lib/shared/outreach-plan.mjs';
 import { REFERRAL_ASK_INSTRUCTION, REPLY_ASK_PROBLEM, STYLE_IDS, checkEmail, hasFirstMessageAsk, hasReplyAsk, referralAskCheck, referralAskFrame, styleGuidance } from '../lib/shared/outreach-text.mjs';
@@ -899,14 +899,28 @@ function writeDraftsFile(dataDir, today, drafts) {
 // and nudges) or email (budget.mjs has no daily email cap).
 const groupOfDraft = (action, channel) => (action === 'connect' ? 'connect' : channel === 'email' ? 'email' : 'message');
 
+// The budget.mjs send kind and arguments of one contact draft, for outreachRefusal.
+function sendOf(action, channel, { name, company, email = '' }) {
+  if (action === 'connect') return { kind: 'linkedin.connect', args: { target: name, company } };
+  if (channel === 'email') return { kind: 'gmail.send', args: { target: name, company, email, nudge: action === 'follow-up' } };
+  return { kind: action === 'follow-up' ? 'linkedin.nudge' : 'linkedin.message', args: { target: name, company } };
+}
+
+// Daily limits budget.mjs refuses on that open again tomorrow, and the LinkedIn warning stop that ends with the day; a
+// contact refused by one of them is deferred, not dropped.
+const DAILY_CAPS = /^(?:(?:connect requests today|connect requests in the rolling 7 days|messages today|connection notes in the rolling 7 days|outreach emails today):|\w+ warning logged today)/;
+
 /**
  * Today's drafting plan, so a round drafts only what budget.mjs would still let go out today: replies first (someone is
  * waiting), then the due contacts in order, each taken while its group has room. Connection requests have
  * connect_per_day and connect_per_rolling_7d less those logged today and in the 7 days before; LinkedIn messages have
  * message_per_day less those logged today; each group also less the drafts already waiting in an unapproved outreach
- * batch (waiting: [{ action, channel }]). Returns { due, replies, deferred }; a deferred contact stays due for a later day.
+ * batch (waiting: [{ action, channel }]). A contact with room is then checked with budget.mjs outreachRefusal (the
+ * caps and hygiene rules a send check runs, without the approval) and left out when the send would be refused.
+ * Returns { due, replies, deferred, refused }: a deferred contact (past the allowance, or refused by a daily limit) stays
+ * due for a later day; refused counts those a standing rule would refuse.
  */
-export function planRound({ due = [], replies = [], actionRows = [], waiting = [], config = {}, today }) {
+export function planRound({ due = [], replies = [], actionRows = [], contactRows = [], waiting = [], config = {}, today, nowMs = Date.parse(`${today}T12:00:00Z`) }) {
   const { values: L } = effectiveLimits(config);
   const weekStart = new Date(Date.parse(`${today}T00:00:00Z`) - 7 * DAY_MS).toISOString().slice(0, 10);
   const connects = actionRows.filter((r) => r.action === 'linkedin.connect');
@@ -916,12 +930,31 @@ export function planRound({ due = [], replies = [], actionRows = [], waiting = [
     email: Infinity,
   };
   for (const w of waiting) room[groupOfDraft(w.action, w.channel)] -= 1;
-  const out = { due: [], replies: [], deferred: 0 };
-  const take = (group) => (room[group] > 0 ? (room[group] -= 1, true) : (out.deferred += 1, false));
-  for (const rep of replies) if (take(groupOfDraft('reply', rep.channel))) out.replies.push(rep);
+  const out = { due: [], replies: [], deferred: 0, refused: 0 };
   // A due reply is answered only from the session's --replies (draftJobs drafts no reply from due), so it takes no room
   // here: charging it would hold openers and referral asks back for a draft that never comes.
-  for (const d of due) if (d.action !== 'reply' && take(groupOfDraft(d.action, d.channel))) out.due.push(d);
+  const candidates = [
+    ...replies.map((rep) => ({ rep, action: 'reply', channel: rep.channel === 'email' ? 'email' : 'linkedin', who: { name: rep.name, company: rep.company, email: rep.email } })),
+    ...due.filter((d) => d.action !== 'reply').map((d) => ({ d, action: d.action, channel: d.channel === 'email' ? 'email' : 'linkedin', who: { name: d.name, company: d.company, email: d.email } })),
+  ];
+  for (const c of candidates) {
+    const group = groupOfDraft(c.action, c.channel);
+    if (room[group] <= 0) {
+      out.deferred += 1;
+      continue;
+    }
+    const send = sendOf(c.action, c.channel, c.who);
+    // A reply in hand is a reply even before it is logged, so the one-first-message rule sees the conversation.
+    const heard = c.rep ? [{ ts: new Date(nowMs).toISOString(), date: today, action: 'linkedin.reply', target: c.who.name, company: c.who.company, approval: '', detail: '', ms: nowMs }] : [];
+    const stop = outreachRefusal({ action: send.kind, args: send.args, history: [...actionRows, ...heard], contacts: contactRows, config, now: new Date(nowMs) });
+    if (stop) {
+      out[DAILY_CAPS.test(stop.reason) ? 'deferred' : 'refused'] += 1;
+      continue;
+    }
+    room[group] -= 1;
+    if (c.rep) out.replies.push(c.rep);
+    else out.due.push(c.d);
+  }
   return out;
 }
 
@@ -984,7 +1017,8 @@ export async function outreachDrafts({ paths, today, replies = [], deps = {}, sa
   // A contact already waiting takes no room in the round: its draft is not made again.
   const waiting = waitingKeys(paths.dataDir, actionRows, { today, followups: Boolean(deps.skipWaiting) });
   const open = due.filter((d) => !waiting.has(`${lower(d.company)}|${lower(d.name)}`));
-  const plan = mode === 'off' ? { due: [], replies: [], deferred: 0 } : planRound({ due: open, replies: answer, actionRows, waiting: waitingItems(paths.dataDir), config, today });
+  const plan = mode === 'off' ? { due: [], replies: [], deferred: 0, refused: 0 } : planRound({ due: open, replies: answer, actionRows, contactRows, waiting: waitingItems(paths.dataDir), config, today, nowMs });
+  if (plan.refused) say(`outreach-drafts: ${plan.refused} due contact(s) left out: budget.mjs would refuse the send (company or hygiene rule)`);
   if (plan.deferred) say(`outreach-drafts: ${plan.deferred} more due contact(s) past today's send allowance; drafted on a later day`);
   const contactJobs = mode === 'off' ? [] : draftJobs({ due: plan.due, followups: [], replies: plan.replies, t6On: false, postings: deps.postings ?? openPostingsByCompany(paths.dataDir), ...notes });
   const candidate = readCandidate(paths);
