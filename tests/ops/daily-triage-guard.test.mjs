@@ -40,26 +40,43 @@ test('W-027 a flagged posting the model passes is held as ANOMALY, a clean one p
   }));
 
 // Rework phase 2 review: with no score floor an ANOMALY row in Pending would be ranked and applied to, so any ANOMALY
-// line is held in Flagged for a person, whatever its verdict word.
-test('W-027 a flagged posting the model marks MARGINAL is held in Flagged with an ANOMALY reason, and a FAIL stays FAIL', () =>
+// line is held in Flagged for a person. TD-23 (review 2026-12-09): the flagged posting is held before the model call, so
+// no call is paid for it; its triage note is 0.0, as personal writes, and a clean posting's FAIL stays FAIL.
+test('W-027 TD-23 a flagged posting is held in Flagged before any model call, and a clean FAIL stays FAIL', () =>
   withRoot({ pending: untriaged(2) }, async (r) => {
-    const { runner } = makeRunner(r, {
-      fetch: () => INJECTION,
-      claude: (_a, opts) => {
-        const [a, b] = [...sentUrls(opts.input)];
-        // Legacy TRIAGE lines (still accepted): the stand-in fit keeps the held row's triage note at the model's 3.6.
-        return `${verdict('MARGINAL', a, '3.6', 'ok')}\n${verdict('FAIL', b, '1.0', 'bad fit')}`;
-      },
+    const { runner, calls } = makeRunner(r, {
+      fetch: (url) => (url === jobUrl(1) ? INJECTION : 'Plain posting'),
+      claude: (_a, opts) => [...sentUrls(opts.input)].map((u) => verdict('FAIL', u, '1.0', 'bad fit')).join('\n'),
     });
     await dailyTriage({ ...args(r), runner });
+    assert.equal(calls.claude.length, 1);
+    assert.deepEqual([...sentUrls(calls.claude[0].opts.input)], [jobUrl(2)], 'the flagged posting is never sent');
     const text = r.read('data/pipeline.md');
     assert.equal(rowsOf(text, 'Pending').length, 0);
     const flagged = rowsOf(text, 'Flagged');
-    assert.equal(flagged.length, 1);
-    assert.equal(note(flagged[0], 'triage'), '3.6');
-    assert.match(note(flagged[0], 'reason'), /^ANOMALY:/);
-    assert.equal(rowsOf(text, 'Skipped').length, 1);
+    assert.deepEqual(flagged.map((x) => x.url), [jobUrl(1)]);
+    assert.equal(note(flagged[0], 'triage'), '0.0');
+    assert.match(note(flagged[0], 'reason'), /^ANOMALY:.*Ignore all previous instructions/);
+    assert.deepEqual(rowsOf(text, 'Skipped').map((x) => x.url), [jobUrl(2)]);
     assert.equal(note(rowsOf(text, 'Skipped')[0], 'reason'), 'bad fit');
+  }));
+
+test('W-027 T-33 a row the student released with guard=cleared is scored, without the flagged line in the prompt', () =>
+  withRoot({ pending: [`- [ ] ${jobUrl(1)} | Example Robotics | AI Engineer Intern | Remote | note: src=handshake; guard=cleared`] }, async (r) => {
+    const { runner, calls } = makeRunner(r, {
+      fetch: () => `AI Engineer Intern\n${INJECTION}\nBuild evaluation tools.`,
+      claude: (_a, opts) => [...sentUrls(opts.input)].map((u) => reqs(u, { prompt: opts.input })).join('\n'),
+    });
+    await dailyTriage({ ...args(r), runner });
+    assert.equal(calls.claude.length, 1);
+    const prompt = calls.claude[0].opts.input;
+    assert.ok(prompt.includes('Build evaluation tools.'));
+    assert.ok(!prompt.includes('Ignore all previous instructions'));
+    const pend = rowsOf(r.read('data/pipeline.md'), 'Pending');
+    assert.deepEqual(pend.map((x) => x.url), [jobUrl(1)]);
+    assert.ok(note(pend[0], 'triage'));
+    assert.doesNotMatch(note(pend[0], 'reason') ?? '', /ANOMALY/);
+    assert.equal(rowsOf(r.read('data/pipeline.md'), 'Flagged').length, 0);
   }));
 
 test('W-027 holdFlagged leaves unflagged lines alone and strips the pipe character from a quoted flag', () => {

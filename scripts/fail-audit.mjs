@@ -11,6 +11,7 @@ import { loadStudentConfig } from '../lib/config.mjs';
 import { LockTimeoutError, withLock } from '../lib/dir-lock.mjs';
 import { appendLines, ensureSections, formatRow, getSection, parsePipeline, parseRow, rowNoteEntries, serializePipeline } from '../lib/pipeline-md.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
+import { WEAK_ONLY_REASON } from '../lib/posting-risk.mjs';
 import { appendTsv } from '../lib/tsv.mjs';
 import { writeAtomic } from '../lib/tsv.mjs';
 
@@ -26,11 +27,12 @@ export function judgmentPattern(keywords, match = 'word') {
 
 // Whether a Skipped row's reason is a judgment call worth a second look. Shared with tools/parity-compare.mjs so the
 // parity explanation applies exactly what pickRows applies. Mechanical title filters are not judgment calls, so this
-// always rejects them; no config key re-enables them. excludeReasons only narrow the set.
+// always rejects them; no config key re-enables them. excludeReasons only narrow the set. A reason that named only weak
+// scam rules (lib/posting-risk.mjs WEAK_ONLY_REASON) is re-checked too: those rules no longer fail a posting alone.
 export function reasonPredicate({ keywords = DEFAULT_JUDGMENT_KEYWORDS, keywordMatch = 'word', excludeReasons = [] } = {}) {
   const re = judgmentPattern(keywords, keywordMatch);
   const excluded = excludeReasons.map((p) => new RegExp(p, 'i'));
-  return (reason) => Boolean(reason) && !/^Title pre-filter/i.test(reason) && re.test(reason) && !excluded.some((x) => x.test(reason));
+  return (reason) => Boolean(reason) && !/^Title pre-filter/i.test(reason) && (re.test(reason) || WEAK_ONLY_REASON.test(reason)) && !excluded.some((x) => x.test(reason));
 }
 
 // The pick options for a loaded config; tools/parity.mjs hands the same object to compareFailAudit.
