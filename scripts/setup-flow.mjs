@@ -2,7 +2,8 @@
 // The setup checklist after install, run by plain code with zero model calls: install state, interview done, resume
 // built from the template and passing check-resume, the browser extension set up (Claude in Chrome, or the Codex Chrome
 // plugin, in the student's own Chrome; confirmed with --browser-ready, never opened or probed here), the student's
-// one-time sign-ins in that Chrome (LinkedIn, Gmail, Handshake), schedule installed (an unset chrome_in_schedule is then
+// one-time sign-ins in that Chrome (LinkedIn, Gmail, Handshake), schedule installed (or, for automation: manual, no job
+// needed; once a job is installed an unset chrome_in_schedule is
 // recorded as no: scheduled reads stay off until tools/read-probe.mjs passes). It fixes what it can itself (folders,
 // defaults, the resume build) and stops only at a step that is the student's: the extension or a sign-in. Every run ends
 // with the Next/Type/Why block.
@@ -209,7 +210,13 @@ export async function setupFlow({ paths: given, flags = {}, today, deps = {} }) 
     ['signins', async () => SIGN_IN_SITES.every((s) => state.signins[s])],
     ['schedule', async () => {
       const res = await d.schedule({ root: paths.root });
-      if (res?.code !== 0) return false;
+      if (res?.code !== 0) {
+        // A manual student installs no job (interview Part D step 3), so a missing job is the expected end state; without
+        // this, setup never completes and every session start repeats the SETUP line.
+        if (config?.automation !== 'manual') return false;
+        say('setup: automation is manual, so no schedule is installed; runs happen when you ask in a session');
+        return true;
+      }
       const reach = await recordChromeReach(paths.root);
       if (reach) say(reach);
       return true;
