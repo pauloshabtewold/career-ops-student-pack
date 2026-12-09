@@ -71,7 +71,8 @@ export function parseCv(text) {
       else if (!cv.contact.length) cv.contact.push(...line.split(/\s*\|\s*/).filter(Boolean));
     } else if (line.startsWith('### ')) {
       const head = line.slice(4).trim();
-      const [name, ...place] = head.split(ORG_SEP);
+      // A " | " part marks the short form, whose dates may hold the same dash ("Jun 2025 -- Aug 2025").
+      const [name, ...place] = /\s\|\s/.test(head) ? [head] : head.split(ORG_SEP);
       org = place.length ? { name: name.trim(), place: place.join(', ').trim() } : null;
       if (org) section.items.push({ kind: 'org', ...org });
       else section.items.push({ kind: 'entry', text: head });

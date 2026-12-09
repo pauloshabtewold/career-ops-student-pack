@@ -37,6 +37,10 @@ test('RES-09 clean-text keeps a dash range a range when an end is not a bare dig
   assert.equal(clean(`Raised $5M ${EN} $10M.`), 'Raised $5M-$10M.');
   assert.equal(clean(`Worked 2019 ${EN} present.`), 'Worked 2019-present.');
   assert.equal(clean(`I built a tool ${EM} it shipped.`), 'I built a tool, it shipped.');
+  // A dash after a number before a word that merely starts like a month or "now" is a clause break, not a range.
+  assert.equal(clean(`I started testing in 2021 ${EM} now I run the nightly suite.`), 'I started testing in 2021, now I run the nightly suite.');
+  assert.equal(clean(`I shipped it in 2023 ${EM} decided to rewrite it.`), 'I shipped it in 2023, decided to rewrite it.');
+  assert.equal(clean(`In 2023 ${EM} maybe later.`), 'In 2023, maybe later.');
 });
 
 test('RES-03 a drafted open answer is cleaned before its checks and filled cleaned', async () => {
@@ -116,6 +120,14 @@ test('RD-01 the upstream cv.md layout renders italic titles, dates and locations
   // The short form keeps working, and a link as its last part goes right.
   const short = renderHtml(parseCv('# A\n\na@example.edu\n\n## Projects\n\n### Planner | github.com/a/planner\n- Built it\n'));
   assert.ok(short.includes('<span><b>Planner</b></span><span class="r"><a href="https://github.com/a/planner">github.com/a/planner</a></span>'), short);
+  // A short-form heading whose dates use a spaced dash is still one entry, not an "Org -- Location" line.
+  for (const dash of [EN, EM, '--']) {
+    const dated = renderHtml(parseCv(`# A\n\na@example.edu\n\n## Experience\n\n### Software Intern, Sample Co | Jun 2025 ${dash} Aug 2025\n- Built it\n`));
+    assert.ok(dated.includes(`<div class="row"><span><b>Software Intern, Sample Co</b></span><span class="r">Jun 2025 ${dash} Aug 2025</span></div>`), dated);
+    assert.ok(!dated.includes('row org'), dated);
+  }
+  const present = parseCv('# A\n\n## Experience\n\n### Software Intern | Jun 2025 -- Present\n');
+  assert.deepEqual(present.sections[0].items, [{ kind: 'entry', text: 'Software Intern | Jun 2025 -- Present' }]);
 });
 
 test('RD-03 EEO and protected saved questions never ground a letter', () => {

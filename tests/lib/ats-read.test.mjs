@@ -24,11 +24,12 @@ const CLEAN = [
   'Casey Placeholder',
   'casey.placeholder@example.edu | 415-555-0177 | linkedin.com/in/casey-placeholder-example',
   'EDUCATION',
-  'Example State University Aug 2023-May 2027',
-  'B.S. Information Systems, minor in Statistics',
+  'Example State University Springfield, IL',
+  'B.S. Information Systems, minor in Statistics Aug 2023-May 2027',
   'Coursework: databases, data structures, business analytics',
   'EXPERIENCE',
-  'Data Intern, Sample Logistics Co Jun 2025-Aug 2025',
+  'Sample Logistics Co Chicago, IL',
+  'Data Intern Jun 2025-Aug 2025',
   '• Built a weekly shipment report in SQL and Python that the operations team reads every Monday.',
   '• Cleaned 2,000 supplier records and wrote the checks that keep new records consistent.',
   'PROJECTS',
@@ -65,11 +66,11 @@ test('the clean read of the sample resume passes, read for real by pdf.js from a
 
 test('(a) Education dates at the end of the page fail date-attached', async (t) => {
   const lines = edit(CLEAN, (l) => {
-    l[3] = 'Example State University';
+    l[4] = 'B.S. Information Systems, minor in Statistics';
     return [...l, 'Aug 2023-May 2027'];
   });
   const problems = await pdfjsProblems(t, lines);
-  assert.deepEqual(problems, ['date-attached: "Aug 2023-May 2027" is not on the line of "Example State University" (read after the SKILLS heading)']);
+  assert.deepEqual(problems, ['date-attached: "Aug 2023-May 2027" is not on the line of "B.S. Information Systems, minor in St..." (read after the SKILLS heading)']);
 });
 
 test('(b) the EDUCATION heading on the contact line fails heading-own-line', async (t) => {
@@ -81,13 +82,13 @@ test('(b) the EDUCATION heading on the contact line fails heading-own-line', asy
 });
 
 test('(c) two skill lines merged fail block-not-merged', async (t) => {
-  const lines = edit(CLEAN, (l) => (l.splice(14, 2, 'Languages: Python, SQL Tools: Excel, Tableau, Git'), l));
+  const lines = edit(CLEAN, (l) => (l.splice(15, 2, 'Languages: Python, SQL Tools: Excel, Tableau, Git'), l));
   const problems = await pdfjsProblems(t, lines);
   assert.deepEqual(problems.map((p) => p.split(';')[0]), ['block-not-merged: skill line "Tools:" is joined to the line before it']);
 });
 
 test('(d) a first bullet on its role line fails block-not-merged', async (t) => {
-  const lines = edit(CLEAN, (l) => (l.splice(7, 2, `${l[7]} ${l[8].slice(2)}`), l));
+  const lines = edit(CLEAN, (l) => (l.splice(8, 2, `${l[8]} ${l[9].slice(2)}`), l));
   const problems = await pdfjsProblems(t, lines);
   assert.equal(problems.length, 1, problems.join('\n'));
   assert.match(problems[0], /^block-not-merged: first bullet "Built a weekly shipment report/);
