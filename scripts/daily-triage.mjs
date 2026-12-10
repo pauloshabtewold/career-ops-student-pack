@@ -59,6 +59,7 @@ import { createRobotsChecker } from '../lib/robots.mjs';
 import { withTempDir } from '../lib/temp-dir.mjs';
 import { EMPTY_REMOVED, addRemoved, guardPosting, removedSummary, removedTotal, withoutFlagged } from '../lib/posting-guard.mjs';
 import { oneLine } from '../lib/text.mjs';
+import { awaitsHandshakeLink } from '../lib/handshake-links.mjs';
 import { CHUNK_ROWS, appendDigestLines, appendTriageUsage, readTriageUsage, resolveTriageBudget, rowsLeft } from '../lib/triage-budget.mjs';
 import { VERDICT_RE } from '../lib/triage-verdict.mjs';
 import { defaultRunner } from '../lib/upstream.mjs';
@@ -777,9 +778,12 @@ export async function dailyTriage({ root, dataDir, packRoot, today, runner = def
 // The free filters before any fetch: T13's url duplicates, then the shared filters with the tracker (company and title
 // duplicates, already applied on any board, in-process and recently rejected companies held) and the title, location and
 // company-name rules. Held rows stay untriaged and out of today's selection, so they spend no budget. Returns the rows
-// to fetch (at most `left`), FAIL lines for the dropped rows and the drop-log entries.
+// to fetch (at most `left`), FAIL lines for the dropped rows and the drop-log entries. A Handshake search row noted
+// check=url waits the same way, out of the selection with no verdict, until it carries the posting's own link
+// (waitingUrl counts them).
 export function freeFilters({ config, root, dataDir, today, left, levers }) {
-  const all = selectUntriagedRows(dataDir, Infinity);
+  const untriaged = selectUntriagedRows(dataDir, Infinity);
+  const all = untriaged.filter((row) => !awaitsHandshakeLink(row));
   const t13 = resolveLever('T13', levers).on ? dedupeRows(all) : { keep: all, dupes: [] };
   const keyOf = keyOfFromConfig(config);
   const exempt = new Set(Object.keys(config.rank?.company_caps ?? {}).map(keyOf));
@@ -795,7 +799,7 @@ export function freeFilters({ config, root, dataDir, today, left, levers }) {
     const row = all.find((r) => r.url === m?.[2]) ?? { url: m?.[2] ?? '', company: '', title: '' };
     return { row, rule: 'duplicate', reason: m?.[4] ?? 'duplicate' };
   });
-  return { keep, selected: keep, failLines, drops: [...t13Drops, ...known.dropped, ...res.dropped, ...res.held], heldCount: res.held.length };
+  return { keep, selected: keep, failLines, drops: [...t13Drops, ...known.dropped, ...res.dropped, ...res.held], heldCount: res.held.length, waitingUrl: untriaged.length - all.length };
 }
 
 async function triageToday({ config, configured, file, note, root, dataDir, packRoot, today, runner, platform, deadline, now, mayFetch, levers, source }) {
@@ -820,6 +824,7 @@ async function triageToday({ config, configured, file, note, root, dataDir, pack
     note([reason ? `daily triage could not apply duplicate lines: ${reason}` : `daily triage: ${dupes.length} row(s) failed by free filters before any fetch (duplicates, already applied, hard preferences)`]);
   }
   if (pre.heldCount) note([`daily triage: ${pre.heldCount} row(s) held at companies you are in process with or were recently rejected by`]);
+  if (pre.waitingUrl) note([`daily triage: ${pre.waitingUrl} Handshake row(s) noted check=url wait for their own joinhandshake.com/jobs/<id> link; open the search and put the posting's link on the row`]);
   const cache = await loadCache(dataDir);
   const rechecks = resolveLever('T1', levers).on ? selectRecheckRows(dataDir, cache, left - selected.length) : [];
   const rows = [...keep, ...rechecks];

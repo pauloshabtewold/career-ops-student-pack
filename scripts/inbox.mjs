@@ -22,7 +22,7 @@ import { join } from 'node:path';
 import { UsageError, parseArgs, runCli, isMain } from '../lib/args.mjs';
 import { createClock } from '../lib/clock.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
-import { handshakeIdsIn, resolveMessageLinks } from '../lib/handshake-links.mjs';
+import { HANDSHAKE_SEARCH_URL, handshakeIdsIn, resolveMessageLinks } from '../lib/handshake-links.mjs';
 import { classifyMail, compact, squash } from '../lib/mail-classify.mjs';
 import { runHeadless } from '../lib/headless.mjs';
 import { isOn, readOverrides } from '../lib/levers.mjs';
@@ -46,8 +46,8 @@ const RESOLVE_LOOKUPS = 30;
 const RESOLVE_DEADLINE_MS = 5 * 60 * 1000;
 const HANDSHAKE_JOB_URL = 'https://app.joinhandshake.com/jobs/';
 // A Handshake alert job whose id is lost still reaches Pending, as a Handshake search for its title and company with a
-// check=url note, instead of a needs-url row that merge-post would hold in Flagged and triage would never see.
-const HANDSHAKE_SEARCH_URL = 'https://app.joinhandshake.com/stu/postings?query=';
+// check=url note (HANDSHAKE_SEARCH_URL), instead of a needs-url row that merge-post would hold in Flagged. Daily triage
+// skips the row until the student puts the posting's own link on it.
 
 function isoDate(value) {
   const ms = Date.parse(value);

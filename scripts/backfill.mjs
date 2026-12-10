@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // One-shot backfill with zero model calls: every finding source once, with the first-run caps raised so the student
 // starts from a large pool, and triage left to the daily run, which grades the backlog a day's budget at a time.
-// Order: the github-lists hook (up to INTERVIEW_MAX_LIST_PASSES passes, so every enabled list is read), fresh-scan once per
+// Order: the github-lists hook (up to INTERVIEW_MAX_LIST_PASSES passes, so every enabled list is read; up to
+// backfill.first_run new rows from first-read lists), fresh-scan once per
 // saved LinkedIn search while the read gate is open (readGateOpen: chrome_in_schedule yes and a pass read probe; each read
 // is one past-week page through the read runner and lib/linkedin-read.mjs finishFresh; boards new to the seen file add
 // up to backfill.first_scan postings; budget.mjs check and log come first, and the first refusal or skip ends the
@@ -12,11 +13,13 @@
 // skipped, a live sweep lock still holds). No LinkedIn, triage or safety cap is raised: it ends with the backlog against
 // the student's own daily triage budget and, when that backlog is more than a week of it, the commands that price and
 // raise the budget (lib/triage-budget.mjs backlogLines).
-// The pack's github-lists plugin reads every eligible row of a list and has no per-run row cap, so the pack has no
-// backfill.first_run key (the personal github-feed has one).
+// The github-lists plugin returns at most FIRST_RUN_MAX (200) new rows from lists it reads for the first time and marks
+// the rest seen for good, so the backfill raises that cap to backfill.first_run (2000 by default, as the personal
+// github-feed's --first-run) for its github-lists step, and the back catalog it exists for is not cut at 200 rows.
 // After each source it records the statuses so far in data/student-backfill.progress.json; a backfill cut short (the
 // first-run time limit, a closed laptop) resumes from that file and does not run again a source it staged, except the
-// merge, which runs every time so the rows staged by this run reach Pending. Each run counts the Pending rows in
+// merge, which runs every time so the rows staged by this run reach Pending; a run that reached the end without new rows
+// marks the file complete, so the next run starts over instead of resuming. Each run counts the Pending rows in
 // data/pipeline.md when it starts; the progress file keeps found: true once a run's merge left more Pending rows than
 // that, so a resumed run whose earlier attempt already added rows still counts them. When every step has run and some
 // attempt added Pending rows, it writes data/student-backfill.json
@@ -47,6 +50,8 @@ import { startSweep } from './ats-sweep.mjs';
 export const BACKFILL_MARKER = 'student-backfill.json';
 export const BACKFILL_PROGRESS = 'student-backfill.progress.json';
 export const BACKFILL_DEFAULTS = Object.freeze({ first_scan: 200, alert_days: 30 });
+// The github-lists first-run cap for the backfill's github-lists step, as the personal backfill's first_run.
+export const BACKFILL_FIRST_RUN = 2000;
 
 // The backfill caps from config (backfill.first_scan, backfill.alert_days) over BACKFILL_DEFAULTS. A cap set to anything
 // but a positive whole number is refused with a UsageError naming the key, so a typo never runs an unbounded or empty read.
@@ -57,6 +62,14 @@ export function backfillCaps(config = {}) {
     if (!Number.isInteger(set[key]) || set[key] <= 0) throw new UsageError(`backfill.${key} in config/student.yml expects a positive whole number, not ${JSON.stringify(set[key])}`);
   }
   return { ...BACKFILL_DEFAULTS, ...set };
+}
+
+// backfill.first_run from config, else BACKFILL_FIRST_RUN; refused like the other caps when it is not a positive whole number.
+export function backfillFirstRun(config = {}) {
+  const value = config?.backfill?.first_run;
+  if (value === undefined || value === null) return BACKFILL_FIRST_RUN;
+  if (!Number.isInteger(value) || value <= 0) throw new UsageError(`backfill.first_run in config/student.yml expects a positive whole number, not ${JSON.stringify(value)}`);
+  return value;
 }
 const REFUSED = /LinkedIn read (not allowed|paused)/;
 const STOPPED = /^fresh-scan: stopped/;
@@ -142,6 +155,7 @@ export async function backfill({ paths, today, only = null, dryRun = false, deps
   const config = (await loadStudentConfig({ root }).catch(() => null)) ?? {};
   const probe = deps.probe !== undefined ? deps.probe : readProbeRecord({ dataDir });
   const caps = backfillCaps(config);
+  const firstRun = backfillFirstRun(config);
   const { feeds, searches } = backfillWork({ root, dataDir, config });
   const names = backfillSources(feeds);
   if (only && !names.includes(only)) throw new UsageError(`--only expects one of: ${names.join(', ')}`);
@@ -152,7 +166,9 @@ export async function backfill({ paths, today, only = null, dryRun = false, deps
   // progress file is a stale run whose staged sources would be skipped for no reason.
   const saved = only ? null : readJson(progressFile);
   const ageDays = (Date.parse(`${today}T00:00:00Z`) - Date.parse(`${saved?.date}T00:00:00Z`)) / 86400000;
-  const progress = ageDays >= 0 && ageDays <= 1 ? saved : null;
+  // A file marked complete is from a run that reached the end and found nothing: its 'staged' only means a source ran, so a
+  // rerun runs every source again, as the message that run printed says.
+  const progress = ageDays >= 0 && ageDays <= 1 && saved?.complete !== true ? saved : null;
   // The sources an earlier, cut-short backfill staged; the merge is never skipped.
   const earlier = Object.fromEntries(Object.entries(progress?.sources ?? {}).filter(([name, status]) => status === 'staged' && names.includes(name) && name !== 'merge-post'));
   const wanted = (name) => (!only || only === name) && !earlier[name];
@@ -191,7 +207,7 @@ export async function backfill({ paths, today, only = null, dryRun = false, deps
   const { pack } = stepRunners({ root, dataDir, packRoot, runner });
   const base = { root, dataDir, packRoot, today, runner, feeds };
 
-  ingestSteps({ ...base, step: stepOnly(new Set(['github-lists'])), listPasses: INTERVIEW_MAX_LIST_PASSES });
+  ingestSteps({ ...base, step: stepOnly(new Set(['github-lists'])), listPasses: INTERVIEW_MAX_LIST_PASSES, firstRunMax: firstRun });
 
   if (wanted('fresh-scan')) {
     const lines = [];
@@ -282,6 +298,7 @@ export async function backfill({ paths, today, only = null, dryRun = false, deps
       writeAtomic(join(dataDir, BACKFILL_MARKER), `${JSON.stringify({ date: today, sources }, null, 2)}\n`);
       rmSync(progressFile, { force: true });
     } else {
+      writeAtomic(progressFile, `${JSON.stringify({ date: today, found, complete: true, sources }, null, 2)}\n`);
       out(`backfill: Pending has ${pendingAfter} row(s), ${pendingBefore} when this run started: no finding source staged, so data/${BACKFILL_MARKER} is not written; the next plain first-run.mjs runs the backfill again, or run node student/scripts/backfill.mjs`);
     }
   }

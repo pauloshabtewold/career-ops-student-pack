@@ -110,8 +110,10 @@ ats_sweep:
 # TikTok's API host robots.txt reading is not recorded yet; turn on only after it is.
 bigtech_feed:
   tiktok: false
-# One-shot backfill (scripts/backfill.mjs): postings per new board and days of alert mail it reads.
+# One-shot backfill (scripts/backfill.mjs): new github-lists rows from lists read for the first time, postings per new
+# board and days of alert mail it reads.
 backfill:
+  first_run: 2000
   first_scan: 200
   alert_days: 30
 browser:
