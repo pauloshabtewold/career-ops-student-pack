@@ -349,12 +349,14 @@ const EXPECTED_RESUME = /^[A-Z][A-Za-z0-9]*(_[A-Z][A-Za-z0-9]*)?_resume\.pdf$/;
 // Where an answer came from, in two groups: the student's own answer in this session, or a rule, a saved answer, the
 // profile, cv.md or a draft from their files.
 // Every letter a form receives is a PDF: the plan's letter upload (plan.cover is the package copy here) and any file the
-// page's cover slot holds must end in .pdf. Returns the first file name that does not, else null.
+// page's cover slot holds must end in .pdf. Returns the first file name that does not, else null. plan.cover counts only
+// when the plan has a cover file slot: plans prepared before letters became PDFs recorded a .txt there for text-box forms
+// too, and nothing uploads it.
 export function letterNotPdf(plan, read) {
   const isCoverFile = (f) => f && kindOf(f) === 'file' && (f.key === 'upload.cover_letter' || f.slot === 'cover');
   const slots = (plan.fields ?? []).filter(isCoverFile);
   const inSlot = (x) => /\bcover\b/i.test(String(x.label ?? '')) || slots.some((s) => (s.selector && x.selector === s.selector) || (s.label && x.label === s.label));
-  const planned = [plan.sent?.cover, plan.cover, ...slots.map((s) => s.value), ...(plan.uploads ?? []).filter((u) => u && inSlot(u)).map((u) => u.path)];
+  const planned = [...(slots.length ? [plan.sent?.cover, plan.cover] : []), ...slots.map((s) => s.value), ...(plan.uploads ?? []).filter((u) => u && inSlot(u)).map((u) => u.path)];
   const onPage = (read?.fields ?? []).filter((f) => f && kindOf(f) === 'file' && inSlot(f)).flatMap((f) => f.files ?? []);
   return [...planned, ...onPage].filter((p) => typeof p === 'string' && p.trim()).map(baseName).find((name) => !/\.pdf$/i.test(name)) ?? null;
 }

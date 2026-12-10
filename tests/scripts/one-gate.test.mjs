@@ -387,3 +387,11 @@ test('letterNotPdf names a non-PDF letter in a cover slot field and passes a PDF
   assert.equal(letterNotPdf({ fields: [{ ...slot, value: '/p/A_B_cover_letter.pdf' }] }, { fields: [{ selector: '#cl', type: 'file', files: ['A_B_cover_letter.pdf'] }] }), null);
   assert.equal(letterNotPdf({ fields: [{ selector: '#r', label: 'Resume', kind: 'file', value: '/p/A_B_resume.pdf' }] }, { fields: [{ selector: '#r', type: 'file', files: ['A_B_resume.pdf'] }] }), null);
 });
+
+test('letterNotPdf lets an older text-box plan with a .txt package copy record, and still names that copy when a cover file slot exists', () => {
+  const box = { selector: '#cl', label: 'Cover letter', kind: 'textarea', value: 'Dear team', drafted: 'cover' };
+  const old = { fields: [box], cover: '/p/A_B_cover_letter.txt', letter: 'Dear team' };
+  assert.equal(letterNotPdf(old, { fields: [{ selector: '#cl', label: 'Cover letter', kind: 'textarea', value: 'Dear team' }] }), null);
+  const slot = { selector: '#up', label: 'Attach', kind: 'file', slot: 'cover', key: 'upload.cover_letter', value: '' };
+  assert.equal(letterNotPdf({ ...old, fields: [box, slot] }, { fields: [] }), 'A_B_cover_letter.txt');
+});
