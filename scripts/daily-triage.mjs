@@ -275,6 +275,10 @@ const anomalyReason = (flags) => oneLine(`ANOMALY: posting text addresses the re
 // from then on no guard flag holds that row again, the one they cleared or any a later edit of the posting adds. The
 // flagged lines are still dropped from the text (withoutFlagged), so a one-line injection never reaches the model.
 export const guardCleared = (row) => row.notes?.get('guard') === 'cleared';
+// The same release covers a model ANOMALY: a cleared row's ANOMALY line, fresh from the model or back from the T1 cache,
+// keeps its score and reason without the marker apply-triage keys on, so the row the student released is not sent back
+// to Flagged (and on to Skipped after 14 days). Mirror: personal local/v2/scripts/daily-triage.mjs releasedVerdict.
+export const releasedVerdict = (line, row) => (guardCleared(row) ? String(line).replace(/^(TRIAGE:\s*\w+\s*\|\s*\S+\s*\|\s*[\d.]+(?:\/5)?\s*\|\s*)ANOMALY:\s*/i, '$1') : line);
 export function holdFlagged(lines, flagsByUrl) {
   let passed = 0;
   const out = lines.map((line) => {
@@ -504,7 +508,7 @@ export function preModel(open, { student, cache, t1On, t16On, recheck = new Set(
     if (f.flagged?.length) f = { ...f, text: withoutFlagged(f.text, f.flagged), flagged: [] };
     const cached = t1On && f.text ? cacheStatus(cache, f.row.url, f.text, bank) : { state: 'new' };
     if (cached.state === 'unchanged') {
-      if (!again) decided.push(withUrl(cached.verdict, f.row.url));
+      if (!again) decided.push(releasedVerdict(withUrl(cached.verdict, f.row.url), f.row));
       continue;
     }
     const risks = f.text ? riskRules({ text: f.text, company: f.row.company, ...rowHistory(f.row, today) }) : [];
@@ -661,7 +665,11 @@ async function triageChunk({ chunk, configured, file, config, root, dataDir, pac
   // Two lines for one url may be a line forged from another posting's text: counted with the flagged postings, left untriaged.
   guard.flagged += kept.conflicts.length;
   const scored = twoStep ? await finalScores({ lines: kept.lines, open, call }) : kept.lines;
-  const lines = applyRiskAfter(scored, pre.riskAfter);
+  const rowOf = new Map(open.map((f) => [f.row.url, f.row]));
+  const lines = applyRiskAfter(scored, pre.riskAfter).map((l) => {
+    const row = rowOf.get(VERDICT_RE.exec(l)?.[2]);
+    return row ? releasedVerdict(l, row) : l;
+  });
   // PASS verdicts are counted after applyRiskAfter turned risky ones into FAIL.
   const passed = lines.filter((l) => VERDICT_RE.exec(l)?.[1] === 'PASS').length;
   // A refusal, limit or login message arrives as prose with exit 0; counting it as a good chunk would send every later chunk too.

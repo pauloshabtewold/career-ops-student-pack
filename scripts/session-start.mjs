@@ -31,6 +31,10 @@ function isNetworkFailure(err) {
   return NETWORK_CODES.has(err?.code) || NETWORK_RE.test(`${err?.message ?? ''} ${err?.stderr ?? ''}`);
 }
 
+// The plugin sync's routine lines (each pack plugin copied, and trusted again, on every run) say nothing the student
+// acts on and would fill the line cap before a warning; a plugin whose permissions changed still prints its own line.
+const ROUTINE_RE = /^plugin \S+: (copied|trusted again)$/;
+
 // Every way of saying the remote could not be reached becomes the same single line.
 function collapseOffline(lines) {
   const out = [];
@@ -77,7 +81,7 @@ export function guidedLines({ dataDir, root = null, t14On = isOn('T14'), oneLine
 export async function sessionStart({ root, packRoot, dataDir = resolvePaths({ root }).dataDir, update = runUpdate, refresh = refreshOverride, t14On }) {
   const lines = [];
   try {
-    lines.push(...collapseOffline((await update({ root, packRoot, safetyOnly: true })).lines));
+    lines.push(...collapseOffline((await update({ root, packRoot, safetyOnly: true })).lines).filter((l) => !ROUTINE_RE.test(l)));
   } catch (err) {
     lines.push(isNetworkFailure(err) ? OFFLINE_LINE : `pack update failed: ${oneLine(err?.message) || 'unknown error'}`);
   }
@@ -109,7 +113,11 @@ export async function sessionStart({ root, packRoot, dataDir = resolvePaths({ ro
     const on = t14On ?? isOn('T14', { overrides: readOverrides(root) });
     tail = [`outreach=${config.switches.outreach} handshake=${config.switches.handshake} submission=${config.switches.submission}`, ...guidedLines({ dataDir, root, t14On: on, oneLine: true })];
   }
-  const head = problem ? [problem, ...lines] : lines;
+  // When the head still overflows, the budget session id is the line that gives way: warnings (override, integrity,
+  // clamps, stops, a failed update) come first, so a cut never hides one.
+  const all = problem ? [problem, ...lines] : lines;
+  const plain = (l) => /^session \S+$/.test(l);
+  const head = [...all.filter((l) => !plain(l)), ...all.filter(plain)];
   return [...head.slice(0, MAX_LINES - tail.length), ...tail];
 }
 

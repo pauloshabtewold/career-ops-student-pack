@@ -7,7 +7,10 @@
 // recorded as no: scheduled reads stay off until tools/read-probe.mjs passes). It fixes what it can itself (folders,
 // defaults, the resume build) and stops only at a step that is the student's: the extension or a sign-in. Every run ends
 // with the Next/Type/Why block.
-// Usage: setup-flow.mjs [--browser-ready] [--signed-in LinkedIn,Gmail,Handshake] [--slot-cmd CMD] [--root R] [--data-dir D] [--today D]
+// A sign-in the student skipped (interview Part A allows "skip" for each; recorded as skipped in
+// data/interview-answers.json, or later with --skip-signin) counts as settled, so setup can still complete.
+// Usage: setup-flow.mjs [--browser-ready] [--signed-in LinkedIn,Gmail,Handshake] [--skip-signin Handshake] [--slot-cmd CMD]
+//        [--root R] [--data-dir D] [--today D]
 // Exit 0 always; the block says what is next.
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -106,7 +109,20 @@ function actionRowsSync(dataDir) {
   return lines.map((line) => Object.fromEntries(line.split('\t').map((v, i) => [cols[i], v])));
 }
 
-export const setupComplete = (state) => Boolean(state.installed && state.interview && state.resume && state.chrome && state.schedule && SIGN_IN_SITES.every((s) => state.signins?.[s]));
+// A sign-in is settled when it is done (true) or the student skipped it ('skipped').
+const settled = (value) => value === true || value === 'skipped';
+export const setupComplete = (state) => Boolean(state.installed && state.interview && state.resume && state.chrome && state.schedule && SIGN_IN_SITES.every((s) => settled(state.signins?.[s])));
+
+// The sign-ins the interview recorded as skipped (data/interview-answers.json signins: gmail, linkedin, handshake are
+// ok, skipped or failed), as SIGN_IN_SITES names; none when the file is missing or unreadable.
+function skippedInInterview(dataDir) {
+  try {
+    const signins = JSON.parse(readFileSync(join(dataDir, 'interview-answers.json'), 'utf8'))?.signins ?? {};
+    return SIGN_IN_SITES.filter((s) => signins[s.toLowerCase()] === 'skipped');
+  } catch {
+    return [];
+  }
+}
 
 // Default steps. Imported on use so session-start, which reads only the state helpers, loads none of them.
 function defaultDeps({ paths, config }) {
@@ -172,10 +188,10 @@ export async function setupFlow({ paths: given, flags = {}, today, deps = {} }) 
   }
 
   const state = { signins: {}, ...readSetupState(paths.dataDir) };
-  for (const site of String(flags.signedIn ?? '').split(',').map((s) => s.trim()).filter(Boolean)) {
-    const known = SIGN_IN_SITES.find((s) => s.toLowerCase() === site.toLowerCase());
-    if (known) state.signins = { ...state.signins, [known]: true };
-  }
+  const sites = (list) => String(list ?? '').split(',').map((s) => s.trim()).filter(Boolean).map((site) => SIGN_IN_SITES.find((s) => s.toLowerCase() === site.toLowerCase())).filter(Boolean);
+  // A skip never replaces a sign-in already done; a later --signed-in replaces a skip.
+  for (const known of [...skippedInInterview(paths.dataDir), ...sites(flags.skipSignin)]) if (state.signins[known] !== true) state.signins = { ...state.signins, [known]: 'skipped' };
+  for (const known of sites(flags.signedIn)) state.signins = { ...state.signins, [known]: true };
 
   const cvFile = join(paths.root, 'cv.md');
   const resumeDir = join(paths.dataDir, 'resume');
@@ -209,8 +225,8 @@ export async function setupFlow({ paths: given, flags = {}, today, deps = {} }) 
       say('setup: install Claude in Chrome (or the Codex Chrome plugin) in your own Chrome, signed in to your Claude account, then tell me (docs/browser.md)');
       return false;
     }],
-    // Sign-ins are the student's, in their own Chrome: recorded from --signed-in, never attempted.
-    ['signins', async () => SIGN_IN_SITES.every((s) => state.signins[s])],
+    // Sign-ins are the student's, in their own Chrome: recorded from --signed-in (or skipped), never attempted.
+    ['signins', async () => SIGN_IN_SITES.every((s) => settled(state.signins[s]))],
     ['schedule', async () => {
       const res = await d.schedule({ root: paths.root });
       if (res?.code !== 0) {
@@ -236,8 +252,8 @@ export async function setupFlow({ paths: given, flags = {}, today, deps = {} }) 
   }
   writeState(paths.dataDir, state);
 
-  const report = [['install', state.installed], ['interview', state.interview], ['resume', state.resume], ['browser extension', state.chrome], ...SIGN_IN_SITES.map((s) => [`sign-in ${s}`, Boolean(state.signins[s])]), ['schedule', state.schedule]];
-  for (const [name, done] of report) say(`setup ${name}${name.startsWith('sign-in') ? ' in your own Chrome' : ''}: ${done ? 'done' : 'not yet'}`);
+  const report = [['install', state.installed], ['interview', state.interview], ['resume', state.resume], ['browser extension', state.chrome], ...SIGN_IN_SITES.map((s) => [`sign-in ${s}`, state.signins[s] === 'skipped' ? 'skipped' : state.signins[s] === true]), ['schedule', state.schedule]];
+  for (const [name, done] of report) say(`setup ${name}${name.startsWith('sign-in') ? ' in your own Chrome' : ''}: ${done === 'skipped' ? 'skipped' : done ? 'done' : 'not yet'}`);
   if (!ackGiven(config?.outreach?.linkedin_risk_ack)) say(`setup linkedin risk notice: not acknowledged. ${LINKEDIN_ACK_LINE}`);
   let answers = {};
   try {
@@ -253,7 +269,7 @@ export async function setupFlow({ paths: given, flags = {}, today, deps = {} }) 
 }
 
 async function main() {
-  const { flags } = parseArgs(process.argv.slice(2), { flags: { 'browser-ready': 'boolean', 'signed-in': 'string', 'slot-cmd': 'string' } });
+  const { flags } = parseArgs(process.argv.slice(2), { flags: { 'browser-ready': 'boolean', 'signed-in': 'string', 'skip-signin': 'string', 'slot-cmd': 'string' } });
   const paths = resolvePaths({ root: flags.root, dataDir: flags.dataDir });
   const today = createClock({ today: flags.today }).today();
   await setupFlow({ paths, flags, today });
