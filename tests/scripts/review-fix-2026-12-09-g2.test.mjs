@@ -18,7 +18,7 @@ const GH = 'https://job-boards.greenhouse.io/acmerobotics/jobs';
 const LEVER = 'https://jobs.lever.co/acmerobotics';
 const pipe = (pending) => parsePipeline(`# Pipeline\n\n## Pending\n\n${pending.join('\n')}\n\n## Flagged\n\n## Skipped\n\n## Processed\n`);
 const apps = (rows) =>
-  ['| # | Date | Company | Role | Score | Status | PDF | Report | Notes |', '|---|---|---|---|---|---|---|---|---|', ...rows.map((r, i) => `| ${i + 1} | 2025-10-01 | ${r[0]} | ${r[1]} | 4.0/5 | ${r[2]} | n | - | |`)].join('\n');
+  ['| # | Date | Company | Role | Score | Status | PDF | Report | Notes |', '|---|---|---|---|---|---|---|---|---|', ...rows.map((r, i) => `| ${i + 1} | 2026-10-01 | ${r[0]} | ${r[1]} | 4.0/5 | ${r[2]} | n | - | |`)].join('\n');
 const merge = (doc, stagingText, applicationsText = '') => mergePlan({ doc, stagingText, applicationsText, blacklistText: '', sidecar: { lookup: () => null }, today: '2026-12-09' });
 const pendingUrls = (doc) => sectionRows(doc, 'Pending').map(({ row }) => row.url);
 

@@ -10,6 +10,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { join } from 'node:path';
 import { save as saveJd } from '../../lib/jd-store.mjs';
 import { BATCH, PLAN, URL, sessionRoot } from '../helpers/session-fill-fixture.mjs';
+import { fakeLetterPdf } from '../helpers/tailor-stubs.mjs';
 
 const item = ['--batch-id', BATCH, '--item', '1'];
 const withCover = (dir) => {
@@ -17,6 +18,7 @@ const withCover = (dir) => {
   return { ...p, fields: [...p.fields, { selector: '#cover_letter', label: 'Cover Letter', type: 'file', slot: 'cover' }] };
 };
 const coverDeps = {
+  renderLetter: fakeLetterPdf,
   usageCapStatus: async () => ({ calls: 0, stop: false, cap: { callsPerDay: 10 } }),
   ensureBaseLetter: () => ({ text: 'base' }),
   writeCover: async (opts) => {

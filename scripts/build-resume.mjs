@@ -25,6 +25,7 @@ import { resolvePaths } from '../lib/paths.mjs';
 import { runResult } from '../lib/run.mjs';
 import { resolveSlotCommand, runSlotCommand } from '../lib/browser-slot.mjs';
 import { readReport, readResume } from '../lib/ats-read.mjs';
+import { letterHtml } from '../lib/shared/app-package.mjs';
 
 const PACK_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 export const DEFAULT_ORDER = Object.freeze(['Education', 'Experience', 'Projects', 'Skills']);
@@ -263,6 +264,27 @@ export function buildResume({ root, cvFile, outDir, order = DEFAULT_ORDER, htmlO
   const res = renderPdf({ root, html, pdf, runner });
   if (res.code !== 0) rmSync(pdf, { force: true });
   return { code: res.code === 0 ? 0 : 1, html, pdf, final, tagged: Boolean(res.tagged), taggedError: res.taggedError ?? null, error: res.code === 0 ? null : failureLine(res.stderr || res.stdout) };
+}
+
+// The cover letter upload as a PDF: the letter's text file (lib/shared/app-package.mjs letterHtml) rendered through the
+// same slot gate and generate-pdf render as the resume, so every letter a form receives is a PDF. The letter already
+// passed cover.mjs's fact gate, which also grounds the posting's company and role names; generate-pdf's cv gate reads
+// cv.md alone and would refuse those names, so it is skipped for the letter. The render goes to a side file and replaces
+// pdf only once it passed. Returns { code, pdf, error }: code 4 waiting for a browser slot, 1 a failed render.
+export function renderLetter({ root, letter, pdf, runner = runResult, config = null, env = process.env, runSlot = runSlotCommand }) {
+  const html = pdf.replace(/\.pdf$/i, '') + '.html';
+  mkdirSync(dirname(pdf), { recursive: true });
+  writeFileSync(html, letterHtml(readFileSync(letter, 'utf8')));
+  const refused = slotRefusal({ env, config, runSlot });
+  if (refused !== null) return { code: EXIT_WAIT, pdf: null, error: `waiting for a browser slot (hook exit ${refused}); run this again in a few minutes` };
+  const draft = pdf.replace(/\.pdf$/i, '') + '.draft.pdf';
+  const res = runner(process.execPath, [join(root, 'generate-pdf.mjs'), html, draft, '--format=letter', '--max-pages=1', '--strict-pages', '--kind=cover', '--skip-fact-check'], { cwd: root, timeout: 120 * 1000 });
+  if (res.code !== 0 || !existsSync(draft)) {
+    rmSync(draft, { force: true });
+    return { code: 1, pdf: null, error: failureLine(res.stderr || res.stdout) || `generate-pdf exit ${res.code}` };
+  }
+  renameSync(draft, pdf);
+  return { code: 0, pdf, error: null };
 }
 
 // A draft whose read passed replaces resume.pdf; returns the build with pdf naming the promoted file. A build with no

@@ -16,6 +16,7 @@ import { main as profileAnswers } from '../../scripts/profile-answers.mjs';
 import { leftoversOf, linkChecksOf, loadItem } from '../../scripts/session-fill.mjs';
 import { BATCH, PLAN, URL, sessionRoot } from '../helpers/session-fill-fixture.mjs';
 import { makeRoot } from '../helpers/script-harness.mjs';
+import { fakeLetterPdf } from '../helpers/tailor-stubs.mjs';
 
 const LETTER = 'Dear hiring team at Example Robotics,\n\nI build test rigs for small robots.\n\nJordan Testwell';
 
@@ -91,7 +92,7 @@ test('APPLY-16 a plan with no fields gets them from import-read: saved answers b
       writeFileSync(path, LETTER);
       return { path };
     };
-    const deps = { writeCover, usageCapStatus: async () => ({ calls: 0, stop: false, cap: { callsPerDay: 10 } }), ensureBaseLetter: () => ({ text: 'base' }) };
+    const deps = { writeCover, renderLetter: fakeLetterPdf, usageCapStatus: async () => ({ calls: 0, stop: false, cap: { callsPerDay: 10 } }), ensureBaseLetter: () => ({ text: 'base' }) };
     assert.equal(await r.run(['letter', '--batch-id', BATCH, '--item', '1', '--today', '2026-12-09'], deps), 0, r.lines.join('\n'));
     assert.match(r.lines.at(-1), /cover letter written for "Cover Letter"/);
     // A plan that already has fields keeps them on a second read.

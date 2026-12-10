@@ -4,8 +4,16 @@
 //   '[<id>] <text>' line of the prompt unchanged; step 'review' answers 'VERDICT: CLEAN'; any other step answers text.
 //   buildResume({ outDir }) writes an empty file at outDir/resume.pdf (and a small resume.html) and returns
 //   { code: 0, pdf, html }. atsCheck() returns { ok: true, problems: [] }.
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+//   renderLetter({ letter, pdf }) (fakeLetterPdf) writes a stand-in PDF of the letter text at pdf and returns
+//   { code: 0, pdf }; the real letter render (scripts/build-resume.mjs renderLetter) needs a browser.
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+
+export const fakeLetterPdf = async ({ letter, pdf }) => {
+  mkdirSync(dirname(pdf), { recursive: true });
+  writeFileSync(pdf, `%PDF-1.4\n% stand-in letter PDF\n${readFileSync(letter, 'utf8')}`);
+  return { code: 0, pdf, error: null };
+};
 
 // Every '[<id>] <text>' line of a prompt, in prompt order, as { id, text }.
 export function bulletLines(prompt) {
@@ -34,5 +42,5 @@ export function tailorStubs({ text = '' } = {}) {
     return { code: 0, pdf, html };
   };
   const atsCheck = async () => ({ ok: true, problems: [] });
-  return { headless, buildResume, atsCheck, calls };
+  return { headless, buildResume, atsCheck, renderLetter: fakeLetterPdf, calls };
 }

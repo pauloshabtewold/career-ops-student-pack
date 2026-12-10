@@ -87,6 +87,7 @@ function stubs(dataDir, { reply = null, failCheck = null, build = null } = {}) {
         return build ? build(opts) : s.buildResume(opts);
       },
       atsCheck: failCheck ? async () => ({ ok: false, problems: [failCheck] }) : s.atsCheck,
+      renderLetter: s.renderLetter,
     },
   };
 }

@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { main as gateMain, summaryLines, unattendedRefusal } from '../../scripts/apply-gate.mjs';
+import { letterNotPdf, main as gateMain, summaryLines, unattendedRefusal } from '../../scripts/apply-gate.mjs';
 import { main as appliedMain } from '../../scripts/applied.mjs';
 import { writeBatches } from '../../lib/batch-file.mjs';
 import { evaluate } from '../../scripts/budget.mjs';
@@ -352,4 +352,46 @@ test('M-004 the summary resume line follows the upload on the resume field\'s se
   };
   const lines = summaryLines({ plan, read: { fields: [] } });
   assert.ok(lines.includes('- resume: Jordan_Testwell_resume.pdf'), lines.join('\n'));
+});
+
+// Every letter a form receives is a PDF: a plan or a page holding a plain-text letter in the cover upload is refused
+// before the table is shown, and the pure check names the file.
+test('record refuses a cover letter upload that is not a PDF, on the plan side and on the page side', async () => {
+  const g = setup();
+  try {
+    const planFile = join(g.r.data, 'fill-plans', g.id, '1.json');
+    const plan = JSON.parse(readFileSync(planFile, 'utf8'));
+    writeFileSync(planFile, JSON.stringify({ ...plan, cover: '/fake/Jordan_Testwell_cover_letter.txt', uploads: plan.uploads.map((u) => (u.selector === '#cover' ? { ...u, path: '/fake/Jordan_Testwell_cover_letter.txt' } : u)) }));
+    g.read(1);
+    const planSide = await g.record(1);
+    assert.equal(planSide.code, 3, planSide.text);
+    assert.match(planSide.text, /cover letter upload Jordan_Testwell_cover_letter\.txt is not a PDF/);
+    writeFileSync(planFile, JSON.stringify(plan));
+    g.read(1, { extra: [] });
+    const readFile = join(g.r.root, 'read.json');
+    const read = JSON.parse(readFileSync(readFile, 'utf8'));
+    writeFileSync(readFile, JSON.stringify({ ...read, fields: read.fields.map((f) => (f.selector === '#cover' ? { ...f, files: ['Jordan_Testwell_cover_letter.txt'] } : f)) }));
+    const pageSide = await g.record(1);
+    assert.equal(pageSide.code, 3, pageSide.text);
+    assert.match(pageSide.text, /is not a PDF/);
+    g.read(1);
+    assert.equal((await g.record(1)).code, 0, 'the PDF letter passes');
+  } finally {
+    g.r.cleanup();
+  }
+});
+
+test('letterNotPdf names a non-PDF letter in a cover slot field and passes a PDF or a form with no cover upload', () => {
+  const slot = { selector: '#cl', label: 'Attach', kind: 'file', slot: 'cover', key: 'upload.cover_letter' };
+  assert.equal(letterNotPdf({ fields: [{ ...slot, value: '/p/A_B_cover_letter.docx' }] }, { fields: [] }), 'A_B_cover_letter.docx');
+  assert.equal(letterNotPdf({ fields: [{ ...slot, value: '/p/A_B_cover_letter.pdf' }] }, { fields: [{ selector: '#cl', type: 'file', files: ['A_B_cover_letter.pdf'] }] }), null);
+  assert.equal(letterNotPdf({ fields: [{ selector: '#r', label: 'Resume', kind: 'file', value: '/p/A_B_resume.pdf' }] }, { fields: [{ selector: '#r', type: 'file', files: ['A_B_resume.pdf'] }] }), null);
+});
+
+test('letterNotPdf lets an older text-box plan with a .txt package copy record, and still names that copy when a cover file slot exists', () => {
+  const box = { selector: '#cl', label: 'Cover letter', kind: 'textarea', value: 'Dear team', drafted: 'cover' };
+  const old = { fields: [box], cover: '/p/A_B_cover_letter.txt', letter: 'Dear team' };
+  assert.equal(letterNotPdf(old, { fields: [{ selector: '#cl', label: 'Cover letter', kind: 'textarea', value: 'Dear team' }] }), null);
+  const slot = { selector: '#up', label: 'Attach', kind: 'file', slot: 'cover', key: 'upload.cover_letter', value: '' };
+  assert.equal(letterNotPdf({ ...old, fields: [box, slot] }, { fields: [] }), 'A_B_cover_letter.txt');
 });

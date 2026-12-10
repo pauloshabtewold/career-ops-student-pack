@@ -94,7 +94,7 @@ test('P2 fill-plan live check: a closed posting frees its slot for the next rank
   const said = [];
   const isLive = async (r) => (r.company === 'Globex' ? 'dead' : 'unknown');
   const closed = [];
-  const res = await fillPlans({ paths: { root, dataDir, packRoot: PACK_ROOT }, rows, today: TODAY, limit: 2, deps: { fieldsFor: () => fields, headless: s.headless, buildResume: s.buildResume, atsCheck: s.atsCheck, isLive, closeRow: async (r) => closed.push(r.company) }, say: (l) => said.push(String(l)) });
+  const res = await fillPlans({ paths: { root, dataDir, packRoot: PACK_ROOT }, rows, today: TODAY, limit: 2, deps: { fieldsFor: () => fields, headless: s.headless, buildResume: s.buildResume, atsCheck: s.atsCheck, renderLetter: s.renderLetter, isLive, closeRow: async (r) => closed.push(r.company) }, say: (l) => said.push(String(l)) });
   assert.deepEqual(closed, ['Globex'], 'the dead row leaves Pending');
   assert.match(said.join('\n'), /Globex \| Software Engineering Intern: closed at the live check; the next ranked job takes its slot/);
   const links = res.ids.flatMap((id) => readBatch(dataDir, id).items.map((it) => it.link)).sort();

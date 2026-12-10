@@ -97,6 +97,10 @@ chrome_in_schedule: unset
 # LinkedIn saved searches the hourly fresh scan rotates through, at most 5; it still reads one page per hour in total.
 # Empty: one search per role archetype (the first 5).
 linkedin_searches: []
+# First day (MM-DD) of the 12-month recruiting cycle. A company and title in applications.md dated before the current
+# cycle's start no longer blocks that company's new posting under the same title (its own URL still does); a row with
+# no date always blocks. Default August 1, when the next summer's internships open.
+recruiting_cycle_start: "08-01"
 # Open postings the first hourly fresh scan of a board adds to Pending, newest first; the rest are only marked seen.
 fresh_first_scan: 25
 fresh_multi_page_boards: 15

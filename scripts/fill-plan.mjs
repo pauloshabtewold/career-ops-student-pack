@@ -64,7 +64,7 @@ import { dailyCap, referredContact } from './rank-queue.mjs';
 import { keyOfFromConfig } from '../lib/job-prefs.mjs';
 import { handlingAnswer, readHandling, readRules, ruleAnswer, ruleProblems } from '../lib/shared/answer-rules.mjs';
 import { savedProtectedAnswer } from '../lib/shared/protected-answer.mjs';
-import { DEFAULT_ORDER, EXIT_WAIT, buildResume, discardResume, promoteResume } from './build-resume.mjs';
+import { DEFAULT_ORDER, EXIT_WAIT, buildResume, discardResume, promoteResume, renderLetter } from './build-resume.mjs';
 import { sourceContacts, sourceWords, textLayerProblems } from './check-resume.mjs';
 import { ensureBaseLetter, markBaseShown, personalTies, writeCover, writingRules } from './cover.mjs';
 import { createFetchGate, fetchPosting } from './daily-triage.mjs';
@@ -819,7 +819,7 @@ export async function sessionDraft(plan, ctx) {
  * One plan per ranked row. row = { url, company, role, score, triage?, track, jobText? }; the plan's score is the 0-5
  * fit (fitScore) and rank keeps rank-queue's weighted score when the row has a triage score.
  * ctx = { root, dataDir, today, batchId?, item?, form: { url, fields, form?, submit? }, answers, candidate, cv, presets,
- *         config?, headless?, writeCover?, buildResume?, atsCheck?, fetchJob?, runner?, outDir? }.
+ *         config?, headless?, writeCover?, buildResume?, renderLetter?, atsCheck?, fetchJob?, runner?, outDir? }.
  * Returns { batchId, item, url, link, company, role, score, track, fields, formSelector?, submitSelector?, unknown,
  * blocked, uploads, cover, resume, jd, selfCheck, flags, inBatch }. flags and inBatch cover the resume and letter gates; the self-check result is reported in
  * selfCheck, and fillPlans batches an item only when inBatch and selfCheck.ok are both true. A read with a recorded form
@@ -999,19 +999,28 @@ export async function planRow(row, ctx) {
     }
     drafted = drafted.filter((d) => !flaggedLabels.has(d.label));
   }
+  // The final letter text (after the self-check fix) is rendered to the PDF the cover upload gets; a refused browser
+  // slot waits like a resume render, and a failed render keeps the job out rather than upload a plain-text letter.
+  let letterPdf = null;
+  if (cover.path && fields.some((f) => f.slot === 'cover')) {
+    const built = await (ctx.renderLetter ?? renderLetter)({ root, letter: cover.path, pdf: cover.path.replace(/\.txt$/i, '') + '.pdf', runner: ctx.runner, config: ctx.config ?? null });
+    if (built?.code === EXIT_WAIT) return { batchId: ctx.batchId ?? null, item: ctx.item ?? null, url: row.url, link: row.url, tab, company: row.company, role, wait: true, flags: [...flags, `cover letter PDF not rendered: ${built.error}`], unknown, blocked, selfCheck: { ok: false, fixed: [], flags: [] }, inBatch: false };
+    if (built?.code === 0 && built.pdf && existsSync(built.pdf)) letterPdf = built.pdf;
+    else flags.push(`cover letter PDF not rendered: ${built?.error ?? 'render failed'}`);
+  }
   // The exact package: the files uploaded are the saved ones, named Firstname_Lastname_resume.pdf.
   const resumeName = resumeFileName(candidate?.full_name ?? '');
   const resumeField = fields.find((f) => f.slot === 'resume');
   const record = packageRecord({ url: row.url, company: row.company, role, date: today, bulletIds: resume.bulletIds ?? [], letter: letterText, answers: drafted, talk });
   const pkg = savePackage({
-    dataDir, date: today, key: jdFileName(row.url).replace(/\.\w+$/, ''), record, resumePdf: resume.path, resumeText: resume.text, resumeName, letterPath: cover.path, letter: letterText,
+    dataDir, date: today, key: jdFileName(row.url).replace(/\.\w+$/, ''), record, resumePdf: resume.path, resumeText: resume.text, resumeName, letterPath: letterPdf, letter: letterText,
     answers: drafted, fields: check.plan.fields.filter((f) => f.value !== undefined && !f.drafted && !String(f.key ?? '').startsWith('eeo.')).map((f) => ({ label: f.label, value: f.value })), talk, maxBytes: sizeLimit(resumeField),
   });
   flags.push(...pkg.problems);
-  const uploads = fields.filter((f) => f.slot && f.selector).map((f) => ({ selector: f.selector, path: f.slot === 'resume' ? pkg.resume ?? resume.path : pkg.cover ?? cover.path })).filter((u) => u.path);
+  const uploads = fields.filter((f) => f.slot && f.selector).map((f) => ({ selector: f.selector, path: f.slot === 'resume' ? pkg.resume ?? resume.path : pkg.cover })).filter((u) => u.path);
   return {
     batchId: ctx.batchId ?? null, item: ctx.item ?? null, url: row.url, link: row.url, tab, company: row.company, role, score: fit, ...(row.triage !== undefined ? { rank: row.score } : {}), track: row.track,
-    fields: check.plan.fields, ...formRead, unknown, blocked, uploads, cover: pkg.cover ?? cover.path, resume: pkg.resume ?? resume.path, resumeText: resume.text, resumeChecks: resume.checks, tailoring: resume.tailoring, jd,
+    fields: check.plan.fields, ...formRead, unknown, blocked, uploads, cover: pkg.cover, ...(letterText ? { letter: letterText } : {}), resume: pkg.resume ?? resume.path, resumeText: resume.text, resumeChecks: resume.checks, tailoring: resume.tailoring, jd,
     drafted, traps, notes, talk, package: pkg.manifest, ...(pkg.full ? { full: pkg.full } : {}), ...(base?.shownNow ? { baseLetter: { path: base.path, text: base.text } } : {}), ...(needsAccount(row.url) ? { account: true } : {}),
     writingCalls: counter.calls + (cover.calls ?? 0),
     selfCheck: { ok: check.ok, fixed: check.fixed, flags: check.flags, notes: check.notes ?? [] }, flags, inBatch: flags.length === 0,
@@ -1068,8 +1077,10 @@ function defaultRows(paths, n) {
 export const UNREAD_PREVIEW = 'form not read yet (fields and cover letter are added before submit)';
 export const previewOf = (plan) => {
   if (!plan.fields?.length) return UNREAD_PREVIEW;
-  if (!plan.cover || !existsSync(plan.cover)) return 'no cover letter slot';
-  return readFileSync(plan.cover, 'utf8').split('\n').find((l) => l.length > 40) ?? '';
+  // plan.cover is the uploaded PDF; the letter text is plan.letter (a plan saved before it had one keeps its .txt).
+  const text = plan.letter ?? (plan.cover && !/\.pdf$/i.test(plan.cover) && existsSync(plan.cover) ? readFileSync(plan.cover, 'utf8') : '');
+  if (!text) return 'no cover letter slot';
+  return text.split('\n').find((l) => l.length > 40) ?? '';
 };
 
 async function planContext(paths, today, deps) {

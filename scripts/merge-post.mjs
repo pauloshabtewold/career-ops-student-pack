@@ -4,8 +4,8 @@
 //    data/blacklist.md, recording them in data/scan-history.tsv with that file's own column order
 // 2. joins sidecar tokens (src, imported, extid) into Pending notes where missing, because upstream's ingest
 //    keeps only title, url, company, location and salary
-// 3. skips staged rows whose company+title was applied to in applications.md, or sits on another employer board in
-//    Pending or earlier in the staging file; rows already in Pending are never removed
+// 3. skips staged rows whose company+title was applied to in applications.md in the current recruiting cycle, or sits
+//    on another employer board in Pending or earlier in the staging file; rows already in Pending are never removed
 // 4. skips Workday reposts of a requisition already known
 // 5. moves needs-url and aggregator-host rows to Flagged, job-alert rows included: the pack's Pending parser reads only
 //    http rows and nothing downstream honours a check=employer-url note, so the browser queue's flagged items, where
@@ -15,10 +15,12 @@
 //    check=url. Expanding here keeps url-key dedupe, liveness and triage on the employer address, and the expansion is
 //    done once, not on every fill-plan run.
 // Everything runs under the pipeline lock; the short links are expanded before it is taken, so a slow short-link host
-// never holds the lock. Usage: merge-post.mjs [--data-dir D] [--today D] [--dry-run]
+// never holds the lock. Usage: merge-post.mjs [--data-dir D] [--today D] [--cycle-start MM-DD] [--dry-run]
+// --cycle-start overrides config recruiting_cycle_start, which is read even with --today: the daily run, first-run and the
+// inbox pass pass only --today, and a cycle start they ignored would drop a title the student's setting reopens.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { parseArgs, runCli, isMain } from '../lib/args.mjs';
+import { UsageError, parseArgs, runCli, isMain } from '../lib/args.mjs';
 import { createClock } from '../lib/clock.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { LockTimeoutError, withLock } from '../lib/dir-lock.mjs';
@@ -26,7 +28,7 @@ import { appendLines, ensureSections, formatRow, getSection, parsePipeline, pars
 import { resolvePaths } from '../lib/paths.mjs';
 import { politeFetch } from '../lib/robots.mjs';
 import { blacklistDomains } from '../lib/shared/board-proposals.mjs';
-import { companyTitleKey, parseTracker, trackerIndex } from '../lib/shared/job-filters.mjs';
+import { CYCLE_START_RE, DEFAULT_CYCLE_START, companyTitleKey, cycleStart as cycleFromDay, parseTracker, trackerIndex } from '../lib/shared/job-filters.mjs';
 import { expandShortLink, isShortLink } from '../lib/shared/short-links.mjs';
 import { postingId } from '../lib/shared/url-key.mjs';
 import { loadSidecar, lookup } from '../lib/sidecar.mjs';
@@ -85,12 +87,12 @@ function tableFirstCells(text) {
     .filter((c) => !c.every((x) => /^:?-+:?$/.test(x)));
 }
 
-// Every URL in applications.md, and the company+title pairs applied to, the statuses the shared trackerIndex counts: a
-// SKIP, Discarded or Evaluated row is no application, and an annual internship comes back under the same title each
-// cycle (F-03), so only its URL blocks it.
-function applicationsKeys(text) {
+// Every URL in applications.md, and the company+title pairs applied to in the current recruiting cycle, the statuses the
+// shared trackerIndex counts: a SKIP, Discarded or Evaluated row is no application, and an annual internship comes back
+// under the same title each cycle (F-03), so a row from an earlier cycle blocks only its URL.
+function applicationsKeys(text, cycleFrom) {
   const urls = new Set([...text.matchAll(/https?:\/\/[^\s|)\]>]+/g)].map((m) => urlKey(m[0])).filter(Boolean));
-  return { urls, applied: trackerIndex(parseTracker(text)).applied };
+  return { urls, applied: trackerIndex(parseTracker(text), { cycleFrom }).applied };
 }
 
 export function blacklistMatcher(text) {
@@ -221,9 +223,9 @@ export async function expandStaged(stagingText, fetchFn) {
   return out;
 }
 
-export function plan({ doc, stagingText, applicationsText, blacklistText, sidecar, expansions = new Map(), today = '' }) {
+export function plan({ doc, stagingText, applicationsText, blacklistText, sidecar, expansions = new Map(), today = '', cycleStart = DEFAULT_CYCLE_START }) {
   const stats = { staged: 0, dupUrl: 0, dupCT: 0, workdayRepost: 0, blacklisted: 0, malformed: 0, joined: 0, flagged: 0, added: 0 };
-  const apps = applicationsKeys(applicationsText);
+  const apps = applicationsKeys(applicationsText, cycleFromDay(today, cycleStart));
   const blacklisted = blacklistMatcher(blacklistText);
   const blacklistedUrls = new Set([...blacklistText.matchAll(/https?:\/\/[^\s|)\]>]+/g)].map((m) => urlKey(m[0])).filter(Boolean));
   const known = { urls: new Set(apps.urls), applied: apps.applied, ct: new Map(), req: new Set(), blacklistedUrls };
@@ -272,7 +274,7 @@ function historyLine(row, columns, today) {
 }
 
 // fetchFn: fetch-shaped, for the short-link expansion only; politeFetch keeps robots.txt and the request gap.
-export async function mergePost({ dataDir, today, dryRun = false, lockOptions, fetchFn = null }) {
+export async function mergePost({ dataDir, today, dryRun = false, lockOptions, fetchFn = null, cycleStart = DEFAULT_CYCLE_START }) {
   const pipelineFile = join(dataDir, 'pipeline.md');
   const stagingFile = join(dataDir, 'pipeline.staging.md');
   const historyFile = join(dataDir, 'scan-history.tsv');
@@ -294,6 +296,7 @@ export async function mergePost({ dataDir, today, dryRun = false, lockOptions, f
         sidecar: { lookup: (url) => lookup(sidecarData, url) },
         expansions,
         today,
+        cycleStart,
       });
       if (dryRun) return { ...result, changes: result.changes.slice(0, 10) };
       writeAtomic(pipelineFile, serializePipeline(doc));
@@ -313,13 +316,25 @@ export async function mergePost({ dataDir, today, dryRun = false, lockOptions, f
 }
 
 async function main(argv = process.argv.slice(2), deps = {}) {
-  const { flags } = parseArgs(argv, { flags: {} });
+  const { flags } = parseArgs(argv, { flags: { 'cycle-start': 'string' } });
   const paths = resolvePaths({ root: flags.root, dataDir: flags.dataDir });
-  // With --today the config is never read. Missing config or empty timezone uses the host zone; a malformed one stops the run.
-  const today = flags.today ?? createClock({ timezone: (await loadStudentConfig({ root: paths.root }))?.timezone, nowFn: deps.now }).today();
+  // Missing config or empty timezone uses the host zone. Without --today a malformed config stops the run, as the day
+  // depends on its timezone; with --today only the cycle start is read, and losing the merge (the only path from the
+  // feeds to Pending) over an unrelated bad key costs more than one day on the default cycle start, which triage
+  // re-checks against the fixed config.
+  let config = null;
+  try {
+    config = await loadStudentConfig({ root: paths.root });
+  } catch (err) {
+    if (!flags.today) throw err;
+    console.error(`merge-post: config not read (${err.message}); using recruiting_cycle_start ${DEFAULT_CYCLE_START}`);
+  }
+  const today = flags.today ?? createClock({ timezone: config?.timezone, nowFn: deps.now }).today();
+  const cycleStart = flags.cycleStart ?? config?.recruiting_cycle_start ?? DEFAULT_CYCLE_START;
+  if (!CYCLE_START_RE.test(cycleStart)) throw new UsageError(`--cycle-start expects MM-DD, not ${cycleStart}`);
   let res;
   try {
-    res = await mergePost({ dataDir: paths.dataDir, today, dryRun: flags.dryRun });
+    res = await mergePost({ dataDir: paths.dataDir, today, dryRun: flags.dryRun, cycleStart });
   } catch (err) {
     if (!(err instanceof LockTimeoutError)) throw err;
     console.error(`merge-post: ${err.lockDir} is held by another process; nothing changed`);

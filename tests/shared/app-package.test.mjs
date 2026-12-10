@@ -8,15 +8,15 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { IDS_FILE, SHOW_FULL_FIRST, markSent, packageCount, savePackage, sentCount } from '../../lib/shared/app-package.mjs';
+import { IDS_FILE, SHOW_FULL_FIRST, coverFileName, letterHtml, markSent, packageCount, savePackage, sentCount } from '../../lib/shared/app-package.mjs';
 import { packageRecord } from '../../lib/shared/application-writing.mjs';
 
 function setup() {
   const dataDir = mkdtempSync(join(tmpdir(), 'pack-pkg-'));
   const pdf = join(dataDir, 'resume.pdf');
   writeFileSync(pdf, '%PDF-1.4 fake');
-  const letterPath = join(dataDir, 'letter.txt');
-  writeFileSync(letterPath, 'Body one.\n\nBody two.\n');
+  const letterPath = join(dataDir, 'letter.pdf');
+  writeFileSync(letterPath, '%PDF-1.4 fake letter');
   return { dataDir, pdf, letterPath, cleanup: () => rmSync(dataDir, { recursive: true, force: true }) };
 }
 
@@ -30,7 +30,8 @@ test('savePackage saves the files sent under their names, the manifest with ids,
       out.push(savePackage({ dataDir: t.dataDir, date: '2026-12-03', key: `k${n}`, record: rec(n), resumePdf: t.pdf, resumeText: '# Alex', resumeName: 'Alex_Sample_resume.pdf', letterPath: t.letterPath, letter: 'Body one.', answers: [{ label: 'Why Globex?', text: 'Because.' }], fields: [{ label: 'Phone', value: '555-0100' }], talk: { b1: 'Talk about the cache.' } }));
     }
     assert.ok(out[0].resume.endsWith('Alex_Sample_resume.pdf') && existsSync(out[0].resume));
-    assert.ok(out[0].cover.endsWith('Alex_Sample_cover_letter.txt') && existsSync(out[0].cover));
+    assert.ok(out[0].cover.endsWith('Alex_Sample_cover_letter.pdf') && existsSync(out[0].cover));
+    assert.equal(readFileSync(out[0].cover, 'utf8'), '%PDF-1.4 fake letter', 'the package holds the rendered letter PDF as it is');
     assert.deepEqual(out.map((o) => Boolean(o.full)), [true, true, true, true], 'nothing sent yet, so every plan is shown in full');
     assert.match(readFileSync(out[0].full, 'utf8'), /## Drafted answers[\s\S]*Why Globex\?[\s\S]*Because\./);
     const manifest = JSON.parse(readFileSync(out[0].manifest, 'utf8'));
@@ -75,4 +76,26 @@ test('the full view counts only sent applications: flagged or unapproved plans n
   } finally {
     t.cleanup();
   }
+});
+
+test('savePackage never attaches a plain-text letter: a .txt letterPath is named as a problem and not copied', () => {
+  const t = setup();
+  try {
+    const txt = join(t.dataDir, 'letter.txt');
+    writeFileSync(txt, 'Body one.\n');
+    const res = savePackage({ dataDir: t.dataDir, date: '2026-12-03', key: 'k', record: rec(1), resumePdf: t.pdf, resumeName: 'A_B_resume.pdf', letterPath: txt, letter: 'Body one.' });
+    assert.equal(res.cover, null);
+    assert.ok(!existsSync(join(res.dir, 'A_B_cover_letter.txt')) && !existsSync(join(res.dir, 'A_B_cover_letter.pdf')));
+    assert.match(res.problems.join('\n'), /cover letter letter\.txt is not a rendered PDF/);
+  } finally {
+    t.cleanup();
+  }
+});
+
+test('coverFileName follows the resume name, and letterHtml keeps the letter body as written, escaped, one paragraph per block', () => {
+  assert.equal(coverFileName('Alex_Sample_resume.pdf'), 'Alex_Sample_cover_letter.pdf');
+  assert.equal(coverFileName(), 'cover_letter.pdf');
+  const html = letterHtml('Dear team at A&B,\n\nI built <x> tools.\nLine two.\n\nAlex Sample\n');
+  assert.match(html, /<p>Dear team at A&amp;B,<\/p>\n<p>I built &lt;x&gt; tools\.<br>Line two\.<\/p>\n<p>Alex Sample<\/p>/);
+  assert.doesNotMatch(html, /<h1|<script/i, 'body only: no header block and no script');
 });

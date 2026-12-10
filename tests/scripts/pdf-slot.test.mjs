@@ -45,3 +45,33 @@ test('M-002 build-resume CLI exits 4 with one waiting line when the slot command
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// renderLetter: the cover letter upload as a PDF from the letter text, behind the same slot gate, through generate-pdf
+// with the cover kind and the cv fact gate skipped (the letter passed cover.mjs's own gate).
+test('renderLetter renders the letter text to a PDF through generate-pdf --kind=cover after the slot gate; a refused slot spawns nothing and returns 4; a failed render leaves no PDF', async () => {
+  const { renderLetter, EXIT_WAIT } = await import('../../scripts/build-resume.mjs');
+  const { existsSync, readFileSync } = await import('node:fs');
+  const dir = mkdtempSync(join(tmpdir(), 'pack-letter-pdf-'));
+  try {
+    const letter = join(dir, 'k.txt');
+    writeFileSync(letter, 'Dear team at A&B,\n\nI built <x> tools.\n\nCasey Sample\n');
+    const calls = [];
+    const runner = (cmd, args) => (calls.push(args), writeFileSync(args[2], '%PDF-1.4 fake'), { code: 0, stdout: '', stderr: '' });
+    const ok = renderLetter({ root: dir, letter, pdf: join(dir, 'k.pdf'), runner, env: { BROWSER_SLOT_CMD: 'fake-slot' }, runSlot: () => 0 });
+    assert.equal(ok.code, 0, ok.error);
+    assert.equal(calls.length, 1);
+    assert.ok(calls[0][0].endsWith('generate-pdf.mjs') && calls[0].includes('--kind=cover') && calls[0].includes('--skip-fact-check'));
+    assert.equal(readFileSync(ok.pdf, 'utf8'), '%PDF-1.4 fake');
+    assert.match(readFileSync(join(dir, 'k.html'), 'utf8'), /<p>Dear team at A&amp;B,<\/p>\n<p>I built &lt;x&gt; tools\.<\/p>\n<p>Casey Sample<\/p>/);
+    const busy = [];
+    const waited = renderLetter({ root: dir, letter, pdf: join(dir, 'w.pdf'), runner: (...a) => (busy.push(a), { code: 0 }), env: { BROWSER_SLOT_CMD: 'fake-slot' }, runSlot: () => 1 });
+    assert.equal(waited.code, EXIT_WAIT);
+    assert.equal(busy.length, 0);
+    const failed = renderLetter({ root: dir, letter, pdf: join(dir, 'f.pdf'), runner: () => ({ code: 1, stdout: '', stderr: '❌ Cover letter is 2 pages' }), env: {} });
+    assert.equal(failed.code, 1);
+    assert.match(failed.error, /2 pages/);
+    assert.ok(!existsSync(join(dir, 'f.pdf')) && !existsSync(join(dir, 'f.draft.pdf')));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
