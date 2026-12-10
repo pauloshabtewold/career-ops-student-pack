@@ -29,7 +29,7 @@ import { createClock } from '../lib/clock.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { runHeadless } from '../lib/headless.mjs';
 import { readActiveStyles, readLessons, readStyles, recordStyles } from '../lib/outreach-lessons.mjs';
-import { closedStage, contactRecords, inviteAccepted, lower, nextAction } from '../lib/outreach-state.mjs';
+import { closedStage, contactRecords, inviteAccepted, lastChannel, lower, nextAction } from '../lib/outreach-state.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { parsePipeline } from '../lib/pipeline-md.mjs';
 import { appendTsv, readTsv } from '../lib/tsv.mjs';
@@ -170,8 +170,15 @@ export function planDay({ queue, found, records, contactRows = [], actionRows = 
       const askReady = nextAction(c, { nowMs, openPostings: new Set([lower(r.company)]), referralAfter: OUTREACH_STYLES[stored]?.referralAfter }).action === 'referral-ask';
       const kind = linkedinKind({ accepted: inviteAccepted(c), replied: askReady, messaged: c.messages.length > 0, sameDay, jobId: p.jobId });
       const sheet = c.sheetStage;
-      if (kind === 'referral-ask' && !['referral-ask', 'referred'].includes(sheet)) jobs.push({ ...p, contact: { name: c.name, company: c.company }, channel: 'linkedin', kind, sameDay, ...(stored ? { style: stored } : {}) });
-      else if (kind === 'same-day') {
+      if (kind === 'referral-ask' && !['referral-ask', 'referred'].includes(sheet)) {
+        // The ask goes on the channel of the contact's last message (lib/outreach-state.mjs lastChannel): a contact the
+        // conversation ran with by email is asked by email, since linkedin-send refuses a message to someone who is not
+        // a connection. Styles are LinkedIn only, so an email ask carries none.
+        const via = lastChannel(actionRows, c.name, c.company);
+        if (via.channel === 'email' && !via.email) skipped.push({ company: r.company, reason: `referral ask to ${c.name} waits: their last email carries no logged address` });
+        else if (via.channel === 'email') jobs.push({ ...p, contact: { name: c.name, company: c.company, email: via.email }, channel: 'email', kind, sameDay });
+        else jobs.push({ ...p, contact: { name: c.name, company: c.company }, channel: 'linkedin', kind, sameDay, ...(stored ? { style: stored } : {}) });
+      } else if (kind === 'same-day') {
         const pick = styles ? pickStyle({ key, assigned: styles.assigned, active: styles.active, all: STYLE_IDS, messaged: c.messages.length > 0 || c.replies.length > 0 }) : { style: '' };
         jobs.push({ ...p, contact: { name: c.name, company: c.company }, channel: 'linkedin', kind, sameDay, ...(pick.style ? { style: pick.style, newStyle: pick.isNew } : {}) });
       }
@@ -186,7 +193,12 @@ export function planDay({ queue, found, records, contactRows = [], actionRows = 
     const p = posting(r);
     const people = found.filter((f) => lower(f.company) === lower(r.company) && !byKey.has(keyOf(f.name, f.company)) && !stops.has(keyOf(f.name, f.company)) && !waiting.has(keyOf(f.name, f.company)));
     const ranked = rankContacts(people.map((f) => ({ ...f, degree: Number(f.degree) || null, mutual: Number(f.mutual) || 0, known: f.source === 'known' })), { school, postingManager: r.manager ?? '' });
-    const li = active.has(`${lower(r.company)}|linkedin`) ? null : ranked.find((c) => c.kind !== 'university-recruiter' || !c.email);
+    // A 1st-degree search result is already a connection: linkedin-send refuses a connect to them (no Connect control),
+    // so one drafted here would come back every day. They get no connect, and the skip line names them.
+    const linkedinLane = (c) => c.kind !== 'university-recruiter' || !c.email;
+    const connected = active.has(`${lower(r.company)}|linkedin`) ? [] : ranked.filter((c) => linkedinLane(c) && c.degree === 1);
+    for (const c of connected) skipped.push({ company: r.company, reason: `${c.name} is already a 1st-degree connection, so no connect is drafted` });
+    const li = active.has(`${lower(r.company)}|linkedin`) ? null : ranked.find((c) => linkedinLane(c) && c.degree !== 1);
     // An address counts when it was sourced, or built from a domain pattern that resolveEmail proved (two samples, MX, bounce watch).
     const usable = (c) => c.email && (SOURCES.includes(c.email_source) || c.email_source === 'pattern');
     const mail = active.has(`${lower(r.company)}|email`) ? null : ranked.find((c) => c.kind === 'university-recruiter' && usable(c));
@@ -265,7 +277,7 @@ export function draftProblems(job, draft, { sources, sign, mutuals = [] }) {
   const kept = (x) => (p) => !IGNORED_FACT_KINDS.has(p.kind) && (p.kind !== 'scope-added' || FIRST_PERSON.test(x));
   const facts = [...new Set(sentences.flatMap((x) => checkBullet(source, x).problems.map(asAdded).filter(kept(x))).map(problemText))];
   const shape = job.channel === 'email'
-    ? checkEmail({ kind: job.kind, subject: draft.subject, body: draft.body, signature: sign, first: true, jobId: job.jobId, mutuals })
+    ? checkEmail({ kind: job.kind, subject: draft.subject, body: draft.body, signature: sign, first: true, jobId: job.jobId, role: job.title, company: job.company, mutuals })
     : checkLinkedIn({ kind: job.kind, text: linkedInText(job, draft.body), jobId: job.jobId, role: job.title, company: job.company, mutuals });
   return [...shape, ...facts];
 }

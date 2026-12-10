@@ -116,8 +116,8 @@ async function logObserved({ paths, actionRows, now, today }, action, who, key =
 
 const DRAFT_KIND = { thanks: 'thanks', 'invite-reply': 'invite-reply', reply: 'reply' };
 
-// True when outreach-state's due list holds a referral ask for this contact.
-const askDue = async (dataDir, who, now) => (await outreachState(dataDir, now)).due.some((d) => d.action === 'referral-ask' && lower(d.name) === lower(who.name) && lower(d.company) === lower(who.company));
+// outreach-state's due referral ask for this contact (with the channel it goes on), else undefined.
+const askDue = async (dataDir, who, now) => (await outreachState(dataDir, now)).due.find((d) => d.action === 'referral-ask' && lower(d.name) === lower(who.name) && lower(d.company) === lower(who.company));
 
 // One drafting call for one reply, in the contact's tone, checked like every outreach draft; held when it still fails.
 // A LinkedIn reply keeps the contact's stored conversation style; reply-watch only reads the styles ledger, since a style
@@ -239,9 +239,11 @@ export async function poll({ paths, config, today, now, input, messages: given =
     }
     // With this reply logged, outreach-state may now recommend the referral ask. A no-ask reply drafted here would take
     // that turn (once it is sent, no ask is due) or race the ask outreach-day drafts, so the outreach round drafts the
-    // ask instead. A call request still gets its times now.
-    if (reaction.draft === 'reply' && !reaction.proposeTimes && (await askDue(paths.dataDir, who, now))) {
-      notes.push(`${who.name} at ${who.company}: outreach-state recommends the referral ask now; the next outreach round drafts it, so no separate reply is drafted`);
+    // ask instead; the ask is the answer to this reply, on the channel of the contact's last message (email for a
+    // contact the conversation ran with by email). A call request still gets its times now.
+    const ask = reaction.draft === 'reply' && !reaction.proposeTimes ? await askDue(paths.dataDir, who, now) : undefined;
+    if (ask) {
+      notes.push(`${who.name} at ${who.company}: outreach-state recommends the referral ask now; the next outreach round drafts it ${ask.channel === 'email' ? 'by email' : 'on LinkedIn'} as the answer to this reply, so no separate reply is drafted`);
       continue;
     }
     const badName = contactNameProblem(who.name);

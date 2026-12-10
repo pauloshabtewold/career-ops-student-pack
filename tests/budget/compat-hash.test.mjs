@@ -110,8 +110,10 @@ test('M-002-S21 compat-hash --write rewrites only budgetSha256, keeping key orde
 // outreach-state never recommends a second ask) moved it again (was 20738026c83af96d...).
 // Review fix 2026-12-09 round 3 G4 (O-01: a referral-link send carries kind=referral-link so outreach-day stops
 // redrafting it; L-2: outreachRefusal exported for planRound) moved it again (was 6f62d9b91b9057b7...).
+// Review fix 2026-12-10 G4 (OU-04: the linkedin.pending of a referral-ask item carries ask=1, so an unconfirmed ask
+// counts as asked) moved it again (was e33a043187810c22...).
 test('M-001-S13-vuak keep: scripts/budget.mjs and compat.json budgetSha256 stay byte-identical', () => {
-  const PINNED = 'e33a043187810c2272d691f9195ff8ca3cf0da507671531c3f4fa54b1e40792a';
+  const PINNED = 'c70546867a91ef1791ef105dffec19273df53dfb93a2737b44806117c1ad84be';
   assert.equal(sha(join(PACK_ROOT, 'scripts', 'budget.mjs')), PINNED);
   assert.equal(JSON.parse(readFileSync(join(PACK_ROOT, 'compat.json'), 'utf8')).budgetSha256, PINNED);
 });

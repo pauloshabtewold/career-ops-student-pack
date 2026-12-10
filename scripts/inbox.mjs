@@ -521,7 +521,9 @@ function persist({ paths, flags, out, fresh, seenFile }) {
     const add = [...new Set(out.stagingRows)].filter((r) => !have.includes(r.replace(/; imported=[^;]*$/, '')));
     if (add.length) appendFileSync(stagingFile, `${have && !have.endsWith('\n') ? '\n' : ''}${add.join('\n')}\n`);
   }
-  const done = flags.proposeOnly ? [] : fresh.filter((m) => !out.failedIds.has(m.id));
+  // An alert message that staged no job stays unseen: alert-mail reads the same Gmail id with its full body and hands
+  // it to this step, which a seen mark would make skip it.
+  const done = flags.proposeOnly ? [] : fresh.filter((m) => !out.failedIds.has(m.id) && !out.unstagedAlerts.has(m.id));
   if (done.length) appendFileSync(seenFile, `${done.map((m) => m.id).join('\n')}\n`);
 }
 
@@ -570,6 +572,7 @@ export async function runInbox(argv, deps = {}) {
   const now = deps.now ?? Date.now;
   const classify = deps.classify ?? (flags.classifyOutcomes ? agentClassifier({ agent: config?.agent ?? 'claude', dataDir: paths.dataDir, today: clock.today(), deadline: now() + CLASSIFY_DEADLINE_MS, now }) : null);
   const t7On = deps.t7On ?? isOn('T7', { overrides: readOverrides(paths.root) });
+  out.unstagedAlerts = new Set(results.filter(({ c }) => c.kind === 'ignore' && c.alert).map(({ m }) => m.id));
   const env = { companies, flags, runner, paths, out, clock, classify, t7On, conflicted: conflictChecker(results), lookup: createLookup({ flags, deps, limits }) };
   env.outcomeConflicted = outcomeConflicts(results, env);
   env.outcomeCompanies = outcomeCompanySet(results, env);

@@ -12,10 +12,9 @@ import { isMain, parseArgs, runCli, UsageError } from '../lib/args.mjs';
 import { readActionLog } from '../lib/action-log.mjs';
 import { createClock } from '../lib/clock.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
-import { detailValue } from '../lib/action-log.mjs';
 import { companyKey } from '../lib/company-key.mjs';
 import { readStyles } from '../lib/outreach-lessons.mjs';
-import { contactRecords, followupsDue, isAppFollowup, isMessage, lower, nextAction, oneActivePerCompany, weeklySentBy, withPendingSends } from '../lib/outreach-state.mjs';
+import { contactRecords, followupsDue, lastChannel, lower, nextAction, oneActivePerCompany, weeklySentBy, withPendingSends } from '../lib/outreach-state.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { parsePipeline, sectionRows } from '../lib/pipeline-md.mjs';
 import { archiveMessage } from '../lib/thread-archive.mjs';
@@ -25,14 +24,6 @@ import { parseTsv } from '../lib/tsv.mjs';
 import { OUTREACH_STYLES } from '../lib/shared/outreach-text.mjs';
 
 const readIf = (f) => (existsSync(f) ? readFileSync(f, 'utf8') : '');
-
-// The channel of a contact's last message (email when it was a gmail.send, with its logged address), so their one
-// follow-up goes out the same way.
-function lastChannel(actions, name, company) {
-  const mine = actions.filter((r) => isMessage(r) && !isAppFollowup(r) && lower(r.target) === lower(name) && lower(r.company) === lower(company));
-  const last = mine.reduce((a, r) => (!a || r.ms >= a.ms ? r : a), null);
-  return last?.action === 'gmail.send' ? { channel: 'email', email: detailValue(last.detail, 'email') ?? '' } : { channel: 'linkedin' };
-}
 
 // Builds contact records from contacts.tsv joined with action-log.tsv (both through contactRecords, the helper budget.mjs
 // uses, so a contact known only from a logged linkedin.connect holds its company too) and returns the due actions (at
@@ -51,7 +42,8 @@ export async function outreachState(dataDir, now, { styles = readStyles(dataDir)
   const all = contacts
     .map((c) => ({ name: c.name, company: c.company, style: styleOf(c), ...nextAction(c, { nowMs, openPostings, referralAfter: OUTREACH_STYLES[styleOf(c)]?.referralAfter }) }))
     .filter((d) => !['stop', 'wait'].includes(d.action))
-    .map((d) => (d.action === 'follow-up' ? { ...d, ...lastChannel(actions, d.name, d.company) } : d));
+    // A follow-up and a referral ask go out on the channel of the contact's last message (lib/outreach-state.mjs lastChannel).
+    .map((d) => (d.action === 'follow-up' || d.action === 'referral-ask' ? { ...d, ...lastChannel(actions, d.name, d.company) } : d));
   return { due: oneActivePerCompany(all, contacts, nowMs), followups: followupsDue(actions, nowMs), weekly: weeklySentBy(actions, nowMs) };
 }
 

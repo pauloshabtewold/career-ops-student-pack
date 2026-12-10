@@ -861,10 +861,10 @@ function actionFrom({ command, positionals, flags }) {
   return action;
 }
 
-// The send (or the pending row of an email) of an approved referral-ask item. Its log row carries ask=1 and the send adds
+// The send (or the pending row, email or LinkedIn) of an approved referral-ask item. Its log row carries ask=1 and the send adds
 // a referral-ask row to contacts.tsv, so outreach-state stops recommending a second ask once the contact replies again
 // (repeatAskRefusal only holds while no reply came since), and the rank-queue hold and the style stats see the ask.
-const isAskItem = ({ flags, paths }, action) => ['linkedin.message', 'gmail.send', 'gmail.pending'].includes(action) && Boolean(flags.batchId) && readBatch(paths.dataDir, flags.batchId)?.items?.[flags.item - 1]?.action === 'referral-ask';
+const isAskItem = ({ flags, paths }, action) => ['linkedin.message', 'linkedin.pending', 'gmail.send', 'gmail.pending'].includes(action) && Boolean(flags.batchId) && readBatch(paths.dataDir, flags.batchId)?.items?.[flags.item - 1]?.action === 'referral-ask';
 // The send (or pending row) of an approved referral-link email carries kind=referral-link, which outreach-day planDay
 // reads to stop redrafting that email once it went out.
 const isReferralLinkItem = ({ flags, paths }, action) => ['gmail.send', 'gmail.pending'].includes(action) && Boolean(flags.batchId) && readBatch(paths.dataDir, flags.batchId)?.items?.[flags.item - 1]?.action === 'referral-link';
@@ -1115,7 +1115,9 @@ function logLinkedInPending(env) {
     return res.status === 'ok' ? null : res;
   };
   const note = flags.kind === 'linkedin.connect' && flags.length > 0 ? `note=${flags.length}` : '';
-  return logPendingRow(env, 'linkedin.pending', check, [`batch=${flags.batchId}`, `item=${flags.item}`, `kind=${flags.kind}`, note, `next_allowed=${new Date(clock.now().getTime() + drawGapMs(config, rng)).toISOString()}`]);
+  // ask=1 like gmail.pending: an unconfirmed click may have sent the referral ask, and withPendingSends keeps the detail,
+  // so outreach-state reads it as asked and recommends no second ask after the next reply.
+  return logPendingRow(env, 'linkedin.pending', check, [`batch=${flags.batchId}`, `item=${flags.item}`, `kind=${flags.kind}`, note, isAskItem(env, 'linkedin.pending') && 'ask=1', `next_allowed=${new Date(clock.now().getTime() + drawGapMs(config, rng)).toISOString()}`]);
 }
 
 // linkedin.fresh_search is logged before the page read, as a compare-and-set under the action-log lock: the fresh rows

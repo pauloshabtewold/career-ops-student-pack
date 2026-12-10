@@ -1,6 +1,6 @@
 # Outreach
 
-Read this when the user says "outreach", and in the first session of the day. It only applies while `switches.outreach` is `on` (drafts mode is below).
+Read this when the user says "outreach", and in the first session of the day. Contact outreach only applies while `switches.outreach` is `on` (drafts mode is below). Application follow-up emails go out in every switch state: the Gmail send steps below apply to them whatever the switch says (see the last paragraph of Drafts mode).
 
 ## One round per day
 
@@ -34,7 +34,7 @@ The first message gets to know the person: one specific, true reason for reachin
 
 ## Replies
 
-Every incoming reply gets a suggested answer drafted by the model. When lever T6 has a pass verdict, plain code sorts replies first: a thanks or a no needs no AI draft and is only listed; only replies that need an answer get one.
+Every incoming reply gets a suggested answer drafted by the model. When `outreach-state.mjs` recommends the referral ask for that contact, the ask is the answer: the next outreach round drafts it on the channel of the student's last message to them (email for a contact the student only emailed), and the reply watch says so instead of drafting a second message. When lever T6 has a pass verdict, plain code sorts replies first: a thanks or a no needs no AI draft and is only listed; only replies that need an answer get one.
 
 ## Who to contact
 
