@@ -15,7 +15,7 @@ import { CACHE_FILE, setupFlow } from '../../scripts/setup-flow.mjs';
 import { main as batchMain } from '../../scripts/batch.mjs';
 import { listBatches, readBatch, writeBatches } from '../../lib/batch-file.mjs';
 import { PACK_ROOT } from '../helpers/script-harness.mjs';
-import { echoReply } from '../helpers/tailor-stubs.mjs';
+import { echoReply, fakeLetterPdf } from '../helpers/tailor-stubs.mjs';
 import { fakeAgentBin, fakeAgentPath } from '../helpers/fake-agent-bin.mjs';
 
 // Every row with job text is tailored and reviewed: the tailoring call gets the identity echo, the review a clean
@@ -72,6 +72,7 @@ function fakes(dataDir, { letter = () => 'Dear hiring team at Example Robotics,\
         return { code: 0, html, pdf };
       },
       atsCheck: async () => ({ ok: true, problems: [] }),
+      renderLetter: fakeLetterPdf,
     },
   };
 }

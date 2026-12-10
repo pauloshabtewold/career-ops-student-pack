@@ -13,7 +13,7 @@ import { save as saveJd } from '../../lib/jd-store.mjs';
 import { fillPlans } from '../../scripts/fill-plan.mjs';
 import { autopilot } from '../../scripts/autopilot.mjs';
 import { PACK_ROOT } from '../helpers/script-harness.mjs';
-import { echoReply } from '../helpers/tailor-stubs.mjs';
+import { echoReply, fakeLetterPdf } from '../helpers/tailor-stubs.mjs';
 import { fakeAgentBin, fakeAgentPath } from '../helpers/fake-agent-bin.mjs';
 
 // Every row with job text is tailored and reviewed: the tailoring call gets the identity echo, the review a clean
@@ -66,6 +66,7 @@ const deps = (dataDir, extra = {}) => ({
     return { code: 0, html: join(opts.outDir, 'resume.html'), pdf: join(opts.outDir, 'resume.pdf') };
   },
   atsCheck: async () => ({ ok: true, problems: [] }),
+  renderLetter: fakeLetterPdf,
   ...extra,
 });
 

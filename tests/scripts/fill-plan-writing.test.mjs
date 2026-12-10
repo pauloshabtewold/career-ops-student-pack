@@ -80,7 +80,7 @@ function stubs({ replies }) {
     const n = s.calls.filter((c) => c.step !== 'review').length;
     return { text: replies[Math.min(n, replies.length) - 1](opts), usage: null, model: 'sonnet' };
   };
-  return { calls: s.calls, deps: { headless, buildResume: s.buildResume, atsCheck: s.atsCheck } };
+  return { calls: s.calls, deps: { headless, buildResume: s.buildResume, atsCheck: s.atsCheck, renderLetter: s.renderLetter } };
 }
 
 const ctxFor = (r, deps, extra = {}) => ({
@@ -103,11 +103,14 @@ test('P3-W1 one tailoring call writes the letter, the why-us answer within its l
   assert.equal(plan.fields.find((f) => f.name === 'source').value, 'Job board (LinkedIn, Indeed)', 'the dropdown takes the form option holding the saved answer');
   assert.ok(!plan.unknown.includes(WHY), 'a drafted answer is not asked');
   assert.ok(plan.unknown.includes(TRAP) && plan.traps.includes(TRAP), 'the trap is flagged and left to the student');
-  const letter = readFileSync(plan.cover, 'utf8').trim();
+  // plan.cover is the uploaded letter PDF; plan.letter is the text it was rendered from.
+  assert.equal(basename(plan.cover), 'Jordan_Testwell_cover_letter.pdf');
+  assert.match(readFileSync(plan.cover, 'utf8'), /^%PDF-/);
+  const letter = plan.letter.trim();
   assert.equal(letter.split('\n\n').length, 3);
   assert.ok(wordCount(letter) >= 200 && wordCount(letter) <= 250);
   assert.equal(basename(plan.resume), 'Jordan_Testwell_resume.pdf');
-  assert.deepEqual(plan.uploads.map((u) => basename(u.path)).sort(), ['Jordan_Testwell_cover_letter.txt', 'Jordan_Testwell_resume.pdf']);
+  assert.deepEqual(plan.uploads.map((u) => basename(u.path)).sort(), ['Jordan_Testwell_cover_letter.pdf', 'Jordan_Testwell_resume.pdf']);
   assert.ok(Object.keys(plan.talk).length >= 1, 'a talk note per bullet');
   const manifest = JSON.parse(readFileSync(plan.package, 'utf8'));
   assert.match(manifest.letterId, /^l[0-9a-f]{10}$/);

@@ -59,6 +59,8 @@ import { writeAtomic } from '../lib/tsv.mjs';
 import * as answerRules from '../lib/shared/answer-rules.mjs';
 import { commonPhrases } from '../lib/shared/application-writing.mjs';
 import { addMatches, eeoKey, isProtectedQuestion, questionKind, readLimit, resumeFileName } from '../lib/shared/form-answers.mjs';
+import { coverFileName } from '../lib/shared/app-package.mjs';
+import { EXIT_WAIT, renderLetter } from './build-resume.mjs';
 import { canReuseProtected } from '../lib/shared/protected-answer.mjs';
 import { formReadFromPage, pageFillScript, pageReadFormScript } from '../lib/shared/page-read-form.mjs';
 import { checkSessionAnswer, markSession, parseSource } from '../lib/shared/session-answer.mjs';
@@ -140,7 +142,8 @@ const coverSlot = (plan) => (plan.fields ?? []).find((f) => f.slot === 'cover') 
 function slotHoldsLetter(plan, slot) {
   if (slot.slot !== 'cover') return !empty(slot.value);
   const up = (plan.uploads ?? []).find((u) => u.selector === slot.selector);
-  return [up?.path, slot.value].some((p) => typeof p === 'string' && p && existsSync(p));
+  // Only a rendered PDF counts: a plain-text letter left by an older plan is replaced with the PDF.
+  return [up?.path, slot.value].some((p) => typeof p === 'string' && /\.pdf$/i.test(p) && existsSync(p));
 }
 
 function flagOf(field, eeo) {
@@ -466,8 +469,9 @@ function hold({ file, plan, item, label, what, reason, say }) {
 /**
  * letterItem({ paths, batchId, item, today, deps, now, say }) -> exit code. Writes the cover letter of an item whose
  * cover slot (a file upload, required or optional, or a cover text box) holds none, through cover.mjs writeCover with
- * the arguments fill-plan passes, so the same fact gate and repair apply. A file slot gets First_Last_cover_letter.txt
- * in the item's package folder; a text box gets the text. The letter text is never printed.
+ * the arguments fill-plan passes, so the same fact gate and repair apply. A file slot gets First_Last_cover_letter.pdf
+ * in the item's package folder, rendered from the letter text (build-resume.mjs renderLetter); a text box gets the text.
+ * A letter whose PDF cannot be rendered is held, never uploaded as text. The letter text is never printed.
  */
 export async function letterItem({ paths, batchId, item, today, deps = {}, now = () => new Date().toISOString(), say }) {
   const got = loadItem(paths, batchId, item);
@@ -513,8 +517,11 @@ export async function letterItem({ paths, batchId, item, today, deps = {}, now =
   if (textBox) {
     next = { ...plan, fields: plan.fields.map((f) => (f === slot ? { ...f, value: letter, letter: true, source: 'letter' } : f)), letter };
   } else {
-    const dest = join(dirname(plan.resume ?? file), resumeFileName(profile.candidate?.full_name).replace(/resume\.pdf$/, 'cover_letter.txt'));
-    copyFileSync(path, dest);
+    const dest = join(dirname(plan.resume ?? file), coverFileName(resumeFileName(profile.candidate?.full_name)));
+    const built = await (deps.renderLetter ?? renderLetter)({ root: paths.root, letter: path, pdf: path.replace(/\.txt$/i, '') + '.pdf', config });
+    if (built?.code === EXIT_WAIT) return held('waiting for a browser slot to render the letter PDF; run session-fill letter again');
+    if (built?.code !== 0 || !built.pdf || !existsSync(built.pdf)) return held(`cover letter PDF not rendered: ${built?.error ?? 'render failed'}`);
+    copyFileSync(built.pdf, dest);
     const uploads = [...(plan.uploads ?? []).filter((u) => u.selector !== slot.selector), { selector: slot.selector, path: dest }];
     next = { ...plan, fields: plan.fields.map((f) => (f === slot ? { ...f, value: dest, source: 'letter' } : f)), uploads, cover: dest, letter };
   }

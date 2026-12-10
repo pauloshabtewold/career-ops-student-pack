@@ -294,6 +294,11 @@ async function cmdRecord({ paths, flags, deps, say }) {
     say(`apply-gate: the read is from ${hostOf(read.url)}, not the form of this item (expected ${expected}); read the right tab. If this tab is the item's form at another address (a login step, a redirect or an embedded form), save that read with node student/scripts/session-fill.mjs import-read --read <file> --batch-id ${shellQuote(bid)} --item ${n}, then run record again`);
     return EXIT.refused;
   }
+  const notPdf = letterNotPdf(plan, read);
+  if (notPdf) {
+    say(`apply-gate: the cover letter upload ${notPdf} is not a PDF; every letter a form receives is the PDF rendered from the letter text. Run node student/scripts/session-fill.mjs letter --batch-id ${shellQuote(bid)} --item ${n}, attach the PDF it names, read again and rerun record`);
+    return EXIT.refused;
+  }
   const res = compareRead(plan, read);
   const { batchId, item } = flags;
   say(`apply-gate: item ${item} of ${batchId}: ${plan.company ?? ''} ${plan.role ?? ''}`.trimEnd());
@@ -343,6 +348,16 @@ const SALARY = /\b(salary|compensation|pay|wage|hourly rate|desired rate)\b/i;
 const EXPECTED_RESUME = /^[A-Z][A-Za-z0-9]*(_[A-Z][A-Za-z0-9]*)?_resume\.pdf$/;
 // Where an answer came from, in two groups: the student's own answer in this session, or a rule, a saved answer, the
 // profile, cv.md or a draft from their files.
+// Every letter a form receives is a PDF: the plan's letter upload (plan.cover is the package copy here) and any file the
+// page's cover slot holds must end in .pdf. Returns the first file name that does not, else null.
+export function letterNotPdf(plan, read) {
+  const isCoverFile = (f) => f && kindOf(f) === 'file' && (f.key === 'upload.cover_letter' || f.slot === 'cover');
+  const slots = (plan.fields ?? []).filter(isCoverFile);
+  const inSlot = (x) => /\bcover\b/i.test(String(x.label ?? '')) || slots.some((s) => (s.selector && x.selector === s.selector) || (s.label && x.label === s.label));
+  const planned = [plan.sent?.cover, plan.cover, ...slots.map((s) => s.value), ...(plan.uploads ?? []).filter((u) => u && inSlot(u)).map((u) => u.path)];
+  const onPage = (read?.fields ?? []).filter((f) => f && kindOf(f) === 'file' && inSlot(f)).flatMap((f) => f.files ?? []);
+  return [...planned, ...onPage].filter((p) => typeof p === 'string' && p.trim()).map(baseName).find((name) => !/\.pdf$/i.test(name)) ?? null;
+}
 const fromUser = (source) => /^user\b/.test(String(source ?? ''));
 const listOf = (labels) => (labels.length ? labels.map(cell).join('; ') : 'none');
 // A text box holding the letter: fill-plan marks it drafted 'cover', session-fill letter marks it letter: true.

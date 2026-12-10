@@ -1,6 +1,7 @@
 // scripts/session-fill.mjs letter: a cover slot with no letter gets one through a stubbed writeCover (the same arguments
-// fill-plan passes), copied into the package folder as First_Last_cover_letter.txt or pasted into a cover text box; a
-// held letter keeps the label in plan.unknown with its reason. Fake data only.
+// fill-plan passes), rendered to PDF (a stubbed renderLetter; the real one needs a browser) and copied into the package
+// folder as First_Last_cover_letter.pdf, or pasted into a cover text box; a held letter keeps the label in plan.unknown
+// with its reason. Fake data only.
 //
 // Run:  node --test tests/scripts/session-fill-letter.test.mjs
 
@@ -27,24 +28,36 @@ const stubCover = (calls, text = LETTER, extra = {}) => async (opts) => {
   writeFileSync(path, text);
   return { path, ...extra };
 };
-const deps = (calls, opts = {}) => ({ writeCover: stubCover(calls, opts.text, opts.extra), usageCapStatus: async () => ({ calls: opts.used ?? 0, stop: false, cap: { callsPerDay: 10 } }), ensureBaseLetter: () => ({ text: 'base' }) });
+// The letter PDF stand-in: records the call and writes '%PDF-1.4' plus the letter text at pdf, or returns opts.render.
+const stubRender = (renders, result = null) => async (opts) => {
+  renders.push(opts);
+  if (result) return result;
+  writeFileSync(opts.pdf, `%PDF-1.4\n${readFileSync(opts.letter, 'utf8')}`);
+  return { code: 0, pdf: opts.pdf, error: null };
+};
+const deps = (calls, opts = {}) => ({ writeCover: stubCover(calls, opts.text, opts.extra), renderLetter: stubRender(opts.renders ?? [], opts.render), usageCapStatus: async () => ({ calls: opts.used ?? 0, stop: false, cap: { callsPerDay: 10 } }), ensureBaseLetter: () => ({ text: 'base' }) });
 const letter = ['letter', '--batch-id', BATCH, '--item', '1', '--today', '2026-12-07'];
 
 // M-002-S19
-test('M-002-S19 normal: an optional cover upload with no letter gets First_Last_cover_letter.txt in the package folder, set as the upload, and plan.session is marked', async () => {
+test('M-002-S19 normal: an optional cover upload with no letter gets First_Last_cover_letter.pdf (rendered from the letter text) in the package folder, set as the upload, and plan.session is marked', async () => {
   const r = sessionRoot({ plan: withCoverUpload });
   try {
     saveJd(r.dataDir, URL, 'Example Robotics builds warehouse robots and hires interns.');
     const calls = [];
-    assert.equal(await r.run(letter, deps(calls)), 0);
+    const renders = [];
+    assert.equal(await r.run(letter, deps(calls, { renders })), 0);
     assert.equal(calls.length, 1);
     assert.equal(calls[0].company, 'Example Robotics');
     assert.equal(calls[0].callsLeft, 2);
     assert.deepEqual(calls[0].limit, {});
+    assert.equal(renders.length, 1, 'the letter text file is rendered once');
+    assert.equal(basename(renders[0].letter), 'example-robotics.txt');
     const plan = r.read();
-    const dest = join(r.work, 'Jordan_Testwell_cover_letter.txt');
+    const dest = join(r.work, 'Jordan_Testwell_cover_letter.pdf');
     assert.equal(plan.cover, dest);
-    assert.equal(readFileSync(dest, 'utf8'), LETTER);
+    assert.equal(readFileSync(dest, 'utf8'), `%PDF-1.4\n${LETTER}`, 'the upload is the PDF of the same letter text');
+    assert.ok(!existsSync(join(r.work, 'Jordan_Testwell_cover_letter.txt')), 'no plain-text letter is put up for upload');
+    assert.equal(plan.letter, LETTER);
     assert.deepEqual(plan.uploads.find((u) => u.selector === '#cover_letter'), { selector: '#cover_letter', path: dest });
     assert.equal(plan.fields.find((f) => f.selector === '#cover_letter').value, dest);
     assert.deepEqual(plan.session.fields, ['First Name', 'Cover Letter']);
@@ -119,9 +132,52 @@ test('M-002-S23 error: no posting text, a usage cap, a flagged letter and a lett
       assert.ok(r.lines.includes(`session-fill: held: item 1 (Example Robotics | Software Engineering Intern): cover letter not written: ${reason}`), r.lines.join('\n'));
       assert.equal(after.cover, undefined);
       assert.ok(!existsSync(join(r.work, 'Jordan_Testwell_cover_letter.txt')));
+      assert.ok(!existsSync(join(r.work, 'Jordan_Testwell_cover_letter.pdf')));
       assert.equal(basename(r.planFile), '1.json');
     } finally {
       r.cleanup();
     }
+  }
+});
+
+test('a letter whose PDF cannot be rendered is held, and a busy browser slot holds it too; no letter of any kind is set as the upload', async () => {
+  const cases = [
+    ['cover letter PDF not rendered: generate-pdf failed', { code: 1, pdf: null, error: 'generate-pdf failed' }],
+    ['waiting for a browser slot to render the letter PDF; run session-fill letter again', { code: 4, pdf: null, error: 'waiting for a browser slot' }],
+  ];
+  for (const [reason, render] of cases) {
+    const r = sessionRoot({ plan: withCoverUpload });
+    try {
+      saveJd(r.dataDir, URL, 'Example Robotics builds warehouse robots.');
+      assert.equal(await r.run(letter, deps([], { render })), 4, reason);
+      const after = r.read();
+      assert.ok(after.unknown.includes('Cover Letter'), reason);
+      assert.ok(after.notes.includes(`cover letter not written: ${reason}`), after.notes.join('\n'));
+      assert.equal(after.cover, undefined);
+      assert.ok(!(after.uploads ?? []).some((u) => u.selector === '#cover_letter'));
+      assert.ok(!existsSync(join(r.work, 'Jordan_Testwell_cover_letter.txt')) && !existsSync(join(r.work, 'Jordan_Testwell_cover_letter.pdf')));
+    } finally {
+      r.cleanup();
+    }
+  }
+});
+
+test('a plain-text letter left in the cover upload by an older plan does not count as the letter in place: the PDF replaces it', async () => {
+  const r = sessionRoot({ plan: (dir) => {
+    const p = withCoverUpload(dir);
+    const old = join(dir, 'Jordan_Testwell_cover_letter.txt');
+    writeFileSync(old, LETTER);
+    return { ...p, cover: old, uploads: [...(p.uploads ?? []), { selector: '#cover_letter', path: old }], fields: p.fields.map((f) => (f.selector === '#cover_letter' ? { ...f, value: old } : f)) };
+  } });
+  try {
+    saveJd(r.dataDir, URL, 'Example Robotics builds warehouse robots.');
+    const calls = [];
+    assert.equal(await r.run(letter, deps(calls)), 0);
+    assert.equal(calls.length, 1);
+    const plan = r.read();
+    assert.equal(basename(plan.cover), 'Jordan_Testwell_cover_letter.pdf');
+    assert.deepEqual(plan.uploads.filter((u) => u.selector === '#cover_letter').map((u) => basename(u.path)), ['Jordan_Testwell_cover_letter.pdf']);
+  } finally {
+    r.cleanup();
   }
 });

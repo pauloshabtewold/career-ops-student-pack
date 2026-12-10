@@ -12,10 +12,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { makePdf } from '../helpers/mini-pdf.mjs';
 import { PACK_ROOT } from '../helpers/script-harness.mjs';
-import { bulletLines, tailorStubs } from '../helpers/tailor-stubs.mjs';
+import { bulletLines, fakeLetterPdf, tailorStubs } from '../helpers/tailor-stubs.mjs';
 
 const labelOf = (u) => (typeof u === 'string' ? u : u?.label ?? u?.question ?? '');
 const GH_URL = 'https://boards.greenhouse.io/examplerobotics/jobs/1001';
@@ -107,7 +107,7 @@ function fakes({ root, dataDir, failCheck = null, realResume = false, reply = nu
     rec.check.push(opts);
     return failCheck ? { ok: false, problems: [failCheck] } : { ok: true, problems: [] };
   };
-  return { rec, ctx: { root, dataDir, today: '2026-11-03', batchId: '2026-11-03-apply-1', item: 1, answers: ANSWERS, candidate: CANDIDATE, cv: CV, presets: ['software-cs'], headless, writeCover, buildResume, ...(failCheck !== undefined && failCheck !== 'real' ? { atsCheck } : {}) } };
+  return { rec, ctx: { root, dataDir, today: '2026-11-03', batchId: '2026-11-03-apply-1', item: 1, answers: ANSWERS, candidate: CANDIDATE, cv: CV, presets: ['software-cs'], headless, writeCover, buildResume, renderLetter: fakeLetterPdf, ...(failCheck !== undefined && failCheck !== 'real' ? { atsCheck } : {}) } };
 }
 
 const row = (score, n = 1001) => ({ url: `https://boards.greenhouse.io/examplerobotics/jobs/${n}`, company: 'Example Robotics', role: 'Software Engineering Intern', score, track: 'swe-intern', jobText: JOB_TEXT });
@@ -170,6 +170,32 @@ test('M-002-S14-osdr a 3.6 row with job text is tailored, and a form with a cove
     assert.equal(noSlot.rec.cover.length, 0, 'no letter without a cover slot');
     assert.ok(!plain.cover, `no cover path: ${plain.cover}`);
     assert.deepEqual(filesUnder(join(root, 'data-bare')).filter((f) => /letter|cover/i.test(f)), []);
+  }));
+
+// Every letter a form receives is a PDF: the cover upload is the PDF rendered from the final letter text, and a render
+// that fails keeps the job out with no letter uploaded at all, never the .txt.
+test('a cover slot gets the letter PDF rendered from the letter text; a failed letter render flags the job and uploads no letter', () =>
+  withRoot(async ({ root, dataDir }) => {
+    const { planRow } = await import('../../scripts/fill-plan.mjs');
+    const r = row(4.2, 1016);
+    const good = fakes({ root, dataDir });
+    const renders = [];
+    const plan = await planRow(r, { ...good.ctx, renderLetter: async (o) => (renders.push(o), fakeLetterPdf(o)), form: { url: r.url, fields: GH_FIELDS } });
+    assert.equal(renders.length, 1);
+    assert.match(basename(renders[0].letter), /\.txt$/, 'the render reads the letter text file');
+    assert.equal(basename(plan.cover), 'Jordan_Testwell_cover_letter.pdf');
+    assert.ok(plan.uploads.some((u) => u.path === plan.cover), 'the PDF is the cover upload');
+    assert.ok(readFileSync(plan.cover, 'utf8').endsWith(readFileSync(renders[0].letter, 'utf8')), 'the PDF carries the final letter text');
+    assert.ok(plan.letter && readFileSync(renders[0].letter, 'utf8').trim() === plan.letter, 'plan.letter is the text the PDF was rendered from');
+
+    const r2 = row(4.2, 1017);
+    const bad = fakes({ root, dataDir: join(root, 'data-bad') });
+    mkdirSync(join(root, 'data-bad'));
+    const flagged = await planRow(r2, { ...bad.ctx, renderLetter: async () => ({ code: 1, pdf: null, error: 'Cover letter is 2 pages' }), form: { url: r2.url, fields: GH_FIELDS } });
+    assert.equal(flagged.inBatch, false);
+    assert.ok(flagged.flags.includes('cover letter PDF not rendered: Cover letter is 2 pages'), flagged.flags.join('\n'));
+    assert.ok(!flagged.cover, `no letter upload: ${flagged.cover}`);
+    assert.ok(!flagged.uploads.some((u) => /cover_letter|\.txt$/.test(u.path)), JSON.stringify(flagged.uploads));
   }));
 
 // M-002-S31-osdr
