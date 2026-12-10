@@ -648,10 +648,15 @@ export const reviewWith = (deps, { cv, agent, dataDir, date }) => async (plan) =
   // No letter means the form has no cover slot (a form with one gets a letter or is held before the review).
   const coverSlot = Boolean(String(cover).trim());
   const res = await (deps.headless ?? runHeadless)({ agent, prompt: buildReviewPrompt({ cv: withTies(cv, deps.ties), posting: plan.jobText, resume: plan.resumeText ?? '', cover, drafts, coverSlot }), step: 'review', feature: 'H2', dataDir, date });
-  // A REVISE whose only findings are no-op edits or cover lines for a form with no cover slot holds nothing.
-  const { held, ignored } = reviewFindings(res.text, { coverSlot });
-  const ok = /VERDICT:\s*CLEAN/.test(res.text) || (/VERDICT:\s*REVISE/.test(res.text) && ignored.length > 0 && held.length === 0);
-  const flagged = flaggedAnswers(held.join('\n')).map((id) => drafts.find((d) => d.id === id)?.label).filter(Boolean);
+  // A REVISE whose only findings are no-op edits, cover lines for a form with no cover slot, or EDITs of drafted answers
+  // (dropped and asked below) holds nothing; an UNGROUNDED line holds even beside a CLEAN verdict. An answer EDIT whose
+  // [aN] names no draft cannot be dropped, so it holds.
+  const { held: found, ignored, asked: edits } = reviewFindings(res.text, { coverSlot });
+  const ids = new Set(drafts.map((d) => d.id));
+  const asked = edits.filter((l) => flaggedAnswers(l).some((id) => ids.has(id)));
+  const held = [...found, ...edits.filter((l) => !asked.includes(l))];
+  const ok = held.length === 0 && (/VERDICT:\s*CLEAN/.test(res.text) || (/VERDICT:\s*REVISE/.test(res.text) && ignored.length + asked.length > 0));
+  const flagged = flaggedAnswers([...held, ...asked].join('\n')).map((id) => drafts.find((d) => d.id === id)?.label).filter(Boolean);
   return { ok, flagged, notes: ok ? [] : held.slice(0, 3) };
 };
 

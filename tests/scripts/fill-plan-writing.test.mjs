@@ -267,6 +267,17 @@ test('P3-W7b a review line with a list prefix ("- UNGROUNDED answer") still drop
   assert.equal(plan.selfCheck.ok, false);
 });
 
+test('AP-2 a weak answer the reviewer EDITs (no ungrounded claim) is dropped and asked, and the plan still enters the batch', async (t) => {
+  const r = scratch(t);
+  const s = stubs({ replies: [(o) => reply(o.prompt)] });
+  const headless = async (opts) => (opts.step === 'review' ? { text: 'GROUNDED answer | [a1] Python scheduling tool | SOURCE: CV | QUOTE: built a Python scheduling tool\nEDIT answer | [a1] FIND: that matters to me | REPLACE: | WHY: does not say why this company\nVERDICT: REVISE', usage: null, model: 'sonnet' } : s.deps.headless(opts));
+  const plan = await planRow(row(), ctxFor(r, { ...s.deps, headless }));
+  assert.equal(plan.fields.find((f) => f.label === WHY).value, undefined, 'the weak answer is not filled');
+  assert.ok(plan.unknown.includes(WHY), 'it is asked');
+  assert.equal(plan.selfCheck.ok, true, JSON.stringify(plan.selfCheck.flags));
+  assert.equal(plan.inBatch, true);
+});
+
 test('P3-W8 only a cover-letter slot gets the letter; a recommendation or reference upload is left for the student', async (t) => {
   const r = scratch(t);
   const fields = [...FIELDS.slice(0, 4), { label: 'Letter of recommendation', name: 'rec', type: 'file' }, { label: 'Reference letter (optional)', name: 'ref', type: 'file' }];

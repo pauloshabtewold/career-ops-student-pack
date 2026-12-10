@@ -80,3 +80,27 @@ test('AP-1 bank.mjs add for an entry with no cv bullets is placed under that ent
     r.cleanup();
   }
 });
+
+// AP-2: the reviewer prompt asks for EDIT lines only where code acts on them, and code acts on each kind.
+test('AP-2 the review prompt asks for no keyword or style EDITs and says a weak answer is dropped and asked', async () => {
+  const { buildReviewPrompt } = await import('../../scripts/review-app.mjs');
+  const p = buildReviewPrompt({ cv: 'cv', posting: 'p', resume: 'r', cover: 'c', drafts: [{ id: 'a1', label: 'Why us?', text: 'Because.' }] });
+  assert.doesNotMatch(p, /a required keyword the CV supports/);
+  assert.match(p, /Do not write an EDIT to add a keyword/);
+  assert.match(p, /EDIT answer \| \[a1\]/);
+});
+
+test('AP-2 reviewWith: a weak-answer EDIT drops and asks without holding; an ungrounded claim still holds', async () => {
+  const { reviewWith } = await import('../../scripts/fill-plan.mjs');
+  const plan = { fields: [{ label: 'Why us?', drafted: 'answer', value: 'Because I like it.' }], jobText: 'posting', resumeText: 'resume', letter: 'Dear team, a letter.' };
+  const run = (text) => reviewWith({ headless: async () => ({ text }) }, { cv: '# X\n\n- Python', agent: 'claude', dataDir: '/nonexistent', date: '2026-12-10' })(plan);
+  const weak = await run('EDIT answer | [a1] FIND: Because I like it. | REPLACE: | WHY: does not answer the question\nVERDICT: REVISE');
+  assert.equal(weak.ok, true, JSON.stringify(weak.notes));
+  assert.deepEqual(weak.flagged, ['Why us?']);
+  const fabricated = await run('UNGROUNDED answer | [a1] led a team of 8 | WHY: not in CV\nVERDICT: REVISE');
+  assert.equal(fabricated.ok, false);
+  assert.deepEqual(fabricated.flagged, ['Why us?']);
+  assert.equal((await run('UNGROUNDED resume | led a team of 8 | WHY: not in CV\nVERDICT: REVISE')).ok, false);
+  assert.equal((await run('EDIT answer | no id here | FIND: x | REPLACE: y | WHY: z\nVERDICT: REVISE')).ok, false, 'an answer EDIT naming no draft cannot be dropped, so it holds');
+  assert.equal((await run('VERDICT: REVISE')).ok, false);
+});

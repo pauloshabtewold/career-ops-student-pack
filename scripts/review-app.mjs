@@ -55,11 +55,14 @@ export function buildReviewPrompt({ cv, posting, resume, cover = '', answers = '
     '- Every factual claim about the student in the drafts (employer, title, dates, degree, GPA, skills, numbers, awards, projects) gets exactly one GROUNDED or UNGROUNDED line.',
     '- A claim is GROUNDED only when CV or ANSWERS states it. A paraphrase that adds a number, a tool or a scope is UNGROUNDED.',
     '- Every UNGROUNDED claim gets an EDIT that removes it or restates it as CV or ANSWERS has it; if neither is possible, the EDIT replaces it with nothing.',
-    '- Other EDIT lines fix a mismatch with the posting (a required keyword the CV supports, an unanswered question, a wrong company or role name) or a plain error. Skip style preferences.',
+    '- Other EDIT lines fix only a plain error: a wrong company or role name, a wrong date, a broken sentence. Do not write an EDIT to add a keyword, change emphasis or improve style: the drafts are final, no code applies a suggestion, and any such EDIT holds the application.',
     '- FIND must be copied exactly from the draft so it can be matched; REPLACE may use only facts from CV and ANSWERS.',
     '- VERDICT is CLEAN only when there is no UNGROUNDED line and no EDIT.',
     ...(coverSlot ? [] : ['- This form has no cover letter slot, so COVER is empty on purpose. Write no EDIT, GROUNDED or UNGROUNDED line for a cover letter, and do not ask for one.']),
-    ...(drafts.length ? ['- For an answer, start the claim with its [id] (for example `UNGROUNDED answer | [a1] <claim> | WHY: ...`). A story, experience or feeling about the student that CV and ANSWERS do not state is UNGROUNDED, even in plain words.'] : []),
+    ...(drafts.length ? [
+      '- For an answer, start the claim with its [id] (for example `UNGROUNDED answer | [a1] <claim> | WHY: ...`). A story, experience or feeling about the student that CV and ANSWERS do not state is UNGROUNDED, even in plain words.',
+      '- An answer that does not answer its question, or is too weak to send, gets one `EDIT answer | [a1] FIND: ... | REPLACE: ... | WHY: ...` line: that answer is dropped and the student answers it, and the application goes on.',
+    ] : []),
     '',
     ...fence('CV', cv),
     ...fence('POSTING', parts.posting),
@@ -73,21 +76,26 @@ export function buildReviewPrompt({ cv, posting, resume, cover = '', answers = '
 // A review line without the list marker or quote a model may put before it ("- UNGROUNDED ...", "1. EDIT ...").
 export const reviewLine = (line) => String(line ?? '').trim().replace(/^(?:[-*>•]|\d+[.)])\s*/, '').replace(/^\*\*|\*\*$/g, '');
 
-// The findings of a review reply that hold the application: UNGROUNDED and EDIT lines, without an EDIT whose REPLACE
-// equals its FIND (it changes nothing) and, when the form has no cover slot, without any cover line (there is no letter
-// to change). ignored lists the dropped lines.
+// The findings of a review reply. held hold the application: every UNGROUNDED line (an invented claim is stopped
+// wherever it is) and every resume or cover EDIT (the prompt asks for those only to fix a plain error, and no code
+// applies one), without an EDIT whose REPLACE equals its FIND (it changes nothing) and, when the form has no cover slot,
+// without any cover line (there is no letter to change). asked are EDIT lines on a drafted answer [aN]: that answer is
+// dropped and asked (flaggedAnswers) and the application goes on. ignored lists the dropped lines.
 export function reviewFindings(text, { coverSlot = true } = {}) {
   const held = [];
   const ignored = [];
+  const asked = [];
   for (const raw of String(text ?? '').split('\n')) {
     const line = reviewLine(raw);
     if (!/^(?:UNGROUNDED|EDIT)\b/i.test(line)) continue;
-    const edit = /^EDIT\s+\S+\s*\|\s*FIND:\s*(.*?)\s*\|\s*REPLACE:\s*(.*?)\s*(?:\|\s*WHY:.*)?$/i.exec(line);
+    const edit = /^EDIT\s+\S+\s*\|\s*(?:\[a\d+\]\s*)?FIND:\s*(.*?)\s*\|\s*REPLACE:\s*(.*?)\s*(?:\|\s*WHY:.*)?$/i.exec(line);
     const noop = edit && edit[1].replace(/\s+/g, ' ') === edit[2].replace(/\s+/g, ' ');
     const absentCover = !coverSlot && /^(?:UNGROUNDED|EDIT)\s+cover\b/i.test(line);
-    (noop || absentCover ? ignored : held).push(line);
+    if (noop || absentCover) ignored.push(line);
+    else if (/^EDIT\s+answer\b[^[]*\[a\d+\]/i.test(line)) asked.push(line);
+    else held.push(line);
   }
-  return { held, ignored };
+  return { held, ignored, asked };
 }
 
 // The draft answer ids a review reply marks UNGROUNDED or EDITs (`UNGROUNDED answer | [a1] ...`).
