@@ -375,20 +375,27 @@ export function fitExtras(cvText, rankedIds, jobText = '') {
   return { text: lines.filter((_, i) => !gone.has(i)).join('\n'), dropped };
 }
 
+// How many lines a drop count leaves out: the lowest-ranked bullets plus, from the first drop on, the fitExtras projects
+// and section.
+const fitDropped = (fit, drops) => dropIds(fit.base, fit.ranked, drops).length + (drops > 0 ? fitExtras(fit.base, fit.ranked, fit.jobText).dropped.length : 0);
+
 // Renders with the fit's drop count; while the render fails only on page overflow, one more lowest-ranked bullet drops
-// and it renders again, until it fits, the cap is reached or every entry is down to its last bullet. A resume that
-// already fits keeps every bullet.
+// and it renders again, until it fits, the cap is reached or the next count leaves nothing more out. A count that drops
+// only an unranked project or the Interests section still runs (every entry may already be down to its last bullet):
+// the page needs room and those go before a job is held, as in personal fill-plan. A resume that already fits keeps
+// every bullet.
 async function renderFitting(ctx, fit, passed) {
   let out = await renderAndCheck(ctx, fitText(fit, passed));
-  while (!out.wait && out.overflow && fit.drops < fit.cap && dropIds(fit.base, fit.ranked, fit.drops + 1).length > fit.drops) {
+  while (!out.wait && out.overflow && fit.drops < fit.cap && fitDropped(fit, fit.drops + 1) > fitDropped(fit, fit.drops)) {
     fit.drops += 1;
     out = await renderAndCheck(ctx, fitText(fit, passed));
   }
   return out;
 }
 
-// The hold reason for a render that still fails: an overflow names the page fit's drops and cap.
-const failReason = (out, fit) => (out.overflow ? `resume still ${out.overflow.pages} pages after the page fit left out ${fit.drops} bullet(s) (resume.max_drops ${fit.cap})` : `resume failed ATS check ${out.problems[0]}`);
+// The hold reason for a render that still fails: an overflow names the bullets the page fit left out and the cap (a
+// count spent only on projects or Interests left out no bullet).
+const failReason = (out, fit) => (out.overflow ? `resume still ${out.overflow.pages} pages after the page fit left out ${dropIds(fit.base, fit.ranked, fit.drops).length} bullet(s) (resume.max_drops ${fit.cap})` : `resume failed ATS check ${out.problems[0]}`);
 
 // Runs one step of a job's plan: a HeldError or a reached usage cap ends the job held ({ held: reason }), not the run.
 async function heldOn(fn) {
