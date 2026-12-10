@@ -6,13 +6,15 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { plan as mergePlan } from '../../scripts/merge-post.mjs';
 import { freeFilters } from '../../scripts/daily-triage.mjs';
 import { parsePipeline, sectionRows } from '../../lib/pipeline-md.mjs';
 import { parseConfig } from '../../lib/config.mjs';
-import { cycleStart, inCycle, parseTracker, trackerIndex } from '../../lib/shared/job-filters.mjs';
+import { ingestSteps } from '../../lib/ingest.mjs';
+import { appliedLine, recordApplied } from '../../lib/shared/applied-row.mjs';
+import { CYCLE_START_RE, cycleStart, inCycle, parseTracker, trackerIndex } from '../../lib/shared/job-filters.mjs';
 
 const PACK = fileURLToPath(new URL('../../', import.meta.url));
 const GH = 'https://job-boards.greenhouse.io/globex/jobs';
@@ -117,4 +119,84 @@ test('merge-post CLI: --cycle-start is honoured and a malformed value exits 2', 
   const open = run([]);
   assert.equal(open.status, 0, open.stderr);
   assert.equal(JSON.parse(open.stdout.split('\n')[0]).added, 1);
+});
+
+// The daily run, first-run and backfill merge through ingestSteps, and the inbox pass, all with --today only.
+test('daily ingest merge-post: the configured recruiting_cycle_start applies; an unreadable config merges on the default with a warning', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'cycle-ingest-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const data = join(root, 'data');
+  mkdirSync(data);
+  mkdirSync(join(root, 'config'));
+  const stderr = [];
+  const runner = (cmd, args, opts) => {
+    const r = spawnSync(cmd, args, { ...opts, encoding: 'utf8' });
+    stderr.push(r.stderr);
+    if (r.status !== 0) throw Object.assign(new Error(`exit ${r.status}`), { stderr: r.stderr });
+    return r.stdout;
+  };
+  const mergeOnce = (configText) => {
+    writeFileSync(join(root, 'config', 'student.yml'), configText);
+    writeFileSync(join(data, 'pipeline.md'), pipe());
+    writeFileSync(join(data, 'applications.md'), TRACKER);
+    writeFileSync(join(data, 'pipeline.staging.md'), `${STAGING[0]}\n`);
+    let out = null;
+    const step = (name, fn) => { if (name === 'merge-post') out = fn(); };
+    ingestSteps({ root, dataDir: data, packRoot: PACK, today: TODAY, runner, step });
+    return JSON.parse(String(out).split('\n')[0]);
+  };
+  // A January 1 start puts the February Applied row in this cycle, so the title still blocks.
+  assert.deepEqual([mergeOnce('recruiting_cycle_start: "01-01"\n').dupCT, readFileSync(join(data, 'pipeline.md'), 'utf8').includes(`${GH}/200`)], [1, false]);
+  // A bad unrelated key: the merge still runs, on August 1, which reopens the title, and says why.
+  const res = mergeOnce('recruiting_cycle_start: "01-01"\nusage_cap: nonsense\n');
+  assert.equal(res.added, 1, JSON.stringify(res));
+  assert.match(stderr.join('\n'), /merge-post: config not read \(.*\); using recruiting_cycle_start 08-01/);
+});
+
+test('config: recruiting_cycle_start rejects a day the month does not have', () => {
+  assert.deepEqual(['02-29', '04-30', '12-31', '01-31'].map((v) => CYCLE_START_RE.test(v)), [true, true, true, true]);
+  assert.deepEqual(['02-30', '02-31', '04-31', '06-31', '09-31', '11-31', '00-10', '06-00'].map((v) => CYCLE_START_RE.test(v)), [false, false, false, false, false, false, false, false]);
+  const defaults = readFileSync(join(PACK, 'templates', 'student.defaults.yml'), 'utf8');
+  assert.throws(() => parseConfig('recruiting_cycle_start: "02-30"\n', defaults), /recruiting_cycle_start/);
+});
+
+// merge-tracker.mjs matches company + fuzzy role when the old row has no URL or an aggregator's, so a reopened title's
+// submit lands on last cycle's row. A scripted upstream answers the dry run as merge-tracker.mjs does for that case.
+test('applied row: a submit merge-tracker files under an earlier-cycle row fails loudly, naming the row, and moves nothing', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'cycle-applied-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, 'data'));
+  writeFileSync(join(root, 'data', 'applications.md'), [
+    '| # | Date | Company | Role | Score | Status | PDF | Report | Notes | URL |',
+    '|---|---|---|---|---|---|---|---|---|---|',
+    '| 1 | 2025-11-03 | Globex | Data Intern | N/A | Rejected | n | - | | |',
+    '| 2 | 2025-10-01 | Globex | QA Intern | 3.0/5 | Evaluated | n | - | | https://www.linkedin.com/jobs/view/9 |',
+    '| 3 | | Globex | ML Intern | N/A | Rejected | n | - | | |',
+  ].join('\n'));
+  const scripted = (num, role) => {
+    const calls = [];
+    const run = async (script, args) => {
+      calls.push([script, ...args].join(' '));
+      if (script === 'reserve-report-num.mjs') return { code: 0, stdout: args.length ? '' : '007\n', stderr: '' };
+      if (script === 'merge-tracker.mjs') return { code: 0, stdout: `⏭️  Skipping 007-globex-applied.tsv: re-eval of #${num} Globex \u2014 ${role} produced no score (N/A); keeping N/A`, stderr: '' };
+      return { code: 0, stdout: '', stderr: '' };
+    };
+    return { run, calls };
+  };
+  const submit = (num, role, cycleFrom) => {
+    const up = scripted(num, role);
+    return recordApplied({ dataRoot: root, plan: { company: 'Globex', role, url: `${GH}/201` }, date: TODAY, run: up.run, env: {}, cycleFrom }).then((res) => ({ res, calls: up.calls }));
+  };
+  const rejected = await submit(1, 'Data Intern', cycleStart(TODAY));
+  assert.equal(rejected.res.state, 'failed');
+  assert.equal(rejected.res.earlierCycle, true);
+  assert.match(rejected.res.detail, /#1 dated 2025-11-03, an application from an earlier recruiting cycle/);
+  assert.match(appliedLine(rejected.res, { company: 'Globex', role: 'Data Intern' }), /not written .*different req or job ids in Notes.*then add it with a tracker-additions TSV and merge-tracker\.mjs, not set-status\.mjs/);
+  // An earlier-cycle Evaluated row is not moved to Applied either: it is last cycle's posting.
+  const evaluated = await submit(2, 'QA Intern', cycleStart(TODAY));
+  assert.equal(evaluated.res.state, 'failed');
+  assert.ok(!evaluated.calls.some((c) => c.startsWith('set-status.mjs')), evaluated.calls.join('; '));
+  // An undated row's cycle is unknown, and with no cycle every row matches as before.
+  assert.deepEqual((await submit(3, 'ML Intern', cycleStart(TODAY))).res, { state: 'kept', num: 3, status: 'Rejected' });
+  assert.deepEqual((await submit(1, 'Data Intern', '')).res, { state: 'kept', num: 1, status: 'Rejected' });
 });

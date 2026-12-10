@@ -32,7 +32,6 @@ import { join } from 'node:path';
 import { UsageError, isMain, parseArgs, runCli } from '../lib/args.mjs';
 import { createClock } from '../lib/clock.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
-import { DEFAULT_CYCLE_START } from '../lib/shared/job-filters.mjs';
 import { INTERVIEW_MAX_LIST_PASSES, STEP_TIMEOUT_MS, failedGate, ingestSteps, presetFeedPlugins, robotsGatePortals, stepRunners } from '../lib/ingest.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { parsePipeline, sectionRows } from '../lib/pipeline-md.mjs';
@@ -253,7 +252,7 @@ export async function backfill({ paths, today, only = null, dryRun = false, deps
 
   if (wanted('merge-post')) {
     try {
-      const merged = oneLine(pack('merge-post.mjs', ['--today', today, '--cycle-start', config.recruiting_cycle_start ?? DEFAULT_CYCLE_START]));
+      const merged = oneLine(pack('merge-post.mjs', ['--today', today]));
       found ||= grew();
       report('merge-post', 'staged', merged);
     } catch (err) {

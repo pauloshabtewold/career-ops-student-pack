@@ -16,7 +16,8 @@
 //    done once, not on every fill-plan run.
 // Everything runs under the pipeline lock; the short links are expanded before it is taken, so a slow short-link host
 // never holds the lock. Usage: merge-post.mjs [--data-dir D] [--today D] [--cycle-start MM-DD] [--dry-run]
-// --cycle-start overrides config recruiting_cycle_start; a caller passing --today passes it too, as the config is not read.
+// --cycle-start overrides config recruiting_cycle_start, which is read even with --today: the daily run, first-run and the
+// inbox pass pass only --today, and a cycle start they ignored would drop a title the student's setting reopens.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { UsageError, parseArgs, runCli, isMain } from '../lib/args.mjs';
@@ -317,8 +318,17 @@ export async function mergePost({ dataDir, today, dryRun = false, lockOptions, f
 async function main(argv = process.argv.slice(2), deps = {}) {
   const { flags } = parseArgs(argv, { flags: { 'cycle-start': 'string' } });
   const paths = resolvePaths({ root: flags.root, dataDir: flags.dataDir });
-  // With --today the config is never read. Missing config or empty timezone uses the host zone; a malformed one stops the run.
-  const config = flags.today ? null : await loadStudentConfig({ root: paths.root });
+  // Missing config or empty timezone uses the host zone. Without --today a malformed config stops the run, as the day
+  // depends on its timezone; with --today only the cycle start is read, and losing the merge (the only path from the
+  // feeds to Pending) over an unrelated bad key costs more than one day on the default cycle start, which triage
+  // re-checks against the fixed config.
+  let config = null;
+  try {
+    config = await loadStudentConfig({ root: paths.root });
+  } catch (err) {
+    if (!flags.today) throw err;
+    console.error(`merge-post: config not read (${err.message}); using recruiting_cycle_start ${DEFAULT_CYCLE_START}`);
+  }
   const today = flags.today ?? createClock({ timezone: config?.timezone, nowFn: deps.now }).today();
   const cycleStart = flags.cycleStart ?? config?.recruiting_cycle_start ?? DEFAULT_CYCLE_START;
   if (!CYCLE_START_RE.test(cycleStart)) throw new UsageError(`--cycle-start expects MM-DD, not ${cycleStart}`);
