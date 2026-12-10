@@ -50,7 +50,7 @@ Every outward action goes through `node student/scripts/budget.mjs`: `check <act
 |---|---|
 | `interview/interview.md` | `session-start` prints `INTERVIEW:`, or the user says "redo my setup"; its Part D ends with the first top 10 and the guide in `docs/commands.md`. "find more job sources" runs its Part B research steps again (`node student/scripts/research-sources.mjs`) |
 | `modes/run.md` | "run my browser queue", "apply to N", "change X to Y", "submit it" or "submitted" |
-| `modes/apply-loop.md` | the user says "apply", "start applying", "read my kept-out postings" or "read my finish-yourself list" |
+| `modes/apply-loop.md` | the user says "apply", "start applying", "fill my applications", "read my kept-out postings" or "read my finish-yourself list" |
 | `modes/fresh-jobs.md` | the user asks for fresh jobs or new LinkedIn jobs |
 | `modes/review.md` | a planned application is ready to show (reviewed in code), or a chat draft needs a review |
 | `modes/outreach.md` | the first session of the day, or the user says "outreach" |

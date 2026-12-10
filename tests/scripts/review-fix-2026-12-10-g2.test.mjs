@@ -131,3 +131,13 @@ test('AP-4 browser-queue fillGate uploads the cover letter PDF in every cover sl
   const text = fillGate('2026-12-10-apply-1', 1, 'https://job-boards.greenhouse.io/x/jobs/1');
   assert.match(text, /upload plan\.resume with file_upload on the hidden file input, and plan\.cover \(the letter PDF\) in every cover letter file slot, optional ones included/);
 });
+
+// AI-3: "fill my applications", the phrase the digest and every batch page print, is routed in the mode table the AI
+// loads, to the apply loop that fills in the student's own Chrome (personal routes it to its apply-session mode).
+test('AI-3 AGENTS.student.md routes "fill my applications" to modes/apply-loop.md', async () => {
+  const { readFileSync } = await import('node:fs');
+  const text = readFileSync(new URL('../../AGENTS.student.md', import.meta.url), 'utf8');
+  const row = text.split('\n').find((l) => l.startsWith('| `modes/apply-loop.md` |'));
+  assert.ok(row && row.includes('"fill my applications"'), row);
+  for (const file of ['../../lib/next-step.mjs', '../../lib/batch-file.mjs']) assert.match(readFileSync(new URL(file, import.meta.url), 'utf8'), /'fill my applications'/, file);
+});
