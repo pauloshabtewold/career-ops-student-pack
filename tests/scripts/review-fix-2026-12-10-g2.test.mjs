@@ -5,7 +5,7 @@ import { writeFileSync } from 'node:fs';
 import { checkResume, reflowWraps } from '../../scripts/check-resume.mjs';
 import { atsCheck } from '../../scripts/fill-plan.mjs';
 import { makePdf } from '../helpers/mini-pdf.mjs';
-import { makeRoot } from '../helpers/script-harness.mjs';
+import { makeRoot, runScript } from '../helpers/script-harness.mjs';
 
 const CONFIG = { resume_variants: [{ name: 'grad-a', track: 'newgrad', graduation: '2027-05', page_limit: 1 }] };
 const BULLET = 'Built a weekly shipment report that the operations team reads every Monday to plan carrier capacity, which cut late pickups by a fifth.';
@@ -49,4 +49,34 @@ test('PD-01 a break the source itself makes (two blocks) still fails the mid-sen
 test('PD-01 reflowWraps joins only lines the source holds as one run of text', () => {
   assert.equal(reflowWraps('Monday to plan carrier\ncapacity, which cut', `<li>${BULLET}</li>`), 'Monday to plan carrier capacity, which cut');
   assert.equal(reflowWraps('Built a real-\ntime dashboard', '<p>Built a real-time dashboard</p>'), 'Built a real-\ntime dashboard');
+});
+
+// AP-1: the pack's cv.md layout (### company line, bold role, dates) with one entry the fill check asks about.
+const AP1_CV = [
+  '# Casey Placeholder', '', 'casey@example.edu', '',
+  '## Experience', '',
+  '### Sample Logistics Co -- Chicago, IL', '**Data Intern**', 'Jun 2025-Aug 2025', '',
+  '- Built a weekly shipment report in SQL that the operations team reads every Monday.', '',
+  '### Beta Lab -- Remote', '**Research Assistant**', 'Jan 2025-May 2025', '',
+  '## Skills', '', 'Python, SQL', '',
+].join('\n');
+const AP1_NEW = 'Ran 40 sample assays a week and logged them in a shared tracker.';
+
+test('AP-1 bank.mjs add for an entry with no cv bullets is placed under that entry; an unknown entry is named', async () => {
+  const { insertBankBullets } = await import('../../lib/shared/bullet-bank.mjs');
+  const yaml = await import('js-yaml');
+  const r = makeRoot({ config: 'agent: claude\n' });
+  try {
+    r.write('cv.md', AP1_CV);
+    const add = runScript('bank', ['add', '--entry', 'Beta Lab -- Remote', '--text', AP1_NEW, '--no-suggest'], r);
+    assert.equal(add.code, 0, add.stderr);
+    assert.doesNotMatch(add.stdout, /no entry/);
+    const bank = yaml.load(r.read('data/bullet-bank.yml'));
+    const out = insertBankBullets(AP1_CV, bank);
+    assert.match(out, /Jan 2025-May 2025\n\n- Ran 40 sample assays/);
+    const unknown = runScript('bank', ['add', '--entry', 'Gamma Corp', '--text', AP1_NEW, '--no-suggest'], r);
+    assert.match(unknown.stdout, /no entry "Gamma Corp" in cv\.md/);
+  } finally {
+    r.cleanup();
+  }
 });
