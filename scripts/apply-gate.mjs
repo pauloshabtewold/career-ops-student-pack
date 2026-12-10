@@ -44,8 +44,8 @@ import { readBatch, setItemShot } from '../lib/batch-file.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { isSensitive as isSensitiveField } from '../lib/profile-answers.mjs';
 import { writeAtomic } from '../lib/tsv.mjs';
-import { attestsFact, isProtectedQuestion } from '../lib/shared/form-answers.mjs';
-import { FIELDS_DIR, formFieldsFile } from '../lib/ats-fields.mjs';
+import { attestsFact, isProtectedQuestion, pickOption } from '../lib/shared/form-answers.mjs';
+import { FIELDS_DIR, authorizationYesNo, formFieldsFile } from '../lib/ats-fields.mjs';
 import { formUrlOf } from '../lib/shared/form-url.mjs';
 import { submitApprovalRefusal } from '../lib/shared/submit-words.mjs';
 
@@ -152,6 +152,14 @@ export function kept(planned, got) {
   if (kind === 'checkbox' || kindOf(got) === 'checkbox') return Boolean(got.checked) === YES.test(squash(planned.value));
   if (kind === 'radio' || kindOf(got) === 'radio') return Boolean(got.checked) && [low(got.text), low(got.value)].includes(low(planned.value));
   if (isChoice(kind) || isChoice(kindOf(got))) return [low(got.text), low(got.value)].includes(low(planned.value));
+  // A react-select combobox lists its options only while its menu is open, so the form read found none and the plan
+  // keeps the saved text ("US citizen", "decline") for the session to pick by. The page kept it when the picked option is
+  // the one that answer means: exact, a decline, a clear yes or no, or a work authorization read as Yes. Never a
+  // containment guess, which could take a different option than the full list would.
+  if (kind === 'combobox' && !(Array.isArray(planned.options) && planned.options.length)) {
+    const picked = squash(got.text) || squash(got.value);
+    return [planned.value, authorizationYesNo(planned.key, planned.value)].some((v) => v && pickOption(v, [picked], { strict: true }) !== null);
+  }
   // A phone box that reformats the number as typed kept it when the digits are the same.
   if (kind === 'tel' || /phone|mobile/i.test(planned.label ?? '')) {
     const digits = (v) => String(v ?? '').replace(/\D/g, '');
@@ -162,7 +170,7 @@ export function kept(planned, got) {
 
 // The planned values: every field with a value, plus the uploads no field names (the package resume and cover).
 export function plannedValues(plan) {
-  const fields = (plan.fields ?? []).filter((f) => hasValue(f.value)).map((f) => ({ label: f.label || f.selector, selector: f.selector ?? null, kind: f.kind ?? f.type ?? 'text', value: f.value }));
+  const fields = (plan.fields ?? []).filter((f) => hasValue(f.value)).map((f) => ({ label: f.label || f.selector, selector: f.selector ?? null, kind: f.kind ?? f.type ?? 'text', value: f.value, key: f.key ?? null, ...(Array.isArray(f.options) ? { options: f.options } : {}) }));
   for (const up of plan.uploads ?? []) {
     if (up.path && !fields.some((f) => f.selector && f.selector === up.selector)) fields.push({ label: up.label || `upload ${baseName(up.path)}`, selector: up.selector ?? null, kind: 'file', value: up.path });
   }

@@ -104,3 +104,30 @@ test('AP-2 reviewWith: a weak-answer EDIT drops and asks without holding; an ung
   assert.equal((await run('EDIT answer | no id here | FIND: x | REPLACE: y | WHY: z\nVERDICT: REVISE')).ok, false, 'an answer EDIT naming no draft cannot be dropped, so it holds');
   assert.equal((await run('VERDICT: REVISE')).ok, false);
 });
+
+// AP-3: a react-select combobox lists its options only while its menu is open, so the plan keeps the saved text; the gate
+// takes the option that saved answer means (exact, a decline, a clear yes or no, a work authorization read as Yes).
+test('AP-3 apply-gate compareRead: a combobox planned with no options keeps the option its saved answer means', async () => {
+  const { compareRead } = await import('../../scripts/apply-gate.mjs');
+  const field = (label, key, value) => ({ label, selector: `#${key.replace(/\W/g, '')}`, type: 'combobox', key, value });
+  const plan = { fields: [
+    field('Are you legally authorized to work in the United States?', 'work_authorization', 'US citizen'),
+    field('Gender', 'eeo.gender', 'decline'),
+    field('Field of study', 'major', 'Software Engineering'),
+  ] };
+  const read = (picks) => ({ fields: plan.fields.map((f, i) => ({ label: f.label, selector: f.selector, type: 'combobox', value: picks[i], text: picks[i] })) });
+  const right = compareRead(plan, read(['Yes', 'Decline To Self Identify', 'Software Engineering']));
+  assert.deepEqual(right.rows.map((r) => r.status), ['ok', 'ok', 'ok'], JSON.stringify(right.rows));
+  const wrong = compareRead(plan, read(['No', 'Female', 'Engineering']));
+  assert.deepEqual(wrong.rows.map((r) => r.status), ['MISMATCH', 'MISMATCH', 'MISMATCH'], 'a wrong pick or a containment guess is still a mismatch');
+  const withOptions = { fields: [{ ...plan.fields[0], value: 'Yes', options: ['Yes', 'No'] }] };
+  assert.equal(compareRead(withOptions, read(['Yes'])).rows[0].status, 'ok');
+  assert.equal(compareRead({ fields: [{ ...plan.fields[0], options: ['Yes', 'No'] }] }, read(['Yes'])).rows[0].status, 'MISMATCH', 'with read options the plan already holds the picked option, so the raw text is not accepted');
+});
+
+// AP-4: the queue's fill prompt names the cover letter upload beside the resume, as modes/run.md and browser-queue.md do.
+test('AP-4 browser-queue fillGate uploads the cover letter PDF in every cover slot, not only the resume', async () => {
+  const { fillGate } = await import('../../scripts/browser-queue.mjs');
+  const text = fillGate('2026-12-10-apply-1', 1, 'https://job-boards.greenhouse.io/x/jobs/1');
+  assert.match(text, /upload plan\.resume with file_upload on the hidden file input, and plan\.cover \(the letter PDF\) in every cover letter file slot, optional ones included/);
+});

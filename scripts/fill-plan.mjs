@@ -21,7 +21,7 @@ import { basename, join } from 'node:path';
 import * as yaml from 'js-yaml';
 import { isMain, parseArgs, runCli } from '../lib/args.mjs';
 import { atsTextProblems, htmlSections } from '../lib/ats-text.mjs';
-import { COVER_TEXT_KEY, EMPTY_READ_TRIES, FIELDS_DIR, SALARY_KEY, SENSITIVE_KEY, atsOf, formGaveUp, mapField, mapForm, readFormDoc } from '../lib/ats-fields.mjs';
+import { COVER_TEXT_KEY, EMPTY_READ_TRIES, FIELDS_DIR, SALARY_KEY, SENSITIVE_KEY, atsOf, authorizationYesNo, formGaveUp, mapField, mapForm, readFormDoc } from '../lib/ats-fields.mjs';
 import { loadOrSync } from '../lib/bank-store.mjs';
 import { writeBatches, updateBatch } from '../lib/batch-file.mjs';
 import { createClock } from '../lib/clock.mjs';
@@ -180,7 +180,7 @@ export function resolveFields(form, ctx) {
     if (value !== undefined && Array.isArray(f.options) && f.options.length) {
       // An EEO or protected answer takes only an exact option, a decline or a clear yes or no, never a containment guess.
       const strict = Boolean(eeo) || guarded;
-      const picked = pickOption(value, f.options, { strict }) ?? (guarded ? null : pickOption(yesNoOf(f.key, value), f.options));
+      const picked = pickOption(value, f.options, { strict }) ?? (guarded ? null : pickOption(authorizationYesNo(f.key, value), f.options));
       if (picked === null) notes.push(`saved answer for "${f.label}" is not one of the form's options; asked instead`);
       value = picked ?? undefined;
     } else if (typeof value === 'string' && Number(f.maxlength) > 0 && value.length > Number(f.maxlength)) {
@@ -192,14 +192,6 @@ export function resolveFields(form, ctx) {
   });
   return { fields, unknown, blocked, notes };
 }
-
-// A saved work authorization ("US citizen", "permanent resident") answers a Yes/No dropdown asking whether the student
-// is authorized; anything unclear stays unanswered and is asked.
-const yesNoOf = (key, value) => {
-  if (key !== 'work_authorization' || typeof value !== 'string') return null;
-  if (/\b(not|no|need|require)\b/i.test(value)) return null;
-  return /citizen|permanent resident|green card|authori[sz]ed/i.test(value) ? 'Yes' : null;
-};
 
 // A file field whose label is not in the ATS maps still holds the resume or the cover letter ("Resume/CV (PDF)",
 // "Cover letter (optional)"), so it gets its slot and an optional cover slot gets a letter too. A recommendation or
