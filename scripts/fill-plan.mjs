@@ -65,7 +65,7 @@ import { keyOfFromConfig } from '../lib/job-prefs.mjs';
 import { handlingAnswer, readHandling, readRules, ruleAnswer, ruleProblems } from '../lib/shared/answer-rules.mjs';
 import { savedProtectedAnswer } from '../lib/shared/protected-answer.mjs';
 import { DEFAULT_ORDER, EXIT_WAIT, buildResume, discardResume, promoteResume, renderLetter } from './build-resume.mjs';
-import { sourceContacts, sourceWords, textLayerProblems } from './check-resume.mjs';
+import { reflowWraps, sourceContacts, sourceWords, textLayerProblems } from './check-resume.mjs';
 import { ensureBaseLetter, markBaseShown, personalTies, writeCover, writingRules } from './cover.mjs';
 import { createFetchGate, fetchPosting } from './daily-triage.mjs';
 import { buildReviewPrompt, flaggedAnswers, reviewFindings } from './review-app.mjs';
@@ -270,7 +270,7 @@ export async function atsCheck({ pdf, html }) {
   const source = readFileSync(html, 'utf8');
   const buffer = readFileSync(pdf);
   const text = await extractPdfText(buffer);
-  const problems = [...textLayerProblems(text, sourceContacts(source), sourceWords(source)), ...atsTextProblems(text, { sections: htmlSections(source), sourceText: source, words: sourceWords(source), glued: false })];
+  const problems = [...textLayerProblems(text, sourceContacts(source), sourceWords(source)), ...atsTextProblems(reflowWraps(text, source), { sections: htmlSections(source), sourceText: source, words: sourceWords(source), glued: false })];
   // The line read (lib/ats-read.mjs): a pdf.js problem (a date off its row, a merged line) fails like any ATS problem.
   const read = text.trim() ? await readResume({ pdf, html: source }) : null;
   if (read) problems.push(...read.pdfjs.problems.map((p) => `ats-read: ${p}`));
