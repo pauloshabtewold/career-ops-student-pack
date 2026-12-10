@@ -68,7 +68,7 @@ import { isAggregatorUrl } from './merge-post.mjs';
 import { loadBank } from '../lib/bank-store.mjs';
 import { appendDrops, keyOfFromConfig, prefsFromConfig } from '../lib/job-prefs.mjs';
 import { activeBullets, bankFromCv, cvEducation } from '../lib/shared/bullet-bank.mjs';
-import { companyTitleKey, filterRows, normName, parsePay, parseTracker, ruleHit, trackerIndex } from '../lib/shared/job-filters.mjs';
+import { DEFAULT_CYCLE_START, companyTitleKey, cycleStart, filterRows, inCycle, normName, parsePay, parseTracker, ruleHit, trackerIndex } from '../lib/shared/job-filters.mjs';
 import { PROMPT_VERSION, bankFingerprint, buildScorePrompt, readAnswer, scorePosting } from '../lib/shared/job-score.mjs';
 import * as likelihood from '../lib/shared/likelihood.mjs';
 import { amazonJobId, amazonJobText, amazonSearchUrl } from '../lib/shared/amazon-jobs.mjs';
@@ -419,9 +419,11 @@ const samePosting = (a, b) => (urlKey(a) ?? a) === (urlKey(b) ?? b) || (postingI
 export const isTwinOf = (twin, url) => twin !== url && (samePosting(twin, url) || (Boolean(boardOf(twin)) && Boolean(siteOf(url)) && boardOf(twin) !== siteOf(url)));
 
 // company+title -> urls of every posting known outside the untriaged batch: triaged Pending, Flagged, Skipped and
-// Processed rows, and every tracker row (its number when it has no URL). An expired, closed or 404 pipeline row is left
-// out, so a live repost of its title under a new URL is scored.
-export function knownPostings(pipelineText, applicationsText = '') {
+// Processed rows, and every tracker row of the current recruiting cycle (its number when it has no URL). An expired,
+// closed or 404 pipeline row is left out, so a live repost of its title under a new URL is scored. A tracker row dated
+// before cycleFrom is left out too: its title reopens in a new cycle, and its own URL is still caught by merge-post and
+// the shared applied-URL rule.
+export function knownPostings(pipelineText, applicationsText = '', { cycleFrom = '' } = {}) {
   const known = new Map();
   const add = (key, url) => key && known.set(key, [...(known.get(key) ?? []), url]);
   const doc = parsePipeline(pipelineText || '# Pipeline\n');
@@ -432,7 +434,7 @@ export function knownPostings(pipelineText, applicationsText = '') {
       add(knownKey(row.company, row.title), row.url);
     }
   }
-  for (const r of parseTracker(applicationsText)) add(knownKey(r.company, r.role), /^https?:\/\//.test(r.url) ? r.url : `tracker #${r.num}`);
+  for (const r of parseTracker(applicationsText)) if (inCycle(r.date, cycleFrom)) add(knownKey(r.company, r.role), /^https?:\/\//.test(r.url) ? r.url : `tracker #${r.num}`);
   return known;
 }
 
@@ -781,9 +783,10 @@ export function freeFilters({ config, root, dataDir, today, left, levers }) {
   const t13 = resolveLever('T13', levers).on ? dedupeRows(all) : { keep: all, dupes: [] };
   const keyOf = keyOfFromConfig(config);
   const exempt = new Set(Object.keys(config.rank?.company_caps ?? {}).map(keyOf));
-  const index = trackerIndex(parseTracker(readIf(join(dataDir, 'applications.md'))), { today, keyOf, urlKeyOf: (u) => urlKey(u) ?? u, exempt });
+  const cycleFrom = cycleStart(today, config.recruiting_cycle_start ?? DEFAULT_CYCLE_START);
+  const index = trackerIndex(parseTracker(readIf(join(dataDir, 'applications.md'))), { today, keyOf, urlKeyOf: (u) => urlKey(u) ?? u, exempt, cycleFrom });
   const { profile } = prefsFromConfig(config);
-  const known = knownDuplicates(t13.keep, knownPostings(readIf(join(dataDir, 'pipeline.md')), readIf(join(dataDir, 'applications.md'))));
+  const known = knownDuplicates(t13.keep, knownPostings(readIf(join(dataDir, 'pipeline.md')), readIf(join(dataDir, 'applications.md')), { cycleFrom }));
   const res = filterRows(known.rest, { profile, index, keyOf, urlKeyOf: (u) => urlKey(u) ?? u });
   const keep = res.kept.slice(0, Math.max(0, left));
   const failLines = [...t13.dupes, ...known.lines, ...res.dropped.map((d) => ruleLine(d.row.url, `rule ${d.rule}: ${d.reason}`))];

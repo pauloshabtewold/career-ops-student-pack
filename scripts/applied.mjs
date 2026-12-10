@@ -17,11 +17,13 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { UsageError, isMain, parseArgs, runCli } from '../lib/args.mjs';
+import { loadStudentConfig } from '../lib/config.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { runResult } from '../lib/run.mjs';
 import { detailValue, readActionLog } from '../lib/action-log.mjs';
 import { markSent } from '../lib/shared/app-package.mjs';
 import { appliedLine, recordApplied } from '../lib/shared/applied-row.mjs';
+import { DEFAULT_CYCLE_START, cycleStart } from '../lib/shared/job-filters.mjs';
 import { isShortLink } from '../lib/shared/short-links.mjs';
 import { releasedPending } from './budget.mjs';
 
@@ -94,7 +96,14 @@ export async function trackApplied({ plan, paths, how, deps = {}, say }) {
     : { code: 2, stdout: '', stderr: `${script} not found in ${paths.root}` }));
   const date = deps.today?.() ?? new Date().toLocaleDateString('en-CA');
   const fit = typeof plan.score === 'number' && plan.score > 0 ? `, fit ${plan.score.toFixed(1)}` : '';
-  const res = await recordApplied({ dataRoot, plan: { company: plan.company, role: plan.role, url: plan.url }, date, note: `${how}${fit}`, pdf: Boolean(plan.package), run, env });
+  // The application already went out, so a config that cannot be read still gets its row, on the default cycle start.
+  let start = DEFAULT_CYCLE_START;
+  try {
+    start = (await loadStudentConfig({ root: paths.root }))?.recruiting_cycle_start ?? start;
+  } catch (err) {
+    say(`tracker: config not read (${err.message}); using recruiting_cycle_start ${start}`);
+  }
+  const res = await recordApplied({ dataRoot, plan: { company: plan.company, role: plan.role, url: plan.url }, date, note: `${how}${fit}`, pdf: Boolean(plan.package), run, env, cycleFrom: cycleStart(date, start) });
   say(appliedLine(res, plan));
   return res;
 }
