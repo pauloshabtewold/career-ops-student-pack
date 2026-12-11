@@ -29,7 +29,7 @@ import { createClock } from '../lib/clock.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { runHeadless } from '../lib/headless.mjs';
 import { readActiveStyles, readLessons, readStyles, recordStyles } from '../lib/outreach-lessons.mjs';
-import { closedStage, contactRecords, inviteAccepted, lastChannel, lower, nextAction } from '../lib/outreach-state.mjs';
+import { closedStage, contactRecords, inviteAccepted, lastChannel, lower, nextAction, withPendingSends } from '../lib/outreach-state.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { parsePipeline } from '../lib/pipeline-md.mjs';
 import { appendTsv, readTsv } from '../lib/tsv.mjs';
@@ -174,7 +174,8 @@ export function planDay({ queue, found, records, contactRows = [], actionRows = 
         // The ask goes on the channel of the contact's last message (lib/outreach-state.mjs lastChannel): a contact the
         // conversation ran with by email is asked by email, since linkedin-send refuses a message to someone who is not
         // a connection. Styles are LinkedIn only, so an email ask carries none.
-        const via = lastChannel(actionRows, c.name, c.company);
+        // An unconfirmed pending send may have gone out, so it counts as sent here as in outreach-state (FR-4).
+        const via = lastChannel(withPendingSends(actionRows), c.name, c.company);
         if (via.channel === 'email' && !via.email) skipped.push({ company: r.company, reason: `referral ask to ${c.name} waits: their last email carries no logged address` });
         else if (via.channel === 'email') jobs.push({ ...p, contact: { name: c.name, company: c.company, email: via.email }, channel: 'email', kind, sameDay });
         else jobs.push({ ...p, contact: { name: c.name, company: c.company }, channel: 'linkedin', kind, sameDay, ...(stored ? { style: stored } : {}) });

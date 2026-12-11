@@ -589,7 +589,8 @@ export async function runInbox(argv, deps = {}) {
 
   if (!flags.dryRun) persist({ paths, flags, out, fresh, seenFile });
   print(`inbox: ${fresh.length} read, ${out.proposed.length} proposal(s), ${out.applied.length} set`);
-  return { code: 0, counts: { messages: fresh.length, ...counts, applied: out.applied.length, proposed: out.proposed.length, suspicious: out.suspicious.length, failed: out.failedIds.size } };
+  // unstaged: alert-site mail that gave no job and stays unseen for alert-mail; the inbox pass skips it on a cap day.
+  return { code: 0, counts: { messages: fresh.length, ...counts, applied: out.applied.length, proposed: out.proposed.length, suspicious: out.suspicious.length, failed: out.failedIds.size }, unstaged: [...out.unstagedAlerts] };
 }
 
 export async function main(argv, deps = {}) {
