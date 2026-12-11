@@ -40,7 +40,7 @@ test('profileProblem reads only the profile card for Connect, Pending and Messag
   assert.equal(profileProblem('linkedin.connect', page('Connect Message'), 'Contact Alpha'), null);
   assert.match(profileProblem('linkedin.connect', page('Pending'), 'Contact Alpha'), /already pending/);
   assert.match(profileProblem('linkedin.connect', page('Message More'), 'Contact Alpha'), /no Connect control/);
-  assert.equal(profileProblem('linkedin.message', page('Message More'), 'Contact Alpha'), null);
+  assert.equal(profileProblem('linkedin.message', page('· 1st Message More'), 'Contact Alpha'), null);
   assert.match(profileProblem('linkedin.message', page('Message'), 'Contact Beta'), /does not show Contact Beta/);
 });
 

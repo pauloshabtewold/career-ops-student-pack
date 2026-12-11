@@ -102,7 +102,7 @@ test('OU-2 interns, co-ops, part-time staff, former employees and people at anot
 
 test('OU-3 a Try Premium upsell in the LinkedIn navigation does not refuse a message to a 1st-degree connection', () => {
   const page = (card) => ({ text: `Home My Network Jobs Messaging Notifications Me For Business Try Premium for $0\nContact Alpha\nSoftware Engineer\n${card}\nAbout\nBuilds things.` });
-  assert.equal(profileProblem('linkedin.message', page('Message More'), 'Contact Alpha'), null);
+  assert.equal(profileProblem('linkedin.message', page('· 1st Message More'), 'Contact Alpha'), null);
   assert.match(profileProblem('linkedin.message', page('Message More Send InMail'), 'Contact Alpha'), /InMail/, 'an InMail control on the card still refuses');
   assert.match(profileProblem('linkedin.message', page('Message with Premium More'), 'Contact Alpha'), /InMail/);
 });

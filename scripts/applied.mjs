@@ -16,6 +16,7 @@
 // Exit 0 logged and tracked; 1 a budget log or the tracker row failed (the lines say why); 2 usage.
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { UsageError, isMain, parseArgs, runCli } from '../lib/args.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
@@ -85,6 +86,21 @@ export async function logSubmit({ plan, paths, batchId, item, kind = 'apply', de
   return true;
 }
 
+// Writes a tracker row's Date cell inside upstream's openTrackerTransaction, under the lock merge-tracker.mjs and
+// set-status.mjs take. The pack reaches upstream only through a child process (lint-imports.mjs), so a node child imports
+// tracker-utils.mjs and the shared withRowDate.
+const ROW_DATE_SCRIPT = [
+  'const [utils, shared, path, num, date] = process.argv.slice(1);',
+  'const { openTrackerTransaction } = await import(utils);',
+  'const { withRowDate } = await import(shared);',
+  'const tx = await openTrackerTransaction(path);',
+  'try { tx.replace(withRowDate(tx.read(), Number(num), date)); } finally { tx.close(); }',
+].join('\n');
+const lockedRowDate = (paths) => async (tracker, num, date) => {
+  const args = ['--input-type=module', '-e', ROW_DATE_SCRIPT, pathToFileURL(join(paths.root, 'tracker-utils.mjs')).href, pathToFileURL(join(paths.packRoot, 'lib', 'shared', 'applied-row.mjs')).href, tracker, String(num), date];
+  const res = runResult(process.execPath, args, { cwd: paths.root });
+  if (res.code !== 0) throw new Error(String(res.stderr || res.stdout || `exit ${res.code}`).trim().split(/\r?\n/).pop());
+};
 const FLAGS = { 'batch-id': 'string', item: 'int', kind: 'string', company: 'string', role: 'string', url: 'string' };
 
 // The children get CAREER_OPS_ROOT so upstream writes to the same data root this pack reads. how names the submit path
@@ -104,7 +120,8 @@ export async function trackApplied({ plan, paths, how, deps = {}, say }) {
   } catch (err) {
     say(`tracker: config not read (${err.message}); using recruiting_cycle_start ${start}`);
   }
-  const res = await recordApplied({ dataRoot, plan: { company: plan.company, role: plan.role, url: plan.url }, date, note: `${how}${fit}`, pdf: Boolean(plan.package), run, env, cycleFrom: cycleStart(date, start) });
+  const setRowDate = deps.setRowDate ?? (existsSync(join(paths.root, 'tracker-utils.mjs')) ? lockedRowDate(paths) : undefined);
+  const res = await recordApplied({ dataRoot, plan: { company: plan.company, role: plan.role, url: plan.url }, date, note: `${how}${fit}`, pdf: Boolean(plan.package), run, env, cycleFrom: cycleStart(date, start), setRowDate });
   say(appliedLine(res, plan));
   return res;
 }

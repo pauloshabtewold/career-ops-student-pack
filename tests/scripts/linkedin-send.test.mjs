@@ -75,7 +75,7 @@ test('an approved connection request: next asks for the pending count, pending s
 test('a message to an accepted contact: done logs it and keeps the text in the thread file', async () => {
   const p = await pack('2');
   try {
-    const pend = await cli(p, ['pending', ...ids(2), '--url', URL_OF(B), '--page-file', page(p, 'b', profilePage(B, 'Message More'))]);
+    const pend = await cli(p, ['pending', ...ids(2), '--url', URL_OF(B), '--page-file', page(p, 'b', profilePage(B, '· 1st Message More'))]);
     assert.equal(pend.code, 0, pend.text);
     const done = await cli(p, ['done', ...ids(2), '--page-file', page(p, 'b2', `Messaging\n${B}\n${OPENER}\nWrite a message`)]);
     assert.equal(done.code, 0, done.text);
@@ -140,7 +140,7 @@ test('an unconfirmed click keeps the item spent, and the LinkedIn gap makes the 
 test('a stop page at done records the stop and tells the agent to touch nothing; a send log for another person is refused', async () => {
   const p = await pack('2');
   try {
-    assert.equal((await cli(p, ['pending', ...ids(2), '--url', URL_OF(B), '--page-file', page(p, 'b', profilePage(B, 'Message More'))])).code, 0);
+    assert.equal((await cli(p, ['pending', ...ids(2), '--url', URL_OF(B), '--page-file', page(p, 'b', profilePage(B, '· 1st Message More'))])).code, 0);
     const { spawnSync } = await import('node:child_process');
     const wrong = spawnSync(process.execPath, [join(process.cwd(), 'scripts', 'budget.mjs'), 'log', 'linkedin.message', ...ids(2), '--target', A, '--company', ACME, '--approval', 'send 2', '--root', p.root, '--data-dir', p.dataDir, '--today', DAY], { encoding: 'utf8' });
     assert.equal(wrong.status, 3, wrong.stdout + wrong.stderr);

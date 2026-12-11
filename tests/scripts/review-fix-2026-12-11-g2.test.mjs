@@ -112,8 +112,10 @@ test('FD-2 applied row: the posting\'s own non-applied row dated before the cycl
   const same = await submit(5, 'Software Engineer Intern', URL5);
   assert.deepEqual(same.res, { state: 'set', num: 5, status: 'Evaluated' });
   assert.ok(same.calls.some((c) => c.startsWith('set-status.mjs --row 5 Applied')), same.calls.join('; '));
-  // A SKIP row with no URL is the posting skipped earlier, not an application: it is moved too.
-  assert.deepEqual((await submit(6, 'Data Intern', `${URL5}9`)).res, { state: 'set', num: 6, status: 'SKIP' });
+  // A SKIP row with no URL proves nothing about the posting (QR-1 FD-2): it is refused as an earlier cycle's row.
+  const noUrl = await submit(6, 'Data Intern', `${URL5}9`);
+  assert.equal(noUrl.res.earlierCycle, true);
+  assert.ok(!noUrl.calls.some((c) => c.startsWith('set-status.mjs')), noUrl.calls.join('; '));
   // Last cycle's application to another posting is still refused, naming the row.
   const other = await submit(7, 'QA Intern', `${URL5}8`);
   assert.equal(other.res.earlierCycle, true);
