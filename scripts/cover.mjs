@@ -190,7 +190,10 @@ export async function writeCover({ cv, posting, answers, company, role, presets 
   const facts = cvBullets(cv).map((b) => b.text);
   const allowed = letterAnswers(answers);
   const answerText = Object.entries(allowed).map(([k, v]) => `${k}: ${typeof v === 'object' ? JSON.stringify(v) : v}`).join('\n');
-  const ctx = { sources: [cv, answerText, ...ties], names: [company, role, signature].filter(Boolean), vocabulary: cvVocabulary(cv), company, role, gateSources: { cv: [cv, ...ties].join('\n'), answers: allowed, posting, company, role, target: presetVocabulary(presets, packRoot) } };
+  // clean() turns an en or em dash in the letter into a comma or hyphen, so a company or role the posting writes with one
+  // is no longer verbatim after it; the checks compare both in that same cleaned form.
+  const named = { company: clean(company), role: clean(role) };
+  const ctx = { sources: [cv, answerText, ...ties], names: [named.company, named.role, signature].filter(Boolean), vocabulary: cvVocabulary(cv), ...named, gateSources: { cv: [cv, ...ties].join('\n'), answers: allowed, posting, ...named, target: presetVocabulary(presets, packRoot) } };
   const call = async (prompt) => (await headless({ agent, prompt: [rules, COMPANY_FRAME_RULE(company, role), prompt].filter(Boolean).join('\n\n'), step: 'cover', feature: 'M8', dataDir, date, root, packRoot }))?.text ?? '';
   let calls = 0;
   let paragraphs = draft;
@@ -201,13 +204,13 @@ export async function writeCover({ cv, posting, answers, company, role, presets 
   let res = letterProblems(paragraphs, shape, ctx);
   if (res.hard.length && calls < callsLeft) {
     calls += 1;
-    const quoted = res.companyOnly ? companyOutsideSentences(res.text, company) : [];
+    const quoted = res.companyOnly ? companyOutsideSentences(res.text, named.company) : [];
     const problems = quoted.length ? [...res.hard, companySentenceProblem(company, quoted)] : res.hard;
     const failures = [{ id: 'letter', shape, text: res.text, problems }];
     paragraphs = letterOf(await call(writingRepairPrompt({ failures, posting, ties, company, role, facts }))) ?? paragraphs;
     const draftText = res.text;
     res = letterProblems(paragraphs, shape, ctx);
-    const laundered = quoted.length ? repairEmployerProblems(draftText, res.text, company, ctx.gateSources) : [];
+    const laundered = quoted.length ? repairEmployerProblems(draftText, res.text, named.company, ctx.gateSources) : [];
     if (laundered.length) return { ok: false, path: null, text: '', flags: laundered.slice(0, 3), notes: res.soft, calls };
   }
   if (res.hard.length) return { ok: false, path: null, text: '', flags: res.hard.slice(0, 3), notes: res.soft, calls };
