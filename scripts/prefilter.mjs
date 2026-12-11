@@ -118,6 +118,28 @@ export function prefilter({ pipelineText, applicationsText = '', preset: merged,
   return lines;
 }
 
+// The prefilter reason for each of rows ({ title, url, company, location }), null for a row it keeps, with the
+// duplicate and already-applied checks left out (they are about the queue, not the row). Reads config/student.yml under
+// root, the merged presets and <dataDir>/student-cycle.json, as main() does. The github-lists plugin runs this in a child
+// process on a list's first read, so its first-run cap counts only rows that can reach Pending. A row with a pipe or a
+// line break in a cell is read with them replaced, as fresh-scan's titleSplit does.
+export async function firstReadReasons(rows, { root, dataDir } = {}) {
+  const paths = resolvePaths({ root, dataDir });
+  const config = await loadStudentConfig({ root: paths.root });
+  if (!config) return rows.map(() => null);
+  const cell = (s) => String(s ?? '').replace(/[|\r\n]+/g, ' ').trim();
+  const text = ['# Pipeline', '', '## Pending', ...rows.map((r, i) => `- [ ] ${cell(r.url) || 'https://row.invalid/'}#row-${i} | ${cell(r.company)} | ${cell(r.title)} | ${cell(r.location) || 'unknown'}`), ''].join('\n');
+  const cycleFile = join(paths.dataDir, 'student-cycle.json');
+  const lines = prefilter({ pipelineText: text, preset: config.presets?.length ? loadMerged(config.presets) : null, config, cycle: existsSync(cycleFile) ? readCycle(cycleFile) : null });
+  const reasons = rows.map(() => null);
+  for (const line of lines) {
+    const m = /^TRIAGE: FAIL \| (\S+) \| 0\.0\/5 \| Title pre-filter: (.+) \(/.exec(line);
+    const at = m && /#row-(\d+)$/.exec(m[1]);
+    if (at && !/^(duplicate of|already applied)/.test(m[2])) reasons[Number(at[1])] = m[2];
+  }
+  return reasons;
+}
+
 async function main() {
   const { flags } = parseArgs(process.argv.slice(2), { flags: {} });
   const paths = resolvePaths({ root: flags.root, dataDir: flags.dataDir });

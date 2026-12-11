@@ -5,7 +5,9 @@
 // 2. joins sidecar tokens (src, imported, extid) into Pending notes where missing, because upstream's ingest
 //    keeps only title, url, company, location and salary
 // 3. skips staged rows whose company+title was applied to in applications.md in the current recruiting cycle, or sits
-//    on another employer board in Pending or earlier in the staging file; rows already in Pending are never removed
+//    on another employer board in Pending or earlier in the staging file; rows already in Pending are never removed. A
+//    Handshake search placeholder in Pending (check=url) names no posting, so it blocks nothing: the employer posting of
+//    the same company and title takes its line (counted as replaced)
 // 4. skips Workday reposts of a requisition already known
 // 5. moves needs-url and aggregator-host rows to Flagged, job-alert rows included: the pack's Pending parser reads only
 //    http rows and nothing downstream honours a check=employer-url note, so the browser queue's flagged items, where
@@ -16,7 +18,7 @@
 //    done once, not on every fill-plan run.
 // Everything runs under the pipeline lock; the short links are expanded before it is taken, so a slow short-link host
 // never holds the lock. Usage: merge-post.mjs [--data-dir D] [--today D] [--cycle-start MM-DD] [--dry-run]
-// --cycle-start overrides config recruiting_cycle_start, which is read even with --today: the daily run, first-run and the
+// --cycle-start overrides config recruiting_cycle_start (unset, the primary preset's rollover month), which is read even with --today: the daily run, first-run and the
 // inbox pass pass only --today, and a cycle start they ignored would drop a title the student's setting reopens.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -24,8 +26,10 @@ import { UsageError, parseArgs, runCli, isMain } from '../lib/args.mjs';
 import { createClock } from '../lib/clock.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { LockTimeoutError, withLock } from '../lib/dir-lock.mjs';
+import { HANDSHAKE_SEARCH_URL, awaitsHandshakeLink } from '../lib/handshake-links.mjs';
 import { appendLines, ensureSections, formatRow, getSection, parsePipeline, parseRow, serializePipeline } from '../lib/pipeline-md.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
+import { recruitingCycleStart } from '../lib/presets.mjs';
 import { politeFetch } from '../lib/robots.mjs';
 import { blacklistDomains } from '../lib/shared/board-proposals.mjs';
 import { CYCLE_START_RE, DEFAULT_CYCLE_START, companyTitleKey, cycleStart as cycleFromDay, parseTracker, trackerIndex } from '../lib/shared/job-filters.mjs';
@@ -52,10 +56,11 @@ const isAggregator = (host) => AGGREGATORS.some((a) => host === a || host.endsWi
 // True for a URL on an aggregator host (flagged.mjs refuses one as an employer URL).
 export const isAggregatorUrl = (url) => isAggregator(hostOf(url));
 const ctKey = (company, title) => `${compact(company)}|${compact(title)}`;
-// The employer board a row's URL is on, or '' for a needs-url placeholder or an aggregator URL: those name no employer
-// board, so they can neither prove two rows are one opening nor that they are two.
+// The employer board a row's URL is on, or '' for a needs-url placeholder, an aggregator URL or a Handshake search
+// placeholder (scripts/inbox.mjs, for an alert job whose id was lost): those name no employer posting, so they can neither
+// prove two rows are one opening nor that they are two.
 const boardOf = (url) => {
-  const host = /^https?:\/\//i.test(url) ? hostOf(url).replace(/^www\./, '') : '';
+  const host = /^https?:\/\//i.test(url) && !String(url).startsWith(HANDSHAKE_SEARCH_URL) ? hostOf(url).replace(/^www\./, '') : '';
   return host && !isAggregator(host) ? host : '';
 };
 // Whether a row on this board repeats one of the known boards for the same company+title, the shared rule
@@ -224,7 +229,7 @@ export async function expandStaged(stagingText, fetchFn) {
 }
 
 export function plan({ doc, stagingText, applicationsText, blacklistText, sidecar, expansions = new Map(), today = '', cycleStart = DEFAULT_CYCLE_START }) {
-  const stats = { staged: 0, dupUrl: 0, dupCT: 0, workdayRepost: 0, blacklisted: 0, malformed: 0, joined: 0, flagged: 0, added: 0 };
+  const stats = { staged: 0, dupUrl: 0, dupCT: 0, workdayRepost: 0, blacklisted: 0, malformed: 0, joined: 0, flagged: 0, added: 0, replaced: 0 };
   const apps = applicationsKeys(applicationsText, cycleFromDay(today, cycleStart));
   const blacklisted = blacklistMatcher(blacklistText);
   const blacklistedUrls = new Set([...blacklistText.matchAll(/https?:\/\/[^\s|)\]>]+/g)].map((m) => urlKey(m[0])).filter(Boolean));
@@ -239,6 +244,15 @@ export function plan({ doc, stagingText, applicationsText, blacklistText, sideca
   };
   const changes = [];
   const flagged = reviewPending(doc, sidecar, known, stats, changes, today);
+  // Pending Handshake search placeholders by company+title: the employer's own posting of the same company and title
+  // takes the placeholder's line, so the row the student was asked to fix by hand gets its posting link and no second
+  // row appears.
+  const pendingLines = getSection(doc, 'Pending').lines;
+  const placeholders = new Map();
+  pendingLines.forEach((line, i) => {
+    const row = parseRow(line);
+    if (row && awaitsHandshakeLink(row)) placeholders.set(ctKey(row.company, row.title), i);
+  });
 
   const added = [];
   const history = [];
@@ -251,6 +265,19 @@ export function plan({ doc, stagingText, applicationsText, blacklistText, sideca
       continue;
     }
     known.remember(row);
+    const at = needsEmployer(row) || awaitsHandshakeLink(row) ? undefined : placeholders.get(ctKey(row.company, row.title));
+    if (at !== undefined) {
+      placeholders.delete(ctKey(row.company, row.title));
+      const held = parseRow(pendingLines[at]);
+      held.url = row.url;
+      held.notes.delete('check');
+      for (const [k, v] of row.notes) if (!held.notes.has(k)) held.notes.set(k, v);
+      pendingLines[at] = formatRow(held);
+      stats.replaced++;
+      history.push(row);
+      changes.push(`replace the Handshake search for ${row.company} | ${row.title} with ${row.url}`);
+      continue;
+    }
     if (needsEmployer(row)) {
       const flaggedRow = { ...row, checkbox: null, notes: new Map([['flag', 'needs-url'], ...row.notes, ...(today && !row.notes.has('flagged') ? [['flagged', today]] : [])]) };
       flagged.push(formatRow(flaggedRow));
@@ -330,7 +357,17 @@ async function main(argv = process.argv.slice(2), deps = {}) {
     console.error(`merge-post: config not read (${err.message}); using recruiting_cycle_start ${DEFAULT_CYCLE_START}`);
   }
   const today = flags.today ?? createClock({ timezone: config?.timezone, nowFn: deps.now }).today();
-  const cycleStart = flags.cycleStart ?? config?.recruiting_cycle_start ?? DEFAULT_CYCLE_START;
+  // Without --cycle-start: config recruiting_cycle_start, else the primary preset's rollover month. A preset that cannot
+  // be read costs the merge nothing, for the same reason as a bad config key above.
+  let cycleStart = flags.cycleStart;
+  if (!cycleStart) {
+    try {
+      cycleStart = recruitingCycleStart(config);
+    } catch (err) {
+      console.error(`merge-post: preset not read (${err.message}); using recruiting_cycle_start ${DEFAULT_CYCLE_START}`);
+      cycleStart = DEFAULT_CYCLE_START;
+    }
+  }
   if (!CYCLE_START_RE.test(cycleStart)) throw new UsageError(`--cycle-start expects MM-DD, not ${cycleStart}`);
   let res;
   try {
