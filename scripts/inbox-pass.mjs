@@ -316,9 +316,12 @@ async function stageAndApply({ paths, today, answer, runner, now, last, inboxDep
     const holdOverflow = answer.notRead > 0;
     if (holdOverflow) {
       // Only ids inbox.mjs marked seen are skipped next time: a mail whose status update failed stays unseen so the next
-      // pass reads it again (the ISS-16 retry), and skipping it would lose it once the window moves.
+      // pass reads it again (the ISS-16 retry), and skipping it would lose it once the window moves. Alert-site mail that
+      // gave no job is skipped too: it stays unseen only for the alert-mail full-body read, and reading it again here
+      // gives the same answer while it uses up the cap.
       const seenFile = join(paths.dataDir, '.student-inbox-seen');
       const seen = new Set(existsSync(seenFile) ? readFileSync(seenFile, 'utf8').split('\n').map((l) => l.trim()) : []);
+      for (const id of result.unstaged ?? []) seen.add(id);
       const handled = messages.map((m) => m.id).filter((id) => seen.has(id));
       if (handled.length) appendFileSync(overflow, `${handled.join('\n')}\n`);
       lines.push(`- ${answer.notRead} left unread at the cap; window not moved, so the next pass skips the mail read now and reads them`);
