@@ -12,9 +12,11 @@ import { loadStudentConfig } from '../lib/config.mjs';
 import { LockTimeoutError, withLock } from '../lib/dir-lock.mjs';
 import { appendLines, ensureSections, formatRow, getSection, parsePipeline, parseRow, rowNoteEntries, serializePipeline } from '../lib/pipeline-md.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
+import { load as loadJd } from '../lib/jd-store.mjs';
 import { WEAK_ONLY_REASON } from '../lib/posting-risk.mjs';
 import { appendTsv } from '../lib/tsv.mjs';
 import { writeAtomic } from '../lib/tsv.mjs';
+import { ruleFailReason } from './daily-triage.mjs';
 
 export const DEFAULT_JUDGMENT_KEYWORDS = ['grad', 'graduation', 'term', 'experience', 'level', 'start', 'clearance', 'contract', 'pay', 'location'];
 const AUDIT_HEADER = ['date', 'url', 'verdict', 'score', 'reason'];
@@ -32,10 +34,14 @@ export function judgmentPattern(keywords, match = 'word') {
 // scam rules (lib/posting-risk.mjs WEAK_ONLY_REASON) is re-checked too: those rules no longer fail a posting alone. Any
 // other scam FAIL stays out, even where a keyword matches inside a rule name ('pay' in scam-payment): the scam rules are
 // deterministic and not a judgment call.
+// Duplicate and already-applied FAILs are mechanical too: a second look would put the same job in the queue twice.
+// Keywords match the reason's words only, never a URL inside it ("duplicate of ...?gh_src=paylink", startco.com).
+const MECHANICAL = /^(Title pre-filter|(rule\s+)?duplicate\b|(rule\s+)?already applied\b|rule applied\b)/i;
+const withoutUrls = (reason) => String(reason).replace(/\bhttps?:\/\/\S+/gi, ' ');
 export function reasonPredicate({ keywords = DEFAULT_JUDGMENT_KEYWORDS, keywordMatch = 'word', excludeReasons = [] } = {}) {
   const re = judgmentPattern(keywords, keywordMatch);
   const excluded = excludeReasons.map((p) => new RegExp(p, 'i'));
-  return (reason) => Boolean(reason) && !/^Title pre-filter/i.test(reason) && (WEAK_ONLY_REASON.test(reason) || (!/^rule scam:/i.test(reason) && re.test(reason))) && !excluded.some((x) => x.test(reason));
+  return (reason) => Boolean(reason) && !MECHANICAL.test(reason) && (WEAK_ONLY_REASON.test(reason) || (!/^rule scam:/i.test(reason) && re.test(withoutUrls(reason)))) && !excluded.some((x) => x.test(reason));
 }
 
 // The pick options for a loaded config; tools/parity.mjs hands the same object to compareFailAudit.
@@ -73,15 +79,19 @@ export function pickRows(doc, { n = 20, requireTriage = false, duplicateReason =
   return rows.sort((a, b) => b.date.localeCompare(a.date) || a.url.localeCompare(b.url)).slice(0, n).map(({ date, ...r }) => r);
 }
 
-export function applyAudit(doc, verdicts, today) {
+// KEEP marks the row audited=<today>; WRONG moves it back to Pending with the audit score as its triage note, unless
+// stillFails(row, reason) names a fixed rule the row still fails: then it stays in Skipped as a KEEP with that reason.
+export function applyAudit(doc, verdicts, today, { stillFails = () => null } = {}) {
   ensureSections(doc);
   const sec = getSection(doc, 'Skipped');
   const back = [];
   const auditRows = [];
   sec.lines = sec.lines.flatMap((line) => {
     const row = parseRow(line);
-    const v = row && verdicts.get(row.url);
+    let v = row && verdicts.get(row.url);
     if (!v) return [line];
+    const rule = v.verdict === 'WRONG' ? stillFails(row, row.notes.get('reason') ?? '') : null;
+    if (rule) v = { verdict: 'KEEP', score: '0.0', reason: rule.replace(/[|;\n]/g, ',') };
     auditRows.push({ date: today, url: row.url, verdict: v.verdict, score: v.score, reason: v.reason });
     row.notes.set('audited', today);
     if (v.verdict === 'KEEP') return [formatRow(row)];
@@ -93,6 +103,21 @@ export function applyAudit(doc, verdicts, today) {
   });
   appendLines(doc, 'Pending', back);
   return { auditRows, returned: back.length };
+}
+
+// The fixed rules a WRONG row must still pass before it returns, with today's config, as the personal judge reruns them:
+// daily-triage's ruleFailReason on the row's saved job text (data/jds). A row a fixed rule failed ('rule <name>') with
+// no saved text cannot be re-checked, so it stays in Skipped: a second look never overrides a fixed rule unseen.
+export function fixedRuleCheck(config, dataDir) {
+  const ruleFail = ruleFailReason(config);
+  return (row, reason) => {
+    const text = loadJd(dataDir, row.url);
+    if (text.trim()) {
+      const rule = ruleFail(row, text);
+      return rule ? `still fails ${rule}` : null;
+    }
+    return /^rule\s/i.test(reason) ? `${reason.split(':')[0]} not re-checked: no saved job text` : null;
+  };
 }
 
 export const AUDIT_FORMAT = 'AUDIT: KEEP|WRONG | <url> | <score>/5 | <reason>';
@@ -131,7 +156,7 @@ async function main() {
   try {
     result = await withLock(pipelineFile, () => {
       const doc = parsePipeline(readFileSync(pipelineFile, 'utf8'));
-      const res = applyAudit(doc, verdicts, today);
+      const res = applyAudit(doc, verdicts, today, { stillFails: fixedRuleCheck(config, paths.dataDir) });
       if (!flags.dryRun) writeAtomic(pipelineFile, serializePipeline(doc));
       return res;
     });

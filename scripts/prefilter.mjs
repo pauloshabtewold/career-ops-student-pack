@@ -14,7 +14,7 @@ import { resolvePaths } from '../lib/paths.mjs';
 import { effectiveTitleRules, loadMerged } from '../lib/presets.mjs';
 import { INTERN_TITLE, NEWGRAD_TITLE } from '../lib/title-patterns.mjs';
 import { anyDealbreaker, locationMismatch } from '../lib/jd-rules.mjs';
-import { LEAD_TITLE, MANAGER_TITLE, STAFF_TITLE } from '../lib/shared/job-filters.mjs';
+import { LEAD_TITLE, LEVEL_II_TITLE, LEVEL_III_TITLE, MANAGER_TITLE, STAFF_TITLE } from '../lib/shared/job-filters.mjs';
 
 const ABOVE_ENTRY = [
   [/\b(senior|sr\.?|principal|distinguished|director|head of)\b/i, 'above entry level'],
@@ -28,13 +28,12 @@ const ABOVE_ENTRY = [
   [/^\W*(?:(?:associate|assistant|deputy|executive)\s+)?(vice president|vp|chief|professor|general counsel)\b/i, 'senior title'],
   // A bare "lead" (Lead Generation Intern) is not a lead role.
   [LEAD_TITLE, 'lead role'],
-  [/\b(engineer|developer|analyst|scientist|level|grade)\s*(iii|iv|v|3|4|5)\b|\b(iii|iv)\b/i, 'level III+'],
+  // The shared level rule: a teacher's grade or a bare numeral (Staff Nurse III) is not a level.
+  [LEVEL_III_TITLE, 'level III+'],
 ];
 // Nursing programs name the student's school year "senior" ("Senior Nursing Student Extern"); that is not seniority.
 // Nursing words are required so "Senior Student Success Manager" in other fields stays above entry level.
 const SENIOR_STUDENT = /\bsenior(?=\s+(?:nursing\s+student|student\s+nurse|nurse\s+(?:extern|intern))\b)/gi;
-// Level II without new-grad wording asks for experience; a ladder (I/II) is still open to entry level.
-const LEVEL_II = /\b(engineer|developer|analyst|scientist|level|grade)\s*(ii|2)\b|\bii\b/i;
 // "Intern II" or "Co-op II" is a second work term, still entry level.
 const STUDENT_TERM = /\b(intern(ship)?|co-?op|extern(ship)?|apprentice(ship)?)\b/i;
 const PHD = /\bph\.?d\b/i;
@@ -103,7 +102,8 @@ export function prefilter({ pipelineText, applicationsText = '', preset: merged,
       if (reason) break;
       if (re.test(title.replace(SENIOR_STUDENT, 'year')) && !(why === 'level III+' && ladder)) reason = why;
     }
-    if (!reason && !ladder && LEVEL_II.test(title) && !NEWGRAD_TITLE.test(title) && !STUDENT_TERM.test(title)) reason = 'level II without new-grad wording';
+    // Level II without new-grad wording asks for experience; a ladder (I/II) is still open to entry level.
+    if (!reason && !ladder && LEVEL_II_TITLE.test(title) && !NEWGRAD_TITLE.test(title) && !STUDENT_TERM.test(title)) reason = 'level II without new-grad wording';
     if (!reason && PHD.test(title) && !MS_OK.test(title)) reason = 'PhD role';
     if (!reason) reason = newGradMismatch(title, config, cycle);
     // effectiveTitleRules leaves out the clearance and citizenship excludes for a student who is a US citizen.

@@ -523,6 +523,22 @@ export function preModel(open, { student, cache, t1On, t16On, recheck = new Set(
   return { decided, send, riskAfter, drops };
 }
 
+// The deterministic job-text rules preModel runs before any model call (jdRule: location, years, degree, keywords;
+// shared ruleHit: work mode, seniority, language, grad window, work authorization, pay, agency, sponsorship), as one
+// check with the given config: the FAIL reason preModel would write for this posting, or null. fail-audit apply runs it
+// before it returns a WRONG row, so a person's or model's second look never overrides a fixed rule.
+// Mirror: personal local/v2/scripts/daily-triage.mjs ruleFailReason.
+export function ruleFailReason(config) {
+  const student = studentFromConfig(config ?? {});
+  const { profile } = prefsFromConfig(config ?? {});
+  return (row, text) => {
+    const rule = jdRule({ text, location: row.location }, student);
+    if (rule) return `rule ${rule}`;
+    const hit = ruleHit({ ...row, text }, profile);
+    return hit ? `rule ${hit.rule}: ${hit.reason}` : null;
+  };
+}
+
 // T16 off: a posting-risk hit turns the model's verdict for that url into a FAIL naming rule scam.
 export function applyRiskAfter(lines, riskAfter) {
   return lines.map((line) => {
