@@ -24,6 +24,7 @@ import { detailValue, readActionLog } from '../lib/action-log.mjs';
 import { markSent } from '../lib/shared/app-package.mjs';
 import { appliedLine, recordApplied } from '../lib/shared/applied-row.mjs';
 import { DEFAULT_CYCLE_START, cycleStart } from '../lib/shared/job-filters.mjs';
+import { recruitingCycleStart } from '../lib/presets.mjs';
 import { isShortLink } from '../lib/shared/short-links.mjs';
 import { releasedPending } from './budget.mjs';
 
@@ -99,7 +100,7 @@ export async function trackApplied({ plan, paths, how, deps = {}, say }) {
   // The application already went out, so a config that cannot be read still gets its row, on the default cycle start.
   let start = DEFAULT_CYCLE_START;
   try {
-    start = (await loadStudentConfig({ root: paths.root }))?.recruiting_cycle_start ?? start;
+    start = recruitingCycleStart(await loadStudentConfig({ root: paths.root }));
   } catch (err) {
     say(`tracker: config not read (${err.message}); using recruiting_cycle_start ${start}`);
   }

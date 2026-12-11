@@ -156,14 +156,19 @@ function runDate(ctx) {
 // The jobs to return, in list order: every row of a list read in full before, and the newest firstMax new rows from
 // first-read lists, so a list kept oldest first still offers its recent postings. Undated rows rank after dated ones and
 // equal dates keep list order. seeded holds the url keys of the first-read rows left out. admitted, when given, holds the
-// url keys the upstream gate would admit: only those count against firstMax, and the others are returned unseeded, so
+// url keys the upstream gate would admit and the pack's prefilter would keep: only those count against firstMax, and the others are returned unseeded, so
 // the host drops them now and judges them again on a later run (a widened filter brings them back).
 const isoDay = (date) => (/^\d{4}-\d{2}-\d{2}/.test(String(date ?? '')) ? String(date).slice(0, 10) : '');
-export function firstRunSplit(jobs, { firstRead, firstMax, admitted = null }) {
-  const first = jobs.filter((j) => j.isNew && firstRead.has(j.source) && (!admitted || admitted.has(j.key)));
+// dropped, when given, holds the url keys the pack's own prefilter rules would drop: they are not counted either, and
+// they are seeded, not returned, because the host's gate admits them and they would only reach Pending for prefilter to
+// skip. dropped is also returned on its own (a subset of seeded), for the log line.
+export function firstRunSplit(jobs, { firstRead, firstMax, admitted = null, dropped = new Set() }) {
+  const isFirst = (j) => j.isNew && firstRead.has(j.source);
+  const first = jobs.filter((j) => isFirst(j) && (!admitted || admitted.has(j.key)) && !dropped.has(j.key));
   const kept = new Set([...first].sort((a, b) => isoDay(b.date).localeCompare(isoDay(a.date))).slice(0, firstMax).map((j) => j.key));
-  const seeded = new Set(first.filter((j) => !kept.has(j.key)).map((j) => j.key));
-  return { jobs: jobs.filter((j) => !seeded.has(j.key)), seeded };
+  const prefiltered = new Set(jobs.filter((j) => isFirst(j) && dropped.has(j.key)).map((j) => j.key));
+  const seeded = new Set([...first.filter((j) => !kept.has(j.key)).map((j) => j.key), ...prefiltered]);
+  return { jobs: jobs.filter((j) => !seeded.has(j.key)), seeded, dropped: prefiltered };
 }
 
 // The cap for this run: ctx.firstRunMax (tests), else STUDENT_FIRST_RUN_MAX, which the pack's backfill sets to
@@ -174,17 +179,21 @@ export function firstRunMax(ctx) {
   return /^\d+$/.test(fromEnv ?? '') ? Number(fromEnv) : FIRST_RUN_MAX;
 }
 
-// The url keys of the first-read new rows the upstream gate would admit, or null when the cap counts every row: the cap
-// does not bind, or the gate could not be read (logged). ctx.admit replaces the gate in tests.
-function admittedKeys(ctx, jobs, { firstRead, firstMax }) {
+// { admitted, dropped } for the first-read new rows (_admit.mjs): admitted holds the url keys the upstream gate would
+// admit, or is null when the cap counts every row (the cap does not bind, or the gate could not be read, logged);
+// dropped holds the keys of admitted rows the pack's prefilter would drop ('prefilter: ' verdicts). ctx.admit replaces
+// the gate in tests.
+function admittedKeys(ctx, jobs, { firstRead, firstMax, dataDir }) {
+  const none = { admitted: null, dropped: new Set() };
   const first = jobs.filter((j) => j.isNew && firstRead.has(j.source));
-  if (first.length <= firstMax) return null;
-  const verdicts = (ctx.admit ?? upstreamAdmit)(first.map(({ title, url, company, location }) => ({ title, url, company, location })));
+  if (first.length <= firstMax) return none;
+  const verdicts = (ctx.admit ?? upstreamAdmit)(first.map(({ title, url, company, location }) => ({ title, url, company, location })), { dataDir, log: ctx.log });
   if (!Array.isArray(verdicts) || verdicts.length !== first.length) {
     ctx.log?.('github-lists: the upstream filters could not be read, so the first-run cap counts every new row');
-    return null;
+    return none;
   }
-  return new Set(first.filter((_, i) => !verdicts[i]).map((j) => j.key));
+  const own = (v) => typeof v === 'string' && v.startsWith('prefilter: ');
+  return { admitted: new Set(first.filter((_, i) => !verdicts[i] || own(verdicts[i])).map((j) => j.key)), dropped: new Set(first.filter((_, i) => own(verdicts[i])).map((j) => j.key)) };
 }
 
 export default {
@@ -232,11 +241,11 @@ export default {
     }
 
     const firstMax = firstRunMax(ctx);
-    const admitted = admittedKeys(ctx, acc.jobs, { firstRead, firstMax });
-    const { jobs, seeded } = firstRunSplit(acc.jobs, { firstRead, firstMax, admitted });
+    const { admitted, dropped: prefilterDrops } = admittedKeys(ctx, acc.jobs, { firstRead, firstMax, dataDir });
+    const { jobs, seeded, dropped } = firstRunSplit(acc.jobs, { firstRead, firstMax, admitted, dropped: prefilterDrops });
     if (seeded.size) {
       const lists = [...new Set(acc.jobs.filter((j) => seeded.has(j.key)).map((j) => j.source))].join(', ');
-      ctx.log?.(`github-lists: first read of ${lists}, ${seeded.size} older row(s) marked seen and not queued (at most ${firstMax} new rows from first reads per run, counted over the rows your filters keep)`);
+      ctx.log?.(`github-lists: first read of ${lists}, ${seeded.size - dropped.size} older row(s) marked seen and not queued (at most ${firstMax} new rows from first reads per run, counted over the rows your filters keep)${dropped.size ? `; ${dropped.size} row(s) the pack's prefilter rules drop marked seen, not queued or counted` : ''}`);
       for (const row of acc.sidecarRows) if (seeded.has(urlKey(row.url))) row.notes = [row.notes, seededNote(today)].filter(Boolean).join('; ');
     }
 
