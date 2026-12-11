@@ -78,7 +78,9 @@ for (const k of SETS) {
       assert.equal(cfg.automation, answers.automation);
       assert.equal(cfg.mailbox.backend, answers.mailbox_backend);
       assert.equal(cfg.schedule.time, answers.schedule_time);
-      assert.deepEqual({ ...cfg.switches }, answers.switches);
+      // switches.submission is retired (2026-12-11): an answers file that still carries it is written without it.
+      const { submission: _retired, ...switches } = answers.switches;
+      assert.deepEqual({ ...cfg.switches }, switches);
       assert.deepEqual([...cfg.dealbreakers], answers.dealbreakers);
       assert.ok(readCycle(join(r.root, 'data', 'student-cycle.json')), 'student-cycle.json is valid');
 

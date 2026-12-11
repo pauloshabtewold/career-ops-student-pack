@@ -22,7 +22,7 @@ import { join } from 'node:path';
 import { UsageError, parseArgs, runCli, isMain } from '../lib/args.mjs';
 import { createClock } from '../lib/clock.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
-import { handshakeIdsIn, resolveMessageLinks } from '../lib/handshake-links.mjs';
+import { HANDSHAKE_SEARCH_URL, handshakeIdsIn, resolveMessageLinks } from '../lib/handshake-links.mjs';
 import { classifyMail, compact, squash } from '../lib/mail-classify.mjs';
 import { runHeadless } from '../lib/headless.mjs';
 import { isOn, readOverrides } from '../lib/levers.mjs';
@@ -46,8 +46,8 @@ const RESOLVE_LOOKUPS = 30;
 const RESOLVE_DEADLINE_MS = 5 * 60 * 1000;
 const HANDSHAKE_JOB_URL = 'https://app.joinhandshake.com/jobs/';
 // A Handshake alert job whose id is lost still reaches Pending, as a Handshake search for its title and company with a
-// check=url note, instead of a needs-url row that merge-post would hold in Flagged and triage would never see.
-const HANDSHAKE_SEARCH_URL = 'https://app.joinhandshake.com/stu/postings?query=';
+// check=url note (HANDSHAKE_SEARCH_URL), instead of a needs-url row that merge-post would hold in Flagged. Daily triage
+// skips the row until the student puts the posting's own link on it.
 
 function isoDate(value) {
   const ms = Date.parse(value);
@@ -521,7 +521,9 @@ function persist({ paths, flags, out, fresh, seenFile }) {
     const add = [...new Set(out.stagingRows)].filter((r) => !have.includes(r.replace(/; imported=[^;]*$/, '')));
     if (add.length) appendFileSync(stagingFile, `${have && !have.endsWith('\n') ? '\n' : ''}${add.join('\n')}\n`);
   }
-  const done = flags.proposeOnly ? [] : fresh.filter((m) => !out.failedIds.has(m.id));
+  // An alert message that staged no job stays unseen: alert-mail reads the same Gmail id with its full body and hands
+  // it to this step, which a seen mark would make skip it.
+  const done = flags.proposeOnly ? [] : fresh.filter((m) => !out.failedIds.has(m.id) && !out.unstagedAlerts.has(m.id));
   if (done.length) appendFileSync(seenFile, `${done.map((m) => m.id).join('\n')}\n`);
 }
 
@@ -570,6 +572,7 @@ export async function runInbox(argv, deps = {}) {
   const now = deps.now ?? Date.now;
   const classify = deps.classify ?? (flags.classifyOutcomes ? agentClassifier({ agent: config?.agent ?? 'claude', dataDir: paths.dataDir, today: clock.today(), deadline: now() + CLASSIFY_DEADLINE_MS, now }) : null);
   const t7On = deps.t7On ?? isOn('T7', { overrides: readOverrides(paths.root) });
+  out.unstagedAlerts = new Set(results.filter(({ c }) => c.kind === 'ignore' && c.alert).map(({ m }) => m.id));
   const env = { companies, flags, runner, paths, out, clock, classify, t7On, conflicted: conflictChecker(results), lookup: createLookup({ flags, deps, limits }) };
   env.outcomeConflicted = outcomeConflicts(results, env);
   env.outcomeCompanies = outcomeCompanySet(results, env);

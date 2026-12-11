@@ -114,7 +114,7 @@ test('M-001-S9 keep: student.yml without audit or rank block keeps pre-existing 
   assert.equal(cfg.daily_target, 20);
   assert.equal(cfg.switches.outreach, 'drafts');
   assert.equal(cfg.switches.handshake, 'on');
-  assert.equal(cfg.switches.submission, 'user');
+  assert.equal(cfg.switches.submission, undefined, 'retired key, not defaulted');
   assert.equal(cfg.spend_tier, 'standard');
   assert.equal(cfg.score_floor, undefined, 'rework phase 2: no score floor default');
   assert.equal(cfg.linkedin_tier, 'free');

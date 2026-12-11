@@ -10,6 +10,7 @@ import { appendStats, loadSeededKeys, loadSidecarKeys, readJson, upsertSidecar, 
 import { parseSource } from './_parsers.mjs';
 import { isEligible } from './_eligibility.mjs';
 import { resolveAggregator } from './_resolve.mjs';
+import { upstreamAdmit } from './_admit.mjs';
 
 const STATS_HEADER = ['date', 'name', 'fetched', 'eligible', 'unique_new', 'parse_errors', 'failed', 'deferred', 'already_queued'];
 // The upstream host abandons an ingest hook after 15 s and then keeps nothing, so the plugin stops requesting at 11 s and
@@ -154,13 +155,36 @@ function runDate(ctx) {
 
 // The jobs to return, in list order: every row of a list read in full before, and the newest firstMax new rows from
 // first-read lists, so a list kept oldest first still offers its recent postings. Undated rows rank after dated ones and
-// equal dates keep list order. seeded holds the url keys of the first-read rows left out.
+// equal dates keep list order. seeded holds the url keys of the first-read rows left out. admitted, when given, holds the
+// url keys the upstream gate would admit: only those count against firstMax, and the others are returned unseeded, so
+// the host drops them now and judges them again on a later run (a widened filter brings them back).
 const isoDay = (date) => (/^\d{4}-\d{2}-\d{2}/.test(String(date ?? '')) ? String(date).slice(0, 10) : '');
-export function firstRunSplit(jobs, { firstRead, firstMax }) {
-  const first = jobs.filter((j) => j.isNew && firstRead.has(j.source));
+export function firstRunSplit(jobs, { firstRead, firstMax, admitted = null }) {
+  const first = jobs.filter((j) => j.isNew && firstRead.has(j.source) && (!admitted || admitted.has(j.key)));
   const kept = new Set([...first].sort((a, b) => isoDay(b.date).localeCompare(isoDay(a.date))).slice(0, firstMax).map((j) => j.key));
   const seeded = new Set(first.filter((j) => !kept.has(j.key)).map((j) => j.key));
   return { jobs: jobs.filter((j) => !seeded.has(j.key)), seeded };
+}
+
+// The cap for this run: ctx.firstRunMax (tests), else STUDENT_FIRST_RUN_MAX, which the pack's backfill sets to
+// backfill.first_run because the upstream host passes no option to a hook, else FIRST_RUN_MAX.
+export function firstRunMax(ctx) {
+  if (Number.isInteger(ctx.firstRunMax) && ctx.firstRunMax >= 0) return ctx.firstRunMax;
+  const fromEnv = process.env.STUDENT_FIRST_RUN_MAX;
+  return /^\d+$/.test(fromEnv ?? '') ? Number(fromEnv) : FIRST_RUN_MAX;
+}
+
+// The url keys of the first-read new rows the upstream gate would admit, or null when the cap counts every row: the cap
+// does not bind, or the gate could not be read (logged). ctx.admit replaces the gate in tests.
+function admittedKeys(ctx, jobs, { firstRead, firstMax }) {
+  const first = jobs.filter((j) => j.isNew && firstRead.has(j.source));
+  if (first.length <= firstMax) return null;
+  const verdicts = (ctx.admit ?? upstreamAdmit)(first.map(({ title, url, company, location }) => ({ title, url, company, location })));
+  if (!Array.isArray(verdicts) || verdicts.length !== first.length) {
+    ctx.log?.('github-lists: the upstream filters could not be read, so the first-run cap counts every new row');
+    return null;
+  }
+  return new Set(first.filter((_, i) => !verdicts[i]).map((j) => j.key));
 }
 
 export default {
@@ -207,10 +231,12 @@ export default {
       if (stat && !stat.failed) source.last_unique = stat.unique_new > 0 ? today : (source.last_unique ?? today);
     }
 
-    const { jobs, seeded } = firstRunSplit(acc.jobs, { firstRead, firstMax: ctx.firstRunMax ?? FIRST_RUN_MAX });
+    const firstMax = firstRunMax(ctx);
+    const admitted = admittedKeys(ctx, acc.jobs, { firstRead, firstMax });
+    const { jobs, seeded } = firstRunSplit(acc.jobs, { firstRead, firstMax, admitted });
     if (seeded.size) {
       const lists = [...new Set(acc.jobs.filter((j) => seeded.has(j.key)).map((j) => j.source))].join(', ');
-      ctx.log?.(`github-lists: first read of ${lists}, ${seeded.size} older row(s) marked seen and not queued (at most ${ctx.firstRunMax ?? FIRST_RUN_MAX} new rows from first reads per run)`);
+      ctx.log?.(`github-lists: first read of ${lists}, ${seeded.size} older row(s) marked seen and not queued (at most ${firstMax} new rows from first reads per run, counted over the rows your filters keep)`);
       for (const row of acc.sidecarRows) if (seeded.has(urlKey(row.url))) row.notes = [row.notes, seededNote(today)].filter(Boolean).join('; ');
     }
 

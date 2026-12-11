@@ -13,7 +13,6 @@ locations: []
 switches:
   outreach: "on"
   handshake: "on"
-  submission: user
 # Set by the interview's Phase 5 answer; manual unless the student chose a schedule.
 automation: manual
 # The agent that runs the daily triage (claude or codex); the interview records the one it runs in.
@@ -110,8 +109,10 @@ ats_sweep:
 # TikTok's API host robots.txt reading is not recorded yet; turn on only after it is.
 bigtech_feed:
   tiktok: false
-# One-shot backfill (scripts/backfill.mjs): postings per new board and days of alert mail it reads.
+# One-shot backfill (scripts/backfill.mjs): new github-lists rows from lists read for the first time, postings per new
+# board and days of alert mail it reads.
 backfill:
+  first_run: 2000
   first_scan: 200
   alert_days: 30
 browser:

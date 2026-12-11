@@ -96,6 +96,24 @@ export function textLayerProblems(pdfText, { email, phone }, words = []) {
   return problems;
 }
 
+// pdf.js ends every visual line with a newline, so a sentence the page simply wraps would read as a mid-sentence break.
+// Two text-layer lines are joined back when the source carries them as one run of text inside one block element (the
+// end of the first line followed by the start of the next); a break the source itself makes is kept and still fails.
+export function reflowWraps(pdfText, html) {
+  const flat = (x) => String(x).replace(/\s+/g, ' ').trim();
+  const blocks = String(html).replace(/<(style|script)\b[\s\S]*?<\/\1>/gi, ' ').split(/<\/?(?:p|li|div|h[1-6]|ul|br)\b[^>]*>/i)
+    .map((b) => flat(b.replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')))
+    .filter(Boolean);
+  const out = [];
+  for (const line of String(pdfText).split('\n')) {
+    const prev = out.at(-1);
+    const seam = prev === undefined ? '' : `${flat(prev).slice(-40)} ${flat(line).slice(0, 40)}`;
+    if (prev !== undefined && flat(prev) && flat(line) && blocks.some((b) => b.includes(seam))) out[out.length - 1] = `${flat(prev)} ${flat(line)}`;
+    else out.push(line);
+  }
+  return out.join('\n');
+}
+
 // The cv a PDF was built from: cv, else a cv.md beside the PDF (a per-job copy), else <root>/cv.md; null if none.
 export function cvSource(pdf, cv, root) {
   if (cv) return cv;
@@ -118,7 +136,7 @@ export async function checkResume({ pdf, html, variant, config, cv, root, reader
     const text = await extractPdfText(buffer);
     problems.push(...textLayerProblems(text, sourceContacts(source), sourceWords(source)));
     if (text.trim()) {
-      problems.push(...atsTextProblems(text, { sections: htmlSections(source), sourceText: source, words: sourceWords(source), glued: false }));
+      problems.push(...atsTextProblems(reflowWraps(text, source), { sections: htmlSections(source), sourceText: source, words: sourceWords(source), glued: false }));
       const read = await readResume({ pdf, html: source, readers });
       problems.push(...read.pdfjs.problems.map((p) => `ats-read: ${p}`));
       for (const w of read.pdfjs.warnings) notes.push(`note: ats-read warning (pdf.js): ${w}`);

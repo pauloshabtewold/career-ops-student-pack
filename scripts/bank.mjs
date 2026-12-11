@@ -28,7 +28,7 @@ import { extractPdfLayout } from '../lib/pdf-text.mjs';
 import { focusBlock, storeSuggestions } from '../lib/shared/bank-suggest.mjs';
 import { COMMON_WORDS } from '../lib/common-words.mjs';
 import { KEYWORDS } from '../lib/skill-gap.mjs';
-import { addUserBullet, approve, bankQuestions, cvVocabulary, parseSuggestReply, suggestPrompt } from '../lib/shared/bullet-bank.mjs';
+import { addUserBullet, approve, bankQuestions, cvHasEntry, cvVocabulary, parseSuggestReply, suggestPrompt } from '../lib/shared/bullet-bank.mjs';
 import { addCoursework, fillCheck } from '../lib/shared/fill-check.mjs';
 import { pageFill } from '../lib/shared/resume-checks.mjs';
 
@@ -61,9 +61,11 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
   if (command === 'add') {
     // An empty --entry is valid: the pack cv.md layout has bullets directly under a section.
     if (flags.entry === undefined || !flags.text) throw new UsageError(USAGE);
-    const res = addUserBullet(bank, { section: flags.section, entry: flags.entry, text: flags.text, today });
+    const res = addUserBullet(bank, { section: flags.section, entry: flags.entry, text: flags.text, today, cvText });
     if (res.added) saveBank(paths.dataDir, res.bank);
     say(res.added ? `bank: added ${res.bullet.id}` : `bank: ${res.bullet.id} is already in the bank`);
+    // A bullet for an entry cv.md does not have goes on no resume, so the add says so instead of a bare success.
+    if (!cvHasEntry(cvText, flags.entry)) say(`bank: no entry "${flags.entry}" in cv.md, so this bullet goes on no resume; add it again with --entry set to an entry title from cv.md (the ### line or the project name)`);
     if (!res.added || flags.noSuggest) return EXIT.ok;
     // The add itself is saved; a failed suggest call after it is a note, never a failed add.
     await suggestMore({ bank: res.bank, cvText, config, paths, today, deps, say, focus: flags.entry });

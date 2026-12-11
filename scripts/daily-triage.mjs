@@ -59,6 +59,7 @@ import { createRobotsChecker } from '../lib/robots.mjs';
 import { withTempDir } from '../lib/temp-dir.mjs';
 import { EMPTY_REMOVED, addRemoved, guardPosting, removedSummary, removedTotal, withoutFlagged } from '../lib/posting-guard.mjs';
 import { oneLine } from '../lib/text.mjs';
+import { awaitsHandshakeLink } from '../lib/handshake-links.mjs';
 import { CHUNK_ROWS, appendDigestLines, appendTriageUsage, readTriageUsage, resolveTriageBudget, rowsLeft } from '../lib/triage-budget.mjs';
 import { VERDICT_RE } from '../lib/triage-verdict.mjs';
 import { defaultRunner } from '../lib/upstream.mjs';
@@ -274,6 +275,10 @@ const anomalyReason = (flags) => oneLine(`ANOMALY: posting text addresses the re
 // from then on no guard flag holds that row again, the one they cleared or any a later edit of the posting adds. The
 // flagged lines are still dropped from the text (withoutFlagged), so a one-line injection never reaches the model.
 export const guardCleared = (row) => row.notes?.get('guard') === 'cleared';
+// The same release covers a model ANOMALY: a cleared row's ANOMALY line, fresh from the model or back from the T1 cache,
+// keeps its score and reason without the marker apply-triage keys on, so the row the student released is not sent back
+// to Flagged (and on to Skipped after 14 days). Mirror: personal local/v2/scripts/daily-triage.mjs releasedVerdict.
+export const releasedVerdict = (line, row) => (guardCleared(row) ? String(line).replace(/^(TRIAGE:\s*\w+\s*\|\s*\S+\s*\|\s*[\d.]+(?:\/5)?\s*\|\s*)ANOMALY:\s*/i, '$1') : line);
 export function holdFlagged(lines, flagsByUrl) {
   let passed = 0;
   const out = lines.map((line) => {
@@ -503,7 +508,7 @@ export function preModel(open, { student, cache, t1On, t16On, recheck = new Set(
     if (f.flagged?.length) f = { ...f, text: withoutFlagged(f.text, f.flagged), flagged: [] };
     const cached = t1On && f.text ? cacheStatus(cache, f.row.url, f.text, bank) : { state: 'new' };
     if (cached.state === 'unchanged') {
-      if (!again) decided.push(withUrl(cached.verdict, f.row.url));
+      if (!again) decided.push(releasedVerdict(withUrl(cached.verdict, f.row.url), f.row));
       continue;
     }
     const risks = f.text ? riskRules({ text: f.text, company: f.row.company, ...rowHistory(f.row, today) }) : [];
@@ -660,7 +665,11 @@ async function triageChunk({ chunk, configured, file, config, root, dataDir, pac
   // Two lines for one url may be a line forged from another posting's text: counted with the flagged postings, left untriaged.
   guard.flagged += kept.conflicts.length;
   const scored = twoStep ? await finalScores({ lines: kept.lines, open, call }) : kept.lines;
-  const lines = applyRiskAfter(scored, pre.riskAfter);
+  const rowOf = new Map(open.map((f) => [f.row.url, f.row]));
+  const lines = applyRiskAfter(scored, pre.riskAfter).map((l) => {
+    const row = rowOf.get(VERDICT_RE.exec(l)?.[2]);
+    return row ? releasedVerdict(l, row) : l;
+  });
   // PASS verdicts are counted after applyRiskAfter turned risky ones into FAIL.
   const passed = lines.filter((l) => VERDICT_RE.exec(l)?.[1] === 'PASS').length;
   // A refusal, limit or login message arrives as prose with exit 0; counting it as a good chunk would send every later chunk too.
@@ -777,9 +786,12 @@ export async function dailyTriage({ root, dataDir, packRoot, today, runner = def
 // The free filters before any fetch: T13's url duplicates, then the shared filters with the tracker (company and title
 // duplicates, already applied on any board, in-process and recently rejected companies held) and the title, location and
 // company-name rules. Held rows stay untriaged and out of today's selection, so they spend no budget. Returns the rows
-// to fetch (at most `left`), FAIL lines for the dropped rows and the drop-log entries.
+// to fetch (at most `left`), FAIL lines for the dropped rows and the drop-log entries. A Handshake search row noted
+// check=url waits the same way, out of the selection with no verdict, until it carries the posting's own link
+// (waitingUrl counts them).
 export function freeFilters({ config, root, dataDir, today, left, levers }) {
-  const all = selectUntriagedRows(dataDir, Infinity);
+  const untriaged = selectUntriagedRows(dataDir, Infinity);
+  const all = untriaged.filter((row) => !awaitsHandshakeLink(row));
   const t13 = resolveLever('T13', levers).on ? dedupeRows(all) : { keep: all, dupes: [] };
   const keyOf = keyOfFromConfig(config);
   const exempt = new Set(Object.keys(config.rank?.company_caps ?? {}).map(keyOf));
@@ -795,7 +807,7 @@ export function freeFilters({ config, root, dataDir, today, left, levers }) {
     const row = all.find((r) => r.url === m?.[2]) ?? { url: m?.[2] ?? '', company: '', title: '' };
     return { row, rule: 'duplicate', reason: m?.[4] ?? 'duplicate' };
   });
-  return { keep, selected: keep, failLines, drops: [...t13Drops, ...known.dropped, ...res.dropped, ...res.held], heldCount: res.held.length };
+  return { keep, selected: keep, failLines, drops: [...t13Drops, ...known.dropped, ...res.dropped, ...res.held], heldCount: res.held.length, waitingUrl: untriaged.length - all.length };
 }
 
 async function triageToday({ config, configured, file, note, root, dataDir, packRoot, today, runner, platform, deadline, now, mayFetch, levers, source }) {
@@ -820,6 +832,7 @@ async function triageToday({ config, configured, file, note, root, dataDir, pack
     note([reason ? `daily triage could not apply duplicate lines: ${reason}` : `daily triage: ${dupes.length} row(s) failed by free filters before any fetch (duplicates, already applied, hard preferences)`]);
   }
   if (pre.heldCount) note([`daily triage: ${pre.heldCount} row(s) held at companies you are in process with or were recently rejected by`]);
+  if (pre.waitingUrl) note([`daily triage: ${pre.waitingUrl} Handshake row(s) noted check=url wait for their own joinhandshake.com/jobs/<id> link; open the search and put the posting's link on the row`]);
   const cache = await loadCache(dataDir);
   const rechecks = resolveLever('T1', levers).on ? selectRecheckRows(dataDir, cache, left - selected.length) : [];
   const rows = [...keep, ...rechecks];

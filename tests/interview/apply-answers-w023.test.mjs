@@ -64,21 +64,26 @@ test('W-023-A3-2 Trane Technologies and IBM keep their provider config', async (
   await providerSeedsReachPortals(answersOf('mis'), ['IBM']);
 });
 
-test('W-023-A4-1 answers without switches load as submission user', async () => {
-  assert.equal(buildConfig(withoutSwitches(answersOf('mis'))).switches.submission, 'user');
-  assert.equal(buildConfig({ ...answersOf('mis'), switches: { outreach: 'drafts' } }).switches.submission, 'user');
+// switches.submission was retired on 2026-12-11 (owner decision: the question is removed, the agent clicks Submit after
+// the student's yes), so no answer writes it and a config without it loads.
+test('W-023-A4-1 answers without switches load with no submission key', async () => {
+  assert.equal(buildConfig(withoutSwitches(answersOf('mis'))).switches.submission, undefined);
+  assert.equal(buildConfig({ ...answersOf('mis'), switches: { outreach: 'drafts' } }).switches.submission, undefined);
   const r = scratch();
   try {
     await applyAnswers({ answers: withoutSwitches(answersOf('cs')), root: r.root, today: TODAY });
     const cfg = await loadStudentConfig({ root: r.root });
-    assert.equal(cfg.switches.submission, 'user');
+    assert.equal(cfg.switches.submission, undefined);
+    assert.equal(cfg.switches.outreach, 'on');
   } finally {
     r.cleanup();
   }
 });
 
-test('W-023-A4-1 an explicit agent answer is still written', () => {
-  assert.equal(buildConfig({ ...answersOf('cs'), switches: { submission: 'agent' } }).switches.submission, 'agent');
+test('W-023-A4-1 an older answers file that still carries submission loads, and the key is not written', () => {
+  const cfg = buildConfig({ ...answersOf('cs'), switches: { outreach: 'drafts', submission: 'agent' } });
+  assert.equal(cfg.switches.submission, undefined);
+  assert.equal(cfg.switches.outreach, 'drafts');
 });
 
 test('W-023-A4-2 detect-field reads the resume text from stdin when the path is -', () => {

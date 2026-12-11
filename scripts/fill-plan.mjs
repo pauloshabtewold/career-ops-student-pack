@@ -21,7 +21,7 @@ import { basename, join } from 'node:path';
 import * as yaml from 'js-yaml';
 import { isMain, parseArgs, runCli } from '../lib/args.mjs';
 import { atsTextProblems, htmlSections } from '../lib/ats-text.mjs';
-import { COVER_TEXT_KEY, EMPTY_READ_TRIES, FIELDS_DIR, SALARY_KEY, SENSITIVE_KEY, atsOf, formGaveUp, mapField, mapForm, readFormDoc } from '../lib/ats-fields.mjs';
+import { COVER_TEXT_KEY, EMPTY_READ_TRIES, FIELDS_DIR, SALARY_KEY, SENSITIVE_KEY, atsOf, authorizationYesNo, formGaveUp, mapField, mapForm, readFormDoc } from '../lib/ats-fields.mjs';
 import { loadOrSync } from '../lib/bank-store.mjs';
 import { writeBatches, updateBatch } from '../lib/batch-file.mjs';
 import { createClock } from '../lib/clock.mjs';
@@ -65,7 +65,7 @@ import { keyOfFromConfig } from '../lib/job-prefs.mjs';
 import { handlingAnswer, readHandling, readRules, ruleAnswer, ruleProblems } from '../lib/shared/answer-rules.mjs';
 import { savedProtectedAnswer } from '../lib/shared/protected-answer.mjs';
 import { DEFAULT_ORDER, EXIT_WAIT, buildResume, discardResume, promoteResume, renderLetter } from './build-resume.mjs';
-import { sourceContacts, sourceWords, textLayerProblems } from './check-resume.mjs';
+import { reflowWraps, sourceContacts, sourceWords, textLayerProblems } from './check-resume.mjs';
 import { ensureBaseLetter, markBaseShown, personalTies, writeCover, writingRules } from './cover.mjs';
 import { createFetchGate, fetchPosting } from './daily-triage.mjs';
 import { buildReviewPrompt, flaggedAnswers, reviewFindings } from './review-app.mjs';
@@ -180,7 +180,7 @@ export function resolveFields(form, ctx) {
     if (value !== undefined && Array.isArray(f.options) && f.options.length) {
       // An EEO or protected answer takes only an exact option, a decline or a clear yes or no, never a containment guess.
       const strict = Boolean(eeo) || guarded;
-      const picked = pickOption(value, f.options, { strict }) ?? (guarded ? null : pickOption(yesNoOf(f.key, value), f.options));
+      const picked = pickOption(value, f.options, { strict }) ?? (guarded ? null : pickOption(authorizationYesNo(f.key, value), f.options));
       if (picked === null) notes.push(`saved answer for "${f.label}" is not one of the form's options; asked instead`);
       value = picked ?? undefined;
     } else if (typeof value === 'string' && Number(f.maxlength) > 0 && value.length > Number(f.maxlength)) {
@@ -192,14 +192,6 @@ export function resolveFields(form, ctx) {
   });
   return { fields, unknown, blocked, notes };
 }
-
-// A saved work authorization ("US citizen", "permanent resident") answers a Yes/No dropdown asking whether the student
-// is authorized; anything unclear stays unanswered and is asked.
-const yesNoOf = (key, value) => {
-  if (key !== 'work_authorization' || typeof value !== 'string') return null;
-  if (/\b(not|no|need|require)\b/i.test(value)) return null;
-  return /citizen|permanent resident|green card|authori[sz]ed/i.test(value) ? 'Yes' : null;
-};
 
 // A file field whose label is not in the ATS maps still holds the resume or the cover letter ("Resume/CV (PDF)",
 // "Cover letter (optional)"), so it gets its slot and an optional cover slot gets a letter too. A recommendation or
@@ -270,7 +262,7 @@ export async function atsCheck({ pdf, html }) {
   const source = readFileSync(html, 'utf8');
   const buffer = readFileSync(pdf);
   const text = await extractPdfText(buffer);
-  const problems = [...textLayerProblems(text, sourceContacts(source), sourceWords(source)), ...atsTextProblems(text, { sections: htmlSections(source), sourceText: source, words: sourceWords(source), glued: false })];
+  const problems = [...textLayerProblems(text, sourceContacts(source), sourceWords(source)), ...atsTextProblems(reflowWraps(text, source), { sections: htmlSections(source), sourceText: source, words: sourceWords(source), glued: false })];
   // The line read (lib/ats-read.mjs): a pdf.js problem (a date off its row, a merged line) fails like any ATS problem.
   const read = text.trim() ? await readResume({ pdf, html: source }) : null;
   if (read) problems.push(...read.pdfjs.problems.map((p) => `ats-read: ${p}`));
@@ -383,20 +375,27 @@ export function fitExtras(cvText, rankedIds, jobText = '') {
   return { text: lines.filter((_, i) => !gone.has(i)).join('\n'), dropped };
 }
 
+// How many lines a drop count leaves out: the lowest-ranked bullets plus, from the first drop on, the fitExtras projects
+// and section.
+const fitDropped = (fit, drops) => dropIds(fit.base, fit.ranked, drops).length + (drops > 0 ? fitExtras(fit.base, fit.ranked, fit.jobText).dropped.length : 0);
+
 // Renders with the fit's drop count; while the render fails only on page overflow, one more lowest-ranked bullet drops
-// and it renders again, until it fits, the cap is reached or every entry is down to its last bullet. A resume that
-// already fits keeps every bullet.
+// and it renders again, until it fits, the cap is reached or the next count leaves nothing more out. A count that drops
+// only an unranked project or the Interests section still runs (every entry may already be down to its last bullet):
+// the page needs room and those go before a job is held, as in personal fill-plan. A resume that already fits keeps
+// every bullet.
 async function renderFitting(ctx, fit, passed) {
   let out = await renderAndCheck(ctx, fitText(fit, passed));
-  while (!out.wait && out.overflow && fit.drops < fit.cap && dropIds(fit.base, fit.ranked, fit.drops + 1).length > fit.drops) {
+  while (!out.wait && out.overflow && fit.drops < fit.cap && fitDropped(fit, fit.drops + 1) > fitDropped(fit, fit.drops)) {
     fit.drops += 1;
     out = await renderAndCheck(ctx, fitText(fit, passed));
   }
   return out;
 }
 
-// The hold reason for a render that still fails: an overflow names the page fit's drops and cap.
-const failReason = (out, fit) => (out.overflow ? `resume still ${out.overflow.pages} pages after the page fit left out ${fit.drops} bullet(s) (resume.max_drops ${fit.cap})` : `resume failed ATS check ${out.problems[0]}`);
+// The hold reason for a render that still fails: an overflow names the bullets the page fit left out and the cap (a
+// count spent only on projects or Interests left out no bullet).
+const failReason = (out, fit) => (out.overflow ? `resume still ${out.overflow.pages} pages after the page fit left out ${dropIds(fit.base, fit.ranked, fit.drops).length} bullet(s) (resume.max_drops ${fit.cap})` : `resume failed ATS check ${out.problems[0]}`);
 
 // Runs one step of a job's plan: a HeldError or a reached usage cap ends the job held ({ held: reason }), not the run.
 async function heldOn(fn) {
@@ -648,10 +647,15 @@ export const reviewWith = (deps, { cv, agent, dataDir, date }) => async (plan) =
   // No letter means the form has no cover slot (a form with one gets a letter or is held before the review).
   const coverSlot = Boolean(String(cover).trim());
   const res = await (deps.headless ?? runHeadless)({ agent, prompt: buildReviewPrompt({ cv: withTies(cv, deps.ties), posting: plan.jobText, resume: plan.resumeText ?? '', cover, drafts, coverSlot }), step: 'review', feature: 'H2', dataDir, date });
-  // A REVISE whose only findings are no-op edits or cover lines for a form with no cover slot holds nothing.
-  const { held, ignored } = reviewFindings(res.text, { coverSlot });
-  const ok = /VERDICT:\s*CLEAN/.test(res.text) || (/VERDICT:\s*REVISE/.test(res.text) && ignored.length > 0 && held.length === 0);
-  const flagged = flaggedAnswers(held.join('\n')).map((id) => drafts.find((d) => d.id === id)?.label).filter(Boolean);
+  // A REVISE whose only findings are no-op edits, cover lines for a form with no cover slot, or EDITs of drafted answers
+  // (dropped and asked below) holds nothing; an UNGROUNDED line holds even beside a CLEAN verdict. An answer EDIT whose
+  // [aN] names no draft cannot be dropped, so it holds.
+  const { held: found, ignored, asked: edits } = reviewFindings(res.text, { coverSlot });
+  const ids = new Set(drafts.map((d) => d.id));
+  const asked = edits.filter((l) => flaggedAnswers(l).some((id) => ids.has(id)));
+  const held = [...found, ...edits.filter((l) => !asked.includes(l))];
+  const ok = held.length === 0 && (/VERDICT:\s*CLEAN/.test(res.text) || (/VERDICT:\s*REVISE/.test(res.text) && ignored.length + asked.length > 0));
+  const flagged = flaggedAnswers([...held, ...asked].join('\n')).map((id) => drafts.find((d) => d.id === id)?.label).filter(Boolean);
   return { ok, flagged, notes: ok ? [] : held.slice(0, 3) };
 };
 

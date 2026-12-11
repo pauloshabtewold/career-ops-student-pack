@@ -20,7 +20,7 @@ Handshake's student terms (last updated 2025-07-22) ban third-party bulk collect
 
 ## Alert rows without a URL
 
-A Handshake alert job whose link holds no job id lands in Pending as a Handshake search with the note `check=url`, not in Flagged. Open the search, find the posting and put its own `joinhandshake.com/jobs/<id>` link on the row before applying.
+A Handshake alert job whose link holds no job id lands in Pending as a Handshake search with the note `check=url`, not in Flagged. Triage skips the row while it still points at the search, so it is never scored, batched or filled from the search page. Open the search, find the posting and put its own `joinhandshake.com/jobs/<id>` link on the row; the next triage run picks it up.
 
 Next: run a Handshake pass over your saved search
 Type: Handshake pass

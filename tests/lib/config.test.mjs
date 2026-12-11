@@ -28,7 +28,7 @@ test('M-001-S7 subset merges over defaults and result is frozen', async () => {
     assert.equal(cfg.daily_target, 20);
     assert.equal(cfg.switches.outreach, 'drafts');
     assert.equal(cfg.switches.handshake, 'on');
-    assert.equal(cfg.switches.submission, 'user');
+    assert.equal(cfg.switches.submission, undefined, 'retired key, not defaulted');
     assert.equal(cfg.spend_tier, 'standard');
     assert.equal(cfg.score_floor, undefined, 'rework phase 2: no score floor default');
     assert.equal(cfg.linkedin_tier, 'free');
@@ -202,6 +202,7 @@ test('M-001-S20-osdr lib/config.mjs still accepts every existing student config 
     assert.equal(cfg.us_citizen, true);
     assert.equal(cfg.timezone, 'America/New_York');
     assert.deepEqual(cfg.locations, ['Remote', 'Example City']);
+    // An older config that still holds the retired submission key loads unchanged.
     assert.deepEqual({ ...cfg.switches }, { outreach: 'drafts', handshake: 'off', submission: 'agent' });
     assert.equal(cfg.automation, 'scheduled-discovery-plus-triage');
     assert.equal(cfg.agent, 'codex');

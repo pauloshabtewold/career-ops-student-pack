@@ -38,11 +38,12 @@ test('M-002-S3 interview tells the agent to read the disclaimer once and not rep
 });
 
 // M-002-S4
-test('M-002-S4 Part D still asks the outreach, handshake, submission and LinkedIn tier switches', () => {
+test('M-002-S4 Part D still asks the outreach, handshake and LinkedIn tier switches, and no longer who presses submit', () => {
   const partD = interview.split(/^## Part D: schedule and switches/m)[1];
   assert.match(partD, /^\d+\. Outreach\. .*`on`.*`drafts`/m);
   assert.match(partD, /^\d+\. Handshake pass\. .*`on`.*`off`/m);
-  assert.match(partD, /^\d+\. Who presses submit\. .*`user`.*`agent`/m);
+  // Retired 2026-12-11 (owner decision): nothing read switches.submission; the agent clicks Submit after the student's yes.
+  assert.doesNotMatch(partD, /Who presses submit/);
   assert.match(partD, /^\d+\. LinkedIn account tier\. .*`free`.*`premium`/m);
 });
 
