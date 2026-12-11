@@ -136,8 +136,7 @@ Then one batch. Reply rules: "all recommended" or "ok" accepts every default; "5
 8. Mail path. Does: how mail is read. (recommended) `connector`, because only it runs unattended. Other: `paste`, `gmail-plugin`.
 9. Outreach. Does: one daily round drafts and sends at most the capped connection requests and messages, and every send needs your "send all" or "send 1,3". (recommended) `on`, because the caps and your approval keep it safe. Other: `drafts` (the cautious option: drafts only, you send), `off`.
 10. Handshake pass. Does: reads your Handshake saved searches. (recommended) `on`. Other: `off`.
-11. Who presses submit. Does: decides who submits applications. (recommended) `user`, because nothing is submitted without your yes. Other: `agent`.
-12. LinkedIn account tier. Does: sets the connection-request limit. (recommended) `free`. Other: `premium`.
+11. LinkedIn account tier. Does: sets the connection-request limit. (recommended) `free`. Other: `premium`.
 
 Below the limits table, say this once: the pack's ceilings (daily applications, connection requests, messages and profile views) are fixed in `scripts/budget.mjs` in the student folder. Limits can only be tightened: daily and rolling caps can be set lower, while minimums (the gap between actions and nudge wait days) can be set higher. Looser values are clamped and logged. The triage budget is not one of these limits: it is the student's own, and Part D sets it. There is no score floor: scores only order the list, the top 10 a day get a full application (applications per day, which the student can lower), and every application is reviewed before anything is submitted.
 

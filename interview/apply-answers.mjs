@@ -22,6 +22,8 @@ import { writeAtomic } from '../lib/tsv.mjs';
 import { runCycle } from '../scripts/cycle.mjs';
 import { CEILINGS, effectiveLimits } from '../scripts/budget.mjs';
 
+const withoutSubmission = (switches = {}) => Object.fromEntries(Object.entries(switches).filter(([k]) => k !== 'submission'));
+
 // Keys the answers file must carry per stage; the final stage requires the schema's whole list.
 export const STAGES = ['queue', 'final'];
 const STAGE_REQUIRED = { queue: ['presets', 'tracks', 'locations', 'archetypes', 'timezone'] };
@@ -223,8 +225,9 @@ export function buildConfig(answers) {
       us_citizen: answers.us_citizen ?? false,
       timezone: answers.timezone,
       locations: answers.locations,
-      // The interview's default is that the student presses submit; the defaults file must not fill a skipped answer.
-      switches: { submission: 'user', ...answers.switches },
+      // switches.submission is no longer asked (2026-12-11): the agent clicks Submit after the student's yes, and nothing
+      // read the setting. An older answers file that still carries it loads, but the key is not written.
+      switches: withoutSubmission(answers.switches),
       automation: answers.automation ?? 'manual',
       agent: answers.agent ?? 'claude',
       plan: answers.plan ?? 'unknown',

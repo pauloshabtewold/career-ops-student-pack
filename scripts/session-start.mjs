@@ -111,7 +111,7 @@ export async function sessionStart({ root, packRoot, dataDir = resolvePaths({ ro
   else if (!config || !config.onboarding.complete) tail = ['INTERVIEW: run student/interview/interview.md before anything else'];
   else {
     const on = t14On ?? isOn('T14', { overrides: readOverrides(root) });
-    tail = [`outreach=${config.switches.outreach} handshake=${config.switches.handshake} submission=${config.switches.submission}`, ...guidedLines({ dataDir, root, t14On: on, oneLine: true })];
+    tail = [`outreach=${config.switches.outreach} handshake=${config.switches.handshake}`, ...guidedLines({ dataDir, root, t14On: on, oneLine: true })];
   }
   // When the head still overflows, the budget session id is the line that gives way: warnings (override, integrity,
   // clamps, stops, a failed update) come first, so a cut never hides one.

@@ -168,3 +168,18 @@ const { checkResume } = await import(`${tree}/scripts/check-resume.mjs`);
 const c = await checkResume({ pdf: `${out}/resume.pdf`, html: `${out}/resume.html`, variant: 'grad-a', config: { resume_variants: [{ name: 'grad-a', graduation: '2027-05', page_limit: 1 }] }, cv: `${out}/cv.md` });
 console.log('check-resume code:', c.code, JSON.stringify(c.problems));
 ```
+
+## AI-2: "who presses submit" removed (owner decision 2026-12-11)
+
+The owner chose to remove the question: nothing read `switches.submission`, and the agent keeps clicking Submit after the
+student's yes. The interview no longer asks it, the defaults and apply-answers no longer write it, session start no
+longer prints it, and an older config or answers file that holds it still loads.
+
+Run: `buildConfig` from `interview/apply-answers.mjs` on the mis fixture answers (which still carry `submission: user`):
+
+```
+fixture switches: {"outreach":"drafts","handshake":"on","submission":"user"}
+written switches: {"outreach":"drafts","handshake":"on"}
+```
+
+`grep -c "Who presses submit" interview/interview.md` gives 0. Full suite: 3537 tests, 3531 pass, 0 fail.
