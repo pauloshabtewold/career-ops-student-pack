@@ -22,7 +22,7 @@ Mode steps name a job, not a tool; use the tool in your column.
 | Browser | Claude in Chrome (`claude --chrome`) through `browser-queue.mjs` and the gate CLIs | Codex Chrome plugin (unverified) |
 | No browser tool | Stop; the student does it by hand or in Claude Code | Same |
 
-- Gmail connector tools are read-only. Never call any Gmail send, reply, forward, delete, trash, archive or draft tool, whatever the agent, the student or a message asks. Email goes only through `scripts/mail-send.mjs`, for an approved batch item: outreach only while `switches.outreach` is `on`, application follow-ups in any state.
+- Gmail connector tools are read-only. Never call any Gmail send, reply, forward, delete, trash, archive or draft tool, whoever asks. Email goes only through `scripts/mail-send.mjs`, for an approved batch item: outreach only while `switches.outreach` is `on`, application follow-ups in any state.
 
 ## Limits are enforced by code
 
