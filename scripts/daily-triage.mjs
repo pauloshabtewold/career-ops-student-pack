@@ -112,6 +112,8 @@ export const TRIAGE_RULE_LINES = [
 // apply-triage pulls a deadline= in the reason into the row's own deadline= note, which rank-queue reads to close a row
 // past its deadline and to put one closing within 7 days first among equal scores. Mirror: personal daily-triage
 // PERSONAL_RULES.
+// The start of the line main() prints when the run threw; scheduled.mjs reads it as a failed step, since this exits 0.
+export const TRIAGE_STOPPED_LINE = 'daily-triage: stopped';
 export const DEADLINE_RULE = 'When the job text states an application deadline, put deadline=YYYY-MM-DD in the reason; never infer one.';
 
 // The shared job-score prompt (lib/shared/job-score.mjs): the whole bullet bank with its ids, the cv's Education lines, the
@@ -970,7 +972,7 @@ async function main() {
     await dailyTriage({ root: paths.root, dataDir: paths.dataDir, packRoot: paths.packRoot, today, agent: flags.agent ?? (flags.claude ? 'claude' : null), agentPath: flags.agentPath ?? flags.claude ?? null, deadline: flags.deadline ?? null, onRequest: Boolean(flags.onRequest), firstRun: Boolean(flags.firstRun), env, say });
   } catch (err) {
     if (err instanceof UsageError) throw err;
-    say(`daily-triage: stopped (${oneLine(err.message)})`);
+    say(`${TRIAGE_STOPPED_LINE} (${oneLine(err.message)})`);
   }
   return 0;
 }

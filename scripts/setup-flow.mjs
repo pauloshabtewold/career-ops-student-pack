@@ -165,13 +165,30 @@ const lastLine = (res) => String(res?.error || res?.stdout || res?.stderr || '')
 export async function setupFlow({ paths: given, flags = {}, today, deps = {} }) {
   const paths = { ...resolvePaths({ root: given.root, dataDir: given.dataDir }), ...given };
   mkdirSync(paths.dataDir, { recursive: true });
-  const config = await loadStudentConfig({ root: paths.root }).catch(() => null);
+  let config = null;
+  let problem = null;
+  try {
+    config = await loadStudentConfig({ root: paths.root });
+  } catch (err) {
+    problem = String(err.message).split('\n')[0];
+  }
   const d = { ...defaultDeps({ paths, config }), ...deps };
   const lines = [];
   const say = (line) => {
     lines.push(line);
     d.say(line);
   };
+  // A file that exists but does not load is a typo to fix, not a missing setup, as session-start says: the interview
+  // re-run reads the file first and could not offer the student's own values back, so setup stops here and writes no
+  // step result over it.
+  if (problem) {
+    say(`config problem: ${problem}`);
+    say('setup: config/student.yml does not load, so setup stops here; fix the line the config problem names, then run setup again. The setup interview is not started over a broken file');
+    const next = { step: 'fix the line in config/student.yml that the config problem names', prompt: 'done, check again', why: "the file holds your setup answers, so a new setup interview would start from blank ones. Once it loads, I'll run setup again, approve?" };
+    say('');
+    for (const line of guidedFooter(next)) say(line);
+    return { lines, state: readSetupState(paths.dataDir), next };
+  }
 
   const slot = String(flags.slotCmd ?? process.env.BROWSER_SLOT_CMD ?? '').trim();
   if (config && slot && config.browser?.slot_cmd !== slot) {
