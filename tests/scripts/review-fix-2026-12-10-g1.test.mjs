@@ -56,7 +56,8 @@ test('FD-01 github-lists: rows the host would drop do not use up the first-run c
 function fakeUpstream() {
   const root = mkdtempSync(join(tmpdir(), 'g1-upstream-'));
   mkdirSync(join(root, 'lib'));
-  writeFileSync(join(root, 'scan.mjs'), "export const PORTALS_PATH = new URL('./portals.yml', import.meta.url).pathname;\n");
+  // fileURLToPath, as upstream's path.join does: URL.pathname gives /D:/... on Windows, which existsSync cannot find.
+  writeFileSync(join(root, 'scan.mjs'), "import { fileURLToPath } from 'node:url';\nexport const PORTALS_PATH = fileURLToPath(new URL('./portals.yml', import.meta.url));\n");
   writeFileSync(join(root, 'lib', 'yaml-document.mjs'), 'export const loadYaml = (text) => JSON.parse(text);\n');
   writeFileSync(join(root, 'lib', 'admission-gate.mjs'), [
     'export function createAdmissionGate({ config = {} } = {}) {',
