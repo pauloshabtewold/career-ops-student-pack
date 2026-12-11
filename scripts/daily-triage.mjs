@@ -55,6 +55,7 @@ import { postingId } from '../lib/shared/url-key.mjs';
 import { LockTimeoutError, acquireLock } from '../lib/dir-lock.mjs';
 import { SECTION_ORDER, parsePipeline, sectionRows } from '../lib/pipeline-md.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
+import { recruitingCycleStart } from '../lib/presets.mjs';
 import { createRobotsChecker } from '../lib/robots.mjs';
 import { withTempDir } from '../lib/temp-dir.mjs';
 import { EMPTY_REMOVED, addRemoved, guardPosting, removedSummary, removedTotal, withoutFlagged } from '../lib/posting-guard.mjs';
@@ -69,7 +70,7 @@ import { isAggregatorUrl } from './merge-post.mjs';
 import { loadBank } from '../lib/bank-store.mjs';
 import { appendDrops, keyOfFromConfig, prefsFromConfig } from '../lib/job-prefs.mjs';
 import { activeBullets, bankFromCv, cvEducation } from '../lib/shared/bullet-bank.mjs';
-import { DEFAULT_CYCLE_START, companyTitleKey, cycleStart, filterRows, inCycle, normName, parsePay, parseTracker, ruleHit, trackerIndex } from '../lib/shared/job-filters.mjs';
+import { companyTitleKey, cycleStart, filterRows, inCycle, normName, parsePay, parseTracker, ruleHit, trackerIndex } from '../lib/shared/job-filters.mjs';
 import { PROMPT_VERSION, bankFingerprint, buildScorePrompt, readAnswer, scorePosting } from '../lib/shared/job-score.mjs';
 import * as likelihood from '../lib/shared/likelihood.mjs';
 import { amazonJobId, amazonJobText, amazonSearchUrl } from '../lib/shared/amazon-jobs.mjs';
@@ -111,6 +112,8 @@ export const TRIAGE_RULE_LINES = [
 // apply-triage pulls a deadline= in the reason into the row's own deadline= note, which rank-queue reads to close a row
 // past its deadline and to put one closing within 7 days first among equal scores. Mirror: personal daily-triage
 // PERSONAL_RULES.
+// The start of the line main() prints when the run threw; scheduled.mjs reads it as a failed step, since this exits 0.
+export const TRIAGE_STOPPED_LINE = 'daily-triage: stopped';
 export const DEADLINE_RULE = 'When the job text states an application deadline, put deadline=YYYY-MM-DD in the reason; never infer one.';
 
 // The shared job-score prompt (lib/shared/job-score.mjs): the whole bullet bank with its ids, the cv's Education lines, the
@@ -523,6 +526,22 @@ export function preModel(open, { student, cache, t1On, t16On, recheck = new Set(
   return { decided, send, riskAfter, drops };
 }
 
+// The deterministic job-text rules preModel runs before any model call (jdRule: location, years, degree, keywords;
+// shared ruleHit: work mode, seniority, language, grad window, work authorization, pay, agency, sponsorship), as one
+// check with the given config: the FAIL reason preModel would write for this posting, or null. fail-audit apply runs it
+// before it returns a WRONG row, so a person's or model's second look never overrides a fixed rule.
+// Mirror: personal local/v2/scripts/daily-triage.mjs ruleFailReason.
+export function ruleFailReason(config) {
+  const student = studentFromConfig(config ?? {});
+  const { profile } = prefsFromConfig(config ?? {});
+  return (row, text) => {
+    const rule = jdRule({ text, location: row.location }, student);
+    if (rule) return `rule ${rule}`;
+    const hit = ruleHit({ ...row, text }, profile);
+    return hit ? `rule ${hit.rule}: ${hit.reason}` : null;
+  };
+}
+
 // T16 off: a posting-risk hit turns the model's verdict for that url into a FAIL naming rule scam.
 export function applyRiskAfter(lines, riskAfter) {
   return lines.map((line) => {
@@ -795,7 +814,7 @@ export function freeFilters({ config, root, dataDir, today, left, levers }) {
   const t13 = resolveLever('T13', levers).on ? dedupeRows(all) : { keep: all, dupes: [] };
   const keyOf = keyOfFromConfig(config);
   const exempt = new Set(Object.keys(config.rank?.company_caps ?? {}).map(keyOf));
-  const cycleFrom = cycleStart(today, config.recruiting_cycle_start ?? DEFAULT_CYCLE_START);
+  const cycleFrom = cycleStart(today, recruitingCycleStart(config));
   const index = trackerIndex(parseTracker(readIf(join(dataDir, 'applications.md'))), { today, keyOf, urlKeyOf: (u) => urlKey(u) ?? u, exempt, cycleFrom });
   const { profile } = prefsFromConfig(config);
   const known = knownDuplicates(t13.keep, knownPostings(readIf(join(dataDir, 'pipeline.md')), readIf(join(dataDir, 'applications.md')), { cycleFrom }));
@@ -953,7 +972,7 @@ async function main() {
     await dailyTriage({ root: paths.root, dataDir: paths.dataDir, packRoot: paths.packRoot, today, agent: flags.agent ?? (flags.claude ? 'claude' : null), agentPath: flags.agentPath ?? flags.claude ?? null, deadline: flags.deadline ?? null, onRequest: Boolean(flags.onRequest), firstRun: Boolean(flags.firstRun), env, say });
   } catch (err) {
     if (err instanceof UsageError) throw err;
-    say(`daily-triage: stopped (${oneLine(err.message)})`);
+    say(`${TRIAGE_STOPPED_LINE} (${oneLine(err.message)})`);
   }
   return 0;
 }

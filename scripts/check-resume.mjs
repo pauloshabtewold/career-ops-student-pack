@@ -96,18 +96,43 @@ export function textLayerProblems(pdfText, { email, phone }, words = []) {
   return problems;
 }
 
+// The HTML entities a resume source holds (build-resume's esc() writes &amp; &lt; &gt; &quot;), decoded to their text.
+const NAMED_ENTITY = { nbsp: ' ', amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
+const decodeEntities = (s) => String(s).replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, e) => {
+  if (e[0] !== '#') return NAMED_ENTITY[e.toLowerCase()] ?? m;
+  const code = e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : Number(e.slice(1));
+  return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : m;
+});
+
+// The text as generate-pdf.mjs normalizeTextForATS prints it: em and en dash to "-", curly double and single quotes to
+// straight ones, the ellipsis to "...", zero-width characters dropped, a no-break space to a space, and the arrows to
+// " to " and " from ". Built from code points so this file holds none of those characters.
+const cp = (...codes) => String.fromCodePoint(...codes);
+const atsChars = (s) => String(s)
+  .replace(new RegExp(`[${cp(0x2014, 0x2013)}]`, 'g'), '-')
+  .replace(new RegExp(`[${cp(0x201c, 0x201d, 0x201e, 0x201f)}]`, 'g'), '"')
+  .replace(new RegExp(`[${cp(0x2018, 0x2019, 0x201a, 0x201b)}]`, 'g'), "'")
+  .replace(new RegExp(cp(0x2026), 'g'), '...')
+  .replace(new RegExp(`[${cp(0x200b, 0x200c, 0x200d, 0x2060, 0xfeff)}]`, 'g'), '')
+  .replace(new RegExp(cp(0xa0), 'g'), ' ')
+  .replace(new RegExp(`\\s*${cp(0x2192)}\\s*`, 'g'), ' to ')
+  .replace(new RegExp(`\\s*${cp(0x2190)}\\s*`, 'g'), ' from ');
+
 // pdf.js ends every visual line with a newline, so a sentence the page simply wraps would read as a mid-sentence break.
 // Two text-layer lines are joined back when the source carries them as one run of text inside one block element (the
 // end of the first line followed by the start of the next); a break the source itself makes is kept and still fails.
 export function reflowWraps(pdfText, html) {
   const flat = (x) => String(x).replace(/\s+/g, ' ').trim();
+  // Both sides are compared as the PDF prints them: generate-pdf rewrites curly quotes, dashes, the ellipsis, zero-width
+  // characters and arrows before printing (normalizeTextForATS), and the HTML still holds them and its entities.
+  const key = (x) => flat(atsChars(x));
   const blocks = String(html).replace(/<(style|script)\b[\s\S]*?<\/\1>/gi, ' ').split(/<\/?(?:p|li|div|h[1-6]|ul|br)\b[^>]*>/i)
-    .map((b) => flat(b.replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')))
+    .map((b) => key(decodeEntities(b.replace(/<[^>]+>/g, ''))))
     .filter(Boolean);
   const out = [];
   for (const line of String(pdfText).split('\n')) {
     const prev = out.at(-1);
-    const seam = prev === undefined ? '' : `${flat(prev).slice(-40)} ${flat(line).slice(0, 40)}`;
+    const seam = prev === undefined ? '' : `${key(prev).slice(-40)} ${key(line).slice(0, 40)}`;
     if (prev !== undefined && flat(prev) && flat(line) && blocks.some((b) => b.includes(seam))) out[out.length - 1] = `${flat(prev)} ${flat(line)}`;
     else out.push(line);
   }

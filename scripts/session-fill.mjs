@@ -47,7 +47,7 @@ import { copyFileSync, existsSync, readFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import * as yaml from 'js-yaml';
 import { UsageError, isMain, parseArgs, runCli } from '../lib/args.mjs';
-import { COVER_TEXT_KEY, EEO_PATTERNS, FIELDS_DIR, SENSITIVE_KEY, atsOf, formFieldsFile } from '../lib/ats-fields.mjs';
+import { COVER_TEXT_KEY, EEO_PATTERNS, FIELDS_DIR, SENSITIVE_KEY, atsOf, authorizationYesNo, formFieldsFile } from '../lib/ats-fields.mjs';
 import { readBatch } from '../lib/batch-file.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { runHeadless, usageCapStatus } from '../lib/headless.mjs';
@@ -271,6 +271,8 @@ function lookupFor({ paths, plan, answers, config }) {
     handlingValue: (field, category) => handlingValueOf(field, handling, category),
     ruleValue: (field) => ruleAnswer(field, rules, { referral, cvNamesCompany: namesCompany(cv, plan.company), eeo: eeoOf(field), company: plan.company })?.value ?? null,
     sensitive: (field) => isSensitive({ label: field.label, name: field.name, type: field.type, autocomplete: field.autocomplete }),
+    // The option a saved answer means on a combobox read with no options, as apply-gate's kept() reads it.
+    means: authorizationYesNo,
   };
 }
 

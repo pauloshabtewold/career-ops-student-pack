@@ -12,6 +12,7 @@ import { plan as mergePlan } from '../../scripts/merge-post.mjs';
 import { freeFilters } from '../../scripts/daily-triage.mjs';
 import { parsePipeline, sectionRows } from '../../lib/pipeline-md.mjs';
 import { parseConfig } from '../../lib/config.mjs';
+import { recruitingCycleStart } from '../../lib/presets.mjs';
 import { ingestSteps } from '../../lib/ingest.mjs';
 import { appliedLine, recordApplied } from '../../lib/shared/applied-row.mjs';
 import { CYCLE_START_RE, cycleStart, inCycle, parseTracker, trackerIndex } from '../../lib/shared/job-filters.mjs';
@@ -96,9 +97,11 @@ test('freeFilters: last-cycle rows pass on any board; this-cycle and undated row
   assert.match(same.failLines[0] ?? '', /already applied \(#2\)/);
 });
 
+// The key is unset by default since FD-4 (2026-12-11): the primary preset's rollover month decides, and 08-01 is the
+// start with no preset (tests/scripts/review-fix-2026-12-11-g2.test.mjs covers the presets).
 test('config: recruiting_cycle_start defaults to 08-01 and rejects a value that is not MM-DD', () => {
   const defaults = readFileSync(join(PACK, 'templates', 'student.defaults.yml'), 'utf8');
-  assert.equal(parseConfig('', defaults).recruiting_cycle_start, '08-01');
+  assert.equal(recruitingCycleStart(parseConfig('', defaults)), '08-01');
   assert.equal(parseConfig('recruiting_cycle_start: "06-15"\n', defaults).recruiting_cycle_start, '06-15');
   assert.throws(() => parseConfig('recruiting_cycle_start: "August"\n', defaults), /recruiting_cycle_start/);
 });

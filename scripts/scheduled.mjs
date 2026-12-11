@@ -16,7 +16,7 @@
 // --check starts nothing: it tests each enabled step (daily run dry run, inbox pass check, triage agent present), prints
 // one 'check <step>: ok|off|failed (<reason>)' line per step and exits 1 when an enabled step failed. schedule.mjs verify uses it.
 // Exit 0 always otherwise: a scheduler that sees a failure retries, and every step already reports its own problems.
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { UsageError, parseArgs, runCli, isMain } from '../lib/args.mjs';
 import { createClock } from '../lib/clock.mjs';
@@ -25,11 +25,13 @@ import { resolveAgentPath, AGENT_TIMEOUT_MS } from '../lib/agent.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { clearDailyRun, lastSuccess, markDailyRun, missedLine, missedSlots, pausedDates, readRuns, recordRun } from '../lib/run-ledger.mjs';
 import { oneLine, stepErrorText } from '../lib/text.mjs';
+import { appendDigestLines } from '../lib/triage-budget.mjs';
 import { defaultRunner } from '../lib/upstream.mjs';
 import { startSweepIfDue } from './ats-sweep.mjs';
 import { AUTOPILOT_STOPPED_LINE, HOURLY_STOPPED_LINE } from './autopilot.mjs';
 import { effectiveLimits } from './budget.mjs';
-import { plannedChunks, triageChildTimeoutMs } from './daily-triage.mjs';
+import { TRIAGE_STOPPED_LINE, plannedChunks, triageChildTimeoutMs } from './daily-triage.mjs';
+import { refreshHealth } from './health-line.mjs';
 import { FRESH_ALL_FAILED_LINE, FRESH_STOPPED_LINE } from './fresh-scan.mjs';
 import { PAUSE_FILE } from './schedule.mjs';
 
@@ -95,25 +97,33 @@ async function dailySteps({ root, packRoot, passThrough, agent, agentPath, claud
   const early = await loadStudentConfig({ root }).catch(() => null);
   await catchUp({ dataDir, config: early, kind: 'daily', start, out });
   let ran = 0;
-  let failed = 0;
+  // { name, why } per step that crashed, timed out or printed its stop line, as the personal scheduled.mjs keeps them.
+  const failed = [];
+  const day = today ?? createClock({ timezone: early?.timezone }).today();
   // Every child exits 0 after catching its own errors, so its stop line, not its exit code, says it did nothing.
   const child = (script, extra = [], timeout = CHILD_TIMEOUT_MS, failLines = []) => {
     ran++;
+    const name = script.replace(/\.mjs$/, '');
     try {
       const text = String(runner(process.execPath, [join(packRoot, 'scripts', script), ...extra, ...passThrough], { cwd: root, timeout }) ?? '');
       if (text.trim()) out(text.trimEnd());
       const stop = text.split('\n').find((l) => failLines.some((f) => l.startsWith(f)));
       if (!stop) return true;
-      failed++;
+      failed.push({ name, why: stop.trim() });
       return stop.trim();
     } catch (err) {
-      failed++;
       out(`scheduled: ${script} stopped (${stepErrorText(err)})`);
+      failed.push({ name, why: `${script} stopped (${stepErrorText(err)})` });
       return `${script} stopped (${stepErrorText(err)})`;
     }
   };
   const daily = child('daily.mjs', ['--via-scheduled'], CHILD_TIMEOUT_MS, [DAILY_STOPPED_LINE]);
-  if (daily !== true) stoppedDigest({ dataDir, today: today ?? createClock({ timezone: early?.timezone }).today(), why: daily, out });
+  // A daily stop is reported by stoppedDigest (its Failures line) and the failed ledger row, never by a failed-step line:
+  // a digest daily.mjs already wrote is kept exactly as it is.
+  if (daily !== true) {
+    stoppedDigest({ dataDir, today: day, why: daily, out });
+    failed.length = 0;
+  }
   // The digest has read the missed runs; a later manual daily run must not repeat them.
   rmSync(join(dataDir, MISSED_FILE), { force: true });
   let config = null;
@@ -129,19 +139,44 @@ async function dailySteps({ root, packRoot, passThrough, agent, agentPath, claud
     // The deadline is when this wrapper's timeout kills the child. daily-triage stops starting chunks it could not finish
     // by then, because a kill mid-call would lose that chunk's ledger row while the agent kept spending.
     const timeout = triageTimeout({ config, dataDir, today });
-    child('daily-triage.mjs', [...agentFlags, '--deadline', String(Date.now() + timeout)], timeout);
+    child('daily-triage.mjs', [...agentFlags, '--deadline', String(Date.now() + timeout)], timeout, [TRIAGE_STOPPED_LINE]);
   }
   if (runsAutopilot(config)) child('autopilot.mjs', [], CHILD_TIMEOUT_MS, [AUTOPILOT_STOPPED_LINE]);
+  failedStepLines({ dataDir, today: day, failed, out });
   try {
     // A run whose daily step or every step stopped did nothing the day needed, so it is not a success: run health
-    // reports it and the next run lists this day as missed. The ledger has no detail column for the personal
-    // failed=<step> note, so the status carries it.
-    const status = daily !== true || (ran && failed === ran) ? 'failed' : 'ok';
+    // reports it and the next run lists this day as missed. Any other failed step leaves the run ok, as personal records
+    // it; the ledger has no detail column for the personal failed=<step> note, so the digest and the run log name it.
+    const status = daily !== true || (ran && failed.length === ran) ? 'failed' : 'ok';
     await recordRun(dataDir, { start, end: new Date().toISOString(), kind: 'daily', status });
   } catch (err) {
     out(`scheduled: run not recorded (${oneLine(err.message)})`);
   }
+  // daily.mjs stored its Health line before the inbox pass, triage and autopilot ran; rewrite it so the digest and the
+  // run log count their failures too.
+  try {
+    await refreshHealth({ root, dataDir, date: day });
+  } catch (err) {
+    out(`scheduled: health line not updated (${oneLine(err.message)})`);
+  }
   return 0;
+}
+
+// One digest line and one run-log line per failed step, in the personal wording ("daily step <name> failed (<why>)"),
+// which the shared health line counts wherever in the digest it stands.
+function failedStepLines({ dataDir, today, failed, out }) {
+  if (!failed.length) return;
+  try {
+    appendDigestLines({ dataDir, today, heading: 'Scheduled run', lines: failed.map((f) => `daily step ${f.name} failed (${f.why}); the run went on`) });
+  } catch (err) {
+    out(`scheduled: digest line not written (${oneLine(err.message)})`);
+  }
+  try {
+    const at = new Date().toISOString();
+    appendFileSync(join(dataDir, 'run-log.md'), failed.map((f) => `- ${at} scheduled: daily step ${f.name} failed (${f.why})\n`).join(''));
+  } catch (err) {
+    out(`scheduled: run-log line not written (${oneLine(err.message)})`);
+  }
 }
 
 // daily.mjs stopped before its digest, so the day would otherwise have no digest and the health line nothing to read;
