@@ -85,7 +85,7 @@ function scripted(num, role) {
   const run = async (script, args) => {
     calls.push([script, ...args].join(' '));
     if (script === 'reserve-report-num.mjs') return { code: 0, stdout: args.length ? '' : '011\n', stderr: '' };
-    if (script === 'merge-tracker.mjs') return { code: 0, stdout: `🔄 Update: #${num} Initech — ${role} (`, stderr: '' };
+    if (script === 'merge-tracker.mjs') return { code: 0, stdout: `🔄 Update: #${num} Initech \u2014 ${role} (`, stderr: '' };
     return { code: 0, stdout: '', stderr: '' };
   };
   return { run, calls };
