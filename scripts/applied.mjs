@@ -88,18 +88,24 @@ export async function logSubmit({ plan, paths, batchId, item, kind = 'apply', de
 
 // Writes a tracker row's Date cell inside upstream's openTrackerTransaction, under the lock merge-tracker.mjs and
 // set-status.mjs take. The pack reaches upstream only through a child process (lint-imports.mjs), so a node child imports
-// tracker-utils.mjs and the shared withRowDate.
+// tracker-utils.mjs and the shared withRowDate. The child prints only the error's message and exits 1, since an uncaught
+// exception would end its stderr with the Node version line instead of the cause.
 const ROW_DATE_SCRIPT = [
   'const [utils, shared, path, num, date] = process.argv.slice(1);',
-  'const { openTrackerTransaction } = await import(utils);',
-  'const { withRowDate } = await import(shared);',
-  'const tx = await openTrackerTransaction(path);',
-  'try { tx.replace(withRowDate(tx.read(), Number(num), date)); } finally { tx.close(); }',
+  'try {',
+  '  const { openTrackerTransaction } = await import(utils);',
+  '  const { withRowDate } = await import(shared);',
+  '  const tx = await openTrackerTransaction(path);',
+  '  try { tx.replace(withRowDate(tx.read(), Number(num), date)); } finally { tx.close(); }',
+  '} catch (err) {',
+  '  process.stderr.write(String(err?.message ?? err));',
+  '  process.exitCode = 1;',
+  '}',
 ].join('\n');
 const lockedRowDate = (paths) => async (tracker, num, date) => {
   const args = ['--input-type=module', '-e', ROW_DATE_SCRIPT, pathToFileURL(join(paths.root, 'tracker-utils.mjs')).href, pathToFileURL(join(paths.packRoot, 'lib', 'shared', 'applied-row.mjs')).href, tracker, String(num), date];
   const res = runResult(process.execPath, args, { cwd: paths.root });
-  if (res.code !== 0) throw new Error(String(res.stderr || res.stdout || `exit ${res.code}`).trim().split(/\r?\n/).pop());
+  if (res.code !== 0) throw new Error(String(res.stderr || res.stdout || `exit ${res.code}`).trim());
 };
 const FLAGS = { 'batch-id': 'string', item: 'int', kind: 'string', company: 'string', role: 'string', url: 'string' };
 
@@ -150,11 +156,12 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     const url = flags.url !== undefined ? givenUrl(flags.url, say) : employerUrl(plan, kind);
     if (!url && flags.url === undefined) say('tracker: the plan holds no employer posting URL (only a job-list short link or a job-board page); run this again with --url <the ATS page the form was on>');
     const res = await trackApplied({ plan: { ...plan, url }, paths, how: `submitted, batch ${flags.batchId} item ${flags.item}`, deps, say });
-    return logged && res.state !== 'failed' ? 0 : 1;
+    // A row moved to Applied that kept last cycle's Date (dateNotSet) still needs the fix appliedLine names.
+    return logged && res.state !== 'failed' && !res.dateNotSet ? 0 : 1;
   }
   if (!flags.company || !flags.role) throw new UsageError('applied needs --batch-id ID --item N, or --company C --role R --url U');
   const res = await trackApplied({ plan: { company: flags.company, role: flags.role, url: givenUrl(flags.url ?? '', say) }, paths, how: 'submitted by hand', deps, say });
-  return res.state === 'failed' ? 1 : 0;
+  return res.state === 'failed' || res.dateNotSet ? 1 : 0;
 }
 
 if (isMain(import.meta.url)) await runCli(() => main());
