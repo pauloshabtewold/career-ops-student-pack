@@ -7,7 +7,8 @@
 // installed jobs, so pausing never loses the schedule.
 // verify proves the installed job starts this folder's scheduled.mjs and that every enabled step passes its check.
 // install refuses to replace a job that starts another folder's scheduled.mjs unless --replace is given: the job label
-// is shared by every pack folder on the computer, so a silent replace would stop another folder's daily run.
+// is shared by every pack folder on the computer, so a silent replace would stop another folder's daily run. remove
+// refuses such a job the same way, and --replace removes it anyway.
 // A real install takes only the pack's own root: --root is for --dry-run, remove and status (assertOwnRoot).
 // --time and the config time are read in the config time zone (timezone in config/student.yml); a successful install
 // with --time writes that time to schedule.time, so verify and the next reinstall use it.
@@ -446,6 +447,15 @@ async function main() {
     const other = foreignOwner({ args: readJob({ platform }), root: paths.root, platform });
     if (other && !flags.replace) {
       console.log(`schedule owned by ${other}; run schedule.mjs remove there or pass --replace`);
+      return 1;
+    }
+  }
+  // The label and task names are shared by every folder, so remove from a test copy or an old clone would delete the
+  // schedule of the folder that owns the job; the dry run says the same, so its preview matches the real command.
+  if (command === 'remove') {
+    const other = foreignOwner({ args: readJob({ platform }), root: paths.root, platform });
+    if (other && !flags.replace) {
+      console.log(`schedule owned by ${other}; run schedule.mjs remove there, or pass --replace to remove it from here`);
       return 1;
     }
   }
