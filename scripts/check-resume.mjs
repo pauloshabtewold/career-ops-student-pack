@@ -12,13 +12,15 @@
 // Usage: check-resume.mjs --pdf FILE --html FILE --variant NAME [--cv FILE] [--root R]
 // Exit 0 ok, 1 mismatch (one line per problem), 2 usage or unknown variant.
 import { existsSync, readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { UsageError, parseArgs, runCli, isMain } from '../lib/args.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { atsTextProblems, htmlSections } from '../lib/ats-text.mjs';
 import { extractPdfText } from '../lib/pdf-text.mjs';
 import { readResume, shownPath, staleness } from '../lib/ats-read.mjs';
+import { atsChars } from '../lib/shared/resume-checks.mjs';
+import { PACKAGES_DIR } from '../lib/shared/app-package.mjs';
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
@@ -104,27 +106,13 @@ const decodeEntities = (s) => String(s).replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi,
   return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : m;
 });
 
-// The text as generate-pdf.mjs normalizeTextForATS prints it: em and en dash to "-", curly double and single quotes to
-// straight ones, the ellipsis to "...", zero-width characters dropped, a no-break space to a space, and the arrows to
-// " to " and " from ". Built from code points so this file holds none of those characters.
-const cp = (...codes) => String.fromCodePoint(...codes);
-const atsChars = (s) => String(s)
-  .replace(new RegExp(`[${cp(0x2014, 0x2013)}]`, 'g'), '-')
-  .replace(new RegExp(`[${cp(0x201c, 0x201d, 0x201e, 0x201f)}]`, 'g'), '"')
-  .replace(new RegExp(`[${cp(0x2018, 0x2019, 0x201a, 0x201b)}]`, 'g'), "'")
-  .replace(new RegExp(cp(0x2026), 'g'), '...')
-  .replace(new RegExp(`[${cp(0x200b, 0x200c, 0x200d, 0x2060, 0xfeff)}]`, 'g'), '')
-  .replace(new RegExp(cp(0xa0), 'g'), ' ')
-  .replace(new RegExp(`\\s*${cp(0x2192)}\\s*`, 'g'), ' to ')
-  .replace(new RegExp(`\\s*${cp(0x2190)}\\s*`, 'g'), ' from ');
-
 // pdf.js ends every visual line with a newline, so a sentence the page simply wraps would read as a mid-sentence break.
 // Two text-layer lines are joined back when the source carries them as one run of text inside one block element (the
 // end of the first line followed by the start of the next); a break the source itself makes is kept and still fails.
 export function reflowWraps(pdfText, html) {
   const flat = (x) => String(x).replace(/\s+/g, ' ').trim();
-  // Both sides are compared as the PDF prints them: generate-pdf rewrites curly quotes, dashes, the ellipsis, zero-width
-  // characters and arrows before printing (normalizeTextForATS), and the HTML still holds them and its entities.
+  // Both sides are compared as the PDF prints them: generate-pdf rewrites dashes, quotes, arrows, the middle dot and
+  // bullet glyph, currency signs and more before printing (shared atsChars), and the HTML still holds them and entities.
   const key = (x) => flat(atsChars(x));
   const blocks = String(html).replace(/<(style|script)\b[\s\S]*?<\/\1>/gi, ' ').split(/<\/?(?:p|li|div|h[1-6]|ul|br)\b[^>]*>/i)
     .map((b) => key(decodeEntities(b.replace(/<[^>]+>/g, ''))))
@@ -146,13 +134,30 @@ export function cvSource(pdf, cv, root) {
   return null;
 }
 
+// A prepared application's resume: the file a package's manifest.json names (lib/shared/app-package.mjs savePackage). It
+// is a copy of the tailored PDF the plan already checked, so a later change to the render code (build-resume.mjs, the
+// template) does not make it stale: the checks below read this exact file, and build-resume rebuilds only the base
+// resume, never this copy. A cv.md newer than it still does, and the fix named then is a fresh prepare of the job.
+export function isPackageResume(pdf) {
+  const manifest = join(dirname(pdf), 'manifest.json');
+  if (basename(dirname(dirname(pdf))) !== PACKAGES_DIR || !existsSync(manifest)) return false;
+  try {
+    const named = JSON.parse(readFileSync(manifest, 'utf8'))?.files?.resume;
+    return typeof named === 'string' && basename(named) === basename(pdf);
+  } catch {
+    // An unreadable manifest names no file, so the PDF is judged as any other resume.
+    return false;
+  }
+}
+
 // pdf and html are file paths; config carries resume_variants. notes collects non-blocking lines (read warnings).
 export async function checkResume({ pdf, html, variant, config, cv, root, readers, notes = [] }) {
   const spec = (config.resume_variants ?? []).find((v) => v.name === variant);
   if (!spec) return { code: 2, problems: [`unknown resume variant ${variant}`] };
   const problems = [];
   let pdfkit = null;
-  for (const f of staleness(pdf, { cv: cvSource(pdf, cv, root) }).newer) problems.push(`stale: PDF is older than ${shownPath(f, root)}; rebuild it with build-resume.mjs before use`);
+  const pkg = isPackageResume(pdf);
+  for (const f of staleness(pdf, { cv: cvSource(pdf, cv, root), ...(pkg ? { code: [] } : {}) }).newer) problems.push(`stale: PDF is older than ${shownPath(f, root)}; ${pkg ? 'prepare this job again (fill-plan.mjs) to rebuild its package resume' : 'rebuild it with build-resume.mjs before use'}`);
   const buffer = readFileSync(pdf);
   const source = readFileSync(html, 'utf8');
   const pages = countPdfPages(buffer);
