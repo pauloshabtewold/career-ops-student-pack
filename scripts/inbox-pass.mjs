@@ -80,6 +80,7 @@ export function buildPrompt({ epoch, assessmentDomains = [], companies = [], che
     ...searches.map((q, i) => `${i + 1}. ${q}`),
     `${searches.length + 1}. ${alertSearch}  (job alerts)`,
     ...(skipIds.length ? [`These message ids were read already: leave them out and do not count them toward the ${MESSAGE_CAP}-message cap: ${skipIds.join(' ')}`] : []),
+    "Mail from indeedemail.com whose subject or snippet reads as a message about the student's application (an interview request, a question, a recruiter's reply) is a relayed reply, not a job alert: do not read its body, and give it no jobs and no links.",
     'Read a message body only for job alert senders, to find each job title, company, location, the job id shown in the job link text and the link target (href) of each job link. Copy link targets as text; never open or follow one. For every other message use the sender, subject and snippet from the search result.',
     `Answer with only one JSON object and no other text: {"messages":[{"id":"...","from":"...","subject":"...","snippet":"at most ${SNIPPET_CHARS} characters","date":"...","jobs":[{"title":"","company":"","location":"","job_id":"","site":"","link":""}],"links":["..."]}],"not_read":N}`,
     `Give jobs and links only for job alert senders; links lists every job link target in the body, in order. not_read is the number of matching messages you did not read because of the ${MESSAGE_CAP}-message cap.`,

@@ -30,7 +30,7 @@ import { loadStudentConfig } from '../lib/config.mjs';
 import { runHeadless } from '../lib/headless.mjs';
 import { readActiveStyles, readLessons, readStyles, recordStyles } from '../lib/outreach-lessons.mjs';
 import { companyKey } from '../lib/company-key.mjs';
-import { closedStage, contactRecords, inviteAccepted, lastChannel, lower, nextAction, withPendingSends } from '../lib/outreach-state.mjs';
+import { closedStage, contactRecords, interviewerSet, inviteAccepted, lastChannel, lower, nextAction, readInterviewStore, withPendingSends } from '../lib/outreach-state.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { parsePipeline } from '../lib/pipeline-md.mjs';
 import { appendTsv, readTsv } from '../lib/tsv.mjs';
@@ -130,13 +130,13 @@ export function readTemplates(dataDir) {
 }
 
 /**
- * planDay({ queue, found, records, contactRows, actionRows, applied, stops, config, today, nowMs, limits, styles? }) -> { jobs, skipped, ahead }
+ * planDay({ queue, found, records, contactRows, actionRows, interviewStore, applied, stops, config, today, nowMs, limits, styles? }) -> { jobs, skipped, ahead }
  * Pure: which contacts get which message today. jobs: [{ company, title, jobId, url, contact, channel, kind, sameDay }].
  * styles ({ assigned: readStyles(), active: readActiveStyles() }) adds the conversation style: a same-day opener to a
  * contact never messaged draws one (style and newStyle), a referral ask keeps the stored one and waits for that style's
  * referral bar. Without styles no job carries a style.
  */
-export function planDay({ queue, found, records, contactRows = [], actionRows = [], applied = new Map(), stops = new Set(), waiting = new Set(), config = {}, nowMs, limits, styles = null }) {
+export function planDay({ queue, found, records, contactRows = [], actionRows = [], interviewStore = null, applied = new Map(), stops = new Set(), waiting = new Set(), config = {}, nowMs, limits, styles = null }) {
   const appsPerDay = Number(config.daily_target) || 10;
   const school = config.outreach?.school || '';
   const warmFrom = config.outreach?.warm_from ?? 11;
@@ -159,8 +159,9 @@ export function planDay({ queue, found, records, contactRows = [], actionRows = 
   const posting = (r) => ({ company: r.company, title: r.title ?? '', url: r.url ?? '', jobId: jobIdOf({ url: r.url, notes: r.notes }) });
 
   // Interviewers are reached only through their after-apply items (outreach-drafts draftItems), never with a same-day
-  // message or a referral ask mid-process, the same rule outreach-drafts applies to its due contacts (OU-2).
-  const interviewers = new Set(contactRows.filter((x) => lower(x.type) === 'interviewer').map((x) => `${lower(x.name)}|${companyKey(x.company)}`));
+  // message or a referral ask mid-process, the same rule outreach-drafts applies to its due contacts (OU-2): type
+  // interviewer on a contact row or record, or named on an interview in the after-apply store (QR1B-8).
+  const interviewers = interviewerSet({ contactRows, records, store: interviewStore });
 
   // Existing contacts first: same-day messages and referral asks.
   for (const r of companies.values()) {
@@ -394,7 +395,7 @@ export async function outreachDay({ paths, today, flags = {}, deps = {}, say = c
     resolved.push(res.skip ? { ...f, email: '', email_source: '', email_skip: res.skip } : { ...f, email: res.email, email_source: res.source });
   }
   const styles = deps.styles ?? { assigned: readStyles(paths.dataDir), active: readActiveStyles(paths.dataDir) };
-  const plan = planDay({ queue, found: resolved, records, contactRows, actionRows, applied: appliedPostings(paths.dataDir, actionRows), stops: await stoppedKeys(paths.dataDir), waiting: waitingKeys(paths.dataDir), config, nowMs, limits, styles });
+  const plan = planDay({ queue, found: resolved, records, contactRows, actionRows, interviewStore: readInterviewStore(paths.dataDir), applied: appliedPostings(paths.dataDir, actionRows), stops: await stoppedKeys(paths.dataDir), waiting: waitingKeys(paths.dataDir), config, nowMs, limits, styles });
   for (const s of plan.skipped) say(`outreach-day: ${s.company}: ${s.reason}`);
   const { cv, digest, candidate, facts } = studentFacts(paths);
   const studentName = String(candidate.full_name ?? '').trim() || (/^#\s+([^:\n]+)/m.exec(cv)?.[1].trim() ?? '');
