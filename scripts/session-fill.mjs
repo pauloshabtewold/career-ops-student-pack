@@ -52,6 +52,7 @@ import { readBatch } from '../lib/batch-file.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { runHeadless, usageCapStatus } from '../lib/headless.mjs';
 import { load as loadJd } from '../lib/jd-store.mjs';
+import { cleanJobText } from '../lib/posting-guard.mjs';
 import { isOn, readOverrides } from '../lib/levers.mjs';
 import { ProfileAnswerError, ProfileParseError, isSensitive, learn, learnHandling, learnRule, matchQuestion, mergeProfileAnswers, readProfileAnswers, valueAt } from '../lib/profile-answers.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
@@ -344,8 +345,10 @@ export function answerItem({ paths, flags, config, deps = {}, now = () => new Da
   next = markSession(next, [field.label], at);
   writePlan(file, next);
   say(`session-fill: item ${flags.item}: ${JSON.stringify(field.label)} recorded from ${source}`);
-  // change --save already saved the answer the way the student chose, so nothing more is saved here.
-  if (parseSource(source).kind === 'user' && !flags.saved) {
+  // change --save already saved the answer the way the student chose, so nothing more is saved here. A change without --save
+  // is for this form only: --save is the opt-in, so the saved answer stays as it was.
+  if (flags.changed && !flags.saved) say('session-fill: next: this-only: this application only; the saved answer is unchanged (add --save exact to change it too)');
+  else if (parseSource(source).kind === 'user' && !flags.saved) {
     const asked = afterUserAnswer({ paths, deps, say }, field, res.value, next, next.handlingAsked ?? []);
     if (asked) writePlan(file, { ...next, handlingAsked: [...(next.handlingAsked ?? []), asked] });
   }
@@ -493,7 +496,8 @@ export async function letterItem({ paths, batchId, item, today, deps = {}, now =
   }
   const label = slot.label || slot.selector;
   const held = (reason) => hold({ file, plan, item, label, what: 'cover letter', reason, say });
-  const posting = loadJd(paths.dataDir, plan.url).trim();
+  // A jds copy saved before the guard's flagged lines were left out of it is cleaned again here.
+  const posting = cleanJobText(loadJd(paths.dataDir, plan.url)).trim();
   if (!posting) return held('no posting text for the letter');
   const left = remainingCalls(await (deps.usageCapStatus ?? usageCapStatus)({ dataDir: paths.dataDir, root: paths.root, date: today }));
   if (left < LETTER_CALLS) return held(`usage cap: ${left} call(s) left today`);
@@ -610,7 +614,7 @@ export async function draftItem({ paths, batchId, item, today, deps = {}, now = 
     say(`session-fill: item ${item}: no why-us or open question to draft`);
     return EXIT.ok;
   }
-  const jobText = (typeof plan.jd === 'string' && existsSync(plan.jd) ? readFileSync(plan.jd, 'utf8') : loadJd(paths.dataDir, plan.url)).trim();
+  const jobText = cleanJobText(typeof plan.jd === 'string' && existsSync(plan.jd) ? readFileSync(plan.jd, 'utf8') : loadJd(paths.dataDir, plan.url)).trim();
   if (!jobText) return holdAll(open, 'no posting text');
   const left = remainingCalls(await (deps.usageCapStatus ?? usageCapStatus)({ dataDir: paths.dataDir, root: paths.root, date: today }));
   if (left < DRAFT_CALLS) return holdAll(open, `usage cap: ${left} call(s) left today`);
@@ -718,7 +722,7 @@ function changeAnswer(ctx) {
     const code = saveHandling({ ...ctx, positionals: [flags.category], flags: { ...flags, how: undefined } });
     if (code !== EXIT.ok) return code;
   }
-  return answerItem({ ...ctx, flags: { ...flags, batchId, item, field: field.selector, source: 'user', saved: flags.save !== undefined } });
+  return answerItem({ ...ctx, flags: { ...flags, batchId, item, field: field.selector, source: 'user', saved: flags.save !== undefined, changed: true } });
 }
 
 // The page script the session runs in the student's Chrome with the browser's JavaScript tool to read the open form.

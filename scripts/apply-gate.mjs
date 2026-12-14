@@ -119,7 +119,9 @@ export function savedPageUrl(dataDir, plan) {
   }
   return null;
 }
-const YES = /^(yes|y|true|on|1|checked)$/i;
+// A planned box value that means ticked: the fill script's own list (shared/page-read-form.mjs) plus the "I consent" and
+// "I accept" a session records for an agreement box, so a box the fill ticked from "I agree" reads back as kept.
+const YES = /^(yes|y|true|on|1|checked|accept|accepted|agree|i (agree|consent|accept))$/i;
 const cell = (v) => squash(v).replace(/\|/g, '/');
 const ME = 'node student/scripts/apply-gate.mjs';
 const shellQuote = (v) => `'${String(v ?? '').replace(/'/g, "'\\''")}'`;
