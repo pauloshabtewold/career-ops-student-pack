@@ -157,7 +157,7 @@ export async function checkResume({ pdf, html, variant, config, cv, root, reader
   const problems = [];
   let pdfkit = null;
   const pkg = isPackageResume(pdf);
-  for (const f of staleness(pdf, { cv: cvSource(pdf, cv, root), ...(pkg ? { code: [] } : {}) }).newer) problems.push(`stale: PDF is older than ${shownPath(f, root)}; ${pkg ? 'prepare this job again (fill-plan.mjs) to rebuild its package resume' : 'rebuild it with build-resume.mjs before use'}`);
+  for (const f of staleness(pdf, { cv: cvSource(pdf, cv, root), ...(pkg ? { code: [] } : {}) }).newer) problems.push(`stale: PDF is older than ${shownPath(f, root)}; ${pkg ? `prepare this job again (fill-plan.mjs) to rebuild its package resume: node student/scripts/fill-plan.mjs --again "${pdf}"` : 'rebuild it with build-resume.mjs before use'}`);
   const buffer = readFileSync(pdf);
   const source = readFileSync(html, 'utf8');
   const pages = countPdfPages(buffer);

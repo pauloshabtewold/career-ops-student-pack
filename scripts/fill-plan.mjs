@@ -7,23 +7,28 @@
 // the tailored resume). A job whose resume still fails a hard check after one repair call is held: it stays in Pending
 // for the next run and the next ranked row takes its slot. Items that pass go into one-page apply batches; flagged
 // items stay out and say why.
-// Usage: fill-plan.mjs [--rows FILE] [--fields-dir DIR] [--n N] [--root R] [--data-dir D] [--today YYYY-MM-DD] [--unattended]
+// Usage: fill-plan.mjs [--rows FILE | --again FILE] [--fields-dir DIR] [--n N] [--root R] [--data-dir D] [--today YYYY-MM-DD] [--unattended]
 //   --rows: JSON array of ranked rows (default: rank-queue.mjs --json); --fields-dir: the folder of <url-key-file>.json
 //   form fields per row (default data/form-fields, written by the form read), each a list of fields or
 //   { ats, url, fields }. A posting whose form was not read yet gets a plan with no fields: the session reads and fills
 //   that form in the student's Chrome (session-fill.mjs), and the one gate is apply-gate.mjs. Each batch item carries
 //   the top missing requirements from its pipeline row's missing= note.
+//   --again FILE prepares one batch item again in place, for a package resume check-resume calls stale (cv.md changed
+//   after the prepare): FILE is that resume (plan.resume); its package manifest names the posting, the newest apply
+//   batch item with that link gets a fresh plan and package under the same batch and item number, and no other job is
+//   ranked, prepared or added to a batch.
 // Exit 0 for a finished run (flags are printed); 4 when the browser slot refused a resume render (the run stops there
 // and writes no batch, so a scheduled caller retries later); 2 usage.
 import { randomUUID } from 'node:crypto';
+import { createRequire } from 'node:module';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import * as yaml from 'js-yaml';
-import { isMain, parseArgs, runCli } from '../lib/args.mjs';
+import { UsageError, isMain, parseArgs, runCli } from '../lib/args.mjs';
 import { atsTextProblems, htmlSections } from '../lib/ats-text.mjs';
 import { COVER_TEXT_KEY, EMPTY_READ_TRIES, FIELDS_DIR, SALARY_KEY, SENSITIVE_KEY, atsOf, authorizationYesNo, formGaveUp, mapField, mapForm, readFormDoc } from '../lib/ats-fields.mjs';
 import { loadOrSync } from '../lib/bank-store.mjs';
-import { writeBatches, updateBatch } from '../lib/batch-file.mjs';
+import { listBatches, readBatch, writeBatches, updateBatch } from '../lib/batch-file.mjs';
 import { createClock } from '../lib/clock.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { withLock } from '../lib/dir-lock.mjs';
@@ -349,9 +354,12 @@ export function fitExtras(cvText, rankedIds, jobText = '') {
   });
   for (const s of sections.filter((x) => /project/i.test(x.title))) {
     const blocks = [];
+    // A "- **Name**" line opens a project only in a section with no "### " project headers; under a header it is one of
+    // that project's bullets ("- **Won** first place ..."), so the project keeps it and is not split in two.
+    const headed = lines.slice(s.start + 1, s.end).some((l) => l.startsWith('### '));
     for (let i = s.start + 1; i < s.end; i++) {
       const l = lines[i];
-      if (l.startsWith('### ') || /^[-*]\s+\*\*[^*]+\*\*/.test(l)) blocks.push({ name: l.replace(/^(?:###\s+|[-*]\s+)/, '').replace(/\*\*/g, '').split(/\s+(?:\||-{2,}|\u2014|\u2013|\()/)[0].trim(), start: i, end: s.end, bullets: [] });
+      if (l.startsWith('### ') || (!headed && /^[-*]\s+\*\*[^*]+\*\*/.test(l))) blocks.push({ name: l.replace(/^(?:###\s+|[-*]\s+)/, '').replace(/\*\*/g, '').split(/\s+(?:\||-{2,}|\u2014|\u2013|\()/)[0].trim(), start: i, end: s.end, bullets: [] });
       else if (blocks.length && /^\s*[-*]\s+/.test(l)) blocks.at(-1).bullets.push(i + 1);
       if (blocks.length > 1 && blocks.at(-1).start === i) blocks.at(-2).end = i;
     }
@@ -475,14 +483,31 @@ export function backedBank(bank, cv) {
 
 // The plan note for each bank bullet backedBank or gateBank left out.
 const leftOutNotes = (leftOut = []) => leftOut.map((b) => (b.gate
-  ? `bank bullet left out of the resume: "${b.text}" (the render's fact gate refuses it: ${b.gate} ${b.missing.map((w) => `"${w}"`).join(', ')}); keep the wording of the cv.md bullet it builds on, or add it to cv.md in your own words to use it`
+  ? `bank bullet left out of the resume: "${b.text}" (the render's ${b.gate === 'voice' ? 'voice check refuses it:' : `fact gate refuses it: ${b.gate}`} ${b.missing.map((w) => `"${w}"`).join(', ')}); keep the wording of the cv.md bullet it builds on, or add it to cv.md in your own words to use it`
   : `bank bullet left out of the resume: "${b.text}" (${b.missing.join(', ')} not in cv.md); add it to cv.md in your own words to use it`));
 
 const gateKey = (s) => String(s ?? '').toLowerCase().replace(/[^\p{L}\p{N}%$]+/gu, ' ').trim();
 
+// The bullets the render's voice check refuses: upstream generate-pdf runs cv-voice.mjs before its fact gate, and a
+// banned phrase (pivotal, leveraged, best practices) the source lacks fails the render. cv.md and the candidate's own
+// wording (voice-dna.md, the cv-facts allow lists) are the source there and here. Restoring source wording cannot help
+// such a bullet, since its own text is its source, so it would hold every job that kept it. Leaving it out of the bank
+// (the RS-4 rule for the fact gate) is used rather than exempting approved bullets in the render, so the render's voice
+// rule stays the one rule. Loaded with require so gateBank stays synchronous; with no cv-voice.mjs there is no check.
+function voiceRefused(bullets, { code, data, cv }) {
+  const file = join(code, 'cv-voice.mjs');
+  if (!bullets.length || !existsSync(file)) return [];
+  const { voiceIssues, candidateOwnWords } = createRequire(import.meta.url)(file);
+  const source = `${cv}\n${candidateOwnWords(data)}`;
+  return bullets.flatMap((b) => {
+    const tells = voiceIssues(b.text, source).filter((i) => i.kind === 'banned-phrase').map((i) => i.value);
+    return tells.length ? [{ id: b.id, text: b.text, gate: 'voice', missing: tells }] : [];
+  });
+}
+
 /**
- * gateBank(bank, { root, run }) -> { bank, leftOut }: the user and ai-approved bank bullets the render's fact gate would
- * refuse, left out. backedBank checks only numbers, names and risk words, but upstream generate-pdf also runs
+ * gateBank(bank, { root, run }) -> { bank, leftOut }: the user and ai-approved bank bullets the render's voice check
+ * (voiceRefused, above) or its fact gate would refuse, left out. backedBank checks only numbers, names and risk words, but upstream generate-pdf also runs
  * verify-cv-facts on the rendered cv, and its drift check refuses a bullet that opens with a verb the cv.md bullet it
  * matches does not use ("Presented ..." built on "Wrote the weekly shipment report"). Restoring source wording cannot
  * help such a bullet, since its own text is its source, so it held every job that kept it. Each bullet is read by that
@@ -494,11 +519,14 @@ export function gateBank(bank, { root, run = runResult } = {}) {
   const extra = activeBullets(bank).filter((b) => b.source?.kind === 'user' || b.source?.kind === 'ai-approved');
   const script = root ? join(root, 'verify-cv-facts.mjs') : '';
   const cvFile = root ? join(root, 'cv.md') : '';
-  if (!extra.length || !existsSync(script) || !existsSync(cvFile)) return { bank, leftOut: [] };
-  const sources = [cvFile, join(root, 'article-digest.md')].filter((f) => existsSync(f)).flatMap((f) => ['--source', f]);
-  const res = withTempDir('bank-gate-', (dir) => {
+  if (!extra.length || !existsSync(cvFile)) return { bank, leftOut: [] };
+  const voiced = voiceRefused(extra, { code: root, data: root, cv: readFileSync(cvFile, 'utf8') });
+  const voicedIds = new Set(voiced.map((b) => b.id));
+  const rest = extra.filter((b) => !voicedIds.has(b.id));
+  const res = !rest.length || !existsSync(script) ? { stdout: '' } : withTempDir('bank-gate-', (dir) => {
+    const sources = [cvFile, join(root, 'article-digest.md')].filter((f) => existsSync(f)).flatMap((f) => ['--source', f]);
     const target = join(dir, 'bank.md');
-    writeFileSync(target, `${extra.map((b) => `- ${b.text}`).join('\n')}\n`);
+    writeFileSync(target, `${rest.map((b) => `- ${b.text}`).join('\n')}\n`);
     return run(process.execPath, [script, target, ...sources, '--config', join(root, 'config', 'cv-facts.json'), '--json'], { cwd: root });
   });
   let found = [];
@@ -508,10 +536,10 @@ export function gateBank(bank, { root, run = runResult } = {}) {
     // Not JSON: nothing is left out here, and the render's own fact gate still reads every bullet.
     found = [];
   }
-  const leftOut = extra.flatMap((b) => {
+  const leftOut = [...voiced, ...rest.flatMap((b) => {
     const hit = found.find((c) => c?.line && gateKey(b.text).includes(gateKey(c.line)));
     return hit ? [{ id: b.id, text: b.text, gate: hit.kind, missing: hit.added?.length ? hit.added : [hit.value] }] : [];
-  });
+  })];
   if (!leftOut.length) return { bank, leftOut };
   const gone = new Set(leftOut.map((b) => b.id));
   return { bank: { ...bank, bullets: bank.bullets.filter((b) => !gone.has(b.id)) }, leftOut };
@@ -1210,7 +1238,7 @@ export function defaultCloseRow(paths, today) {
  * autopilot does not rank it again until job text is saved. With limit, rows are taken in order until limit of them are
  * not held, so a held job frees its slot for the next ranked row in the same run.
  */
-export async function fillPlans({ paths, rows, today, limit = Infinity, deps = {}, say = console.log }) {
+export async function fillPlans({ paths, rows, today, limit = Infinity, into = null, deps = {}, say = console.log }) {
   const ctxBase = await planContext(paths, today, deps);
   // A malformed rules entry is skipped, never guessed; each one is named once per run with no value.
   for (const line of ruleProblems(ctxBase.answers)) say(`fill-plan: profile rule skipped: ${line}`);
@@ -1279,6 +1307,7 @@ export async function fillPlans({ paths, rows, today, limit = Infinity, deps = {
     say(`fill-plan: ${accounts.length} application(s) need an account; do them in one sitting (${file})`);
   }
   const missing = missingByUrl(paths.dataDir);
+  if (into) return replaceItem(paths.dataDir, into, { ready, flagged, missing, held, say });
   const ids = writeBatches(paths.dataDir, { date: today, kind: 'apply', flags: flagged, items: ready.map((p) => ({ company: p.company, role: p.role, score: p.score, preview: previewOf(p), link: p.link, ...(missingOf(missing, p.link) ? { missing: missingOf(missing, p.link) } : {}), ...(p.full ? { full: p.full } : {}), ...(p.account ? { account: true } : {}) })) });
   let offset = 0;
   for (const id of ids) {
@@ -1302,14 +1331,62 @@ export async function fillPlans({ paths, rows, today, limit = Infinity, deps = {
   return { code: 0, ids, ready: ready.length, flagged: used - ready.length, held, unknown };
 }
 
+// The batch item a stale package resume belongs to, for --again: the posting url from the manifest.json beside the
+// resume (lib/shared/app-package.mjs savePackage), then the newest apply batch item with that link. { batchId, item, row },
+// the row in the shape rank-queue gives fill-plan; a usage error names what is missing.
+export function againTarget(dataDir, file) {
+  const manifest = join(dirname(resolve(String(file))), 'manifest.json');
+  let url = null;
+  try {
+    url = JSON.parse(readFileSync(manifest, 'utf8'))?.url ?? null;
+  } catch {
+    url = null;
+  }
+  if (!url) throw new UsageError(`--again: ${file} is not a package resume (no manifest.json with the posting link beside it)`);
+  for (const id of listBatches(dataDir).reverse()) {
+    const batch = readBatch(dataDir, id);
+    if (batch?.kind !== 'apply') continue;
+    const k = batch.items.findIndex((it) => it.link && urlKey(it.link) === urlKey(url));
+    if (k < 0) continue;
+    const it = batch.items[k];
+    const old = it.plan && existsSync(it.plan) ? JSON.parse(readFileSync(it.plan, 'utf8')) : {};
+    return { batchId: id, item: k + 1, row: { url, company: it.company, role: it.role, title: it.role, score: old.score ?? it.score } };
+  }
+  throw new UsageError(`--again: no apply batch item links ${url}`);
+}
+
+// --again: the one plan fillPlans prepared replaces the plan of that batch item, under the same batch and item number,
+// and the item's line (preview, missing) follows it. A row that did not come out ready (held, flagged, closed) changes
+// nothing: the item keeps its old package, which check-resume still refuses.
+function replaceItem(dataDir, { batchId, item }, { ready, flagged, missing, held, say }) {
+  const plan = ready[0];
+  if (!plan) {
+    const why = flagged[0]?.fault ?? (held ? 'held' : null);
+    say(`fill-plan: ${batchId} item ${item} was not prepared again${why ? ` (${why})` : ''}; it keeps its old package, which check-resume still refuses`);
+    return { code: 0, ids: [], ready: 0, flagged: flagged.length, held, unknown: [], replaced: null };
+  }
+  const file = join(dataDir, 'fill-plans', batchId, `${item}.json`);
+  const next = { ...plan, batchId, item };
+  writeAtomic(file, `${JSON.stringify(next, null, 2)}\n`);
+  const top = missingOf(missing, next.link);
+  updateBatch(dataDir, batchId, (b) => ({ ...b, items: b.items.map((it, k) => (k + 1 !== item ? it : {
+    ...it, company: next.company, role: next.role, score: next.score, preview: previewOf(next), ...(top ? { missing: top } : {}),
+    plan: file, fields: writeFieldTable(file, next),
+  })) }));
+  say(`fill-plan: ${batchId} item ${item} prepared again; its resume is now ${next.resume}`);
+  return { code: 0, ids: [batchId], ready: 1, flagged: 0, held, unknown: next.unknown ?? [], replaced: file };
+}
+
 async function main() {
   return runMain(process.argv.slice(2));
 }
 
 // deps (tests): fillPlans dependencies that replace the defaults (fetchJob, isLive, closeRow, buildResume, ...) and say.
 export async function runMain(argv, deps = {}) {
-  const { flags } = parseArgs(argv, { flags: { rows: 'string', 'fields-dir': 'string', n: 'int', unattended: 'boolean' } });
+  const { flags } = parseArgs(argv, { flags: { rows: 'string', again: 'string', 'fields-dir': 'string', n: 'int', unattended: 'boolean' } });
   const paths = resolvePaths({ root: flags.root, dataDir: flags.dataDir });
+  if (flags.rows && flags.again) throw new UsageError('--rows and --again do not go together');
+  const again = flags.again ? againTarget(paths.dataDir, flags.again) : null;
   const config = (await loadStudentConfig({ root: paths.root })) ?? {};
   const today = createClock({ today: flags.today, timezone: config.timezone }).today();
   const fieldsDir = flags.fieldsDir ?? join(paths.dataDir, FIELDS_DIR);
@@ -1319,10 +1396,10 @@ export async function runMain(argv, deps = {}) {
   const { expand, moved } = defaultExpand(config, mayFetch);
   const fetchJob = (row) => jobTextFor({ paths, url: row.url, fetch, expand, moved });
   // daily_target, capped by submit_per_day: the count the student was told about and can lower.
-  const n = flags.n ?? dailyCap(config);
-  const rows = flags.rows ? JSON.parse(readFileSync(flags.rows, 'utf8')) : defaultRows(paths, n);
+  const n = again ? 1 : flags.n ?? dailyCap(config);
+  const rows = again ? [again.row] : flags.rows ? JSON.parse(readFileSync(flags.rows, 'utf8')) : defaultRows(paths, n);
   const { say, ...over } = deps;
-  return (await fillPlans({ paths, rows, today, limit: n, say, deps: { fieldsFor, fetchJob, unattended: Boolean(flags.unattended), isLive: defaultIsLive(paths), closeRow: defaultCloseRow(paths, today), ...over } })).code;
+  return (await fillPlans({ paths, rows, today, limit: n, say, ...(again ? { into: again } : {}), deps: { fieldsFor, fetchJob, unattended: Boolean(flags.unattended), isLive: defaultIsLive(paths), closeRow: defaultCloseRow(paths, today), ...over } })).code;
 }
 
 if (isMain(import.meta.url)) await runCli(main);
