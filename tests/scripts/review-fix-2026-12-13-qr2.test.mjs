@@ -259,6 +259,9 @@ const CLOSED_TABLE = [
     'This opportunity is filled through a competitive process.',
     'This role is now filled on a rotating basis each term.',
     'Applications will be accepted until this opportunity has been filled.',
+    // review 2026-12-14 TR-13: the fetch's closed line counts only as a whole line of its own, as fetch-jd writes it.
+    'If the portal shows "Applications closed (canApply: false)", refresh the page.',
+    'Applications closed (canApply: false) only for the 2025 cohort; the 2026 cohort is open.',
   ].map((s) => [s, false]),
   ...[
     'This position has been filled.',
@@ -314,6 +317,11 @@ const CLOSED_TABLE = [
     'The role you are looking for has been filled.',
     'The requisition is closed until the hiring freeze ends.',
     'This posting is closed to new applicants.',
+    // review 2026-12-14 TR-13: the closed line fetch-jd puts in a Workday, SmartRecruiters, Zoho or UltiPro posting's text.
+    'Location: Austin, TX\nJob type: Full time\nApplications closed (canApply: false)\n\nBuild internal tools.',
+    'Applications closed (active: false)\n\nJoin our intern class.',
+    'Location: Remote\nApplications closed (OpportunityIsClosed: true)',
+    'Applications closed (the career site shows the posting as filled)\n\nSoftware intern.',
   ].map((s) => [s, true]),
 ];
 
@@ -675,7 +683,7 @@ const ADVERSARIAL_SIZE = 200_000;
 const fill = (unit) => unit.repeat(Math.ceil(ADVERSARIAL_SIZE / unit.length)).slice(0, ADVERSARIAL_SIZE);
 const ADVERSARIAL = {
   scam: ['application fee deposit fee deposit is ', 'you must pay buy send wire purchase deposit ', 'Send wire transfer notifications gift card orders cashier check ', 'buy gift cards customers scratch send the codes pay for your ', 'no application fee is required by the company deposit ', 'send you a check deposit it buy from our vendor balance ', '(gift card (wire transfer ('],
-  closed: ['this position is filled ', 'until the position the position has been filled or and ', 'this position is now filled this role is no longer the job you are looking for ', 'applications have closed now hiring ', '(this job is closed ('],
+  closed: ['this position is filled ', 'until the position the position has been filled or and ', 'this position is now filled this role is no longer the job you are looking for ', 'applications have closed now hiring ', '(this job is closed (', 'Applications closed (canApply: false Applications closed (active: false '],
   never: ['without no not clearance weekend ', 'security clearance: ', 'clearance level required: none clearance - not ', 'without clearance unable to consider will be rejected ', '(clearance (not required ('],
   language: ['(Spanish preferred (English required ', 'English proficiency required and Spanish proficiency ', 'fluent fluent Spanish Spanish required ', 'Spanish (Portuguese not required) (French ', 'Spanish not Portuguese not required, '],
   agency: ['We are hiring for our client, a bank, and seeking interns to support our client, a utility ', 'on behalf of our client, our client, hiring seeking looking for ', 'our client, a bank, we are looking to hire for our client to build ', 'seeking an intern to support our client, a utility ', 'Command Staffing Recruiting Bureau of ('],

@@ -141,6 +141,8 @@ Weekly second look at skipped rows (`node student/scripts/fail-audit.mjs pick`):
 
 A reason that starts with "Title pre-filter" is never picked, whatever you set.
 
+The other free-rule drops (closed, years, degree, never word, work mode, seniority, language, agency, citizenship, sponsorship, scam) are not picked; `node student/scripts/fail-audit.mjs recheck` reruns today's free rules on their saved job text instead, with no model call and at most 100 rows a run (`--n` sets another number). A row no rule fails any more goes back to Pending with no verdict, so the next daily triage reads it again; a row a rule still fails stays in Skipped. Either way the row is marked `audited=` and the result goes in `data/triage-audit.tsv` (`REOPEN` or `KEEP`).
+
 Daily apply list (`node student/scripts/rank-queue.mjs`):
 
 - `rank.company_caps`: the most applications allowed per company in total, for example `Acme: 3`. `0` blocks the company entirely. The count is the larger of two numbers: the rows in `applications.md` at Applied, Responded, Assessment, Interview, Offer or Hired, and the submits logged in `action-log.tsv`. A row the tracker later marks Rejected stops adding to the first number, but its logged submit still counts, so a rejected application keeps using up the cap once it was logged. Room for a run is the smaller of the daily per-company limit left and the cap left, so a cap never lets a company past the daily limit.

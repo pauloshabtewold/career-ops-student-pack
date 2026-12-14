@@ -109,8 +109,21 @@ export function locOverlap(a, b) {
   return [...locTokens(a)].some((t) => tb.has(t));
 }
 
-export function pickPosting(candidates, title, location) {
+// Whether a board posting's location can be the one the row names. A posting with no location, or a row whose location
+// names no place (empty, "United States"), proves nothing either way. A remote row needs a remote posting; otherwise one
+// place word must be shared.
+export function locationFits(loc, location) {
+  if (!String(loc ?? '').trim() || !String(location ?? '').trim()) return true;
+  if (!locTokens(location).size) return !/\bremote\b/i.test(location) || /\bremote\b/i.test(loc);
+  return locOverlap(loc, location);
+}
+
+// guessed: the board was found by a slug guessed from the company name, so it may be another company of the same name
+// (a one-word name like Mercury). A title match alone is then not enough: a posting whose location does not fit the
+// row's is declined (FD-4), even when it is the only match.
+export function pickPosting(candidates, title, location, { guessed = false } = {}) {
   let hits = candidates.filter((j) => j.url && titlesMatch(j.title, title));
+  if (guessed) hits = hits.filter((j) => locationFits(j.loc, location));
   if (hits.length > 1 && location) {
     const near = hits.filter((j) => locOverlap(j.loc, location));
     hits = near.length ? near : hits;
@@ -242,7 +255,7 @@ export function createResolver({ fetch, sleep = (ms) => new Promise((r) => setTi
       for (const k of ['greenhouse', 'lever', 'ashby']) {
         const jobs = await board(k, slug);
         if (!jobs) continue;
-        const hit = pickPosting(jobs, title, location);
+        const hit = pickPosting(jobs, title, location, { guessed: true });
         if (hit) return { url: hit.url, how: `board-${k}` };
       }
     }
