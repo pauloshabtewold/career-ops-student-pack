@@ -357,7 +357,9 @@ const CONSENT = /\b(agree|certify|consent|acknowledge|attest|privacy|terms|under
 // Wording that agrees to a document; wording that states a fact about the student is attestsFact (lib/shared/form-answers.mjs).
 const DOC_CONSENT = /\b(privacy|terms|policy|notice|statement|data|processing|have read|been informed)\b/i;
 const SALARY = /\b(salary|compensation|pay|wage|hourly rate|desired rate)\b/i;
-const EXPECTED_RESUME = /^[A-Z][A-Za-z0-9]*(_[A-Z][A-Za-z0-9]*)?_resume\.pdf$/;
+// The names form-answers resumeFileName writes: a part starts with a capital, or with a letter of a script that has no
+// case (a CJK name), and holds letters of any script and digits.
+const EXPECTED_RESUME = /^[\p{Lu}\p{Lo}][\p{L}\p{N}]*(_[\p{Lu}\p{Lo}][\p{L}\p{N}]*)?_resume\.pdf$/u;
 // Where an answer came from, in two groups: the student's own answer in this session, or a rule, a saved answer, the
 // profile, cv.md or a draft from their files.
 // Every letter a form receives is a PDF: the plan's letter upload (plan.cover is the package copy here) and any file the

@@ -473,8 +473,49 @@ export function backedBank(bank, cv) {
   return { bank: { ...bank, bullets: bank.bullets.filter((b) => !gone.has(b.id)) }, leftOut };
 }
 
-// The plan note for each bank bullet backedBank left out.
-const leftOutNotes = (leftOut = []) => leftOut.map((b) => `bank bullet left out of the resume: "${b.text}" (${b.missing.join(', ')} not in cv.md); add it to cv.md in your own words to use it`);
+// The plan note for each bank bullet backedBank or gateBank left out.
+const leftOutNotes = (leftOut = []) => leftOut.map((b) => (b.gate
+  ? `bank bullet left out of the resume: "${b.text}" (the render's fact gate refuses it: ${b.gate} ${b.missing.map((w) => `"${w}"`).join(', ')}); keep the wording of the cv.md bullet it builds on, or add it to cv.md in your own words to use it`
+  : `bank bullet left out of the resume: "${b.text}" (${b.missing.join(', ')} not in cv.md); add it to cv.md in your own words to use it`));
+
+const gateKey = (s) => String(s ?? '').toLowerCase().replace(/[^\p{L}\p{N}%$]+/gu, ' ').trim();
+
+/**
+ * gateBank(bank, { root, run }) -> { bank, leftOut }: the user and ai-approved bank bullets the render's fact gate would
+ * refuse, left out. backedBank checks only numbers, names and risk words, but upstream generate-pdf also runs
+ * verify-cv-facts on the rendered cv, and its drift check refuses a bullet that opens with a verb the cv.md bullet it
+ * matches does not use ("Presented ..." built on "Wrote the weekly shipment report"). Restoring source wording cannot
+ * help such a bullet, since its own text is its source, so it held every job that kept it. Each bullet is read by that
+ * same script, as a child process from the upstream root with the sources and config generate-pdf passes; a bullet a
+ * blocking finding quotes is left out with that finding. With no upstream script or cv.md there is no gate to ask, and an
+ * unreadable reply leaves the bank as it is: the render's own gate still runs and still holds the job.
+ */
+export function gateBank(bank, { root, run = runResult } = {}) {
+  const extra = activeBullets(bank).filter((b) => b.source?.kind === 'user' || b.source?.kind === 'ai-approved');
+  const script = root ? join(root, 'verify-cv-facts.mjs') : '';
+  const cvFile = root ? join(root, 'cv.md') : '';
+  if (!extra.length || !existsSync(script) || !existsSync(cvFile)) return { bank, leftOut: [] };
+  const sources = [cvFile, join(root, 'article-digest.md')].filter((f) => existsSync(f)).flatMap((f) => ['--source', f]);
+  const res = withTempDir('bank-gate-', (dir) => {
+    const target = join(dir, 'bank.md');
+    writeFileSync(target, `${extra.map((b) => `- ${b.text}`).join('\n')}\n`);
+    return run(process.execPath, [script, target, ...sources, '--config', join(root, 'config', 'cv-facts.json'), '--json'], { cwd: root });
+  });
+  let found = [];
+  try {
+    found = JSON.parse(String(res.stdout ?? '').split('\n').filter((l) => l.trim().startsWith('{')).pop() ?? '{}').unsupportedFacts ?? [];
+  } catch {
+    // Not JSON: nothing is left out here, and the render's own fact gate still reads every bullet.
+    found = [];
+  }
+  const leftOut = extra.flatMap((b) => {
+    const hit = found.find((c) => c?.line && gateKey(b.text).includes(gateKey(c.line)));
+    return hit ? [{ id: b.id, text: b.text, gate: hit.kind, missing: hit.added?.length ? hit.added : [hit.value] }] : [];
+  });
+  if (!leftOut.length) return { bank, leftOut };
+  const gone = new Set(leftOut.map((b) => b.id));
+  return { bank: { ...bank, bullets: bank.bullets.filter((b) => !gone.has(b.id)) }, leftOut };
+}
 
 // A repair call that failed or whose reply did not parse: its rewrites went back to their source wording.
 function logRepairError(dataDir, row, error) {
@@ -519,7 +560,10 @@ async function repairOnce(ctx, { row, settings, vocabulary, bankById, base, fit,
  */
 async function resumeFor({ row, cv, outDir, root, deps, date, dataDir, agent, settings, writing = null, counter = null }) {
   const ctx = { agent, dataDir, date, outDir, root, deps, counter, build: deps.buildResume ?? buildResume, checker: deps.atsCheck ?? atsCheck, headless: deps.headless ?? runHeadless };
-  const { bank, leftOut } = backedBank(loadOrSync({ dataDir, cvText: cv }).bank, cv);
+  const backed = backedBank(loadOrSync({ dataDir, cvText: cv }).bank, cv);
+  const refused = (deps.gateBank ?? gateBank)(backed.bank, { root });
+  const { bank } = refused;
+  const leftOut = [...backed.leftOut, ...refused.leftOut];
   ctx.bank = bank;
   const base = insertBankBullets(cv, bank);
   const job = { posting: row.jobText ?? '', company: row.company ?? '', role: row.role ?? row.title ?? '' };
@@ -740,8 +784,11 @@ function answerGate(a, need, gate, factQuoted) {
 export async function draftAnswers(ctx, { needs, draft, counter, jobText, row, role, facts }) {
   const notes = [];
   if (!needs.questions.length) return { draft, answers: new Map(), sources: new Map(), notes };
-  const actx = { sources: [ctx.cv, ...ctx.ties], names: [row.company, role, ctx.candidate?.full_name].filter(Boolean), company: row.company, role, vocabulary: cvVocabulary(ctx.cv), companyText: jobText, ties: ctx.ties };
-  const gate = { cv: [ctx.cv, ...ctx.ties].join('\n'), posting: jobText, company: row.company, role, extra: ctx.candidate?.full_name ? [ctx.candidate.full_name] : [] };
+  // The answers are checked after clean(), which turns an en or em dash into a comma or hyphen, so the company and role
+  // are compared in that same cleaned form ("Data Intern, Summer 2026"); the raw names stay allowed as written.
+  const named = { company: clean(row.company ?? ''), role: clean(role ?? '') };
+  const actx = { sources: [ctx.cv, ...ctx.ties], names: [...new Set([named.company, named.role, row.company, role, ctx.candidate?.full_name].filter(Boolean))], ...named, vocabulary: cvVocabulary(ctx.cv), companyText: jobText, ties: ctx.ties };
+  const gate = { cv: [ctx.cv, ...ctx.ties].join('\n'), posting: jobText, ...named, extra: ctx.candidate?.full_name ? [ctx.candidate.full_name] : [] };
   // A drafted answer gets the letter's writing-rule cleanup before its checks, so the text checked is the text filled.
   const cleaned = (a) => (a && typeof a.text === 'string' ? { ...a, text: clean(a.text) } : a);
   const judge = (d) =>
@@ -970,7 +1017,7 @@ export async function planRow(row, ctx) {
   // One talk note per bullet, kept only when it names nothing the resume does not back.
   const talk = {};
   for (const [id, line] of draft?.talk ?? []) {
-    if (!factProblems(line, { sources: [cv, ...Object.values(resume.sourceOf ?? {})], names: [row.company, role].filter(Boolean), vocabulary: cvVocabulary(cv) }).length) talk[id] = line;
+    if (!factProblems(line, { sources: [cv, ...Object.values(resume.sourceOf ?? {})], names: [...new Set([row.company, role, clean(row.company ?? ''), clean(role ?? '')].filter(Boolean))], vocabulary: cvVocabulary(cv) }).length) talk[id] = line;
   }
   // Answers that disagree with the resume sent (GPA, graduation, school, major) keep the job out until fixed.
   flags.push(...consistencyProblems(fields.filter((f) => f.value !== undefined && !f.slot && f.key !== SENSITIVE_KEY), resume.text ?? ''));
