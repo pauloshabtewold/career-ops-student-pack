@@ -61,19 +61,26 @@ function browserRow(row, v, inFlagged, acc) {
 
 const DEADLINE_IN_REASON = /\bdeadline=(\d{4}-\d{2}-\d{2})\b/;
 
+// The notes a PASS or MARGINAL verdict { score, reason, missing } gives a row: triage=, reason=, missing= (the
+// requirements the bank does not back), check= pulled out of the reason, and deadline=. fail-audit applyAudit gives a
+// returned WRONG row the same notes. Mirror: personal local/v2/scripts/apply-triage.mjs passNotes.
+export function passNotes(row, v) {
+  row.notes.set('triage', v.score);
+  row.notes.set('reason', v.reason);
+  if (v.missing) row.notes.set('missing', v.missing);
+  for (const c of v.reason.matchAll(/check=([a-z-]+)/g)) if (!row.notes.has('check')) row.notes.set('check', c[1]);
+  // Triage writes a stated application deadline into the reason; rank-queue reads it only as its own deadline= note.
+  const deadline = DEADLINE_IN_REASON.exec(v.reason)?.[1];
+  if (deadline) row.notes.set('deadline', deadline);
+}
+
 // A missing= note carries the requirements the bank does not back, as check= is pulled out of the reason; a verdict
 // without a missing: segment clears an older one.
 function judgedRow(row, v, verdict, acc) {
   row.notes.delete('triage');
   row.notes.delete('missing');
   if (verdict === 'PASS' || verdict === 'MARGINAL') {
-    row.notes.set('triage', v.score);
-    row.notes.set('reason', v.reason);
-    if (v.missing) row.notes.set('missing', v.missing);
-    for (const c of v.reason.matchAll(/check=([a-z-]+)/g)) if (!row.notes.has('check')) row.notes.set('check', c[1]);
-    // Triage writes a stated application deadline into the reason; rank-queue reads it only as its own deadline= note.
-    const deadline = DEADLINE_IN_REASON.exec(v.reason)?.[1];
-    if (deadline) row.notes.set('deadline', deadline);
+    passNotes(row, v);
     return [formatRow(row)];
   }
   if (verdict === 'ANOMALY') acc.toFlagged.push(intoFlagged(row, [['flag', 'review'], ['triage', v.score], ['reason', v.reason]], acc.today));

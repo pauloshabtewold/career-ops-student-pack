@@ -49,6 +49,7 @@ import { readProbeRecord } from '../lib/read-runner.mjs';
 import { readGateOpen } from '../lib/shared/read-runner-core.mjs';
 import { outreachState } from './outreach-state.mjs';
 import { expireRows, flaggedCount } from './flagged.mjs';
+import { recheckLine, weeklyRecheck } from './fail-audit.mjs';
 import { writeAtomic } from '../lib/tsv.mjs';
 
 const HOUR_MS = 3600000;
@@ -345,6 +346,19 @@ async function expireFlagged(dataDir, today, notes) {
   }
 }
 
+// The zero-token free-rule recheck (fail-audit.mjs recheck) once a week, under every automation value: a rule fixed
+// since, or a location added to the config, brings back the Skipped rows it dropped without anyone saying "daily run".
+// The run is weekly by data/.fail-recheck, so a laptop asleep on a Sunday catches up on its next run. A failure costs
+// one note, never the run.
+async function recheckWeekly({ root, dataDir, config, today, notes }) {
+  try {
+    const res = await weeklyRecheck({ root, dataDir, config, today });
+    if (res) notes.push(recheckLine(res));
+  } catch (err) {
+    notes.push(`weekly free-rule recheck not run (${oneLine(err.message)})`);
+  }
+}
+
 // The robots.txt gate for the scan step, taken before the steps because it fetches. A gate that throws skips that day's
 // scan (fail closed) and says so in one note.
 async function scanGate(root, dataDir, config, notes, fetchFn) {
@@ -397,6 +411,7 @@ async function lockedRun({ root, dataDir, packRoot, today, now, config, limits, 
     portalsGate?.cleanup();
   }
   if (config) await expireFlagged(dataDir, today, notes);
+  if (config) await recheckWeekly({ root, dataDir, config, today, notes });
   const feedLines = healthLines({ dataDir, today, results });
   const { lines: summary, skillMade } = config ? await digestSummary({ root, dataDir, today, nowMs: now().getTime(), config, limits, dueToday, warnings: feedWarnings(feedLines) }) : { lines: [], skillMade: false };
   const health = config ? await runHealthLines({ dataDir, config, nowMs: now().getTime() }) : [];
