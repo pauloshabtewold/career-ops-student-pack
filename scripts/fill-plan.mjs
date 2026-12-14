@@ -37,7 +37,7 @@ import { resolvePaths } from '../lib/paths.mjs';
 import { extractPdfLayout, extractPdfText } from '../lib/pdf-text.mjs';
 import { readResume } from '../lib/ats-read.mjs';
 import { formatRow, getSection, parsePipeline, sectionRows, serializePipeline } from '../lib/pipeline-md.mjs';
-import { guardPosting } from '../lib/posting-guard.mjs';
+import { cleanJobText } from '../lib/posting-guard.mjs';
 import { blank, matchQuestion, readProfileAnswers, valueAt } from '../lib/profile-answers.mjs';
 import { runResult } from '../lib/run.mjs';
 import { withTempDir } from '../lib/temp-dir.mjs';
@@ -855,8 +855,9 @@ export async function planRow(row, ctx) {
   const agent = ctx.config?.agent ?? 'claude';
   const role = row.role ?? row.title;
   const posting = row.jobText ?? (ctx.fetchJob ? await ctx.fetchJob(row) : '');
-  const guarded = guardPosting(String(posting ?? ''));
-  const jobText = guarded.text.slice(0, JD_CHARS);
+  // The guarded text without the lines the guard flagged: they reach no model call and no saved copy.
+  const cleaned = cleanJobText(String(posting ?? ''));
+  const jobText = cleaned.slice(0, JD_CHARS);
   const overrides = readOverrides(root);
   // ctx.learnedOn stands in for the T3 lever in tests; a real run reads the lever.
   const learnedOn = ctx.learnedOn ?? isOn('T3', { overrides });
@@ -974,7 +975,7 @@ export async function planRow(row, ctx) {
   }
   // Answers that disagree with the resume sent (GPA, graduation, school, major) keep the job out until fixed.
   flags.push(...consistencyProblems(fields.filter((f) => f.value !== undefined && !f.slot && f.key !== SENSITIVE_KEY), resume.text ?? ''));
-  const jd = saveJd(dataDir, row.url, guarded.text);
+  const jd = saveJd(dataDir, row.url, cleaned);
   await noteJd(dataDir, row.url, jd);
   // The review and the self-check read the tailored resume, the one that is uploaded.
   const checkStep = await heldOn(() =>

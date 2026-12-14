@@ -632,7 +632,8 @@ export function triageChildTimeoutMs({ chunks, runLockHours }) {
 async function prepareChunk({ chunk, config, root, dataDir, runner, mayFetch, cache, recheck, today, levers, bank }) {
   const fetched = [];
   for (const row of chunk) fetched.push({ row, ...(await fetchPosting({ root, row, runner, mayFetch })) });
-  for (const f of fetched) if (f.text?.trim() && dataDir) saveJd(dataDir, f.row.url, f.text);
+  // The saved copy leaves out the lines the guard flagged; the row still carries them for the hold below.
+  for (const f of fetched) if (f.text?.trim() && dataDir) saveJd(dataDir, f.row.url, f.flagged?.length ? withoutFlagged(f.text, f.flagged) : f.text);
   const closed = fetched.filter((f) => f.closed !== undefined).map((f) => expiredLine(f.row.url, f.closed));
   const pre = preModel(fetched.filter((f) => f.closed === undefined), { student: studentFromConfig(config), cache, t1On: resolveLever('T1', levers).on, t16On: resolveLever('T16', levers).on, recheck, today, profile: prefsFromConfig(config).profile, bank: bank?.fingerprint ?? null });
   const closedDrops = fetched.filter((f) => f.closed !== undefined).map((f) => ({ row: f.row, rule: 'closed', reason: 'posting closed' }));

@@ -30,7 +30,7 @@ import { NOTHING_WAITING, TOKEN_TTL_MS, linkedinAction, listableSkip, orderItems
 import { ackGiven, guardMode, guardRefusal } from '../lib/shared/linkedin-guard.mjs';
 import { CAPTURE_SCRIPT, parseCapture, readOutputFromCapture } from '../lib/shared/page-capture.mjs';
 import { formUrlOf } from '../lib/shared/form-url.mjs';
-import { linkKey, submittedLinks, unsubmittedApply } from './autopilot.mjs';
+import { blockedApply, blockedWaitingLine, linkKey, submittedLinks, unsubmittedApply } from './autopilot.mjs';
 import { CEILINGS, approvedItem, evaluate } from './budget.mjs';
 import { dueCompanies, peopleSearchUrl } from './contact-search.mjs';
 import { FOUND_FILE, loadQueue } from './outreach-day.mjs';
@@ -48,7 +48,7 @@ const SESSION = 'browser-queue';
 // The fill gate: the standard fill path lives in modes/run.md 'apply to N'; the queue only names it.
 export const fillGate = (batchId, item, tabUrl) => [
   `modes/run.md 'apply to N' or 'fill batch B': open a new tab in the Claude tab group straight to the ATS apply URL in plan.tab.url (${tabUrl || 'the ATS apply URL'}), never a short link;`,
-  `the session process is modes/apply-loop.md step 5: the code fill first (node student/scripts/session-fill.mjs page-script ${batchId} ${item}, the script it prints run once in the form's tab with javascript_tool), then Claude for the rest, recording each value with session-fill.mjs answer --input FILE; upload plan.resume with file_upload on the hidden file input, and plan.cover (the letter PDF) in every cover letter file slot, optional ones included, never a .txt;`,
+  `the session process is modes/apply-loop.md step 5: the code fill first (node student/scripts/session-fill.mjs page-script ${batchId} ${item}, the script it prints run once in the form's tab with javascript_tool), then Claude for the rest, recording each value with session-fill.mjs answer --input FILE --batch-id ${batchId} --item ${item} --source SOURCE (the file and the sources: modes/apply-loop.md step 5.4); upload plan.resume with file_upload on the hidden file input, and plan.cover (the letter PDF) in every cover letter file slot, optional ones included, never a .txt;`,
   `ask every blank required field in one message (session-fill.mjs leftovers --batch-id ${batchId} --item ${item}); after the resume upload read every field back with the script session-fill.mjs read-script --batch-id ${batchId} --item ${item} prints, run apply-gate.mjs record --batch-id ${batchId} --item ${item} --read FILE --shot PNG and show the student the table and the summary, which ends with Submit?;`,
   `if the student clicks Submit themselves and says submitted, run applied.mjs --batch-id ${batchId} --item ${item}; when the session judges their reply a clear go-ahead for this application (for example 'submit it'; a question, a condition or a no is not) it reads the form again into a file and runs apply-gate.mjs record --batch-id ${batchId} --item ${item} --read FILE --submit --words '<their words>' --go (it refuses a reply without --go, a go the words contradict, a page that differs from the summary and a reached cap, and otherwise logs apply.pending) and clicks Submit only after it exits 0, then reads the confirmation page and runs applied.mjs --batch-id ${batchId} --item ${item};`,
   `if the site refuses the click or no confirmation shows: apply-gate.mjs blocked --batch-id ${batchId} --item ${item} --reason '<what the page showed>', and tell the student to check first whether the application went through (a confirmation page or email) and only if it did not, to click Submit themselves in that tab or come back to it later`,
@@ -209,6 +209,9 @@ const loadConfig = async (paths) => (await loadStudentConfig({ root: paths.root 
 async function cmdList({ paths, config, flags, deps, say }) {
   const items = await collect({ paths, config, deps });
   say(flags.json ? JSON.stringify(items.map(({ args, wait, ...rest }) => rest), null, 2) : renderQueue(items));
+  // A blocked application is the student's to finish, not a session step, so it is named under the list, not in it.
+  const blocked = flags.json ? null : blockedWaitingLine(await blockedApply(paths.dataDir));
+  if (blocked) say(blocked);
   return EXIT.ok;
 }
 
