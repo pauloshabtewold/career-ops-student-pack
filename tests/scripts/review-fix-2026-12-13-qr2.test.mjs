@@ -84,6 +84,27 @@ const SCAM_TABLE = [
     'Pay the processing fee with a gift card from any store.',
     'Wire the deposit to our account to confirm your spot.',
     'Confirm the position by sending a wire transfer of $100.',
+    // qr-fu (FU-1, FU-2, FU-17) and fresh: a buy, scratch-off or code report on the money form, a purpose clause on the
+    // seeker's account, a confirm sent to the employer, a sent cashier's check, and paying for the seeker's own things.
+    'After your interview you will receive instructions to buy gift cards for the office.',
+    'Scratch off the back of each gift card and report the numbers to your supervisor.',
+    'Upon confirmation, buy $500 in gift cards and text photos of them to me.',
+    'After purchasing the gift cards, send the confirmation to HR.',
+    'Send the gift card details to the hiring team to activate your account.',
+    'Please send your wire transfer confirmation to our payroll team to activate your account.',
+    'Confirm the wire transfer to our onboarding team to finalize your start date.',
+    "We will mail you a cashier's check. Once it clears, buy the equipment and send the remaining balance back via Zelle.",
+    'Buy two $50 Apple gift cards and text the codes to the recruiter.',
+    'Before your start date, purchase $300 in gift cards and send photos of the receipts to me.',
+    'Scratch off the silver strip on each gift card and email the numbers to our office.',
+    'After buying the gift cards, report the numbers to your onboarding manager.',
+    'Please send your gift card confirmation to our HR team to finalize your onboarding.',
+    'Confirm the wire transfer to us before your first shift.',
+    'We will send you a certified check; after you deposit it, send the rest to our vendor.',
+    "You will receive a cashier's check; once it clears, buy your equipment from our supplier.",
+    'Gift cards will be used to pay for your training materials.',
+    'No interview fee is required, but you must buy gift cards for your equipment.',
+    'A gift card payment is needed to activate your account.',
   ].map((s) => [s, true]),
   // The job's own purchasing, payments, teller, treasury or retail work: must pass.
   ...[
@@ -167,6 +188,30 @@ const SCAM_TABLE = [
     'Interns are asked to purchase supplies for the lab within budget.',
     'Our team will provide a tablet for every field intern.',
     'Familiarity with wire transfer rails such as Fedwire is helpful.',
+    // qr-fu (FU-3, FU-4) and fresh: a negated or employer-paid fee, and treasury, AP, retail and front-desk duties with
+    // no act by the seeker.
+    'No application fee is required.',
+    'We never charge candidates: no application fee is required at any stage of our hiring process.',
+    'No deposit is required to reserve your seat in the program.',
+    'Training fees are payable by the company for all approved certifications.',
+    'No fee or deposit is required before you start.',
+    'Confirm the wire transfer amount against the invoice before release.',
+    'Escalate wire transfer exceptions to the supervisor on duty.',
+    'Track gift card inventory at the front desk.',
+    'Verify wire transfer callbacks per bank policy.',
+    'Send wire transfer notifications to the controller each morning.',
+    'Pay vendor invoices by wire transfer in Oracle.',
+    'Load gift cards for customers at the service desk.',
+    'There is no application fee and no deposit is required.',
+    'Equipment fees are payable by the employer, not the intern.',
+    'Escalate gift card exceptions to the store manager.',
+    'Reconcile wire transfer exceptions daily in the treasury system.',
+    'Send wire transfer notifications to clients after each release.',
+    'Audit gift card inventory at month end.',
+    'Help customers purchase gift cards at the front register.',
+    'Pay supplier invoices by wire transfer through the AP system.',
+    'Load gift cards for guests at the concierge desk.',
+    'Review wire transfer callbacks for compliance.',
   ].map((s) => [s, false]),
 ];
 
@@ -205,6 +250,15 @@ const CLOSED_TABLE = [
     'This vacancy is filled under the Pathways Program.',
     'This opening will close once the requisition has been filled.',
     'The position is filled at the GS-07 level.',
+    // qr-fu (FU-7) and fresh: a closing rule stated before when, once, after, on or at is live.
+    'The vacancy is closed when 50 applications have been received.',
+    'The requisition is closed after 100 applicants apply.',
+    'This posting is closed once the position is filled.',
+    'This posting is closed at 5 p.m. on March 1.',
+    'The position is closed on the date shown above.',
+    'This opportunity is filled through a competitive process.',
+    'This role is now filled on a rotating basis each term.',
+    'Applications will be accepted until this opportunity has been filled.',
   ].map((s) => [s, false]),
   ...[
     'This position has been filled.',
@@ -241,6 +295,25 @@ const CLOSED_TABLE = [
     'The requisition has been filled.',
     'Sorry, the job you are looking for is no longer available.',
     'This job is no longer available.',
+    // qr-fu (FU-5, FU-6) and fresh: a dash after "filled", "now", the full noun list on every notice form, and the "you
+    // are trying to apply for" page.
+    'This position is filled - thank you to everyone who applied.',
+    'This position is filled \u2014 thank you to everyone who applied.',
+    'This position is now filled.',
+    'This role is no longer available.',
+    'This internship is no longer available.',
+    'This opportunity has been filled.',
+    'This job has expired.',
+    'The job you are trying to apply for has been filled.',
+    'This posting is now closed.',
+    'This opportunity is no longer available.',
+    'This vacancy has expired.',
+    'The position you are trying to apply for is no longer open.',
+    'This requisition is filled \u2013 thanks for your interest.',
+    'This position is closed (filled internally).',
+    'The role you are looking for has been filled.',
+    'The requisition is closed until the hiring freeze ends.',
+    'This posting is closed to new applicants.',
   ].map((s) => [s, true]),
 ];
 
@@ -272,6 +345,17 @@ const NEVER_TABLE = [
   ['clearance', 'Please do not apply without an active Secret clearance.', true],
   ['clearance', 'Not open to candidates without an active TS clearance.', true],
   ['clearance', 'Applicants without a current clearance need not apply.', true],
+  // qr-fu (FU-9) and fresh: more turn-away wording is a requirement; the job as the subject of "without" negates.
+  ['clearance', 'We are unable to consider applicants without an active Secret clearance.', true],
+  ['clearance', 'Applications without a current clearance will be rejected.', true],
+  ['clearance', 'Candidates without an active clearance should not apply.', true],
+  ['clearance', 'Do not submit an application without an active Secret clearance.', true],
+  ['clearance', 'This role cannot be filled without an active TS clearance.', true],
+  ['clearance', 'Not suitable for candidates without an active clearance.', true],
+  ['clearance', 'Applicants without an active clearance will be screened out.', true],
+  ['clearance', 'We are unable to hire candidates without a current clearance.', true],
+  ['clearance', 'This internship is open to students without a clearance.', false],
+  ['clearance', 'You will work without a security clearance.', false],
   ['clearance', 'You cannot start without an active clearance.', true],
   // qr-3 (QR3-8) and fresh: a form field that says not required (colon or one line break), an abbreviation in the
   // modifier slot; a field that requires it, and a "U.S." elsewhere, still hit.
@@ -294,6 +378,26 @@ const NEVER_TABLE = [
   ['clearance', 'Must be a U.S. citizen with an active clearance.', true],
   ['clearance', 'No U.S. citizenship needed; active clearance required.', true],
   ['unpaid', 'Compensation: unpaid', true],
+  // qr-fu (FU-8) and fresh: a field label with up to two more words, the values "none required", "no clearance
+  // required" and "not expected", and a spaced dash as the separator.
+  ['clearance', 'Security clearance: None required.', false],
+  ['clearance', 'Clearance: No clearance required.', false],
+  ['clearance', 'Security clearance requirements: None', false],
+  ['clearance', 'Clearance Level Required: None', false],
+  ['clearance', 'Security clearance \u2014 not required', false],
+  ['weekend', 'Weekend work: Not expected', false],
+  ['clearance', 'Clearance: None needed.', false],
+  ['clearance', 'Security clearance level: N/A', false],
+  ['clearance', 'Clearance - not applicable', false],
+  ['weekend', 'Weekend shifts: None', false],
+  ['clearance', 'Security clearance: No clearance needed', false],
+  ['clearance', 'Clearance: Required', true],
+  ['clearance', 'Security clearance required: Yes', true],
+  ['clearance', 'Clearance level required: Top Secret', true],
+  ['clearance', 'Security clearance requirements: Active Secret', true],
+  ['weekend', 'Weekend work: Required', true],
+  ['clearance', 'Clearance: None at hire; must obtain a clearance within 90 days.', true],
+  ['clearance', 'Security clearance \u2014 required', true],
 ];
 
 // [sentence, language asked for the user does not speak (spoken: english), or null]
@@ -354,6 +458,22 @@ const LANGUAGE_TABLE = [
   ['Japanese proficiency required, Korean a plus.', 'japanese'],
   ['Bilingual Spanish-speaking candidates required.', 'spanish'],
   ['Must be fluent in Spanish, which is a big advantage for our clients.', 'spanish'],
+  // qr-fu (FU-10) and fresh: a parenthetical or clause that names another language does not soften the one before it.
+  ['Must be fluent in Spanish (a plus if you also speak Portuguese).', 'spanish'],
+  ['Spanish required, Portuguese not required.', 'spanish'],
+  ['Fluent Spanish is required; Portuguese is not required.', 'spanish'],
+  ['Spanish required (French not required).', 'spanish'],
+  ['Fluent Spanish required; French not required.', 'spanish'],
+  ['Fluency in Spanish is required (Portuguese not required).', 'spanish'],
+  ['Spanish proficiency required, Portuguese not required.', 'spanish'],
+  ['Portuguese not required, Spanish required.', 'spanish'],
+  ['Fluent Spanish required (Portuguese a plus).', 'spanish'],
+  ['Must be fluent in Spanish (Portuguese not required).', 'spanish'],
+  ['Fluency in German (required); French is not required.', 'german'],
+  ['English required, Spanish not required.', null],
+  ['Spanish not required (English required).', null],
+  ['Fluent in Spanish (preferred) and English (required).', null],
+  ['Japanese not required (Korean preferred).', null],
 ];
 
 // [[company, text], agency reason or null]
@@ -389,10 +509,28 @@ const AGENCY_TABLE = [
     ['KPMG', 'We are seeking associates to help our client, a global bank, modernize its controls.'],
     ['Weber Shandwick', 'Our client, a national nonprofit, is expanding its campaign, and we are hiring an intern to staff it.'],
     ['McKinsey', 'We are hiring a business analyst to work alongside our client, a Fortune 100 retailer.'],
+    // qr-fu (FU-13) and fresh: any work verb in the infinitive after the hire keeps it the firm's own staff.
+    ['Accenture', 'We are seeking a developer intern to build dashboards for our client, a healthcare network.'],
+    ['Edelman', 'We are looking for an intern to manage social media for our client, a beverage brand.'],
+    ['Booz Allen', 'We are hiring an engineer to embed with our client, a defense agency.'],
+    ['IDEO', 'We are hiring a designer to collaborate with our client, a national museum.'],
+    ['Slalom', 'We are seeking an analyst intern to partner with our client, a regional utility.'],
+    ['PwC', 'We are looking for an intern to analyze data for our client, a global retailer.'],
+    ['Deloitte', 'We are hiring interns to design and implement solutions for our client, a state agency.'],
+    ['Ogilvy', 'We are hiring a copywriter intern to create content for our client, a car brand.'],
+    ['Accenture', 'We are seeking an intern to develop software for our client, a major bank.'],
+    ['Accenture', 'We are hiring a developer to modernize systems for our client, a state agency.'],
+    ['Slalom', 'We are seeking an intern to research markets for our client, a global retailer.'],
+    ['Edelman', 'We are hiring a PR intern to draft press releases for our client, a tech company.'],
+    ['Deloitte', 'We are looking for analysts to build models for our client, a major insurer.'],
   ].map((ct) => [ct, null]),
   // qr-3 (QR3-12): military recruiting bodies hire for themselves; other staffing names with a place word stay agencies.
   ...['U.S. Army Recruiting Command', 'Navy Recruiting Command', 'Marine Corps Recruiting Command', 'Air Force Recruiting Service', 'Coast Guard Recruiting Command', 'Army National Guard Recruiting'].map((c) => [[c, ''], null]),
   ...['City Staffing Partners', 'State Street Recruiting Group'].map((c) => [[c, ''], NAME(c)]),
+  // qr-fu (FU-12) and fresh: only a recruiting name with a military branch or "department/bureau of" is a public body;
+  // a staffing name stays an agency whatever public word it carries.
+  ...['Command Center Staffing', 'Government Staffing Group', 'Department Staffing Solutions', 'The Recruitment Bureau', 'Federal Staffing Group', 'Army Staffing Solutions', 'National Recruiting Bureau'].map((c) => [[c, ''], NAME(c)]),
+  ...['Department of Veterans Affairs Recruitment', 'Bureau of Prisons Recruiting'].map((c) => [[c, ''], null]),
   // Fresh unnamed-client hiring that must still fire.
   ...[
     'We are hiring a Data Analyst Intern for our client, a fintech in Austin.',
@@ -401,6 +539,20 @@ const AGENCY_TABLE = [
     'Our client, a fast-growing SaaS startup, has an immediate need for a QA Intern.',
     'We are looking for IT support specialists for our client, a hospital network.',
     'Our client is seeking a marketing intern for its Chicago office.',
+    // qr-fu (FU-11) and fresh: a fronted "on behalf of our client" or "for our client", "we are" as the hiring subject,
+    // "looking to hire", and the agency asked or retained to find someone.
+    'On behalf of our client, we are looking for a bilingual customer service intern.',
+    'On behalf of our client, a leading insurer, we are seeking a Claims Intern.',
+    'Acting on behalf of our client, we are recruiting a Graduate Analyst.',
+    'For our client, a global bank, we are seeking two summer interns.',
+    'On behalf of one of our clients, we are hiring a Marketing Coordinator.',
+    'Working on behalf of our client, a leading retailer, we are seeking Merchandising Interns.',
+    'Our client, a Fortune 500 manufacturer, is looking to hire a Supply Chain Intern.',
+    'We have been retained by our client, a national law firm, to recruit a Legal Intern.',
+    'Our client, a Big Four accounting firm, has asked us to find an Audit Intern.',
+    'On behalf of our client, a regional hospital, we are recruiting a Nursing Intern.',
+    'For our client, a SaaS company, we are currently seeking a QA Intern.',
+    'Our client, a consumer goods company, has retained us to find a Brand Intern.',
   ].map((t) => [['Fabrikam', t], CLIENT]),
 ];
 
@@ -433,6 +585,20 @@ const SALARY_TABLE = [
   ['Compensation: $150,000 - $165,000, bonus-eligible.', yr(150000, 165000), '$150,000'],
   ['Salary range: $85,000 - $100,000 (stipend not included)', yr(85000, 100000), '$100,000'],
   ['Base salary $100,000 - $118,000; eligible for equity.', yr(100000, 118000), '$118,000'],
+  // qr-fu (FU-15) and fresh: a note that says offered, provided, target, potential or up to, or states its own
+  // percentage, is base pay's note.
+  ['Salary range: $90,000 - $110,000 (relocation provided)', yr(90000, 110000), '$110,000'],
+  ['Base salary: $90,000 - $110,000, annual bonus of up to 10%', yr(90000, 110000), '$110,000'],
+  ['Salary: $90,000 - $110,000, 10% annual bonus', yr(90000, 110000), '$110,000'],
+  ['Base salary: $90,000 - $110,000 (bonus target 10%)', yr(90000, 110000), '$110,000'],
+  ['Salary: $90,000 - $110,000 (bonus and equity offered)', yr(90000, 110000), '$110,000'],
+  ['Salary range: $90,000 - $110,000, relocation offered', yr(90000, 110000), '$110,000'],
+  ['Salary range: $95,000 - $105,000 (relocation offered)', yr(95000, 105000), '$105,000'],
+  ['Base pay: $90,000 - $108,000, 15% target bonus', yr(90000, 108000), '$108,000'],
+  ['Salary: $150,000 - $170,000, annual bonus of up to 20%', yr(150000, 170000), '$150,000'],
+  ['Base salary: $90,000 - $110,000 (equity potential)', yr(90000, 110000), '$110,000'],
+  ['Salary: $90,000 - $110,000 (bonus potential up to 10%)', yr(90000, 110000), '$110,000'],
+  ['Base salary: $100,000 - $115,000 (relocation provided for out-of-state hires)', yr(100000, 115000), '$115,000'],
   ...[
     'Sign-on bonus (paid after 90 days): $10,000 - $20,000',
     'Annual bonus, $10,000 - $20,000 depending on performance',
@@ -462,6 +628,14 @@ const SALARY_TABLE = [
     'Compensation: $10,000 - $20,000 (relocation allowance)',
     'Compensation: $10,000 - $20,000, paid as a signing bonus',
     'Pay: $2,000 - $3,000 (housing stipend)',
+    // qr-fu (FU-14) and fresh: a note that opens with a bonus, stipend or relocation phrase and a comma or ")" is the
+    // range's label, whatever pay word stands before the range.
+    'Compensation: $10,000 - $20,000 (sign-on bonus, available to new graduates)',
+    'Pay: $10,000 - $20,000 (relocation stipend, additional to salary)',
+    'Compensation: $5,000 - $10,000 (signing bonus, paid after 90 days)',
+    'Pay: $3,000 - $6,000 (relocation allowance, one-time)',
+    'Salary: $10,000 - $15,000 (sign-on bonus)',
+    'Compensation: $8,000 - $12,000 (relocation stipend, available on request)',
   ].map((s) => [s, null, TARGET]),
 ];
 
@@ -492,4 +666,40 @@ test('QR2-6 salary table: a base range with an exclusion or eligibility note is 
   const field = { label: 'Desired salary', type: 'text' };
   check(SALARY_TABLE.map(([s, range]) => [s, range]), (s) => postedRange(s));
   check(SALARY_TABLE.map(([s, , answer]) => [s, answer]), (s) => salaryAnswer({ target_range: TARGET }, field, { posted: postedRange(s) }));
+});
+
+// qr-fu (FU-16): posting text is untrusted, so no rule may slow down super-linearly on it. Each rule reads 200 KB built
+// from unclosed brackets and long runs of its own words, with no sentence break; one such posting must not stall the
+// daily triage run. Every text finishes in a few tens of milliseconds; the bound leaves room for a slow CI machine.
+const ADVERSARIAL_SIZE = 200_000;
+const fill = (unit) => unit.repeat(Math.ceil(ADVERSARIAL_SIZE / unit.length)).slice(0, ADVERSARIAL_SIZE);
+const ADVERSARIAL = {
+  scam: ['application fee deposit fee deposit is ', 'you must pay buy send wire purchase deposit ', 'Send wire transfer notifications gift card orders cashier check ', 'buy gift cards customers scratch send the codes pay for your ', 'no application fee is required by the company deposit ', 'send you a check deposit it buy from our vendor balance ', '(gift card (wire transfer ('],
+  closed: ['this position is filled ', 'until the position the position has been filled or and ', 'this position is now filled this role is no longer the job you are looking for ', 'applications have closed now hiring ', '(this job is closed ('],
+  never: ['without no not clearance weekend ', 'security clearance: ', 'clearance level required: none clearance - not ', 'without clearance unable to consider will be rejected ', '(clearance (not required ('],
+  language: ['(Spanish preferred (English required ', 'English proficiency required and Spanish proficiency ', 'fluent fluent Spanish Spanish required ', 'Spanish (Portuguese not required) (French ', 'Spanish not Portuguese not required, '],
+  agency: ['We are hiring for our client, a bank, and seeking interns to support our client, a utility ', 'on behalf of our client, our client, hiring seeking looking for ', 'our client, a bank, we are looking to hire for our client to build ', 'seeking an intern to support our client, a utility ', 'Command Staffing Recruiting Bureau of ('],
+  salary: ['Salary: $90,000 - $110,000, bonus eligible ', '$1 - $2 ( ( ( sign-on bonus, ', 'Salary: $90,000 - $110,000 (sign-on bonus, ( ', 'Base pay $1 - $2 10% bonus target up to ', '$1 - '],
+};
+const RULES = {
+  scam: (t) => riskRules({ text: t, company: 'Acme Bank' }),
+  closed: (t) => jdRule({ text: t, location: '' }, {}),
+  never: (t) => anyDealbreaker(['clearance', 'weekend', 'unpaid'], t),
+  language: (t) => missingLanguage(t, ['english', 'spanish']),
+  agency: (t) => staffingAgency('Fabrikam', t),
+  salary: (t) => postedRange(t),
+};
+
+test('QR-FU-16 timing: every free rule reads a 200 KB adversarial text in well under a second', () => {
+  const slow = [];
+  for (const [rule, units] of Object.entries(ADVERSARIAL)) {
+    for (const unit of units) {
+      const text = fill(unit);
+      const start = performance.now();
+      RULES[rule](text);
+      const ms = performance.now() - start;
+      if (ms > 1000) slow.push(`${rule} on ${JSON.stringify(unit)}: ${Math.round(ms)} ms`);
+    }
+  }
+  assert.deepEqual(slow, []);
 });
