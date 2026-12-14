@@ -114,18 +114,26 @@ export function locOverlap(a, b) {
 // "Austin TX" is austin, "Remote in USA" and "Multiple Locations" name none). A few metro names everyone abbreviates
 // map to their cities, so "NYC" is new york and "Bay Area" (bay, once "area" is dropped) the bay cities. Whole city names are compared, so a shared
 // state code ("Dallas, TX" and "Austin, TX") or a word inside another name ("York, PA" in "New York, NY") never fits.
+// Short forms are spelled out first ("St. Louis" is saint louis, "Ft. Worth" fort worth, "Mt. Laurel" mount laurel), a
+// Workday-style "US-NY-New York" is read as its city, and the five boroughs are new york (QR2-9).
 const BAY_AREA = ['san francisco', 'oakland', 'san jose', 'berkeley', 'palo alto', 'mountain view', 'sunnyvale', 'menlo park', 'redwood city', 'cupertino', 'fremont', 'san mateo', 'south san francisco'];
 const CITY_ALIAS = new Map([
   ['nyc', ['new york']], ['new york city', ['new york']], ['manhattan', ['new york']], ['sf', BAY_AREA], ['san fran', ['san francisco']],
   ['bay', BAY_AREA], ['sf bay', BAY_AREA], ['san francisco bay', BAY_AREA], ['silicon valley', BAY_AREA],
   ['la', ['los angeles']], ['dc', ['washington']], ['washington dc', ['washington']], ['washington d c', ['washington']], ['philly', ['philadelphia']],
+  ['brooklyn', ['new york']], ['queens', ['new york']], ['bronx', ['new york']], ['the bronx', ['new york']], ['staten island', ['new york']],
 ]);
+const SHORT_WORD = new Map([['st', 'saint'], ['ft', 'fort'], ['mt', 'mount']]);
+// "US-NY-New York", "USA-TX-Fort Worth": a country code, a state code, then the city.
+const CODED_PLACE = /^\s*[a-z]{2,3}-([a-z]{2})-([^-]+)$/;
 const STATE_CODES = new Set('al ak az ar ca co ct de dc fl ga hi id il in ia ks ky la me md ma mi mn ms mo mt ne nv nh nj nm ny nc nd oh ok or pa ri sc sd tn tx ut vt va wa wv wi wy'.split(' '));
-const PLACE_FILLER = new Set(['remote', 'hybrid', 'onsite', 'on', 'site', 'office', 'in', 'person', 'multiple', 'various', 'several', 'location', 'locations', 'area', 'greater', 'metro', 'metropolitan', 'region', 'us', 'usa', 'u', 's', 'united', 'states', 'america', 'anywhere', 'nationwide', 'flexible', 'only', 'based', 'work', 'from', 'home']);
+const PLACE_FILLER = new Set(['hq', 'headquarters', 'remote', 'hybrid', 'onsite', 'on', 'site', 'office', 'in', 'person', 'multiple', 'various', 'several', 'location', 'locations', 'area', 'greater', 'metro', 'metropolitan', 'region', 'us', 'usa', 'u', 's', 'united', 'states', 'america', 'anywhere', 'nationwide', 'flexible', 'only', 'based', 'work', 'from', 'home']);
 function citiesIn(s) {
   const out = new Set();
   for (const raw of String(s ?? '').toLowerCase().replace(/\([^)]*\)/g, ' ').split(/[;|/]|\s+or\s+|\s+and\s+/)) {
-    const words = raw.split(',')[0].replace(/[^a-z]+/g, ' ').split(' ').filter((w) => w && !PLACE_FILLER.has(w));
+    const coded = CODED_PLACE.exec(raw);
+    const place = coded && STATE_CODES.has(coded[1]) ? coded[2] : raw.split(',')[0];
+    const words = place.replace(/[^a-z]+/g, ' ').split(' ').filter((w) => w && !PLACE_FILLER.has(w)).map((w) => SHORT_WORD.get(w) ?? w);
     if (words.length > 1 && STATE_CODES.has(words.at(-1))) words.pop();
     const city = words.join(' ');
     if (!city || (words.length === 1 && STATE_CODES.has(city) && !CITY_ALIAS.has(city))) continue;

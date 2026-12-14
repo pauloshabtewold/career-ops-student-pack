@@ -52,6 +52,18 @@ const GRAD_TABLE = [
   ['Eligible students: graduating in May 2027 - June 2026 start date.', null],
   ['Eligibility: Class of 2026 - Summer 2025.', 'graduating class 2026'],
   ['Graduating in May 2026 - June 2025 start date.', 'graduating class 2026'],
+  // QR2-5: a bare class year or date, then a later season, is a forward range that holds the student.
+  ['Open to students graduating in 2026 - Fall 2027.', null],
+  ['Eligible: Class of 2026 - Spring 2027 graduates.', null],
+  ['Open to the Class of 2027 - Fall 2028.', null],
+  ['Class of 2025 - Spring 2026 graduates only.', 'graduation window 2025 to 2026'],
+  ['Eligibility: Class of 2028 - Summer 2027.', 'graduating class 2028'],
+  // QR2-11: a month list in brackets and "for any program" keep the exclusion; a narrower group still does not.
+  ['Students graduating in 2027 (May or December) are not eligible.', 'graduating 2027 not eligible'],
+  ['Candidates graduating in 2027 for any program are not eligible for this cohort.', 'graduating 2027 not eligible'],
+  ['Students graduating in May 2027 (Spring or Summer) are not eligible.', 'graduating 2027 not eligible'],
+  ['Students graduating in 2027 (who hold a return offer) are not eligible.', null],
+  ['Candidates graduating in 2027 for the junior track are not eligible; all others are welcome.', null],
 ];
 
 const CLOSED_TABLE = [
@@ -67,6 +79,13 @@ const CLOSED_TABLE = [
     'This position has been filled internally in past years, so we encourage external applicants to apply early.',
     'Applications are closed to current employees.',
     'Please note: the role you are looking for is no longer available in Chicago, but is open in Denver.',
+    // QR2-8: the same role open or available at, or for, another named place, and a filled notice for this summer
+    // that opens next summer, are live.
+    'This internship is no longer available in Boston, but it remains open at our Denver office.',
+    'This position is no longer available for the Seattle site, but remains available for our Portland site.',
+    'This position has been filled for this summer, and we are now accepting applications for next summer.',
+    'This role is no longer available in Austin, but the same role is still open in Dallas.',
+    'This internship is no longer available at the Tampa site, but it remains available at our Orlando campus.',
   ].map((s) => [s, false]),
   ...[
     'This position has been filled.',
@@ -85,6 +104,9 @@ const CLOSED_TABLE = [
     'The job you are looking for is no longer available, but open roles can be found on our careers site.',
     'This position has been filled; we are now recruiting for upcoming openings on our careers page.',
     'This internship has been filled, and we are now accepting applications for the next cohort through our talent community.',
+    // QR2-8: no place after the verb, or no next term, leaves the notice closed.
+    'This position is no longer available, but it remains available for viewing.',
+    'This position has been filled for this summer.',
   ].map((s) => [s, true]),
 ];
 
@@ -135,6 +157,16 @@ const YEARS_TABLE = [
   ['Candidates need 6+ years of experience managing teams - see the leadership page for the full profile.', 6],
   ['Applicants should have 5+ years of experience in Java, and you can explore our engineering site for more on the stack.', 5],
   ['Requires 6+ years of experience building native mobile apps instead of hybrid web apps.', 6],
+  // QR2-4: the reader-address forms of a redirect send these readers elsewhere; a requirement or a link in another
+  // clause does not.
+  ['Those of you with 5+ years of experience should visit our careers page for senior roles.', 0],
+  ['If you bring 5+ years of experience, please apply for our Software Engineer II role instead.', 0],
+  ['Candidates who have 5+ years of experience should apply to our experienced hire openings instead.', 0],
+  ["If you've got 4+ years of industry experience, see our experienced careers page.", 0],
+  ['If you\u2019ve got 4+ years of industry experience, see our experienced careers page.', 0],
+  ['Graduates with 3+ years of work experience should apply through our experienced professionals portal.', 0],
+  ['Candidates who have 5+ years of experience in Python are required; see our benefits page for perks.', 5],
+  ['Those of you with 4+ years of experience must also complete a coding test; visit our careers page for details.', 4],
 ];
 
 const TITLE_TABLE = [
@@ -191,10 +223,10 @@ test('TR-6 title table: a student\'s school year, a fundraising program, an offi
 const ADVERSARIAL_SIZE = 200_000;
 const fill = (unit) => unit.repeat(Math.ceil(ADVERSARIAL_SIZE / unit.length)).slice(0, ADVERSARIAL_SIZE);
 const ADVERSARIAL = {
-  grad: ['class of 2026 - class of 2027 interns ', 'graduating in 2026 - 2027 are not ', 'not open to students graduating in 2026 Dec 2026-May ', 'graduating in 2026, 2027, 2028 - ', 'Students graduating in 2027 are eligible, but former interns are not ', 'except nursing, graduating in May 2027 except students ', 'Class of 2027 - Summer 2026 - '],
-  closed: ['once a position has been filled for Summer 2026 now accepting ', 'no longer accepting applications by ', 'applications are closed to current ', 'the role you are looking for is no longer available in but ', 'has been filled for Summer 2026; we are now recruiting for ', 'is no longer available, but available roles in '],
+  grad: ['class of 2026 - class of 2027 interns ', 'graduating in 2026 - 2027 are not ', 'not open to students graduating in 2026 Dec 2026-May ', 'graduating in 2026, 2027, 2028 - ', 'Students graduating in 2027 are eligible, but former interns are not ', 'except nursing, graduating in May 2027 except students ', 'Class of 2027 - Summer 2026 - ', 'graduating in 2026 - Fall 2027 - Fall ', 'graduating in 2027 (May or December (May or ', 'graduating in 2027 for any for any program ', 'graduating in 2027 (maymaymaymaymaymaymaymaymaymaymaymaymaymay ', 'graduating in 2027 (May May May May May May May May May May May '],
+  closed: ['once a position has been filled for Summer 2026 now accepting ', 'no longer accepting applications by ', 'applications are closed to current ', 'the role you are looking for is no longer available in but ', 'has been filled for Summer 2026; we are now recruiting for ', 'is no longer available, but available roles in ', 'is no longer available but it remains open at our but remains available for the ', 'has been filled for this summer now accepting for next '],
   language: ['Fluent in English or Spanish, French or ', 'Spanish, French, Portuguese, or Mandarin, ', 'bilingual French and Italian offices French and ', 'fluent at least one of: Spanish or ', 'English and Spanish or Portuguese and ', 'English and Spanish, or English and French, or ', 'Business-level Japanese client '],
-  years: ['If you have 3+ years instead ', 'partners who average 20+ years bringing 10+ years ', 'Experienced hires (3+ years of experience) should see our ', 'Candidates with 6+ years see the page instead '],
+  years: ['If you have 3+ years instead ', 'partners who average 20+ years bringing 10+ years ', 'Experienced hires (3+ years of experience) should see our ', 'Candidates with 6+ years see the page instead ', 'Those of you with 5+ years instead ', "If you've got 4+ years see our page; ", 'Candidates who have 5+ years apply to our '],
 };
 const RULES = {
   grad: (t) => gradOutside(t, GRAD),

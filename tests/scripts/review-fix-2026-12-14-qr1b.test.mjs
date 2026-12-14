@@ -50,10 +50,19 @@ test('QR1B-1 the usual rejection wordings are a rejection; a busy or scheduling 
     'Unfortunately, we have chosen to move forward with another applicant.',
     'Unfortunately, we are not able to offer you the role.',
     'Unfortunately, we will be moving on with other candidates.',
+    // QR2-7: a different candidate, another applicant and other finalists are still people.
+    "Unfortunately, we're moving forward with a different candidate for this role.",
+    'Unfortunately, we have selected another applicant.',
+    "Unfortunately, we're proceeding with another applicant whose background is a closer match.",
   ]) assert.equal(ev(t), 'rejection', t);
   assert.equal(ev("Hey! Unfortunately, we're slammed this week. Can we talk next week?"), 'question');
   assert.equal(ev("Unfortunately, we can't meet Thursday. Can we do Friday?"), 'question');
   assert.equal(ev("Unfortunately, we're closed Monday for the holiday."), 'other');
+  // QR2-7: a different interview format, schedule, vendor or time slot is no rejection.
+  assert.equal(ev('Unfortunately, we are proceeding with a different interview format now: could you do a video call on Friday?'), 'question');
+  assert.equal(ev("Unfortunately, we'll be moving forward with a different schedule, so your interview is now Friday at 2pm."), 'other');
+  assert.equal(ev('Unfortunately, we went with another vendor for the scheduling tool, so please use this new link to book your interview.'), 'other');
+  assert.equal(ev('Unfortunately, we have chosen a different time slot for your interview: Thursday at 3pm.'), 'other');
 });
 
 // ---- QR1B-2 ----
@@ -70,6 +79,12 @@ test('QR1B-2 a referral followed by a question in the same sentence is a referra
   assert.equal(ev('Is your referral in? Let me know which role.'), 'question');
   assert.equal(ev('Should I put in a referral for you?'), 'question');
   assert.equal(ev('Let me know once your referral is in.'), 'other');
+  // QR2-6: a referral offered on a condition (before, unless, till) is not made yet; one made before a deadline is.
+  assert.equal(ev('Before I put in a referral for you, can you send me your latest resume?'), 'question');
+  assert.equal(ev('Happy to help. Before I put in a referral for you, could you tell me which req you want?'), 'question');
+  assert.equal(ev("Sure, but before I submitted a referral for you I'd want to see your resume."), 'other');
+  assert.equal(ev('Till I put in a referral for you, hold off on applying.'), 'other');
+  assert.equal(ev('Before the deadline I put in a referral for you, so watch for the Workday email.'), 'referral-made');
 });
 
 // ---- QR1B-4 and QR1B-5 ----
@@ -239,4 +254,30 @@ test('QR1B-8 outreach-drafts drafts nothing for a due contact named on a recorde
 // The files the tests above read stay where the pack keeps them.
 test('QR1B the after-apply store name matches after-apply.mjs', () => {
   assert.match(readFileSync(join(PACK_ROOT, 'scripts', 'after-apply.mjs'), 'utf8'), /export const STORE_FILE = 'after-apply\.json';/);
+});
+
+// ---- QR2-10 ----
+
+// [subject, snippet, relayed]. Mail from an Indeed alert address with a reader-filled jobs array: a message about the
+// seeker's own application is a relay; alert-list subjects and an alert's "schedule an interview directly from Indeed"
+// or "book a call" copy are not, so the alert keeps its jobs.
+const RELAY_TABLE = [
+  ['Acme Corp wants to interview you', 'Hi Casey, we reviewed your profile and would love to chat on Thursday.', true],
+  ['Question about your availability', 'Hi Casey, are you available for a phone screen next Tuesday at 2pm?', true],
+  ['Update on your Data Analyst Intern application', 'Thank you for your patience.', true],
+  ['Acme Corp: Data Analyst Intern', 'Hi Casey, thank you for applying. Could you share your transcript?', true],
+  ['Interview request from Acme', 'We would like to meet you.', true],
+  ['Re: Data Analyst Intern', 'Sounds good, see you then.', true],
+  ['New jobs similar to your application at Acme', 'Data Analyst Intern - Beta Corp - Remote. Easily apply.', false],
+  ['Hiring now: Data Analyst Intern', 'Acme is hiring. Schedule an interview directly from Indeed. $22 an hour.', false],
+  ['5 new Data Analyst Intern jobs in Austin, TX', 'Acme Corp is interviewing now - book a call with the hiring team.', false],
+  ['Jobs based on your recent application', 'Data Analyst Intern - Beta Corp - Remote.', false],
+  ['Data Analyst Intern at Acme and 9 more new jobs', 'Acme - Austin, TX. Easily apply. Responsive employer.', false],
+];
+
+test('QR2-10: an Indeed message about the application is a relay; alert copy in the subject or snippet is not', () => {
+  const jobs = [{ title: 'Data Analyst Intern', company: 'Acme', site: 'indeed', link: 'https://www.indeed.com/viewjob?jk=1a2b3c4d5e6f7a8b' }];
+  const from = `Indeed <${at('alert-9x2', 'indeedemail.com')}>`;
+  const wrong = RELAY_TABLE.filter(([subject, snippet, want]) => indeedRelayed({ from, subject, snippet, jobs, text: snippet }) !== want);
+  assert.deepEqual(wrong, []);
 });

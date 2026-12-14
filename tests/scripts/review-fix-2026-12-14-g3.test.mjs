@@ -195,6 +195,18 @@ const FD4_TABLE = [
   [['Dallas, TX', 'Austin, TX'], false],
   [['New York, NY', 'York, PA'], false],
   [['Remote - US', 'Austin, TX'], false],
+  // QR2-9: Saint and Fort spelled short, a Workday country-state-city code, a New York borough and an HQ tag fit the
+  // same city; another city in the same state, or another Saint city, still declines.
+  [['St. Louis, MO', 'Saint Louis, MO'], true],
+  [['Fort Worth, TX', 'Ft. Worth, TX'], true],
+  [['US-NY-New York', 'New York, NY'], true],
+  [['New York, NY', 'Brooklyn, NY'], true],
+  [['US-TX-Fort Worth', 'Ft Worth, TX'], true],
+  [['Queens, NY', 'New York, NY'], true],
+  [['Mt. Laurel, NJ', 'Mount Laurel, NJ'], true],
+  [['NYC HQ', 'New York, NY'], true],
+  [['US-NY-Albany', 'New York, NY'], false],
+  [['St. Paul, MN', 'Saint Louis, MO'], false],
 ];
 
 test('QR1A-15 a guessed board matches the alert row by city: aliases, remote wordings and cityless rows keep it; another city declines', async () => {

@@ -70,6 +70,16 @@ const REMOTE_ONLY_TABLE = [
   ['Interns must work onsite for all 10 weeks of the internship.', 'work mode'],
   ['Must be onsite for training and day-to-day work in our Seattle office.', 'work mode'],
   ['Remote work is not available. Interns must be on-site for all 10 weeks of the program.', 'work mode'],
+  // QR2-3: full, whole or entire next to a day or a week of orientation, onboarding or an event is a trip; the whole
+  // term, a full number of weeks and all weeks are on-site work.
+  ['This is a fully remote internship. Interns must be on-site for two full days of orientation in Chicago.', null],
+  ['This is a remote internship. Interns must be on-site for the whole week of onboarding at our Denver office.', null],
+  ['Remote internship. You must be onsite for a full day of final presentations at headquarters.', null],
+  ['Remote role. Interns must be on-site for the entire day of the summer kickoff event.', null],
+  ['Fully remote internship; interns must be on-site for the full 3 days of onboarding in Austin.', null],
+  ['Interns must be on-site for the full 12 weeks in our Dallas office.', 'work mode'],
+  ['Interns must be on-site for the whole internship, starting with a week of orientation.', 'work mode'],
+  ['Interns must be on-site for the entire summer, including the kickoff event.', 'work mode'],
 ];
 
 // TR-9: [job text, pay rule result for a $25/hr minimum]. A lump sum for the internship, term or a stated number of
@@ -135,6 +145,22 @@ const SCAM_TABLE = [
   ['You must pay the licensing exam fee through CashApp to the program director before starting.', true],
   ['All new hires must pay the state certification fee to the hiring manager in Bitcoin before orientation.', true],
   ['Interns must buy components from our approved supplier, then send the remaining balance back to the office.', true],
+  // QR2-1: a license fee paid by money order or PayPal to the board itself is a public fee; a private payee is not.
+  ['Nursing interns must pay the $75 state board licensure fee by money order payable to the Board of Nursing.', false],
+  ['Before starting, interns pay the state licensing exam fee to the state board; the board accepts PayPal or credit card.', false],
+  ['Nursing interns must pay the state board licensure fee by money order.', false],
+  ['Pharmacy interns pay the state board registration fee by money order or PayPal to the Board of Pharmacy.', false],
+  ['Interns must pay the state license fee by PayPal to licensing.desk@example.com before your first day.', true],
+  ['Interns must pay the state board license fee via Zelle before the first shift.', true],
+  ['Interns must pay the board exam fee to your mentor in crypto prior to orientation.', true],
+  // QR2-2: returning leftover materials or the employer paying a difference is procurement; leftover money sent back
+  // is the fake-check ask.
+  ['Lab interns buy reagents from our approved suppliers and return any leftover reagents to the stockroom.', false],
+  ['Engineering interns purchase components from approved suppliers; return the remaining parts to the lab manager at the end of the build.', false],
+  ['Interns will buy parts from our approved vendors, and the department will pay the difference above the course budget.', false],
+  ['Interns buy parts from approved suppliers and return the remaining stock to inventory.', false],
+  ['Buy the electronic components from our approved supplier and wire the excess funds to our accounting team.', true],
+  ['Purchase components from our approved vendor, then forward the leftover cash to our finance office.', true],
 ];
 
 // TR-12: [[company, text], agency reason]. A public workforce board, a university's own talent office and a research
@@ -160,10 +186,10 @@ const AGENCY_TABLE = [
 const ADVERSARIAL_SIZE = 200_000;
 const fill = (unit) => unit.repeat(Math.ceil(ADVERSARIAL_SIZE / unit.length)).slice(0, ADVERSARIAL_SIZE);
 const ADVERSARIAL = {
-  workMode: ['must be on-site for the first week must be on-site ', 'fully remote must work onsite during during for for ', 'must be on-site for all 10 weeks for the duration of ', 'Remote / US | Anywhere; '],
+  workMode: ['must be on-site for the first week must be on-site ', 'fully remote must work onsite during during for for ', 'must be on-site for all 10 weeks for the duration of ', 'Remote / US | Anywhere; ', 'must be on-site for two full days of orientation the whole week of onboarding ', 'must be on-site for the entire 10 weeks of training the full '],
   pay: ['pay $28,000 for the full for the full 12 weeks ', 'salary $40,000 for the for the for the '],
   degree: ['PhD candidates must have PhD students required to ', "Master's holders required master's "],
-  scam: ['must pay the state board license fee state board ', 'buy components from approved suppliers buy ', 'their own wine key their own drug screening reimbursed ', 'must pay the state board license fee via Venmo to the hiring manager ', 'buy components from our approved supplier send the remaining balance '],
+  scam: ['must pay the state board license fee state board ', 'buy components from approved suppliers buy ', 'their own wine key their own drug screening reimbursed ', 'must pay the state board license fee via Venmo to the hiring manager ', 'buy components from our approved supplier send the remaining balance ', 'pay the state board licensure fee by money order payable to the Board PayPal ', 'buy reagents from our approved suppliers and return any leftover reagents send the remaining '],
   agency: ["for one of our clients' for one of our clients\u2019 projects ", 'Workforce Solutions of the University of ', 'Workforce Solutions for the ', 'recruiting for one of our clients\u2019 '],
 };
 
