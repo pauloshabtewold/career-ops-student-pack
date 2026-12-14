@@ -38,6 +38,20 @@ const GRAD_TABLE = [
   ['Students graduating in 2027 are not eligible.', 'graduating 2027 not eligible'],
   ['This program is not open to students graduating in 2027.', 'graduating 2027 not eligible'],
   ['Must be graduating by December 2026.', 'graduating by 2026-12'],
+  // QR1A-1: a later clause about other students, a major excluded and a narrower group name no exclusion of the year.
+  ['Students graduating in 2027 are eligible, but former interns are not eligible.', null],
+  ['Open to all majors except nursing, graduating in May 2027.', null],
+  ['Class of 2027 students who already accepted a return offer are not eligible.', null],
+  ['Candidates graduating in May 2027 with prior internships will not be considered for the junior track but are welcome here.', null],
+  ['Not open to students graduating in May 2027.', 'graduating 2027 not eligible'],
+  ['Open to all majors except students graduating in 2027.', 'graduating 2027 not eligible'],
+  ['Students graduating in 2027 are not eligible, but 2026 graduates are welcome.', 'graduating 2027 not eligible'],
+  // QR1A-2: a class year then the internship term is no backwards range; a forward range still is one.
+  ['Eligibility: Class of 2027 - Summer 2026.', null],
+  ['Who should apply: Class of 2027 \u2013 Summer 2026 start in New York.', null],
+  ['Eligible students: graduating in May 2027 - June 2026 start date.', null],
+  ['Eligibility: Class of 2026 - Summer 2025.', 'graduating class 2026'],
+  ['Graduating in May 2026 - June 2025 start date.', 'graduating class 2026'],
 ];
 
 const CLOSED_TABLE = [
@@ -66,6 +80,11 @@ const CLOSED_TABLE = [
     'The role you are looking for is no longer available.',
     'Sorry, the job you are looking for is no longer available in our system.',
     'After careful review, the position has been filled.',
+    // QR1A-13: "available roles" elsewhere and an unnamed next opening leave the notice closed.
+    'This position is no longer available, but available roles are listed on our careers page.',
+    'The job you are looking for is no longer available, but open roles can be found on our careers site.',
+    'This position has been filled; we are now recruiting for upcoming openings on our careers page.',
+    'This internship has been filled, and we are now accepting applications for the next cohort through our talent community.',
   ].map((s) => [s, true]),
 ];
 
@@ -84,6 +103,18 @@ const LANGUAGE_TABLE = [
   [['Bilingual Spanish/English required.', ['english']], 'spanish'],
   [['Must be bilingual to serve our Korean community members.', ['english']], 'korean'],
   [['Fluent French required to support our French offices.', ['english']], 'french'],
+  // QR1A-12: an "and" list with an "or" inside asks for the "and" part.
+  [['Must be fluent in English and Spanish or Portuguese.', ['english']], 'spanish'],
+  [['Fluent English and Spanish or Portuguese required.', ['english']], 'spanish'],
+  [['Must be fluent in Spanish or Portuguese and English.', ['english']], 'spanish'],
+  [['Must be fluent in English and Spanish, or English and French.', ['english']], 'spanish'],
+  [['Must be fluent in English and Spanish, or English and French.', ['english', 'french']], null],
+  [['Must be fluent in English and Spanish or Portuguese.', ['english', 'portuguese']], null],
+  // QR1A-11: a language right after its fluency word is the ask, even before a client or customer noun.
+  [['Business-level Japanese client communication is essential.', ['english']], 'japanese'],
+  [['Native-level Mandarin customer support experience.', ['english']], 'mandarin'],
+  [['Fluent Spanish patient communication skills.', ['english']], 'spanish'],
+  [['Proficiency in German client meetings and reporting.', ['english']], 'german'],
 ];
 
 const YEARS_TABLE = [
@@ -99,6 +130,11 @@ const YEARS_TABLE = [
   ['You have 3+ years of experience in data engineering.', 3],
   ['Candidates with 4+ years of experience in SQL are required.', 4],
   ['Applicants should have 5+ years of experience; see our benefits page for perks.', 5],
+  // QR1A-7: a page link or an "instead" that does not send these readers elsewhere keeps the requirement.
+  ['Senior Engineer: 7+ years of experience required (see the engineering page for team info).', 7],
+  ['Candidates need 6+ years of experience managing teams - see the leadership page for the full profile.', 6],
+  ['Applicants should have 5+ years of experience in Java, and you can explore our engineering site for more on the stack.', 5],
+  ['Requires 6+ years of experience building native mobile apps instead of hybrid web apps.', 6],
 ];
 
 const TITLE_TABLE = [
@@ -120,6 +156,11 @@ const TITLE_TABLE = [
   ['Team Lead, Intern Program', 'lead title'],
   ['Executive Director', 'senior title'],
   ['Senior Student Success Manager', 'senior title'],
+  // QR1A-10: a level word that starts a role after the separator ranks the job.
+  ['Early Careers & Internships - Senior Recruiter', 'senior title'],
+  ['Co-op - Director of Engineering', 'senior title'],
+  ['Fellowship - Senior Fellow', 'senior title'],
+  ['Student Intern - Senior Software Engineer (Mentor)', 'senior title'],
 ];
 
 test('TR-2 grad-window table: dash ranges, cohort and alumni class years and exclusions read right', () => {
@@ -150,10 +191,10 @@ test('TR-6 title table: a student\'s school year, a fundraising program, an offi
 const ADVERSARIAL_SIZE = 200_000;
 const fill = (unit) => unit.repeat(Math.ceil(ADVERSARIAL_SIZE / unit.length)).slice(0, ADVERSARIAL_SIZE);
 const ADVERSARIAL = {
-  grad: ['class of 2026 - class of 2027 interns ', 'graduating in 2026 - 2027 are not ', 'not open to students graduating in 2026 Dec 2026-May ', 'graduating in 2026, 2027, 2028 - '],
-  closed: ['once a position has been filled for Summer 2026 now accepting ', 'no longer accepting applications by ', 'applications are closed to current ', 'the role you are looking for is no longer available in but '],
-  language: ['Fluent in English or Spanish, French or ', 'Spanish, French, Portuguese, or Mandarin, ', 'bilingual French and Italian offices French and ', 'fluent at least one of: Spanish or '],
-  years: ['If you have 3+ years instead ', 'partners who average 20+ years bringing 10+ years ', 'Experienced hires (3+ years of experience) should see our '],
+  grad: ['class of 2026 - class of 2027 interns ', 'graduating in 2026 - 2027 are not ', 'not open to students graduating in 2026 Dec 2026-May ', 'graduating in 2026, 2027, 2028 - ', 'Students graduating in 2027 are eligible, but former interns are not ', 'except nursing, graduating in May 2027 except students ', 'Class of 2027 - Summer 2026 - '],
+  closed: ['once a position has been filled for Summer 2026 now accepting ', 'no longer accepting applications by ', 'applications are closed to current ', 'the role you are looking for is no longer available in but ', 'has been filled for Summer 2026; we are now recruiting for ', 'is no longer available, but available roles in '],
+  language: ['Fluent in English or Spanish, French or ', 'Spanish, French, Portuguese, or Mandarin, ', 'bilingual French and Italian offices French and ', 'fluent at least one of: Spanish or ', 'English and Spanish or Portuguese and ', 'English and Spanish, or English and French, or ', 'Business-level Japanese client '],
+  years: ['If you have 3+ years instead ', 'partners who average 20+ years bringing 10+ years ', 'Experienced hires (3+ years of experience) should see our ', 'Candidates with 6+ years see the page instead '],
 };
 const RULES = {
   grad: (t) => gradOutside(t, GRAD),

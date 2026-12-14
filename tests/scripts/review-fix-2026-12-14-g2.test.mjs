@@ -31,12 +31,23 @@ const CELL_MODE_TABLE = [
   ['New York, NY', null],
   ['Hybrid - Chicago, IL', 'hybrid'],
   ['On-site - Denver, CO', 'onsite'],
+  // QR1A-5: a country, region or home-based part is no office.
+  ['Remote / US', 'remote'],
+  ['Remote | Anywhere', 'remote'],
+  ['Remote; US Only', 'remote'],
+  ['Remote/Home-based', 'remote'],
+  ['US Remote / Work from home', 'remote'],
+  ['Remote - United States / Canada', 'remote'],
+  ['Remote / USA', 'remote'],
+  ['Remote | United States', 'remote'],
+  ['Remote / Toronto', null],
 ];
 const ONSITE_HYBRID = { workModes: ['onsite', 'hybrid'] };
 const WORK_MODE_DROP = 'remote posting; you want onsite or hybrid';
 const CELL_DROP_TABLE = [
   ...['New York, NY or Remote', 'Remote; New York, NY', 'San Francisco, CA / Remote (US)', 'Chicago, IL (Remote-friendly)', 'Austin, TX | Remote'].map((l) => [l, null]),
   ...['Remote', 'Remote - US', 'Remote (US)', 'Remote (US/Canada)', 'Remote, United States'].map((l) => [l, WORK_MODE_DROP]),
+  ...['Remote / US', 'Remote | Anywhere', 'Remote; US Only', 'Remote/Home-based', 'Remote - United States / Canada'].map((l) => [l, WORK_MODE_DROP]),
 ];
 
 // TR-8: [job text, rule for a remote-only student]. One required on-site occasion (a first week, a presentation day,
@@ -54,6 +65,11 @@ const REMOTE_ONLY_TABLE = [
   ['You must be on-site Monday through Friday.', 'work mode'],
   ['Fully on-site at our Chicago plant.', 'work mode'],
   ['On-site 5 days a week; no remote.', 'work mode'],
+  // QR1A-6: the whole term, all weeks or day-to-day work on site is on-site work, not an occasion.
+  ['Interns must be on-site for the duration of the 12-week program in Austin.', 'work mode'],
+  ['Interns must work onsite for all 10 weeks of the internship.', 'work mode'],
+  ['Must be onsite for training and day-to-day work in our Seattle office.', 'work mode'],
+  ['Remote work is not available. Interns must be on-site for all 10 weeks of the program.', 'work mode'],
 ];
 
 // TR-9: [job text, pay rule result for a $25/hr minimum]. A lump sum for the internship, term or a stated number of
@@ -69,6 +85,9 @@ const PAY_TABLE = [
   ['Salary: $40,000.', 'pays up to $19.23/hr, below your minimum $25/hr'],
   ['Salary: $40,000 for the year.', 'pays up to $19.23/hr, below your minimum $25/hr'],
   ['Pay: $18/hr for the summer.', 'pays up to $18/hr, below your minimum $25/hr'],
+  // QR1A-16: a sum for twelve months is a yearly figure.
+  ['Salary: $45,000 for the 12-month fellowship.', 'pays up to $21.63/hr, below your minimum $25/hr'],
+  ['Pay: $40,000 for a 12 month program.', 'pays up to $19.23/hr, below your minimum $25/hr'],
 ];
 
 // TR-10: [job text, required degree]. A rule for one degree group (PhD candidates, MBA candidates, master's students,
@@ -111,6 +130,11 @@ const SCAM_TABLE = [
   ['You must pay for your own background check before your first day.', true],
   ['Candidates must pay for their own drug screening before the interview.', true],
   ['Bartending interns must purchase their own starter kit for $90.', true],
+  // QR1A-3 and QR1A-4: a license fee paid to a person or through a payment app, and leftover money sent back, are the scam.
+  ['Interns must pay the state board license fee of $150 via Venmo to the hiring manager before day one.', true],
+  ['You must pay the licensing exam fee through CashApp to the program director before starting.', true],
+  ['All new hires must pay the state certification fee to the hiring manager in Bitcoin before orientation.', true],
+  ['Interns must buy components from our approved supplier, then send the remaining balance back to the office.', true],
 ];
 
 // TR-12: [[company, text], agency reason]. A public workforce board, a university's own talent office and a research
@@ -127,17 +151,20 @@ const AGENCY_TABLE = [
   [['Fabrikam', 'We are seeking interns for one of our clients in healthcare analytics.'], CLIENT],
   [['Fabrikam', "We are hiring for one of our client's offices in Boston."], CLIENT],
   [['Fabrikam', 'This position is for one of our clients in the fintech industry.'], CLIENT],
+  // QR1A-14: a staffing word, a country after Workforce Solutions and recruiting for a client's project stay an agency.
+  ...['Workforce Solutions International', 'Workforce Solutions USA', 'Staffing Solutions of Texas Health System', 'Apex Staffing Research Institute', 'Nurse Staffing Innovation Lab'].map((c) => [[c, ''], NAME(c)]),
+  [['Fabrikam', "We are recruiting for one of our clients' projects: a Fortune 500 bank seeks an intern."], CLIENT],
 ];
 
 // Posting text is untrusted: the new wordings must keep every rule linear on a 200 KB adversarial text.
 const ADVERSARIAL_SIZE = 200_000;
 const fill = (unit) => unit.repeat(Math.ceil(ADVERSARIAL_SIZE / unit.length)).slice(0, ADVERSARIAL_SIZE);
 const ADVERSARIAL = {
-  workMode: ['must be on-site for the first week must be on-site ', 'fully remote must work onsite during during for for '],
+  workMode: ['must be on-site for the first week must be on-site ', 'fully remote must work onsite during during for for ', 'must be on-site for all 10 weeks for the duration of ', 'Remote / US | Anywhere; '],
   pay: ['pay $28,000 for the full for the full 12 weeks ', 'salary $40,000 for the for the for the '],
   degree: ['PhD candidates must have PhD students required to ', "Master's holders required master's "],
-  scam: ['must pay the state board license fee state board ', 'buy components from approved suppliers buy ', 'their own wine key their own drug screening reimbursed '],
-  agency: ["for one of our clients' for one of our clients\u2019 projects ", 'Workforce Solutions of the University of '],
+  scam: ['must pay the state board license fee state board ', 'buy components from approved suppliers buy ', 'their own wine key their own drug screening reimbursed ', 'must pay the state board license fee via Venmo to the hiring manager ', 'buy components from our approved supplier send the remaining balance '],
+  agency: ["for one of our clients' for one of our clients\u2019 projects ", 'Workforce Solutions of the University of ', 'Workforce Solutions for the ', 'recruiting for one of our clients\u2019 '],
 };
 
 const RULES = {
@@ -186,4 +213,9 @@ test('TR-7 to TR-12 timing: each changed rule reads a 200 KB adversarial text in
     }
   }
   assert.deepEqual(slow, []);
+});
+
+test('QR1A-6 an on-site posting that mentions remote work still gets the location check', () => {
+  const text = 'Remote work is not available. Interns must be on-site for all 10 weeks of the program.';
+  assert.equal(jdRule({ text, location: 'Denver, CO' }, { locations: ['Boston, MA', 'Remote'] }), 'location');
 });

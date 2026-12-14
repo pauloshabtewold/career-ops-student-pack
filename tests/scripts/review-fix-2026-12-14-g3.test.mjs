@@ -178,3 +178,62 @@ test('FD-4 a single title match on a guessed board in another city is declined; 
   assert.equal((await findAtEmployer(row('Austin, TX'), opts(null))).url, 'https://boards.greenhouse.io/mercury/jobs/1', 'a board that states no location cannot contradict the alert');
   assert.equal((await findAtEmployer(row(''), opts('San Francisco, CA'))).url, 'https://boards.greenhouse.io/mercury/jobs/1', 'an alert job with no location has nothing to compare');
 });
+
+// QR1A-15: [board location, alert row location, kept]. City names, not raw words, decide: a metro abbreviation, a
+// remote line in other words and a row that names no city keep the employer's own posting; another city in the same
+// state, or a city whose name holds another's, is declined.
+const FD4_TABLE = [
+  [['New York, NY', 'NYC'], true],
+  [['San Francisco, CA', 'SF'], true],
+  [['San Francisco, CA', 'Bay Area'], true],
+  [['Sunnyvale, CA', 'SF Bay Area'], true],
+  [['Boston, MA', 'Hybrid'], true],
+  [['New York, NY; Austin, TX', 'Multiple Locations'], true],
+  [['Remote (US)', 'Remote in USA'], true],
+  [['Hybrid - Chicago, IL', 'Chicago'], true],
+  [['Austin, Texas, United States', 'Austin TX'], true],
+  [['Dallas, TX', 'Austin, TX'], false],
+  [['New York, NY', 'York, PA'], false],
+  [['Remote - US', 'Austin, TX'], false],
+];
+
+test('QR1A-15 a guessed board matches the alert row by city: aliases, remote wordings and cityless rows keep it; another city declines', async () => {
+  const { pickPosting } = await import('../../plugins/github-lists/_resolve.mjs');
+  const wrong = FD4_TABLE.filter(([[board, row], want]) => Boolean(pickPosting([{ title: 'Software Engineer Intern', url: 'https://boards.greenhouse.io/mercury/jobs/1', loc: board }], 'Software Engineer Intern', row, { guessed: true })) !== want);
+  assert.deepEqual(wrong, []);
+});
+
+// QR1A-8 and QR1A-9: recheck reads a row's repost history as daily-triage does, so a stale repost still fails; a row
+// the pre-fetch filters dropped on its cells alone (work mode, seniority, agency name) has no saved text and is rerun on
+// those cells, so a cell rule fixed since reopens it.
+test('QR1A-8/9 fail-audit recheck keeps a ghost repost failed and reruns cell-only rules on rows with no saved text', async () => {
+  const r = makeRoot({ config: 'job_prefs:\n  work_modes: [onsite, hybrid]\n  max_seniority: entry\n' });
+  try {
+    const [ghost, modeNow, modeStill, agencyNow, agencyStill, titleNow, clientText] = [3101, 3102, 3103, 3104, 3105, 3106, 3107].map(jobUrl);
+    r.write('data/pipeline.md', pipelineText({
+      skipped: [
+        line(ghost, 'Example Robotics', 'Data Intern', 'Austin, TX', 'triage=0.0; reason=rule scam: ghost-stale-repost; reposts=6; posted=2026-07-01; triaged=2026-10-20'),
+        line(modeNow, 'Sample Labs', 'Data Intern', 'New York, NY or Remote', 'triage=0.0; reason=rule work-mode: remote posting, you want onsite or hybrid; triaged=2026-10-19'),
+        line(modeStill, 'Sample Labs', 'QA Intern', 'Remote / US', 'triage=0.0; reason=rule work-mode: remote posting, you want onsite or hybrid; triaged=2026-10-18'),
+        line(agencyNow, 'Workforce Solutions Greater Dallas', 'Data Intern', 'Dallas, TX', 'triage=0.0; reason=rule agency: company name reads as an agency (Workforce Solutions Greater Dallas); triaged=2026-10-17'),
+        line(agencyStill, 'Bright Staffing Group', 'Data Intern', 'Dallas, TX', 'triage=0.0; reason=rule agency: company name reads as an agency (Bright Staffing Group); triaged=2026-10-16'),
+        line(titleNow, 'Contoso', 'Summer Intern, Senior Product Analytics', 'Austin, TX', 'triage=0.0; reason=rule seniority: senior title; triaged=2026-10-15'),
+        line(clientText, 'Initech', 'Data Intern', 'Austin, TX', 'triage=0.0; reason=rule agency: posted by an agency for an unnamed client; triaged=2026-10-14'),
+      ],
+    }));
+    saveJd(r.data, ghost, 'Data Intern. Build dashboards in Python and SQL for our analytics team. Paid hourly.');
+    const out = runScript('fail-audit', ['recheck'], r);
+    assert.equal(out.code, 0, out.stderr);
+    assert.deepEqual(JSON.parse(out.stdout.trim().split('\n').at(-1)), { rechecked: 6, reopened: 3, kept: 3 });
+    const doc = r.read('data/pipeline.md');
+    assert.deepEqual(rowsOf(doc, 'Pending').map((x) => x.url).sort(), [modeNow, agencyNow, titleNow].sort());
+    const skipped = rowsOf(doc, 'Skipped');
+    for (const url of [ghost, modeStill, agencyStill]) assert.equal(skipped.find((x) => x.url === url)?.notes.get('audited'), TODAY, `${url} stays in Skipped, audited`);
+    assert.ok(!skipped.find((x) => x.url === clientText)?.notes.has('audited'), 'a text rule with no saved text is not rechecked');
+    const flat = JSON.stringify((await readTsv(r.file('data/triage-audit.tsv'))).rows ?? []);
+    assert.match(flat, /still fails rule scam: ghost-stale-repost/);
+    assert.match(flat, /still fails rule work-mode/);
+  } finally {
+    r.cleanup();
+  }
+});

@@ -21,7 +21,9 @@ import { load as loadJd } from '../lib/jd-store.mjs';
 import { WEAK_ONLY_REASON, isRisky, riskReason, riskRules } from '../lib/posting-risk.mjs';
 import { appendTsv } from '../lib/tsv.mjs';
 import { writeAtomic } from '../lib/tsv.mjs';
-import { ruleFailReason } from './daily-triage.mjs';
+import { prefsFromConfig } from '../lib/job-prefs.mjs';
+import { ruleHit } from '../lib/shared/job-filters.mjs';
+import { ruleFailReason, rowHistory } from './daily-triage.mjs';
 
 export const DEFAULT_JUDGMENT_KEYWORDS = ['grad', 'graduation', 'term', 'experience', 'level', 'start', 'clearance', 'contract', 'pay', 'location'];
 const AUDIT_HEADER = ['date', 'url', 'verdict', 'score', 'reason'];
@@ -128,12 +130,16 @@ export function fixedRuleCheck(config, dataDir) {
 // A free-rule FAIL reason as daily-triage writes it (preModel, filterRows, the scam rules); recheck takes the ones the
 // judgment pick leaves out.
 const RULE_REASON = /^rule\s/i;
+// The rules filterRows runs on a row's cells before any fetch: the work mode the location cell names, the title's level
+// and the company name of an agency. A row they dropped has no saved text, and they need none to run again.
+const CELL_RULE_REASON = /^rule (?:work-mode|seniority|agency: company name)\b/i;
 export const RECHECK_N = 100;
 
 // The free-rule FAILs pickRows never picks, so a rule fixed since (PRs 115 and 116 changed closed, scam, language,
-// agency, years and never words) would otherwise keep its wrong drops for good. Only rows with saved job text: the rules
-// are rerun on it without a fetch, and a row without it would take a slot every week without being read. Newest first,
-// at most n per run, like pick; each row checked is marked audited, so the next run reaches the older ones.
+// agency, years and never words) would otherwise keep its wrong drops for good. Rows with saved job text, whose rules are
+// rerun on it without a fetch, and rows a cell rule dropped before any fetch, whose rule is rerun on the cells; a text
+// rule's row without saved text would take a slot every week without being read. Newest first, at most n per run, like
+// pick; each row checked is marked audited, so the next run reaches the older ones.
 export function recheckPicks(doc, { n = RECHECK_N, hasText = () => true, duplicateReason = 'first', requireTriage, ...options } = {}) {
   const isJudgment = reasonPredicate(options);
   const rows = [];
@@ -141,7 +147,7 @@ export function recheckPicks(doc, { n = RECHECK_N, hasText = () => true, duplica
     const row = parseRow(line);
     if (!row || row.notes.has('audited')) continue;
     const reason = (duplicateReason === 'last' ? row.notes.get('reason') : rowNoteEntries(line).find(([k]) => k === 'reason')?.[1]) ?? '';
-    if (!RULE_REASON.test(reason) || MECHANICAL.test(reason) || isJudgment(reason) || !hasText(row.url)) continue;
+    if (!RULE_REASON.test(reason) || MECHANICAL.test(reason) || isJudgment(reason) || !(hasText(row.url) || CELL_RULE_REASON.test(reason))) continue;
     rows.push({ date: row.notes.get('triaged') ?? row.notes.get('imported') ?? '', url: row.url });
   }
   return new Set(rows.sort((a, b) => b.date.localeCompare(a.date) || a.url.localeCompare(b.url)).slice(0, n).map((r) => r.url));
@@ -172,14 +178,21 @@ export function recheckRules(doc, picks, today, stillFails) {
   return { auditRows, reopened: back.length, kept: auditRows.length - back.length };
 }
 
-// Today's free rules on a row's saved job text: daily-triage's job-text and profile rules, then the scam rules.
-export function freeRuleCheck(config, dataDir) {
+// Today's free rules on a row's saved job text: daily-triage's job-text and profile rules, then the scam and ghost rules
+// with the row's repost history (reposts=, posted=), as daily-triage passes it. A row with no saved text gets the cell
+// rules filterRows ran on it before the fetch.
+export function freeRuleCheck(config, dataDir, today) {
   const ruleFail = ruleFailReason(config);
+  const { profile } = prefsFromConfig(config ?? {});
   return (row) => {
     const text = loadJd(dataDir, row.url);
+    if (!text.trim()) {
+      const hit = ruleHit({ ...row, text: '' }, profile);
+      return hit ? `rule ${hit.rule}: ${hit.reason}` : null;
+    }
     const rule = ruleFail(row, text);
     if (rule) return rule;
-    const risks = riskRules({ text, company: row.company });
+    const risks = riskRules({ text, company: row.company, ...rowHistory(row, today) });
     return isRisky(risks) ? riskReason(risks) : null;
   };
 }
@@ -217,7 +230,7 @@ async function main() {
       result = await withLock(pipelineFile, () => {
         const doc = parsePipeline(readFileSync(pipelineFile, 'utf8'));
         const picks = recheckPicks(doc, { n: flags.n ?? RECHECK_N, hasText: (url) => Boolean(loadJd(paths.dataDir, url).trim()), ...auditOptions(config) });
-        const res = recheckRules(doc, picks, today, freeRuleCheck(config, paths.dataDir));
+        const res = recheckRules(doc, picks, today, freeRuleCheck(config, paths.dataDir, today));
         if (!flags.dryRun) writeAtomic(pipelineFile, serializePipeline(doc));
         return res;
       });
