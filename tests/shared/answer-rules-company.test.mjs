@@ -100,3 +100,21 @@ test('heard_about never claims a referral: a referral source is refused as a rul
   assert.equal(ruleAnswer({ label: 'How did you hear about this job?', type: 'text' }, { heard_about: 'Referred by Alex Sample' }, AT)?.unknown, true, 'a text box gets no referral claim from a saved source');
   assert.deepEqual(ruleAnswer(field, {}, { ...AT, referral: { name: 'Alex Sample' } }), { value: 'Employee Referral', category: 'heard_about' }, 'a referred contact still answers Employee Referral');
 });
+
+test('r7 AP-2: a saved previously_employed answer leaves a question about a competitor, an acquired or portfolio company unknown', () => {
+  for (const label of [
+    'Have you ever worked for a company that competes with us?',
+    'Have you ever worked for a company acquired by us?',
+    'Have you ever worked for Example Robotics or one of its portfolio companies?',
+    'Have you ever been employed by a subsidiary or affiliate of Example Robotics?',
+    'Have you ever worked for a competing firm?',
+  ]) {
+    const res = ruleAnswer({ label, ...YES_NO }, NO_RULES, AT);
+    assert.equal(res?.unknown, true, label);
+    assert.match(res.reason, /another organization/, label);
+  }
+  // A question about the employer itself still gets the saved answer.
+  for (const label of ['Have you ever worked for Example Robotics?', 'Have you ever worked for us?', 'Are you a current or former employee of this company?']) {
+    assert.equal(ruleAnswer({ label, ...YES_NO }, NO_RULES, AT)?.value, 'No', label);
+  }
+});

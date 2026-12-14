@@ -607,6 +607,19 @@ const SALARY_TABLE = [
   ['Base salary: $90,000 - $110,000 (equity potential)', yr(90000, 110000), '$110,000'],
   ['Salary: $90,000 - $110,000 (bonus potential up to 10%)', yr(90000, 110000), '$110,000'],
   ['Base salary: $100,000 - $115,000 (relocation provided for out-of-state hires)', yr(100000, 115000), '$115,000'],
+  // r7 (AP-1): a perk or extra-pay range (home office or learning budget, housing support or subsidy, tuition assistance,
+  // commission, overtime) is never base pay, even when it says "per year" and comes before the real base range. A job
+  // title with one of those words ("Budget Analyst", "Housing Coordinator") does not make a base range a perk.
+  ['Perks: home office budget of $10,000 - $12,000 per year. Base salary: $90,000 - $110,000.', yr(90000, 110000), '$110,000'],
+  ['Annual learning budget of $10,000 - $15,000 per year. Salary: $95,000 - $115,000.', yr(95000, 115000), '$115,000'],
+  ['Tuition assistance of $10,000 - $20,000 per year. The base pay range is $90,000 - $110,000.', yr(90000, 110000), '$110,000'],
+  ['On-target commission of $20,000 - $40,000 per year. Base salary: $90,000 - $110,000.', yr(90000, 110000), '$110,000'],
+  ['Interns receive housing support of $2,000 - $3,000 per month. Pay: $40 - $50 per hour.', hr(40, 50), TARGET],
+  ['Overtime pay: $60 - $70 per hour. Base pay: $40 - $50 per hour.', hr(40, 50), TARGET],
+  ['Budget Analyst salary: $90,000 - $110,000.', yr(90000, 110000), '$110,000'],
+  ['Housing Coordinator pay: $90,000 - $110,000 per year.', yr(90000, 110000), '$110,000'],
+  ['Base salary: $90,000 - $110,000 plus commission.', yr(90000, 110000), '$110,000'],
+  ['Commissioning Engineer salary: $90,000 - $110,000.', yr(90000, 110000), '$110,000'],
   ...[
     'Sign-on bonus (paid after 90 days): $10,000 - $20,000',
     'Annual bonus, $10,000 - $20,000 depending on performance',
@@ -644,6 +657,15 @@ const SALARY_TABLE = [
     'Pay: $3,000 - $6,000 (relocation allowance, one-time)',
     'Salary: $10,000 - $15,000 (sign-on bonus)',
     'Compensation: $8,000 - $12,000 (relocation stipend, available on request)',
+    // r7 (AP-1): perk and extra-pay ranges alone.
+    'Perks: home office budget of $10,000 - $12,000 per year.',
+    'Annual learning budget of $10,000 - $15,000 per year',
+    'Tuition assistance of $10,000 - $20,000 per year',
+    'On-target commission of $20,000 - $40,000 per year',
+    'Interns receive housing support of $2,000 - $3,000 per month',
+    '$1,500 - $2,500 monthly housing subsidy',
+    'Overtime pay: $60 - $70 per hour',
+    'Commission: $20,000 - $40,000 per year',
   ].map((s) => [s, null, TARGET]),
 ];
 
@@ -687,7 +709,7 @@ const ADVERSARIAL = {
   never: ['without no not clearance weekend ', 'security clearance: ', 'clearance level required: none clearance - not ', 'without clearance unable to consider will be rejected ', '(clearance (not required ('],
   language: ['(Spanish preferred (English required ', 'English proficiency required and Spanish proficiency ', 'fluent fluent Spanish Spanish required ', 'Spanish (Portuguese not required) (French ', 'Spanish not Portuguese not required, '],
   agency: ['We are hiring for our client, a bank, and seeking interns to support our client, a utility ', 'on behalf of our client, our client, hiring seeking looking for ', 'our client, a bank, we are looking to hire for our client to build ', 'seeking an intern to support our client, a utility ', 'Command Staffing Recruiting Bureau of ('],
-  salary: ['Salary: $90,000 - $110,000, bonus eligible ', '$1 - $2 ( ( ( sign-on bonus, ', 'Salary: $90,000 - $110,000 (sign-on bonus, ( ', 'Base pay $1 - $2 10% bonus target up to ', '$1 - '],
+  salary: ['Salary: $90,000 - $110,000, bonus eligible ', 'home office budget housing support subsidy tuition commission overtime $1 - ', '$1 - $2 ( ( ( sign-on bonus, ', 'Salary: $90,000 - $110,000 (sign-on bonus, ( ', 'Base pay $1 - $2 10% bonus target up to ', '$1 - '],
 };
 const RULES = {
   scam: (t) => riskRules({ text: t, company: 'Acme Bank' }),

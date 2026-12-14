@@ -123,13 +123,12 @@ test('QR1B-6 apply-gate.mjs drop takes a blocked application off the blocked lis
   };
   const line = blockedWaitingLine(await blockedApply(r.data));
   assert.match(line, /say "drop it" \(node student\/scripts\/apply-gate\.mjs drop --batch-id B --item N --reason '<why>'\)/);
-  // Item 1 was never blocked: nothing to drop.
+  // r7 AP-4: item 1 was never blocked and can be dropped too (review-fix-2026-12-14-g5.test.mjs covers it).
   const notBlocked = await gate(['drop', '--batch-id', id, '--item', '1', '--reason', 'posting closed']);
-  assert.equal(notBlocked.code, 3, notBlocked.out);
-  assert.match(notBlocked.out, /is not blocked/);
+  assert.equal(notBlocked.code, 0, notBlocked.out);
   const dropped = await gate(['drop', '--batch-id', id, '--item', '2', '--reason', 'posting closed']);
   assert.equal(dropped.code, 0, dropped.out);
-  assert.match(dropped.out, /item 2 of .* \(Example Co 2\) is dropped: posting closed; it leaves the blocked list/);
+  assert.match(dropped.out, /item 2 of .* \(Example Co 2\) is dropped: posting closed; it leaves the fill list and the blocked list/);
   const rows = await readActionLog(join(r.data, 'action-log.tsv'));
   assert.ok(rows.some((row) => row.action === 'apply.dropped' && row.approval === 'posting closed' && row.detail === `batch=${id};item=2`));
   assert.ok(!rows.some((row) => row.action === 'apply.submit'), 'no submit is recorded');
@@ -144,5 +143,5 @@ test('QR1B-6 apply-gate.mjs drop takes a blocked application off the blocked lis
   // Inside the scheduled run it records nothing.
   const sched = await gateMain(['drop', '--batch-id', id, '--item', '2', '--reason', 'x', '--root', r.root, '--data-dir', r.data], { say: () => {}, env: { ...env, CAREER_OPS_SCHEDULED: '1' } });
   assert.equal(sched, 3);
-  assert.equal(readFileSync(join(r.data, 'action-log.tsv'), 'utf8').split('apply.dropped').length - 1, 1);
+  assert.equal(readFileSync(join(r.data, 'action-log.tsv'), 'utf8').split('apply.dropped').length - 1, 2, 'one row per dropped item');
 });

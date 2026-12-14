@@ -1093,10 +1093,12 @@ async function logBlocked({ flags, file, mkRow }) {
   });
 }
 
-// apply.dropped, logged by apply-gate.mjs drop when the student decides not to finish a blocked application (the
-// posting closed, they changed their mind): the item needs an apply.blocked row, no send row and no earlier
-// apply.dropped row. It only ends the item's line in the blocked list; the item stays unspent and its posting is still
-// not prepared again. The reason goes in the row's free-text approval column.
+// apply.dropped, logged by apply-gate.mjs drop when the student decides not to finish an application they have not
+// submitted (the posting closed, they changed their mind), blocked or never filled: the item needs no send row, no
+// earlier apply.dropped row and no submit click still in flight (a pending row no blocked row released: that click may
+// have gone through, so it is checked first). It ends the item's wait in the fill list and its line in the blocked list;
+// the item stays unspent and its posting is still not prepared again. The reason goes in the row's free-text approval
+// column.
 async function logDropped({ flags, file, mkRow }) {
   if (!flags.batchId || !Number.isInteger(flags.item)) throw new UsageError('apply.dropped needs --batch-id and --item of the application item');
   if (flags.dryRun) {
@@ -1113,8 +1115,9 @@ async function logDropped({ flags, file, mkRow }) {
       return EXIT.refused;
     };
     if (mine.some((r) => APPLY_SENDS.includes(r.action))) return refuse('is already logged as submitted');
-    if (!mine.some((r) => r.action === 'apply.blocked')) return refuse('is not blocked');
     if (mine.some((r) => r.action === 'apply.dropped')) return refuse('is already dropped');
+    const released = releasedPending(rows);
+    if (mine.some((r) => r.action === 'apply.pending' && !released.has(r))) return refuse('has a submit click that was never confirmed or marked blocked; check whether it went through first');
     const reason = String(flags.reason ?? '').replace(/[;=\t\r\n]+/g, ' ').trim().slice(0, 200);
     const row = mkRow('apply.dropped', { target: flags.target ?? '', company: flags.company ?? '', detail: [`batch=${flags.batchId}`, `item=${flags.item}`].join(';'), approval: reason });
     if (!existsSync(file) || statSync(file).size === 0) writeFileSync(file, `${LOG_HEADER.join('\t')}\n`);

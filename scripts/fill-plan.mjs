@@ -1314,7 +1314,8 @@ export async function fillPlans({ paths, rows, today, limit = Infinity, into = n
     updateBatch(paths.dataDir, id, (b) => {
       const items = b.items.map((it, k) => {
         const file = join(paths.dataDir, 'fill-plans', id, `${k + 1}.json`);
-        // batchId and item let the fill move a CAPTCHA-stopped job to this batch's finish-yourself list.
+        // batchId and item name the item for apply-gate.mjs, whose finish command moves a CAPTCHA-stopped job to this
+        // batch's finish-yourself list.
         const plan = { ...ready[offset + k], batchId: id, item: k + 1 };
         writeAtomic(file, `${JSON.stringify(plan, null, 2)}\n`);
         return { ...it, plan: file, fields: writeFieldTable(file, plan) };
