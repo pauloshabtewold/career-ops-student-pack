@@ -120,8 +120,10 @@ test('M-002-S21 compat-hash --write rewrites only budgetSha256, keeping key orde
 // closed item counts as used) moved it again (was cdfd09c1a97d7235...).
 // Quality review 2026-12-14 qr-1b (QR1B-4: log apply.pending refuses a dropped item, blocked first or not, unless the
 // student clicked Submit themselves) moved it again (was 1de858ba089e1afb...).
+// Review fix 2026-12-15 g3 (AI-3: log outreach.withdrawn takes an outreach item back before it is sent, and a withdrawn
+// item counts as used) moved it again (was 987e6e1c8901f5aa...).
 test('M-001-S13-vuak keep: scripts/budget.mjs and compat.json budgetSha256 stay byte-identical', () => {
-  const PINNED = '987e6e1c8901f5aa27f4b14e3adf5b1aa61c8c6bf912c89b8d630bc92eea85b7';
+  const PINNED = '1ba7dd470687647376168610634e2977fb81616d9635070f37d191b3f2d1c044';
   assert.equal(sha(join(PACK_ROOT, 'scripts', 'budget.mjs')), PINNED);
   assert.equal(JSON.parse(readFileSync(join(PACK_ROOT, 'compat.json'), 'utf8')).budgetSha256, PINNED);
 });
