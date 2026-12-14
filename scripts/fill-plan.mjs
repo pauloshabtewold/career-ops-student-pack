@@ -21,7 +21,7 @@
 // and writes no batch, so a scheduled caller retries later); 2 usage.
 import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import * as yaml from 'js-yaml';
 import { UsageError, isMain, parseArgs, runCli } from '../lib/args.mjs';
@@ -687,7 +687,8 @@ async function resumeResult(ctx, row, rendered, first, settings, vocabulary, tai
   const cut = (tailoring.dropped ?? []).filter((t) => !extras.includes(t));
   if (cut.length) notes.push(`page fit: left out ${cut.length} lowest-ranked bullet(s) to fit one page: ${cut.map((t) => `"${t}"`).join(', ')}`);
   if (extras.length) notes.push(`page fit: also left out ${extras.map((t) => `"${t}"`).join(', ')} to fit one page`);
-  return { ok: true, path: out.built.pdf, text, tailoring, checks: { notes, fill: fill?.fill ?? null, wraps: out.res.wraps ?? [], ...(questions.length ? { fillQuestions: questions } : {}) } };
+  // html is the source the PDF was rendered from, the file check-resume --html reads (plan.resumeHtml).
+  return { ok: true, path: out.built.pdf, html: out.built.html ?? null, text, tailoring, checks: { notes, fill: fill?.fill ?? null, wraps: out.res.wraps ?? [], ...(questions.length ? { fillQuestions: questions } : {}) } };
 }
 
 // Adds jd=<file> to the row's note in pipeline.md under the pipeline lock.
@@ -1089,19 +1090,21 @@ export async function planRow(row, ctx) {
     if (built?.code === 0 && built.pdf && existsSync(built.pdf)) letterPdf = built.pdf;
     else flags.push(`cover letter PDF not rendered: ${built?.error ?? 'render failed'}`);
   }
-  // The exact package: the files uploaded are the saved ones, named Firstname_Lastname_resume.pdf.
+  // The exact package: the files uploaded are the saved ones, named Firstname_Lastname_resume.pdf. An --again
+  // (ctx.again) saves into a fresh folder, so a plan that comes out flagged never overwrites the package the batch item
+  // still names; fillPlans removes that folder again when the plan is not ready.
   const resumeName = resumeFileName(candidate?.full_name ?? '');
   const resumeField = fields.find((f) => f.slot === 'resume');
   const record = packageRecord({ url: row.url, company: row.company, role, date: today, bulletIds: resume.bulletIds ?? [], letter: letterText, answers: drafted, talk });
   const pkg = savePackage({
-    dataDir, date: today, key: jdFileName(row.url).replace(/\.\w+$/, ''), record, resumePdf: resume.path, resumeText: resume.text, resumeName, letterPath: letterPdf, letter: letterText,
+    dataDir, date: today, key: `${jdFileName(row.url).replace(/\.\w+$/, '')}${ctx.again ? `-again-${randomUUID().slice(0, 8)}` : ''}`, record, resumePdf: resume.path, resumeText: resume.text, resumeName, letterPath: letterPdf, letter: letterText,
     answers: drafted, fields: check.plan.fields.filter((f) => f.value !== undefined && !f.drafted && !String(f.key ?? '').startsWith('eeo.')).map((f) => ({ label: f.label, value: f.value })), talk, maxBytes: sizeLimit(resumeField),
   });
   flags.push(...pkg.problems);
   const uploads = fields.filter((f) => f.slot && f.selector).map((f) => ({ selector: f.selector, path: f.slot === 'resume' ? pkg.resume ?? resume.path : pkg.cover })).filter((u) => u.path);
   return {
     batchId: ctx.batchId ?? null, item: ctx.item ?? null, url: row.url, link: row.url, tab, company: row.company, role, score: fit, ...(row.triage !== undefined ? { rank: row.score } : {}), track: row.track,
-    fields: check.plan.fields, ...formRead, unknown, blocked, uploads, cover: pkg.cover, ...(letterText ? { letter: letterText } : {}), resume: pkg.resume ?? resume.path, resumeText: resume.text, resumeChecks: resume.checks, tailoring: resume.tailoring, jd,
+    fields: check.plan.fields, ...formRead, unknown, blocked, uploads, cover: pkg.cover, ...(letterText ? { letter: letterText } : {}), resume: pkg.resume ?? resume.path, ...(resume.html ? { resumeHtml: resume.html } : {}), resumeText: resume.text, resumeChecks: resume.checks, tailoring: resume.tailoring, jd,
     drafted, traps, notes, talk, package: pkg.manifest, ...(pkg.full ? { full: pkg.full } : {}), ...(base?.shownNow ? { baseLetter: { path: base.path, text: base.text } } : {}), ...(needsAccount(row.url) ? { account: true } : {}),
     writingCalls: counter.calls + (cover.calls ?? 0),
     selfCheck: { ok: check.ok, fixed: check.fixed, flags: check.flags, notes: check.notes ?? [] }, flags, inBatch: flags.length === 0,
@@ -1268,7 +1271,7 @@ export async function fillPlans({ paths, rows, today, limit = Infinity, into = n
     const outDir = join(runDir, String(i + 1));
     mkdirSync(outDir, { recursive: true });
     const form = { ...formRead(await (deps.fieldsFor ?? (() => []))(row)), url: row.url };
-    const plan = await planRow(row, { ...ctxBase, form, item: i + 1, outDir });
+    const plan = await planRow(row, { ...ctxBase, form, item: i + 1, outDir, again: Boolean(into) });
     if (plan.flags.some((f) => f.startsWith(`${NO_JOB_TEXT}:`))) recordKeptOut(paths.dataDir, { url: row.url, reason: NO_JOB_TEXT, date: today });
     const label = `${row.company} | ${plan.role}`;
     if (plan.held) {
@@ -1295,10 +1298,15 @@ export async function fillPlans({ paths, rows, today, limit = Infinity, into = n
       markBaseShown(paths.dataDir, today);
       baseShown = true;
     }
-    if (plan.full) say(`fill-plan: ${label}: one of your first ${SHOW_FULL_FIRST} applications; read it in full before you say submit: ${plan.full}`);
+    // A flagged --again package is removed below, so its full view is not offered.
+    if (plan.full && !(into && !(plan.inBatch && plan.selfCheck.ok))) say(`fill-plan: ${label}: one of your first ${SHOW_FULL_FIRST} applications; read it in full before you say submit: ${plan.full}`);
     if (plan.inBatch && plan.selfCheck.ok) ready.push(plan);
     // A plan the checks kept out is listed on the batch page with its first fault.
-    else flagged.push({ company: plan.company, role: plan.role, fault: [...plan.flags, ...plan.selfCheck.flags][0] ?? 'kept out by the self-check' });
+    else {
+      flagged.push({ company: plan.company, role: plan.role, fault: [...plan.flags, ...plan.selfCheck.flags][0] ?? 'kept out by the self-check' });
+      // An --again package that is not ready is never used: the batch item keeps its old one.
+      if (into && plan.package) rmSync(dirname(plan.package), { recursive: true, force: true });
+    }
   }
   // Sites that need an account first (Workday, iCIMS and the like) are done in one sitting, listed together.
   const accounts = ready.filter((p) => p.account);
@@ -1375,13 +1383,14 @@ export function againTarget(dataDir, file) {
 }
 
 // --again: the one plan fillPlans prepared replaces the plan of that batch item, under the same batch and item number,
-// and the item's line (preview, missing) follows it. A row that did not come out ready (held, flagged, closed) changes
-// nothing: the item keeps its old package, which check-resume still refuses.
+// and the item's line (preview, missing) follows it; the new plan names its own new package folder. A row that did not
+// come out ready (held, flagged, closed) changes nothing: the item keeps its old plan and its old package, untouched,
+// which check-resume still refuses while it is stale.
 function replaceItem(dataDir, { batchId, item }, { ready, flagged, missing, held, say }) {
   const plan = ready[0];
   if (!plan) {
     const why = flagged[0]?.fault ?? (held ? 'held' : null);
-    say(`fill-plan: ${batchId} item ${item} was not prepared again${why ? ` (${why})` : ''}; it keeps its old package, which check-resume still refuses`);
+    say(`fill-plan: ${batchId} item ${item} was not prepared again${why ? ` (${why})` : ''}; its old plan and old package are unchanged, so check-resume still refuses a stale one: fix what is named and run --again once more, or say "drop it"`);
     return { code: 0, ids: [], ready: 0, flagged: flagged.length, held, unknown: [], replaced: null };
   }
   const file = join(dataDir, 'fill-plans', batchId, `${item}.json`);
