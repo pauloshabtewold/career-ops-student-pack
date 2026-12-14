@@ -625,6 +625,20 @@ const SALARY_TABLE = [
   ['Budget: $90,000 - $110,000 per year.', yr(90000, 110000), '$110,000'],
   ['Hiring budget for this role: $90,000 - $110,000.', yr(90000, 110000), '$110,000'],
   ['Compensation: $70,000 - $85,000 per year, non-exempt (overtime pay applies).', yr(70000, 85000), '$85,000'],
+  // r8 (AP-1): on-call pay, a shift differential, a retention award, an incentive and OTE are never base pay, even ahead of
+  // the base range; a clause naming the base salary after a comma is the range's label. Job titles with those words
+  // ("On-call Technician", "Data Retention Specialist", "Incentive Compensation Analyst") keep their base range.
+  ['Shift differential of $2 - $4 per hour applies to night shifts. Hourly pay: $25 - $30 per hour.', hr(25, 30), TARGET],
+  ['On-call pay of $50 - $80 per hour. Intern hourly rate: $30 - $40 per hour.', hr(30, 40), TARGET],
+  ['Retention award of $20,000 - $30,000 per year for two years. Salary range: $90,000 - $110,000.', yr(90000, 110000), '$110,000'],
+  ['Year-end incentive of $10,000 - $25,000 per year. Base salary $100,000 - $115,000.', yr(100000, 115000), '$115,000'],
+  ['OTE of $150,000 - $180,000 per year (50/50 split). Base salary $75,000 - $90,000.', yr(75000, 90000), '$90,000'],
+  ['Annual car allowance aside, the base salary is $100,000 - $115,000.', yr(100000, 115000), '$115,000'],
+  ['On-call Technician pay: $25 - $30 per hour.', hr(25, 30), TARGET],
+  ['Data Retention Specialist salary: $90,000 - $110,000.', yr(90000, 110000), '$110,000'],
+  ['Incentive Compensation Analyst salary: $90,000 - $110,000.', yr(90000, 110000), '$110,000'],
+  ['Base salary: $90,000 - $110,000, incentive eligible.', yr(90000, 110000), '$110,000'],
+  ['Pay: $20 - $25 per hour plus shift differential.', hr(20, 25), TARGET],
   ...[
     'Sign-on bonus (paid after 90 days): $10,000 - $20,000',
     'Annual bonus, $10,000 - $20,000 depending on performance',
@@ -676,6 +690,18 @@ const SALARY_TABLE = [
     'We offer $10,000 - $15,000 per year as a wellness budget.',
     'Home office budget: $10,000 - $12,000 per year',
     'Overtime rate: $60 - $70 per hour',
+    // r8 (AP-1): extra-pay ranges alone, and a bonus set off by a comma before a bare range or a base-pay look-alike.
+    'Shift differential of $2 - $4 per hour',
+    'Night differential of $2 - $3 per hour',
+    'On-call pay of $50 - $80 per hour',
+    'On-call rate: $50 - $80 per hour',
+    'Retention award of $20,000 - $30,000 per year',
+    'Retention bonus, $10,000 - $20,000',
+    'Year-end incentive of $10,000 - $25,000 per year',
+    'Annual incentive: $10,000 - $20,000',
+    'OTE: $150,000 - $180,000',
+    'On-target earnings of $150,000 - $180,000 per year',
+    'Signing bonus, base salary-matched: $10,000 - $20,000',
   ].map((s) => [s, null, TARGET]),
 ];
 
@@ -719,7 +745,7 @@ const ADVERSARIAL = {
   never: ['without no not clearance weekend ', 'security clearance: ', 'clearance level required: none clearance - not ', 'without clearance unable to consider will be rejected ', '(clearance (not required ('],
   language: ['(Spanish preferred (English required ', 'English proficiency required and Spanish proficiency ', 'fluent fluent Spanish Spanish required ', 'Spanish (Portuguese not required) (French ', 'Spanish not Portuguese not required, '],
   agency: ['We are hiring for our client, a bank, and seeking interns to support our client, a utility ', 'on behalf of our client, our client, hiring seeking looking for ', 'our client, a bank, we are looking to hire for our client to build ', 'seeking an intern to support our client, a utility ', 'Command Staffing Recruiting Bureau of ('],
-  salary: ['Salary: $90,000 - $110,000, bonus eligible ', 'home office budget housing support subsidy tuition commission overtime $1 - ', 'budget for budget for learning budget Budget: $1 - $2 (overtime pay applies) ', '$1 - $2 ( ( ( sign-on bonus, ', 'Salary: $90,000 - $110,000 (sign-on bonus, ( ', 'Base pay $1 - $2 10% bonus target up to ', '$1 - '],
+  salary: ['Salary: $90,000 - $110,000, bonus eligible ', 'home office budget housing support subsidy tuition commission overtime $1 - ', 'budget for budget for learning budget Budget: $1 - $2 (overtime pay applies) ', '$1 - $2 ( ( ( sign-on bonus, ', 'Salary: $90,000 - $110,000 (sign-on bonus, ( ', 'Base pay $1 - $2 10% bonus target up to ', '$1 - ', 'on-call pay shift differential retention award year-end incentive OTE, the base salary is $1 - ', ', , , base salary is base salary of , '],
 };
 const RULES = {
   scam: (t) => riskRules({ text: t, company: 'Acme Bank' }),

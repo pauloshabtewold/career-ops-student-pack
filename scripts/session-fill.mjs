@@ -29,7 +29,7 @@
 //   answer for one question; rule saves a general answer for a category, only after the student said yes to it (--yes).
 //   letter writes a missing cover letter through cover.mjs, resume names the upload First_Last_resume.pdf, draft writes
 //   the why-us and open answers through fill-plan's drafting and checks.
-//        session-fill.mjs read-script [--batch-id ID --item N] | import-read --read FILE (--url URL | --batch-id ID --item N)
+//        session-fill.mjs read-script [--batch-id ID --item N] | import-read --read FILE (--url URL | --batch-id ID --item N) [--yes]
 //        session-fill.mjs page-script <batchId> <item> | change <batchId> <item> --label Q --value V [--save exact | --save rule --category C --yes | --save handle --category C --yes]
 //   page-script prints the code-first in-page fill of the plan's values (text, textarea, select, radio, checkbox; the
 //   only click is on a checkbox or radio input whose state must change, never a file or a picker); change applies a new answer the user gave to the plan, and with --save to the saved
@@ -37,6 +37,8 @@
 //   read-script prints the page script the session runs in the user's Chrome to read the open form (read only);
 //   import-read saves its JSON output as the posting's form read, which fill-plan builds the plan's fields from; a plan
 //   prepared before its form was read is filled in the session from the page and session-fill answer.
+//   A read whose address is on the posting's site but names none of its job ids (another posting's form) is refused
+//   (exit 3) unless --yes says the user confirmed that address is this posting's form.
 //   answer, save, rule, handle and change also take --input FILE: a JSON object with label, question, value, how and field, read in
 //   place of those flags (rule takes its value from it), so text from a page never has to go into a shell command.
 // The first session write of a plan keeps a copy as <item>.json.bak-session, never overwritten afterwards.
@@ -63,6 +65,7 @@ import { addMatches, eeoKey, isProtectedQuestion, questionKind, readLimit, resum
 import { coverFileName } from '../lib/shared/app-package.mjs';
 import { EXIT_WAIT, renderLetter } from './build-resume.mjs';
 import { canReuseProtected } from '../lib/shared/protected-answer.mjs';
+import { otherPostingForm } from '../lib/shared/form-url.mjs';
 import { formReadFromPage, pageFillScript, pageReadFormScript } from '../lib/shared/page-read-form.mjs';
 import { checkSessionAnswer, markSession, parseSource } from '../lib/shared/session-answer.mjs';
 import { remainingCalls } from '../lib/shared/usage-cap.mjs';
@@ -761,6 +764,13 @@ async function importRead({ paths, flags, say, now }) {
   const { read, problems } = formReadFromPage(doc);
   for (const p of problems) say(`session-fill: ${p}`);
   if (!read) return EXIT.usage;
+  // A read from another posting's form on the same ATS (same site, none of this posting's job ids in its address) would
+  // become an address apply-gate record accepts for this item, so it is saved only with --yes after the student confirms
+  // that address is this item's form (r8 AP-3).
+  if (read.url && otherPostingForm([url, planned?.plan?.link, planned?.plan?.tab?.url], read.url) && !flags.yes) {
+    say(`session-fill: the read is from ${read.url}, which names none of the job ids of ${url}: it looks like another posting's form on the same site, so nothing was saved. Read the tab of this posting's form; only if the student confirms ${read.url} is this posting's form, rerun with --yes`);
+    return EXIT.refused;
+  }
   const file = formFieldsFile(join(paths.dataDir, FIELDS_DIR), url);
   writeAtomic(file, `${JSON.stringify({ ats: atsOf(read.url || url), url, ...(read.url && read.url !== url ? { pageUrl: read.url } : {}), form: read.form, submit: read.submit, ...(read.submitText ? { submitText: read.submitText } : {}), fields: read.fields }, null, 2)}\n`);
   say(`session-fill: saved the page read of ${read.fields.length} field(s) as the form read of ${url}${read.submit ? '' : ' (no submit button found)'}; fill-plan builds the plan's fields from it; a plan already in a batch is filled in the session from the page (session-fill.mjs answer)`);

@@ -52,7 +52,7 @@ import { isSensitive as isSensitiveField } from '../lib/profile-answers.mjs';
 import { writeAtomic } from '../lib/tsv.mjs';
 import { attestsFact, isProtectedQuestion, pickOption } from '../lib/shared/form-answers.mjs';
 import { FIELDS_DIR, authorizationYesNo, formFieldsFile } from '../lib/ats-fields.mjs';
-import { formUrlOf } from '../lib/shared/form-url.mjs';
+import { formUrlOf, otherPostingForm } from '../lib/shared/form-url.mjs';
 import { submitApprovalRefusal } from '../lib/shared/submit-words.mjs';
 
 export const EXIT = Object.freeze({ ok: 0, usage: 2, refused: 3, wait: 4, needsUser: 5 });
@@ -314,7 +314,13 @@ async function cmdRecord({ paths, flags, deps, say }) {
   const urls = [plan.tab?.url, formUrlOf(plan.url), plan.url, plan.link, savedPageUrl(dataDir, plan)].filter(Boolean);
   const known = urls.map(pageKey).filter(Boolean);
   if (known.length && !known.includes(pageKey(read.url)) && !stepOfPosting(read.url, urls)) {
-    say(`apply-gate: the read is from ${hostOf(read.url)}, not the form of this item (expected ${expected}); read the right tab. If this tab is the item's form at another address (a login step, a redirect or an embedded form), save that read with node student/scripts/session-fill.mjs import-read --read <file> --batch-id ${shellQuote(bid)} --item ${n}, then run record again`);
+    // The full address, since another company's form on the same ATS shares the host (r8 AP-3). A read that names none
+    // of this posting's job ids is another posting's form: import-read refuses it, so it is never offered.
+    if (otherPostingForm([plan.url, plan.link, plan.tab?.url], read.url)) {
+      say(`apply-gate: the read is from ${cell(read.url)}, not the form of this item: it is another posting's form on the same site and names none of this item's job ids (expected ${expected}). Read the tab of this item's form; do not save this read with import-read`);
+      return EXIT.refused;
+    }
+    say(`apply-gate: the read is from ${cell(read.url)}, not the form of this item (expected ${expected}); read the right tab. If this tab is the item's form at another address (a login step, a redirect or an embedded form) and the student confirms that address, save that read with node student/scripts/session-fill.mjs import-read --read <file> --batch-id ${shellQuote(bid)} --item ${n} (it refuses another posting's form on the same site), then run record again`);
     return EXIT.refused;
   }
   const notPdf = notPdfUpload(plan, read);
@@ -530,9 +536,16 @@ async function cmdDrop({ paths, flags, deps, say }) {
     say(`apply-gate: ${refused}; nothing was recorded`);
     return EXIT.refused;
   }
-  const entry = readBatch(paths.dataDir, batchId)?.items?.[item - 1];
+  const dropBatch = readBatch(paths.dataDir, batchId);
+  const entry = dropBatch?.items?.[item - 1];
   if (!entry) {
     say(`apply-gate: no item ${item} in batch ${batchId}; nothing was recorded`);
+    return EXIT.refused;
+  }
+  // drop gives up an application only: an apply.dropped row on an outreach item would read as done while its approval
+  // still sends it (r8 AI-3). A message is taken back with batch.mjs withdraw, which every send path honours.
+  if (dropBatch.kind !== 'apply') {
+    say(`apply-gate: ${batchId} is an outreach batch, not applications: drop gives up an application only. To stop item ${item} (${cell(entry.company ?? '')}) before it is sent, run node student/scripts/batch.mjs withdraw ${shellQuote(batchId)} ${item}; nothing was recorded`);
     return EXIT.refused;
   }
   const res = spawnSync(process.execPath, [BUDGET, 'log', 'apply.dropped', '--batch-id', batchId, '--item', String(item), '--company', String(entry.company ?? ''), '--target', String(entry.link ?? ''), '--reason', squash(flags.reason), '--root', paths.root, '--data-dir', paths.dataDir], { cwd: paths.root, encoding: 'utf8' });
