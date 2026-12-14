@@ -303,13 +303,14 @@ function contactSearchStep({ child, dataDir, local, env }) {
 const fillWaitingCount = async (dataDir) => (await unsubmittedApply(dataDir)).length;
 export const fillWaitingLine = (n) => `${n} application(s) wait to be filled in a session; each goes only after you say submit at its summary`;
 // Blocked applications (the site refused the session's submit click) named one by one, so an item left "for later" is
-// offered again in every digest and queue list until the student says "submitted"; null when none waits.
+// offered again in every digest and queue list until the student says "submitted" or gives it up (apply-gate.mjs drop);
+// null when none waits.
 const BLOCKED_NAMED = 5;
 export function blockedWaitingLine(items) {
   if (!items.length) return null;
   const named = items.slice(0, BLOCKED_NAMED).map((it) => `${it.company} (node student/scripts/applied.mjs --batch-id ${it.batchId} --item ${it.item})`);
   const more = items.length > BLOCKED_NAMED ? ` and ${items.length - BLOCKED_NAMED} more (node student/scripts/batch.mjs status)` : '';
-  return `${items.length} blocked application(s) wait for you: ${named.join('; ')}${more}. The site refused the submit click: check first whether each went through, otherwise click Submit yourself in its tab; say "submitted" and the applied.mjs step records it`;
+  return `${items.length} blocked application(s) wait for you: ${named.join('; ')}${more}. The site refused the submit click: check first whether each went through, otherwise click Submit yourself in its tab; say "submitted" and the applied.mjs step records it. To give one up instead (the posting closed), say "drop it" (node student/scripts/apply-gate.mjs drop --batch-id B --item N --reason '<why>')`;
 }
 
 /**

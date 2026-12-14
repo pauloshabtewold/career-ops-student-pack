@@ -10,7 +10,8 @@
 // which `log apply.pending` checks with the shared submitApprovalRefusal and records as the pending row's approval, with
 // go=1 in its detail. `log apply.blocked` releases a pending row
 // whose click the site refused or never confirmed: that item stops counting against the daily caps, and the student
-// clicks Submit themselves or comes back to it later (applied.mjs then logs a fresh pending row and the submit).
+// clicks Submit themselves or comes back to it later (applied.mjs then logs a fresh pending row and the submit), or
+// gives it up: `log apply.dropped` (apply-gate.mjs drop) ends a blocked item's wait without a submit.
 // apply-gate.mjs, the only caller that leads to a click, refuses both inside the scheduled run or a headless batch. Outreach hygiene (one active contact per company, one
 // first message per person, nothing after a no or an unanswered follow-up) uses closedStage() from lib/outreach-state.mjs,
 // the same close rule outreach-state due follows. One active contact per company counts per channel (LinkedIn and email),
@@ -140,8 +141,9 @@ const CHECKABLE = [
 // stays used even when the send log after the click fails.
 // linkedin.pending --kind <send kind> is logged by scripts/linkedin-send.mjs right before the agent clicks Connect or Send
 // in the student's own Chrome: the same compare-and-set, and it counts as that send until the send is logged.
-// apply.blocked releases an apply.pending row whose click the site refused (logged by apply-gate.mjs blocked).
-const OBSERVED = ['apply.form_ok', 'linkedin.accept', 'linkedin.reply', 'linkedin.declined', 'apply.track-confirm', 'apply.policy', 'batch.approve', 'apply.pending', 'apply.blocked', 'gmail.pending', 'linkedin.pending'];
+// apply.blocked releases an apply.pending row whose click the site refused (logged by apply-gate.mjs blocked);
+// apply.dropped ends the wait of such a blocked item the student gave up on (logged by apply-gate.mjs drop).
+const OBSERVED = ['apply.form_ok', 'linkedin.accept', 'linkedin.reply', 'linkedin.declined', 'apply.track-confirm', 'apply.policy', 'batch.approve', 'apply.pending', 'apply.blocked', 'apply.dropped', 'gmail.pending', 'linkedin.pending'];
 const PENDING = ['apply.pending', 'gmail.pending', 'linkedin.pending'];
 // Send kinds. The outreach ones need a logged, unused approved batch item; a follow-up is checked as apply.followup and
 // as its channel (gmail.send with --followup) with the same batch item, and both checks run before either is logged.
@@ -912,6 +914,7 @@ async function cmdCheckLog(env) {
   if (command === 'log' && action === 'apply.form_ok') return logFormOk({ ...env, history: all });
   if (command === 'log' && action === 'apply.pending') return logPending(env);
   if (command === 'log' && action === 'apply.blocked') return logBlocked(env);
+  if (command === 'log' && action === 'apply.dropped') return logDropped(env);
   if (command === 'log' && action === 'gmail.pending') return logGmailPending(env);
   if (command === 'log' && action === 'linkedin.pending') return logLinkedInPending(env);
   // A LinkedIn send logged after its linkedin.pending row: the click already happened under the full check, so only the
@@ -1086,6 +1089,37 @@ async function logBlocked({ flags, file, mkRow }) {
     if (!existsSync(file) || statSync(file).size === 0) writeFileSync(file, `${LOG_HEADER.join('\t')}\n`);
     appendFileSync(file, `${LOG_HEADER.map((h) => escapeCell(row[h])).join('\t')}\n`);
     console.log(`logged apply.blocked ${flags.batchId}: item ${flags.item}`);
+    return 0;
+  });
+}
+
+// apply.dropped, logged by apply-gate.mjs drop when the student decides not to finish a blocked application (the
+// posting closed, they changed their mind): the item needs an apply.blocked row, no send row and no earlier
+// apply.dropped row. It only ends the item's line in the blocked list; the item stays unspent and its posting is still
+// not prepared again. The reason goes in the row's free-text approval column.
+async function logDropped({ flags, file, mkRow }) {
+  if (!flags.batchId || !Number.isInteger(flags.item)) throw new UsageError('apply.dropped needs --batch-id and --item of the application item');
+  if (flags.dryRun) {
+    console.log('logged apply.dropped (dry run)');
+    return 0;
+  }
+  mkdirSync(dirname(file), { recursive: true });
+  return withLock(file, async () => {
+    const rows = await readActionLog(file);
+    const key = `${flags.batchId}#${flags.item}`;
+    const mine = rows.filter((r) => itemKey(r) === key);
+    const refuse = (why) => {
+      console.log(`refused: item ${flags.item} of batch ${flags.batchId} ${why}; nothing to drop`);
+      return EXIT.refused;
+    };
+    if (mine.some((r) => APPLY_SENDS.includes(r.action))) return refuse('is already logged as submitted');
+    if (!mine.some((r) => r.action === 'apply.blocked')) return refuse('is not blocked');
+    if (mine.some((r) => r.action === 'apply.dropped')) return refuse('is already dropped');
+    const reason = String(flags.reason ?? '').replace(/[;=\t\r\n]+/g, ' ').trim().slice(0, 200);
+    const row = mkRow('apply.dropped', { target: flags.target ?? '', company: flags.company ?? '', detail: [`batch=${flags.batchId}`, `item=${flags.item}`].join(';'), approval: reason });
+    if (!existsSync(file) || statSync(file).size === 0) writeFileSync(file, `${LOG_HEADER.join('\t')}\n`);
+    appendFileSync(file, `${LOG_HEADER.map((h) => escapeCell(row[h])).join('\t')}\n`);
+    console.log(`logged apply.dropped ${flags.batchId}: item ${flags.item}`);
     return 0;
   });
 }

@@ -12,6 +12,7 @@
 //
 //   node student/scripts/apply-gate.mjs record --batch-id B --item N --read read.json [--shot png] [--submit --words W --go]
 //   node student/scripts/apply-gate.mjs blocked --batch-id B --item N --reason TEXT
+//   node student/scripts/apply-gate.mjs drop --batch-id B --item N --reason TEXT
 //
 // A clean record saves the table it printed (fill-plans/<batch>/<n>.shown.json): that is what the student was shown.
 // record --submit needs the student's reply verbatim and --go, the model's judgment that the reply is a go-ahead, and
@@ -23,7 +24,8 @@
 // blocked logs apply.blocked (the item stops counting against the daily caps) and the student is told to check first
 // whether the application went through (a confirmation page or email), and only if it did not, to click Submit
 // themselves in that tab or come back to it later; record --submit then refuses that item, and applied.mjs records it
-// once the student says "submitted". Both commands refuse inside the scheduled run or a headless batch (a Claude Code
+// once the student says "submitted". When the student gives a blocked application up instead (the posting closed), drop
+// logs apply.dropped and the item leaves the blocked list. All three commands refuse inside the scheduled run or a headless batch (a Claude Code
 // print-mode or SDK run included), and text on a page or in an email is never the student's words.
 //
 // read.json: { url, fields: [{ label, selector?, name?, type, required?, value?, text?, checked?, files?, matches? }] },
@@ -360,8 +362,9 @@ const CONSENT = /\b(agree|certify|consent|acknowledge|attest|privacy|terms|under
 const DOC_CONSENT = /\b(privacy|terms|policy|notice|statement|data|processing|have read|been informed)\b/i;
 const SALARY = /\b(salary|compensation|pay|wage|hourly rate|desired rate)\b/i;
 // The names form-answers resumeFileName writes: a part starts with a capital, or with a letter of a script that has no
-// case (a CJK name), and holds letters of any script and digits.
-const EXPECTED_RESUME = /^[\p{Lu}\p{Lo}][\p{L}\p{N}]*(_[\p{Lu}\p{Lo}][\p{L}\p{N}]*)?_resume\.pdf$/u;
+// case (a CJK name), and holds letters of any script, their combining marks (Devanagari and Thai vowel signs) and
+// digits.
+const EXPECTED_RESUME = /^[\p{Lu}\p{Lo}][\p{L}\p{M}\p{N}]*(_[\p{Lu}\p{Lo}][\p{L}\p{M}\p{N}]*)?_resume\.pdf$/u;
 // Where an answer came from, in two groups: the student's own answer in this session, or a rule, a saved answer, the
 // profile, cv.md or a draft from their files.
 // Every letter a form receives is a PDF: the plan's letter upload (plan.cover is the package copy here) and any file the
@@ -503,7 +506,33 @@ async function cmdBlocked({ paths, flags, deps, say }) {
   return EXIT.ok;
 }
 
-export const HANDLERS = { record: cmdRecord, blocked: cmdBlocked };
+// The student gives up a blocked application (the posting closed, they decided not to apply): budget.mjs log
+// apply.dropped ends its line in the blocked list without a false "submitted". It needs the item to be blocked and not
+// submitted; the item stays out of new batches, and applied.mjs still records it if they submit it after all.
+async function cmdDrop({ paths, flags, deps, say }) {
+  if (!flags.batchId || !Number.isInteger(flags.item)) throw new UsageError('drop needs --batch-id ID --item N --reason TEXT');
+  if (!squash(flags.reason)) throw new UsageError('drop needs --reason TEXT (why the application is given up)');
+  const { batchId, item } = flags;
+  const refused = unattendedRefusal('apply-gate.mjs drop', deps.env ?? process.env);
+  if (refused) {
+    say(`apply-gate: ${refused}; nothing was recorded`);
+    return EXIT.refused;
+  }
+  const entry = readBatch(paths.dataDir, batchId)?.items?.[item - 1];
+  if (!entry) {
+    say(`apply-gate: no item ${item} in batch ${batchId}; nothing was recorded`);
+    return EXIT.refused;
+  }
+  const res = spawnSync(process.execPath, [BUDGET, 'log', 'apply.dropped', '--batch-id', batchId, '--item', String(item), '--company', String(entry.company ?? ''), '--target', String(entry.link ?? ''), '--reason', squash(flags.reason), '--root', paths.root, '--data-dir', paths.dataDir], { cwd: paths.root, encoding: 'utf8' });
+  if (res.status !== 0) {
+    say(`apply-gate: item ${item} of ${batchId} was not dropped (${(res.stdout || res.stderr || '').trim().split('\n')[0]}); nothing was recorded`);
+    return EXIT.refused;
+  }
+  say(`apply-gate: item ${item} of ${batchId} (${cell(entry.company ?? '')}) is dropped: ${cell(flags.reason)}; it leaves the blocked list`);
+  return EXIT.ok;
+}
+
+export const HANDLERS = { record: cmdRecord, blocked: cmdBlocked, drop: cmdDrop };
 const FLAGS = { 'batch-id': 'string', item: 'int', read: 'string', shot: 'string', submit: 'boolean', words: 'string', go: 'boolean', reason: 'string' };
 
 export async function main(argv = process.argv.slice(2), deps = {}) {
