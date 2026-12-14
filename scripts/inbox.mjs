@@ -220,7 +220,10 @@ async function applyReply({ m, c }, env) {
   }
 }
 
-// One lookup per company and title per run; a miss, the lookup cap or the deadline all answer null.
+// One lookup per company, title and place per run; a miss, the lookup cap or the deadline all answer null. The place is
+// in the key because the answer depends on it (a guessed board's posting must fit the job's city): one alert often lists
+// one title in several cities, and a key without the place gave the second city the first city's posting (merge-post then
+// dropped it as a duplicate url) or the first city's decline.
 function createLookup({ flags, deps, limits }) {
   if (!flags.resolve) return () => null;
   const find = deps.findAtEmployer ?? findAtEmployer;
@@ -228,7 +231,7 @@ function createLookup({ flags, deps, limits }) {
   const deadline = (deps.now?.() ?? Date.now()) + RESOLVE_DEADLINE_MS;
   const answers = new Map();
   return async (job) => {
-    const key = `${compact(job.company)}|${compact(job.title)}`;
+    const key = `${compact(job.company)}|${compact(job.title)}|${compact(job.location)}`;
     if (!answers.has(key)) {
       const lookable = answers.size < RESOLVE_LOOKUPS && (deps.now?.() ?? Date.now()) < deadline;
       answers.set(key, lookable ? ((await find({ company: job.company, title: job.title, location: job.location }, { fetch, ...(deps.sleep ? { sleep: deps.sleep } : {}), deadline })).url ?? null) : null);
