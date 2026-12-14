@@ -844,7 +844,9 @@ export function draftItems(requests = [], { contactRows = [] } = {}) {
     if (r.kind === 'intro') {
       const flags = [...(hasFirstMessageAsk(r.text) ? ['a first message asks nothing beyond a conversation'] : []), ...(String(r.text).length > OPENER_CHARS ? [`longer than ${OPENER_CHARS} characters`] : [])];
       if (flags.length) flagged.push({ name: r.target, company: r.company, flags });
-      else items.push({ ...base, role: `${r.target} (intro before the interview)`, preview: r.text, message: r.text, action: 'intro', channel: 'linkedin', ...(r.expires ? { expires: r.expires } : {}) });
+      // The intro is a LinkedIn message, and linkedin-send.mjs messages only a 1st-degree connection whose profile link
+      // is saved; most interviewers are neither before the round, so the role line says so where the approval is given.
+      else items.push({ ...base, role: `${r.target} (intro before the interview; goes out only if already a 1st-degree LinkedIn connection with a saved profile link, else it lapses at the round's start)`, preview: r.text, message: r.text, action: 'intro', channel: 'linkedin', ...(r.expires ? { expires: r.expires } : {}) });
     } else if (r.kind === 'thanks') {
       const flags = checkEmail({ kind: 'thanks', subject: r.subject, body: r.text });
       const to = interviewerEmail(r, contactRows);

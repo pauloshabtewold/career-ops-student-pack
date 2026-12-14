@@ -278,3 +278,36 @@ test('postedRange skips ranges that are not the base pay, and salaryAnswer keeps
   assert.equal(salaryAnswer({ target_range: '€60K', currency: 'EUR' }, field, { posted: postedRange('Base pay $100,000 - $120,000') }), '€60K');
   assert.equal(salaryAnswer({ minimum: '$40/hr' }, { label: 'Desired pay', type: 'number' }, { posted: postedRange('Base pay $100,000 - $120,000') }), '40');
 });
+
+test('postedRange keeps a base range whose sentence also names equity, a bonus, a stipend or relocation', () => {
+  const base = (min, max, unit = 'year') => ({ min, max, unit, hourly: unit === 'hour' });
+  assert.deepEqual(postedRange('The base salary range for this role is $90,000 - $110,000 plus equity.'), base(90000, 110000));
+  assert.deepEqual(postedRange('Compensation: $120,000 - $150,000 + bonus + equity'), base(120000, 150000));
+  assert.deepEqual(postedRange('The hourly rate for this internship is $40 - $50 per hour, with a housing stipend'), base(40, 50, 'hour'));
+  assert.deepEqual(postedRange('The salary range is $85,000-$95,000/yr and eligible for relocation assistance'), base(85000, 95000));
+  assert.deepEqual(postedRange('Pay: $25 - $32 per hour plus a housing stipend'), base(25, 32, 'hour'));
+  // The range that IS the bonus, stipend or equity is still skipped.
+  assert.equal(postedRange('Signing bonus: $5,000 - $10,000'), null);
+  assert.equal(postedRange('A relocation stipend of $2,000 - $5,000 is offered'), null);
+  assert.equal(postedRange('$15,000 - $25,000 signing bonus, paid in the first month'), null);
+  assert.equal(postedRange('Equity grant: $50,000 - $100,000 in RSUs'), null);
+  assert.equal(postedRange('Salary plus a signing bonus of $10,000 - $20,000'), null);
+  assert.equal(postedRange('Stipend $8,000 - $10,000 per month'), null);
+  // Owner rule end to end: the posting's max when it tops out under the target.
+  assert.equal(salaryAnswer({ target_range: '$120K - $140K' }, { label: 'Desired salary', type: 'text' }, { posted: postedRange('The base salary range for this role is $90,000 - $110,000 plus equity.') }), '$110,000');
+  assert.equal(salaryAnswer({ target_range: '$45/hr' }, { label: 'Desired pay', type: 'text' }, { posted: postedRange('Pay: $25 - $32 per hour plus a housing stipend') }), '$32/hr');
+});
+
+test('salaryAnswer reads a target with the K only on the high end ("$150-200K") as thousands', () => {
+  const comp = { target_range: '$150-200K' };
+  const field = { label: 'Desired salary', type: 'text' };
+  assert.equal(salaryAnswer(comp, field, { posted: postedRange('Base salary: $90,000 - $110,000') }), '$110,000');
+  // Same answers as the "$150K-200K" spelling: the target's low end is compared with the posting.
+  assert.equal(salaryAnswer(comp, field, { posted: postedRange('Base salary: $170,000 - $190,000') }), salaryAnswer({ target_range: '$150K-200K' }, field, { posted: postedRange('Base salary: $170,000 - $190,000') }));
+  assert.equal(salaryAnswer(comp, field, { posted: postedRange('Base salary: $140,000 - $160,000') }), '$150-200K');
+  assert.equal(salaryAnswer(comp, { type: 'number' }), '150000');
+  assert.equal(salaryAnswer({ target_range: '$80-100K' }, { type: 'number' }), '80000');
+  // An hourly range and a written-out figure are unchanged.
+  assert.equal(salaryAnswer({ target_range: '$40-50/hr' }, { type: 'number' }), '40');
+  assert.equal(salaryAnswer({ target_range: '$150,000-200K' }, { type: 'number' }), '150000');
+});

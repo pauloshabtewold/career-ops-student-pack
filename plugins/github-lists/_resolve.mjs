@@ -155,7 +155,11 @@ export function createResolver({ fetch, sleep = (ms) => new Promise((r) => setTi
   let cutOff = 0;
 
   // 404 is the normal answer to a wrong slug guess, so every failure is "no data", not an error.
-  // Redirects are followed by hand so each Location hop is checked against the forbidden hosts before it is requested.
+  // A fetch that honours redirect: 'manual' (the personal github-feed pluginFetch, a test stub) hands each 3xx back, and
+  // the hop is checked against the forbidden hosts here before it is requested. The upstream plugin host's ctx.fetch
+  // follows every hop itself (refusing a hop outside the manifest's allowedHosts) and answers with the final response,
+  // so the final address is that response's url; reading only the address asked for would leave a zapply link that
+  // landed on boards.greenhouse.io looking like the aggregator, and path a in resolve() could never succeed (LS-2).
   async function get(url, asJson) {
     return gate.run(async () => {
       if (Date.now() > deadline) {
@@ -189,7 +193,9 @@ export function createResolver({ fetch, sleep = (ms) => new Promise((r) => setTi
         }
         if (!res.ok) return NO_DATA;
         try {
-          return { finalUrl: current, body: asJson ? await res.json() : null };
+          const finalUrl = typeof res.url === 'string' && /^https?:\/\//i.test(res.url) ? res.url : current;
+          if (isForbiddenHost(hostOf(finalUrl))) return NO_DATA;
+          return { finalUrl, body: asJson ? await res.json() : null };
         } catch {
           return NO_DATA;
         }

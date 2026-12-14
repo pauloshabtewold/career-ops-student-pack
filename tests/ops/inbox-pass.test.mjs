@@ -43,7 +43,9 @@ test('M-002-S5-cdel a valid answer is written to data/inbox-<date>.json, staged,
     const msgs = [handshakeAlert('a-1'), plainMail('p-1')];
     const { calls } = await pass(r, { handlers: { claude: answerWith(answerText(msgs)) } });
     assert.equal(calls.claude.length, 1);
-    assert.equal(calls.child.length, 1);
+    // merge-post, then the free title rules over the rows it merged (PI-2, review 2026-12-13); the stub prefilter prints
+    // no FAIL line, so apply-triage does not run.
+    assert.deepEqual(calls.child.map((c) => c.script), ['merge-post.mjs', 'prefilter.mjs']);
     const merge = calls.child[0];
     assert.equal(merge.script, 'merge-post.mjs');
     assert.deepEqual(JSON.parse(merge.json).map((m) => m.id), ['a-1', 'p-1'], 'the connector input file held the messages array');

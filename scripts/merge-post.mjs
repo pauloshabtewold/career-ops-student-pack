@@ -12,10 +12,11 @@
 // 5. moves needs-url and aggregator-host rows to Flagged, job-alert rows included: the pack's Pending parser reads only
 //    http rows and nothing downstream honours a check=employer-url note, so the browser queue's flagged items, where
 //    the student finds the employer posting (scripts/flagged.mjs resolve refuses aggregator links), are the safe route
-// 6. stores a staged short link (lib/shared/short-links.mjs, go.vansh.nyc) as the employer posting it points to, with
-//    the short link kept as orig=; a short link that cannot be expanded, or points at an aggregator, stays as it is with
-//    check=url. Expanding here keeps url-key dedupe, liveness and triage on the employer address, and the expansion is
-//    done once, not on every fill-plan run.
+// 6. stores a short link (lib/shared/short-links.mjs, go.vansh.nyc) as the employer posting it points to, with the
+//    short link kept as orig=; a short link that cannot be expanded, or points at an aggregator, stays as it is with
+//    check=url. Staged rows and the github-lists plugin's rows (which the upstream host appends straight to Pending) are
+//    both expanded, within a time budget and a stop after a run of failed requests. Expanding here keeps url-key dedupe,
+//    liveness and triage on the employer address, and the expansion is done once, not on every fill-plan run.
 // Everything runs under the pipeline lock; the short links are expanded before it is taken, so a slow short-link host
 // never holds the lock. Usage: merge-post.mjs [--data-dir D] [--today D] [--cycle-start MM-DD] [--dry-run]
 // --cycle-start overrides config recruiting_cycle_start (unset, the primary preset's rollover month), which is read even with --today: the daily run, first-run and the
@@ -33,7 +34,7 @@ import { recruitingCycleStart } from '../lib/presets.mjs';
 import { politeFetch } from '../lib/robots.mjs';
 import { blacklistDomains } from '../lib/shared/board-proposals.mjs';
 import { CYCLE_START_RE, DEFAULT_CYCLE_START, companyTitleKey, cycleStart as cycleFromDay, parseTracker, trackerIndex } from '../lib/shared/job-filters.mjs';
-import { expandShortLink, isShortLink } from '../lib/shared/short-links.mjs';
+import { isShortLink, resolveShortLink } from '../lib/shared/short-links.mjs';
 import { postingId } from '../lib/shared/url-key.mjs';
 import { loadSidecar, lookup } from '../lib/sidecar.mjs';
 import { escapeCell } from '../lib/tsv.mjs';
@@ -144,13 +145,16 @@ function parseStaging(text) {
 // student queued, or one fresh-scan kept as a separate opening, would vanish with no trace (F-04); triage judges
 // duplicates and logs them. today stamps flagged=<day> on a row moved to Flagged (scripts/flagged.mjs expires it 14 days
 // later).
-function reviewPending(doc, sidecar, known, stats, changes, today) {
+function reviewPending(doc, sidecar, known, stats, changes, today, expansions = new Map()) {
   const pending = getSection(doc, 'Pending');
   const flagged = [];
   pending.lines = pending.lines.flatMap((line) => {
     const row = parseLoose(line);
     if (!row || row.checkbox === null) return [line];
-    const changed = joinSidecar(row, sidecar, stats);
+    // Both run: every github-lists row has a sidecar entry, so a short-circuit left its short link unexpanded.
+    const joined = joinSidecar(row, sidecar, stats);
+    const expanded = expandPending(row, expansions, stats);
+    const changed = joined || expanded;
     if (needsEmployer(row)) {
       row.checkbox = null;
       row.notes.set('flag', 'needs-url');
@@ -206,6 +210,15 @@ function skipReason(row, known, blacklisted) {
   return null;
 }
 
+// A Pending short link this merge tried (pendingShortLinks) becomes its posting the same way as a staged one, so the
+// url-key dedupe below and daily-triage's T13 duplicate check see the employer address. True when the row changed.
+function expandPending(row, expansions, stats) {
+  if (!isShortLink(row.url) || !expansions.has(row.url) || row.notes.has('check') || row.notes.has('orig')) return false;
+  expandRow(row, expansions);
+  if (!isShortLink(row.url)) stats.expanded++;
+  return true;
+}
+
 // A staged short link becomes the posting it expands to (orig= keeps the short link); one with no expansion keeps its
 // short link and is marked check=url.
 function expandRow(row, expansions) {
@@ -220,16 +233,50 @@ function expandRow(row, expansions) {
   return row;
 }
 
-// The employer address of every short link in the staging text (null when it could not be expanded).
-export async function expandStaged(stagingText, fetchFn) {
-  const links = [...new Set(parseStaging(stagingText).map((r) => r.url).filter(isShortLink))];
+// How long one merge may spend on short links, and how many expansions in a row may fail before the rest are left
+// unexpanded: the same bound as the personal github-feed (DEFAULT_BUDGET_S, EXPAND_FAILURES_MAX), so a short-link host
+// that is down never holds the merge (each request may wait out the polite gap and its timeout). A target the host
+// answered with but this code refuses (an aggregator, another short link) is no failure: it says nothing about the host,
+// and counting it stopped every later link after three LinkedIn targets in a row (FD-3).
+export const EXPAND_BUDGET_MS = 120_000;
+export const EXPAND_FAILURES_MAX = 3;
+
+// The employer address of each short link in urls (null when it could not be expanded or was left over the bound).
+export async function expandLinks(urls, fetchFn, { budgetMs = EXPAND_BUDGET_MS, maxFailures = EXPAND_FAILURES_MAX, now = Date.now } = {}) {
+  const deadline = now() + budgetMs;
   const out = new Map();
-  for (const url of links) out.set(url, await expandShortLink(url, { fetchFn }));
+  let failures = 0;
+  for (const url of new Set(urls)) {
+    if (!isShortLink(url)) continue;
+    if (now() >= deadline || failures >= maxFailures) {
+      out.set(url, null);
+      continue;
+    }
+    const { url: target, refused } = await resolveShortLink(url, { fetchFn });
+    failures = target || refused ? 0 : failures + 1;
+    out.set(url, target);
+  }
   return out;
 }
 
+// The short links to expand in this merge: every staged one, and every unchecked one in Pending. The github-lists plugin
+// runs through the upstream plugin host, which appends its rows straight to Pending, so a list's go.vansh.nyc link never
+// passes through the staging file (FD-2); a Pending short link already marked check=url, or one the student queued
+// with an orig=, is left to fill-plan.
+function pendingShortLinks(pipelineText) {
+  if (!pipelineText) return [];
+  return getSection(ensureSections(parsePipeline(pipelineText)), 'Pending')
+    .lines.map(parseRow)
+    .filter((row) => row && row.checkbox !== null && isShortLink(row.url) && !row.notes.has('check') && !row.notes.has('orig'))
+    .map((row) => row.url);
+}
+
+export async function expandStaged(stagingText, fetchFn, opts = {}, pipelineText = '') {
+  return expandLinks([...parseStaging(stagingText).map((r) => r.url), ...pendingShortLinks(pipelineText)], fetchFn, opts);
+}
+
 export function plan({ doc, stagingText, applicationsText, blacklistText, sidecar, expansions = new Map(), today = '', cycleStart = DEFAULT_CYCLE_START }) {
-  const stats = { staged: 0, dupUrl: 0, dupCT: 0, workdayRepost: 0, blacklisted: 0, malformed: 0, joined: 0, flagged: 0, added: 0, replaced: 0 };
+  const stats = { staged: 0, dupUrl: 0, dupCT: 0, workdayRepost: 0, blacklisted: 0, malformed: 0, joined: 0, flagged: 0, added: 0, replaced: 0, expanded: 0 };
   const apps = applicationsKeys(applicationsText, cycleFromDay(today, cycleStart));
   const blacklisted = blacklistMatcher(blacklistText);
   const blacklistedUrls = new Set([...blacklistText.matchAll(/https?:\/\/[^\s|)\]>]+/g)].map((m) => urlKey(m[0])).filter(Boolean));
@@ -243,7 +290,7 @@ export function plan({ doc, stagingText, applicationsText, blacklistText, sideca
     if (req) known.req.add(req);
   };
   const changes = [];
-  const flagged = reviewPending(doc, sidecar, known, stats, changes, today);
+  const flagged = reviewPending(doc, sidecar, known, stats, changes, today, expansions);
   // Pending Handshake search placeholders by company+title: the employer's own posting of the same company and title
   // takes the placeholder's line, so the row the student was asked to fix by hand gets its posting link and no second
   // row appears.
@@ -301,14 +348,16 @@ function historyLine(row, columns, today) {
 }
 
 // fetchFn: fetch-shaped, for the short-link expansion only; politeFetch keeps robots.txt and the request gap.
-export async function mergePost({ dataDir, today, dryRun = false, lockOptions, fetchFn = null, cycleStart = DEFAULT_CYCLE_START }) {
+export async function mergePost({ dataDir, today, dryRun = false, lockOptions, fetchFn = null, cycleStart = DEFAULT_CYCLE_START, expandOptions = {} }) {
   const pipelineFile = join(dataDir, 'pipeline.md');
   const stagingFile = join(dataDir, 'pipeline.staging.md');
   const historyFile = join(dataDir, 'scan-history.tsv');
   mkdirSync(dataDir, { recursive: true });
   const early = readIf(stagingFile);
-  // A dry run sends nothing: its short links show as check=url rows.
-  const expansions = !dryRun && parseStaging(early).some((r) => isShortLink(r.url)) ? await expandStaged(early, fetchFn ?? politeFetch()) : new Map();
+  const earlyPipeline = readIf(pipelineFile);
+  // A dry run sends nothing: its staged short links show as check=url rows and Pending ones stay as they are.
+  const wanted = parseStaging(early).some((r) => isShortLink(r.url)) || pendingShortLinks(earlyPipeline).length > 0;
+  const expansions = !dryRun && wanted ? await expandStaged(early, fetchFn ?? politeFetch(), expandOptions, earlyPipeline) : new Map();
   return withLock(
     pipelineFile,
     async () => {

@@ -14,7 +14,7 @@ import { resolvePaths } from '../lib/paths.mjs';
 import { effectiveTitleRules, loadMerged } from '../lib/presets.mjs';
 import { INTERN_TITLE, NEWGRAD_TITLE } from '../lib/title-patterns.mjs';
 import { anyDealbreaker, locationMismatch } from '../lib/jd-rules.mjs';
-import { LEAD_TITLE, LEVEL_II_TITLE, LEVEL_III_TITLE, MANAGER_TITLE, STAFF_TITLE } from '../lib/shared/job-filters.mjs';
+import { LEAD_TITLE, LEVEL_II_TITLE, LEVEL_III_TITLE, MANAGER_TITLE, STAFF_TITLE, unrankedTitle } from '../lib/shared/job-filters.mjs';
 
 const ABOVE_ENTRY = [
   [/\b(senior|sr\.?|principal|distinguished|director|head of)\b/i, 'above entry level'],
@@ -98,9 +98,12 @@ export function prefilter({ pipelineText, applicationsText = '', preset: merged,
     if (dupOfApplied) reason = `already applied (${dupOfApplied}) under another URL`;
     else if (dupOfRow) reason = `duplicate of ${dupOfRow} (same job id)`;
     const ladder = LADDER.test(title);
+    // The shared unrankedTitle blanks level words that name an office, a group or a client population (Principal
+    // Investing, Office of the Director, Senior Living, a Chief of Staff Intern).
+    const ranked = unrankedTitle(title.replace(SENIOR_STUDENT, 'year'));
     for (const [re, why] of ABOVE_ENTRY) {
       if (reason) break;
-      if (re.test(title.replace(SENIOR_STUDENT, 'year')) && !(why === 'level III+' && ladder)) reason = why;
+      if (re.test(ranked) && !(why === 'level III+' && ladder)) reason = why;
     }
     // Level II without new-grad wording asks for experience; a ladder (I/II) is still open to entry level.
     if (!reason && !ladder && LEVEL_II_TITLE.test(title) && !NEWGRAD_TITLE.test(title) && !STUDENT_TERM.test(title)) reason = 'level II without new-grad wording';

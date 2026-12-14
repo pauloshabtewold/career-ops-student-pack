@@ -24,7 +24,7 @@ import { join } from 'node:path';
 import { isMain, parseArgs, runCli } from '../lib/args.mjs';
 import { detailValue, readActionLog } from '../lib/action-log.mjs';
 import { EMPTY_READ_TRIES, FIELDS_DIR, atsOf, formFieldsFile, formGaveUp } from '../lib/ats-fields.mjs';
-import { listBatches, readBatch, unsubmittedItems, writeBatches } from '../lib/batch-file.mjs';
+import { blockedItems, listBatches, readBatch, unsubmittedItems, writeBatches } from '../lib/batch-file.mjs';
 import { createClock } from '../lib/clock.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { footerLines, waitingCounts } from '../lib/digest.mjs';
@@ -39,7 +39,7 @@ import { appendDigestLines } from '../lib/triage-budget.mjs';
 import { readTsv, writeAtomic } from '../lib/tsv.mjs';
 import { FINISH_REPLY, KEPT_OUT_OFFER, NO_JOB_TEXT, NO_SUBMIT_REASONS, finishGuide, keptOutCount, keptOutReason } from '../lib/kept-out.mjs';
 import { append as appendLedger, zeroRow } from '../lib/usage-ledger.mjs';
-import { CEILINGS } from './budget.mjs';
+import { CEILINGS, itemSpent } from './budget.mjs';
 import { dailyCap } from './rank-queue.mjs';
 import { fitScore } from './fill-plan.mjs';
 import { replyQuery } from './reply-watch.mjs';
@@ -86,6 +86,21 @@ export async function unsubmittedApply(dataDir) {
   return out;
 }
 
+// Application items the site refused at the submit click and no submit row finished since (lib/batch-file.mjs
+// blockedItems), in batch order, same shape as unsubmittedApply. They wait for the student, never for a session click.
+export async function blockedApply(dataDir) {
+  const rows = await readActionLog(join(dataDir, 'action-log.tsv'));
+  const out = [];
+  for (const id of listBatches(dataDir)) {
+    const b = readBatch(dataDir, id);
+    for (const n of blockedItems(b, rows)) {
+      const it = b.items[n - 1];
+      out.push({ batchId: id, item: n, company: it.company, link: it.link ?? '', plan: it.plan ?? '', kind: it.kind === 'easy-apply' ? 'easy-apply' : 'apply' });
+    }
+  }
+  return out;
+}
+
 // The posting key from lib/url-key.mjs (query ids such as gh_jid kept, tracking parameters dropped); a link it cannot
 // parse is compared as its trimmed, lowercased text.
 export const linkKey = (url) => urlKey(url) ?? String(url ?? '').trim().replace(/\/+$/, '').toLowerCase();
@@ -106,9 +121,11 @@ export function submittedLinks(dataDir, rows) {
 }
 
 // Links of apply batch items not spent yet (no submit or pending row), on any apply batch. A ranked row with one of these
-// links is already on a page waiting for the student, so it is not prepared again.
+// links is already on a page waiting for the student, so it is not prepared again. A blocked item is not spent
+// (budget.mjs itemSpent: the blocked row released its pending row) and waits for the student on the browser queue, so it
+// is not prepared again either.
 export function waitingLinks(dataDir, rows) {
-  const used = (id, n) => rows.some((r) => SPENT_ACTIONS.has(r.action) && detailValue(r.detail, 'batch') === id && Number(detailValue(r.detail, 'item')) === n);
+  const used = (id, n) => itemSpent(rows, `${id}#${n}`);
   const out = new Set();
   for (const id of listBatches(dataDir)) {
     const b = readBatch(dataDir, id);
@@ -285,6 +302,16 @@ function contactSearchStep({ child, dataDir, local, env }) {
 // Applications that wait to be filled in the student's session (finish-yourself items are the student's own).
 const fillWaitingCount = async (dataDir) => (await unsubmittedApply(dataDir)).length;
 export const fillWaitingLine = (n) => `${n} application(s) wait to be filled in a session; each goes only after you say submit at its summary`;
+// Blocked applications (the site refused the session's submit click) named one by one, so an item left "for later" is
+// offered again in every digest and queue list until the student says "submitted" or gives it up (apply-gate.mjs drop);
+// null when none waits.
+const BLOCKED_NAMED = 5;
+export function blockedWaitingLine(items) {
+  if (!items.length) return null;
+  const named = items.slice(0, BLOCKED_NAMED).map((it) => `${it.company} (node student/scripts/applied.mjs --batch-id ${it.batchId} --item ${it.item})`);
+  const more = items.length > BLOCKED_NAMED ? ` and ${items.length - BLOCKED_NAMED} more (node student/scripts/batch.mjs status)` : '';
+  return `${items.length} blocked application(s) wait for you: ${named.join('; ')}${more}. The site refused the submit click: check first whether each went through, otherwise click Submit yourself in its tab; say "submitted" and the applied.mjs step records it. To give one up instead (the posting closed), say "drop it" (node student/scripts/apply-gate.mjs drop --batch-id B --item N --reason '<why>')`;
+}
 
 /**
  * The hourly job: the reply watch (Gmail, then LinkedIn) and the daily contact search, all reads through the read runner.
@@ -348,6 +375,8 @@ export async function hourly({ paths, today, deps = {} }) {
   }
   const toFill = await fillWaitingCount(paths.dataDir).catch(() => 0);
   if (toFill) lines.push(fillWaitingLine(toFill));
+  const blockedLine = blockedWaitingLine(await blockedApply(paths.dataDir).catch(() => []));
+  if (blockedLine) lines.push(blockedLine);
   try {
     appendDigestLines({ dataDir: paths.dataDir, today, heading: 'Hourly', lines });
   } catch (err) {
@@ -426,6 +455,8 @@ export async function autopilot({ paths, today, deps = {} }) {
   if (formsWaiting) waiting.push(`reading ${formsWaiting} form(s)`);
   const toFill = await fillWaitingCount(paths.dataDir);
   if (toFill) lines.push(fillWaitingLine(toFill));
+  const blockedLine = blockedWaitingLine(await blockedApply(paths.dataDir));
+  if (blockedLine) lines.push(blockedLine);
   if (waiting.length) lines.push(`browser steps waiting: ${waiting.join(', ')}; say "run my browser queue" in a session`);
   if (!ackGiven(config.outreach?.linkedin_risk_ack)) lines.push(LINKEDIN_ACK_LINE);
   let footer = [];
