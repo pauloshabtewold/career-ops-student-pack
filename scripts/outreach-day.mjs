@@ -29,8 +29,7 @@ import { createClock } from '../lib/clock.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { runHeadless } from '../lib/headless.mjs';
 import { readActiveStyles, readLessons, readStyles, recordStyles } from '../lib/outreach-lessons.mjs';
-import { companyKey } from '../lib/company-key.mjs';
-import { closedStage, contactRecords, interviewerSet, inviteAccepted, lastChannel, lower, nextAction, readInterviewStore, withPendingSends } from '../lib/outreach-state.mjs';
+import { closedStage, contactRecords, interviewerSet, isInterviewer, inviteAccepted, lastChannel, lower, nextAction, readInterviewStore, withPendingSends } from '../lib/outreach-state.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { parsePipeline } from '../lib/pipeline-md.mjs';
 import { appendTsv, readTsv } from '../lib/tsv.mjs';
@@ -169,7 +168,7 @@ export function planDay({ queue, found, records, contactRows = [], actionRows = 
     const sameDay = sameDayKeys.has(lower(r.company));
     for (const c of records.filter((x) => lower(x.company) === lower(r.company))) {
       const key = keyOf(c.name, c.company);
-      if (stops.has(key) || waiting.has(key) || closedStage(c, nowMs) || interviewers.has(`${lower(c.name)}|${companyKey(c.company)}`)) continue;
+      if (stops.has(key) || waiting.has(key) || closedStage(c, nowMs) || isInterviewer(interviewers, c.name, c.company)) continue;
       const stored = styles?.assigned.get(key)?.style ?? '';
       // A referral ask only when outreach-state recommends one: two exchanges (rapport), or more under the contact's style,
       // their reply unanswered, an open posting.
@@ -198,7 +197,8 @@ export function planDay({ queue, found, records, contactRows = [], actionRows = 
   if (ahead && warm.length) skipped.push({ company: '(warm-up)', reason: `every warm-up company (rank ${warmFrom} and below) a week of applications reaches already has a contact` });
   for (const r of targets) {
     const p = posting(r);
-    const people = found.filter((f) => lower(f.company) === lower(r.company) && !byKey.has(keyOf(f.name, f.company)) && !stops.has(keyOf(f.name, f.company)) && !waiting.has(keyOf(f.name, f.company)));
+    // An interviewer found by search is no new contact either, under any spelling of the company (OU-5).
+    const people = found.filter((f) => lower(f.company) === lower(r.company) && !byKey.has(keyOf(f.name, f.company)) && !stops.has(keyOf(f.name, f.company)) && !waiting.has(keyOf(f.name, f.company)) && !isInterviewer(interviewers, f.name, f.company));
     const ranked = rankContacts(people.map((f) => ({ ...f, degree: Number(f.degree) || null, mutual: Number(f.mutual) || 0, known: f.source === 'known' })), { school, postingManager: r.manager ?? '' });
     // A 1st-degree search result is already a connection: linkedin-send refuses a connect to them (no Connect control),
     // so one drafted here would come back every day. They get no connect, and the skip line names them.

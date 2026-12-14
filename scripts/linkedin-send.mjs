@@ -26,7 +26,7 @@ import { loadStudentConfig } from '../lib/config.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { runResult } from '../lib/run.mjs';
 import { splitFrame } from '../lib/shared/linkedin-guard.mjs';
-import { alreadyConnected, approvedText, itemProblem, profileFor, profileProblem, profileUrl, sendKind, sendSteps, sentConfirmed } from '../lib/shared/linkedin-send.mjs';
+import { alreadyConnected, approvedText, itemProblem, profileFor, profileProblem, profileUrl, sameProfile, sendKind, sendSteps, sentConfirmed } from '../lib/shared/linkedin-send.mjs';
 import { archiveMessage } from '../lib/thread-archive.mjs';
 import { readTsv } from '../lib/tsv.mjs';
 import { append as appendLedger, zeroRow } from '../lib/usage-ledger.mjs';
@@ -152,18 +152,28 @@ async function cmdPending(ctx) {
   if (!gate.ok) return refuse(gate.reason);
   const profile = profileFor(q.item, await savedProfiles(paths));
   if (profile.problem) return refuse(profile.problem);
-  if (profileUrl(page.url) !== profile.url) return refuse(`Chrome shows ${page.url}, not the saved profile ${profile.url}`);
+  // A refused item is recorded, so next moves on to the items behind it instead of naming this one again (AI-2). The
+  // line says the item was skipped only when the skip row was written (AI-5).
+  const skip = (why) => {
+    const res = budget(ctx, ['log', 'linkedin.skipped', ...idArgs(q)]);
+    return refuse(res.code === 0 ? `${why}; skipped for today, so next moves on to the items behind it` : `${why}; the skip was not recorded (budget.mjs: ${res.out}), so next names this item again`);
+  };
+  // An address that is not the saved profile (and no redirect of a saved member-id link to this person's card) is skipped
+  // for today like a card refusal, so it does not hold up the items behind it (OU-2).
+  if (!sameProfile(profile.url, page, q.item.target)) return skip(`Chrome shows ${page.url}, not the saved profile ${profile.url}; if the person changed their address, save the new link with contact-search.mjs add --profile-url`);
+  const url = profileUrl(page.url);
   const onPage = profileProblem(q.kind, page, q.item.target);
   if (onPage) {
-    // A refused item is recorded, so next moves on to the items behind it instead of naming this one again (AI-2): a
-    // connection request to someone already a 1st-degree connection is closed for good, any other refusal skips the item
-    // for the rest of today.
+    // A connection request to someone already a 1st-degree connection is closed for good, and the person is recorded as
+    // connected (a linkedin.accept row, as reply-watch records an accept), so the next round drafts the warm opener
+    // instead of the same connection request again (OU-1). Any other refusal skips the item for the rest of today.
     if (alreadyConnected(q.kind, page, q.item.target)) {
-      budget(ctx, ['log', 'linkedin.closed', ...idArgs(q)]);
-      return refuse(`${q.item.target} is already a 1st-degree connection, so this connection request is closed and next moves on`);
+      const closed = budget(ctx, ['log', 'linkedin.closed', ...idArgs(q)]);
+      if (closed.code !== 0) return refuse(`${q.item.target} is already a 1st-degree connection, but the close was not recorded (budget.mjs: ${closed.out}), so next names this item again`);
+      const accept = budget(ctx, ['log', 'linkedin.accept', '--target', q.item.target, '--company', q.item.company]);
+      return refuse(`${q.item.target} is already a 1st-degree connection, so this connection request is closed and next moves on${accept.code === 0 ? '; recorded as connected, so the next round drafts a warm opener' : `; recording them as connected failed (budget.mjs: ${accept.out}), so log it by hand: node student/scripts/budget.mjs log linkedin.accept --target "${q.item.target}" --company "${q.item.company}"`}`);
     }
-    budget(ctx, ['log', 'linkedin.skipped', ...idArgs(q)]);
-    return refuse(`${onPage}; skipped for today, so next moves on to the items behind it`);
+    return skip(onPage);
   }
   const res = budget(ctx, ['log', 'linkedin.pending', '--kind', q.kind, ...idArgs(q), ...noteArgs(q), ...pendingArgs(q, flags)]);
   if (res.code === EXIT.wait) {
@@ -173,7 +183,7 @@ async function cmdPending(ctx) {
   if (res.code !== 0) return refuse(`budget.mjs: ${res.out.replace(/^refused: /, '')}`);
   say(`linkedin-send: ${nameOf(q)} may go now; the item is spent, so do it once:`);
   const doneCmd = `${SCRIPT} done --batch-id ${q.id} --item ${q.n}`;
-  for (const line of sendSteps({ kind: q.kind, url: profile.url, name: q.item.target, text: approvedText(q.item), stopCmd: STOP_CMD, doneCmd })) say(line);
+  for (const line of sendSteps({ kind: q.kind, url, name: q.item.target, text: approvedText(q.item), stopCmd: STOP_CMD, doneCmd })) say(line);
   return EXIT.ok;
 }
 

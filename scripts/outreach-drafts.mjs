@@ -52,7 +52,7 @@ import { MID, runHeadless } from '../lib/headless.mjs';
 import { isOn, leverOpts } from '../lib/levers.mjs';
 import { guidedFooter } from '../lib/next-step.mjs';
 import { readActiveStyles, readLessons, readStyles, recordStyles } from '../lib/outreach-lessons.mjs';
-import { closedStage, contactRecords, interviewerSet, isAppFollowup, lower, readInterviewStore } from '../lib/outreach-state.mjs';
+import { closedStage, contactRecords, interviewerSet, isInterviewer, isAppFollowup, lower, readInterviewStore } from '../lib/outreach-state.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { SECTION_ORDER, formatNotes, parsePipeline, sectionRows } from '../lib/pipeline-md.mjs';
 import { archiveMessage } from '../lib/thread-archive.mjs';
@@ -1022,7 +1022,7 @@ export async function outreachDrafts({ paths, today, replies = [], deps = {}, sa
   // Interviewers are reached only through their after-apply items (draftItems), never as a cold due contact: type
   // interviewer on a contact row, or named on an interview in the after-apply store (QR1B-8, outreach-state interviewerSet).
   const interviewers = interviewerSet({ contactRows, store: readInterviewStore(paths.dataDir) });
-  const due = (state.due ?? []).filter((d) => !interviewers.has(`${lower(d.name)}|${companyKey(d.company)}`)).map((d) => ({ ...d, role: d.role ?? roles.get(`${lower(d.name)}|${lower(d.company)}`) }));
+  const due = (state.due ?? []).filter((d) => !isInterviewer(interviewers, d.name, d.company)).map((d) => ({ ...d, role: d.role ?? roles.get(`${lower(d.name)}|${lower(d.company)}`) }));
   // A round drafts only what budget.mjs would still let go out today (planRound), replies first; the rest stays due.
   const answer = replies.filter((rep) => !sortedOut(replies, t6On).some((x) => x.name === rep.name && x.company === rep.company && x.text === rep.text));
   // A contact already waiting takes no room in the round: its draft is not made again.
