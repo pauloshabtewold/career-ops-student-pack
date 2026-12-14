@@ -19,7 +19,7 @@ import { UsageError, parseArgs, runCli, isMain } from '../lib/args.mjs';
 import { createClock } from '../lib/clock.mjs';
 import { loadStudentConfig, parseConfig } from '../lib/config.mjs';
 import { normalizeUsage, parseCodex } from '../lib/headless.mjs';
-import { stepRunners } from '../lib/ingest.mjs';
+import { prefilterTriage, stepRunners } from '../lib/ingest.mjs';
 import { ALERT_DOMAINS } from '../lib/mail-classify.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { loadMerged } from '../lib/presets.mjs';
@@ -302,10 +302,22 @@ async function stageAndApply({ paths, today, answer, runner, now, last, inboxDep
   const lines = [];
   try {
     const result = await runInbox(['--backend', 'connector', '--input', file, '--resolve', '--classify-outcomes', '--root', paths.root, '--data-dir', paths.dataDir, '--today', today], { ...inboxDeps, out: (l) => lines.push(l) });
+    const { pack } = stepRunners({ root: paths.root, dataDir: paths.dataDir, packRoot: paths.packRoot, runner });
+    let merged = false;
     try {
-      stepRunners({ root: paths.root, dataDir: paths.dataDir, packRoot: paths.packRoot, runner }).pack('merge-post.mjs', ['--today', today]);
+      pack('merge-post.mjs', ['--today', today]);
+      merged = true;
     } catch (err) {
       lines.push(`- merge-post failed (${oneLine(err.stderr || err.message)}); the rows stay staged for the next daily run`);
+    }
+    // The scheduled run starts this pass after daily.mjs, whose prefilter has already run, so the alert rows merged just
+    // now get the free title rules here, before daily-triage spends a model call on them (PI-2).
+    if (merged) {
+      try {
+        prefilterTriage(pack);
+      } catch (err) {
+        lines.push(`- title pre-filter failed (${oneLine(err.stderr || err.message)}); daily triage reads the new rows without it`);
+      }
     }
     // A status update that keeps failing (a deleted row, a damaged tracker) would hold the window forever and widen every
     // search past the message cap, so after STUCK_DAYS the window moves anyway and the digest says so.
