@@ -112,8 +112,10 @@ test('M-002-S21 compat-hash --write rewrites only budgetSha256, keeping key orde
 // redrafting it; L-2: outreachRefusal exported for planRound) moved it again (was 6f62d9b91b9057b7...).
 // Review fix 2026-12-10 G4 (OU-04: the linkedin.pending of a referral-ask item carries ask=1, so an unconfirmed ask
 // counts as asked) moved it again (was e33a043187810c22...).
+// Quality review qr-1b (QR1B-6: log apply.dropped ends a blocked item's wait without a submit) moved it again (was
+// c70546867a91ef17...).
 test('M-001-S13-vuak keep: scripts/budget.mjs and compat.json budgetSha256 stay byte-identical', () => {
-  const PINNED = 'c70546867a91ef1791ef105dffec19273df53dfb93a2737b44806117c1ad84be';
+  const PINNED = '0f1a4d0e7a29ea83311c0022ad5ac01f962ad2c79fac1321c53c69037c311e85';
   assert.equal(sha(join(PACK_ROOT, 'scripts', 'budget.mjs')), PINNED);
   assert.equal(JSON.parse(readFileSync(join(PACK_ROOT, 'compat.json'), 'utf8')).budgetSha256, PINNED);
 });
