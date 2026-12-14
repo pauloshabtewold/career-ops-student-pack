@@ -207,6 +207,10 @@ const FD4_TABLE = [
   [['NYC HQ', 'New York, NY'], true],
   [['US-NY-Albany', 'New York, NY'], false],
   [['St. Paul, MN', 'Saint Louis, MO'], false],
+  // QR3-10: a trailing MT is Montana, not "mount".
+  [['Bozeman, MT', 'Bozeman MT'], true],
+  [['Missoula MT', 'Missoula, Montana'], true],
+  [['Billings MT', 'Billings, MT'], true],
 ];
 
 test('QR1A-15 a guessed board matches the alert row by city: aliases, remote wordings and cityless rows keep it; another city declines', async () => {

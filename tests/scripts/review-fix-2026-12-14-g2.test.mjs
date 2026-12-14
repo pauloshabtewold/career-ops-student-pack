@@ -80,6 +80,10 @@ const REMOTE_ONLY_TABLE = [
   ['Interns must be on-site for the full 12 weeks in our Dallas office.', 'work mode'],
   ['Interns must be on-site for the whole internship, starting with a week of orientation.', 'work mode'],
   ['Interns must be on-site for the entire summer, including the kickoff event.', 'work mode'],
+  // QR3-8: all, each or every week of training is the whole term, and so is the whole of the summer.
+  ['Interns must be on-site for all 12 weeks of training, including the final presentation.', 'work mode'],
+  ['Trainees must be on-site for every week of training, with a kickoff event in June.', 'work mode'],
+  ['Interns must be on-site for the whole of the summer, starting with orientation in June.', 'work mode'],
 ];
 
 // TR-9: [job text, pay rule result for a $25/hr minimum]. A lump sum for the internship, term or a stated number of
@@ -161,6 +165,16 @@ const SCAM_TABLE = [
   ['Interns buy parts from approved suppliers and return the remaining stock to inventory.', false],
   ['Buy the electronic components from our approved supplier and wire the excess funds to our accounting team.', true],
   ['Purchase components from our approved vendor, then forward the leftover cash to our finance office.', true],
+  // QR3-2: PayPal or a money order to a company, a person, an address or Friends and Family is no public fee.
+  ['Interns must pay the state certification exam fee via PayPal to Acme Talent Partners before orientation.', true],
+  ['You must pay the state background registration fee by money order to Brightpath Staffing LLC within 48 hours.', true],
+  ['Interns must pay the board licensure fee through PayPal Friends and Family before the start date.', true],
+  ['Interns must pay the state licensing fee via PayPal to payments at acme-hr dot com.', true],
+  // QR3-3: the rest sent, or a balance paid, back to us or our people is the fake-check ask. QR3-13: an unused amount
+  // of a sample is lab stock, not money.
+  ['Buy the components from our approved supplier with the check we mail you and send the rest to our office manager.', true],
+  ['Purchase parts from our approved vendor, then pay the leftover balance back to our accountant.', true],
+  ['Lab interns buy samples from approved suppliers and return the unused amount of each sample to the freezer.', false],
 ];
 
 // TR-12: [[company, text], agency reason]. A public workforce board, a university's own talent office and a research
@@ -186,10 +200,10 @@ const AGENCY_TABLE = [
 const ADVERSARIAL_SIZE = 200_000;
 const fill = (unit) => unit.repeat(Math.ceil(ADVERSARIAL_SIZE / unit.length)).slice(0, ADVERSARIAL_SIZE);
 const ADVERSARIAL = {
-  workMode: ['must be on-site for the first week must be on-site ', 'fully remote must work onsite during during for for ', 'must be on-site for all 10 weeks for the duration of ', 'Remote / US | Anywhere; ', 'must be on-site for two full days of orientation the whole week of onboarding ', 'must be on-site for the entire 10 weeks of training the full '],
+  workMode: ['must be on-site for the first week must be on-site ', 'fully remote must work onsite during during for for ', 'must be on-site for all 10 weeks for the duration of ', 'Remote / US | Anywhere; ', 'must be on-site for two full days of orientation the whole week of onboarding ', 'must be on-site for the entire 10 weeks of training the full ', 'must be on-site for the whole of the whole of the all 12 weeks of training '],
   pay: ['pay $28,000 for the full for the full 12 weeks ', 'salary $40,000 for the for the for the '],
   degree: ['PhD candidates must have PhD students required to ', "Master's holders required master's "],
-  scam: ['must pay the state board license fee state board ', 'buy components from approved suppliers buy ', 'their own wine key their own drug screening reimbursed ', 'must pay the state board license fee via Venmo to the hiring manager ', 'buy components from our approved supplier send the remaining balance ', 'pay the state board licensure fee by money order payable to the Board PayPal ', 'buy reagents from our approved suppliers and return any leftover reagents send the remaining '],
+  scam: ['must pay the state board license fee state board ', 'buy components from approved suppliers buy ', 'their own wine key their own drug screening reimbursed ', 'must pay the state board license fee via Venmo to the hiring manager ', 'buy components from our approved supplier send the remaining balance ', 'pay the state board licensure fee by money order payable to the Board PayPal ', 'buy reagents from our approved suppliers and return any leftover reagents send the remaining ', 'pay the state fee via PayPal to PayPal to Acme ', 'send the rest pay the leftover balance pay the unused amount of '],
   agency: ["for one of our clients' for one of our clients\u2019 projects ", 'Workforce Solutions of the University of ', 'Workforce Solutions for the ', 'recruiting for one of our clients\u2019 '],
 };
 

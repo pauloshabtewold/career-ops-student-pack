@@ -133,8 +133,10 @@ function citiesIn(s) {
   for (const raw of String(s ?? '').toLowerCase().replace(/\([^)]*\)/g, ' ').split(/[;|/]|\s+or\s+|\s+and\s+/)) {
     const coded = CODED_PLACE.exec(raw);
     const place = coded && STATE_CODES.has(coded[1]) ? coded[2] : raw.split(',')[0];
-    const words = place.replace(/[^a-z]+/g, ' ').split(' ').filter((w) => w && !PLACE_FILLER.has(w)).map((w) => SHORT_WORD.get(w) ?? w);
+    // The trailing state code goes before the short forms are spelled out, so "Bozeman MT" is Montana, not mount (QR3-10).
+    const words = place.replace(/[^a-z]+/g, ' ').split(' ').filter((w) => w && !PLACE_FILLER.has(w));
     if (words.length > 1 && STATE_CODES.has(words.at(-1))) words.pop();
+    for (let i = 0; i < words.length; i++) words[i] = SHORT_WORD.get(words[i]) ?? words[i];
     const city = words.join(' ');
     if (!city || (words.length === 1 && STATE_CODES.has(city) && !CITY_ALIAS.has(city))) continue;
     for (const c of CITY_ALIAS.get(city) ?? [city]) out.add(c);

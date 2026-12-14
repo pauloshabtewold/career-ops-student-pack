@@ -54,6 +54,12 @@ test('QR1B-1 the usual rejection wordings are a rejection; a busy or scheduling 
     "Unfortunately, we're moving forward with a different candidate for this role.",
     'Unfortunately, we have selected another applicant.',
     "Unfortunately, we're proceeding with another applicant whose background is a closer match.",
+    // QR3-5: adjectives before the person, and a student or an intern, are still people.
+    'Unfortunately, we are moving forward with other qualified candidates for this internship.',
+    "Unfortunately, we've chosen another student for the summer role.",
+    'Unfortunately, we have selected another intern candidate whose experience is a closer fit.',
+    'Unfortunately, we went with a different, more experienced candidate.',
+    "Unfortunately, we're going forward with other students whose coursework matches more closely.",
   ]) assert.equal(ev(t), 'rejection', t);
   assert.equal(ev("Hey! Unfortunately, we're slammed this week. Can we talk next week?"), 'question');
   assert.equal(ev("Unfortunately, we can't meet Thursday. Can we do Friday?"), 'question');
@@ -63,6 +69,9 @@ test('QR1B-1 the usual rejection wordings are a rejection; a busy or scheduling 
   assert.equal(ev("Unfortunately, we'll be moving forward with a different schedule, so your interview is now Friday at 2pm."), 'other');
   assert.equal(ev('Unfortunately, we went with another vendor for the scheduling tool, so please use this new link to book your interview.'), 'other');
   assert.equal(ev('Unfortunately, we have chosen a different time slot for your interview: Thursday at 3pm.'), 'other');
+  // QR3-5: a room or a date is still no person.
+  assert.equal(ev('Unfortunately, we are moving forward with a different room for your onsite, details below.'), 'other');
+  assert.equal(ev('Unfortunately, we have chosen another date for the panel: does Thursday work?'), 'question');
 });
 
 // ---- QR1B-2 ----
@@ -85,6 +94,9 @@ test('QR1B-2 a referral followed by a question in the same sentence is a referra
   assert.equal(ev("Sure, but before I submitted a referral for you I'd want to see your resume."), 'other');
   assert.equal(ev('Till I put in a referral for you, hold off on applying.'), 'other');
   assert.equal(ev('Before the deadline I put in a referral for you, so watch for the Workday email.'), 'referral-made');
+  // QR3-12: a past referral made before something else is a referral made.
+  assert.equal(ev("Before I referred you, I double-checked that the req is still open. You're all set."), 'referral-made');
+  assert.equal(ev('Right before I submitted a referral for you this morning, I confirmed the hiring manager is still looking.'), 'referral-made');
 });
 
 // ---- QR1B-4 and QR1B-5 ----
@@ -273,6 +285,13 @@ const RELAY_TABLE = [
   ['5 new Data Analyst Intern jobs in Austin, TX', 'Acme Corp is interviewing now - book a call with the hiring team.', false],
   ['Jobs based on your recent application', 'Data Analyst Intern - Beta Corp - Remote.', false],
   ['Data Analyst Intern at Acme and 9 more new jobs', 'Acme - Austin, TX. Easily apply. Responsive employer.', false],
+  // QR3-6: a count of new messages and these snippets are about the application; a saved-search snippet is not.
+  ['You have 1 new message from Acme Corp', 'Hi Casey, thanks for your interest in the Data Analyst Intern role.', true],
+  ['2 new messages about your application', 'Acme Corp replied.', true],
+  ['Acme Corp: Data Analyst Intern', 'Please use the link below to schedule your interview with our team lead.', true],
+  ['Acme Corp', 'Regarding your application for Data Analyst Intern: we would like to learn more about your availability.', true],
+  ['Data Analyst Intern at Acme', 'Acme Corp sent you a message: are you free Tuesday?', true],
+  ['Jobs for Data Analyst Intern in Austin', 'Regarding your saved search: 12 new matches.', false],
 ];
 
 test('QR2-10: an Indeed message about the application is a relay; alert copy in the subject or snippet is not', () => {
