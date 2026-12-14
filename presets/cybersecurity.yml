@@ -3,7 +3,7 @@ id: cybersecurity
 name: "Cybersecurity"
 coverage:
   level: semi-automated
-  note: "Semi-automated: one maintained list feeds postings and it marks clearance-required roles, which carry '(clearance required)' in the title; a student who cannot hold a clearance adds the dealbreaker 'clearance' in the interview. Federal and intelligence roles are not on that list, so use the USAJOBS alert for them."
+  note: "Semi-automated: one maintained list feeds postings and it marks clearance-required roles, which carry '(clearance required)' in the title; a student who cannot hold a clearance adds the dealbreaker 'clearance' in the interview. Federal and intelligence roles are not on that list, so use the USAJOBS alert for them, or the optional usajobs feed with your own free API key."
 title_rules:
   include:
     - "security"
@@ -34,6 +34,9 @@ recruiting_calendar:
     - {name: Summer, start_month: 5}
     - {name: Fall, start_month: 8}
 sources:
+  # Federal and intelligence cyber roles are not on the HackedRico list; this turns on the pack's optional usajobs feed
+  # for a student who enabled it with their own free USAJOBS API key (the same feed policy-government uses).
+  usajobs: true
   github_lists:
     # clearance and closed name the listings.json keys the parser reads: clearance-required rows keep a title suffix, closed rows are skipped.
     - name: hackedrico-cyber
@@ -44,7 +47,7 @@ sources:
       field_map: {company: company, title: role, location: location, date: date_added, url: url, clearance: clearance, closed: closed}
   alerts:
     - name: "USAJOBS"
-      how: "The HackedRico list excludes federal and intelligence roles. Upstream has a keyed USAJOBS source: enable it after getting a free API key; set HiringPath to student and graduates."
+      how: "The HackedRico list excludes federal and intelligence roles. Save a USAJOBS search for student cybersecurity roles with email alerts and the inbox step reads them, or enable the optional usajobs feed with your own free USAJOBS API key to read recent student and recent-graduate federal postings."
       site: usajobs
       search: "student cybersecurity"
     - name: "Handshake saved search"

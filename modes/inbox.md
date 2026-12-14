@@ -1,6 +1,6 @@
 # Inbox step
 
-Read this when the user says "check my inbox" or "check my mail", when the digest names a failed inbox pass, or when `mailbox.schedule` is `off`. It applies when `mailbox.backend` is `connector` or `paste`.
+Read this when the user says "check my inbox" or "check my mail", when the digest has an `inbox pass skipped: <reason>` line (the scheduled pass failed or did not run), or when `mailbox.schedule` is `off`. It applies when `mailbox.backend` is `connector` or `paste`.
 
 ## Rules
 
@@ -27,7 +27,7 @@ For the paste backend the user supplies the text file; run `node student/scripts
 
 ## Scheduled inbox pass
 
-When `mailbox.schedule` is `on`, the installed schedule runs the inbox pass after the daily run and before triage: one headless agent call with Gmail read tools only searches the mail, `inbox.mjs --resolve` stages the alert jobs and merge-post moves them to Pending. Its results land in the digest's Inbox section as counts, and proposed status changes wait there for the student's answer. A failed pass is one digest line with its reason and fix. Say "turn off the inbox pass" to set `mailbox.schedule` to `off`; then this file's steps are the way to read mail.
+When `mailbox.schedule` is `on`, the installed schedule runs the inbox pass after the daily run and before triage: one headless agent call with Gmail read tools only searches the mail, `inbox.mjs --resolve` stages the alert jobs and merge-post moves them to Pending. Its results land in the digest's Inbox section as counts, and proposed status changes wait there for the student's answer. A pass that failed or did not run is one digest line, `inbox pass skipped: <reason>`, with its fix; then read the mail with this file's steps. Say "turn off the inbox pass" to set `mailbox.schedule` to `off`; then this file's steps are the way to read mail.
 
 ## Rows with check=url
 

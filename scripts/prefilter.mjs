@@ -31,9 +31,6 @@ const ABOVE_ENTRY = [
   // The shared level rule: a teacher's grade or a bare numeral (Staff Nurse III) is not a level.
   [LEVEL_III_TITLE, 'level III+'],
 ];
-// Nursing programs name the student's school year "senior" ("Senior Nursing Student Extern"); that is not seniority.
-// Nursing words are required so "Senior Student Success Manager" in other fields stays above entry level.
-const SENIOR_STUDENT = /\bsenior(?=\s+(?:nursing\s+student|student\s+nurse|nurse\s+(?:extern|intern))\b)/gi;
 // "Intern II" or "Co-op II" is a second work term, still entry level.
 const STUDENT_TERM = /\b(intern(ship)?|co-?op|extern(ship)?|apprentice(ship)?)\b/i;
 const PHD = /\bph\.?d\b/i;
@@ -99,8 +96,9 @@ export function prefilter({ pipelineText, applicationsText = '', preset: merged,
     else if (dupOfRow) reason = `duplicate of ${dupOfRow} (same job id)`;
     const ladder = LADDER.test(title);
     // The shared unrankedTitle blanks level words that name an office, a group or a client population (Principal
-    // Investing, Office of the Director, Senior Living, a Chief of Staff Intern).
-    const ranked = unrankedTitle(title.replace(SENIOR_STUDENT, 'year'));
+    // Investing, Office of the Director, Senior Living, a Chief of Staff Intern) and, in a student title, the student's
+    // school year (Senior Nursing Student Extern, rising senior), a fundraising program or a team name.
+    const ranked = unrankedTitle(title);
     for (const [re, why] of ABOVE_ENTRY) {
       if (reason) break;
       if (re.test(ranked) && !(why === 'level III+' && ladder)) reason = why;

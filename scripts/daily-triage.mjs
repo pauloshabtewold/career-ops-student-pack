@@ -66,7 +66,7 @@ import { VERDICT_RE } from '../lib/triage-verdict.mjs';
 import { defaultRunner } from '../lib/upstream.mjs';
 import { formatCostLine } from '../lib/usage-cost.mjs';
 import { effectiveLimits } from './budget.mjs';
-import { isAggregatorUrl } from './merge-post.mjs';
+import { awaitsExpansion, isAggregatorUrl } from './merge-post.mjs';
 import { loadBank } from '../lib/bank-store.mjs';
 import { appendDrops, keyOfFromConfig, prefsFromConfig } from '../lib/job-prefs.mjs';
 import { activeBullets, bankFromCv, cvEducation } from '../lib/shared/bullet-bank.mjs';
@@ -811,7 +811,8 @@ export async function dailyTriage({ root, dataDir, packRoot, today, runner = def
 // (waitingUrl counts them).
 export function freeFilters({ config, root, dataDir, today, left, levers }) {
   const untriaged = selectUntriagedRows(dataDir, Infinity);
-  const all = untriaged.filter((row) => !awaitsHandshakeLink(row));
+  // A list short link no merge has expanded yet waits for the next merge, so it is not judged on its title alone (FD-1).
+  const all = untriaged.filter((row) => !awaitsHandshakeLink(row) && !awaitsExpansion(row));
   const t13 = resolveLever('T13', levers).on ? dedupeRows(all) : { keep: all, dupes: [] };
   const keyOf = keyOfFromConfig(config);
   const exempt = new Set(Object.keys(config.rank?.company_caps ?? {}).map(keyOf));

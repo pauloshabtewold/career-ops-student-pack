@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Prints the job-alert setup steps for the student's field as one numbered batch: LinkedIn, Handshake, Simplify and
-// Indeed searches prefilled from the archetypes and locations, plus a USAJOBS search for policy students. The pack never
+// Indeed searches prefilled from the archetypes and locations, plus a USAJOBS search for a preset that lists one (policy
+// and cybersecurity students). The pack never
 // logs in to these sites or searches them; the student presses the button, and the daily inbox pass reads the alert mail.
 // Makes no network request. It also prints the LinkedIn past-hour saved search (f_TPR=r3600) to set the alert on; the
 // hourly fresh scan reads the same searches in turn, each looking back to its own last read, and the steps for LinkedIn's instant job alert, whose mail the inbox step reads.
@@ -105,7 +106,8 @@ export function alertPlan({ config, archetypes, merged }) {
     urls: urls((q) => `https://www.glassdoor.com/Job/jobs.htm?sc.keyword=${enc(q)}&locKeyword=${enc(loc)}`, 'glassdoor'),
     button: 'Create job alert',
   });
-  if ((config.presets ?? []).includes('policy-government')) {
+  // Any preset with a USAJOBS alert (policy-government, cybersecurity) gets the saved search, with that preset's query.
+  if ((config.presets ?? []).includes('policy-government') || alerts.some((a) => a.site === 'usajobs')) {
     items.push({
       site: 'usajobs',
       title: 'USAJOBS saved search',

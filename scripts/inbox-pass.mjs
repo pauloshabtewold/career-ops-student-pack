@@ -39,6 +39,9 @@ const SNIPPET_CHARS = 300;
 const HOUR_MS = 3600000;
 const DAY_MS = 86400000;
 const LAST_PASS = '.student-inbox-last-pass';
+// A status update that keeps failing would hold the window forever, so after STUCK_DAYS the window moves anyway and the
+// digest says so. The search reaches back to the last pass, up to STUCK_DAYS, so mail from days the computer was off or
+// a held window waits for stays inside it; inbox_lookback_days bounds only the first pass (SC-1, the personal rule).
 const STUCK_DAYS = 7;
 // Ids a pass handled while it left mail unread at the cap (one per line). The window holds while this file exists, and the
 // next pass skips these ids so its cap goes to the mail left unread; a pass that reads everything removes it.
@@ -77,6 +80,7 @@ export function buildPrompt({ epoch, assessmentDomains = [], companies = [], che
     ...searches.map((q, i) => `${i + 1}. ${q}`),
     `${searches.length + 1}. ${alertSearch}  (job alerts)`,
     ...(skipIds.length ? [`These message ids were read already: leave them out and do not count them toward the ${MESSAGE_CAP}-message cap: ${skipIds.join(' ')}`] : []),
+    "Mail from indeedemail.com whose subject or snippet reads as a message about the student's application (an interview request, a question, a recruiter's reply) is a relayed reply, not a job alert: do not read its body, and give it no jobs and no links.",
     'Read a message body only for job alert senders, to find each job title, company, location, the job id shown in the job link text and the link target (href) of each job link. Copy link targets as text; never open or follow one. For every other message use the sender, subject and snippet from the search result.',
     `Answer with only one JSON object and no other text: {"messages":[{"id":"...","from":"...","subject":"...","snippet":"at most ${SNIPPET_CHARS} characters","date":"...","jobs":[{"title":"","company":"","location":"","job_id":"","site":"","link":""}],"links":["..."]}],"not_read":N}`,
     `Give jobs and links only for job alert senders; links lists every job link target in the body, in order. not_read is the number of matching messages you did not read because of the ${MESSAGE_CAP}-message cap.`,
@@ -254,7 +258,7 @@ export async function inboxPass({ paths, config, agent, agentPath, today, deadli
   if (!agentPath) return fail(`${agent} not found; install it and run schedule.mjs install again`);
   const limits = effectiveLimits(config ?? {}).values;
   const last = lastPassMs(paths.dataDir);
-  const epoch = Math.floor(Math.max(last === null ? 0 : last - HOUR_MS, now() - limits.inbox_lookback_days * DAY_MS) / 1000);
+  const epoch = Math.floor((last === null ? now() - limits.inbox_lookback_days * DAY_MS : Math.max(last - HOUR_MS, now() - STUCK_DAYS * DAY_MS)) / 1000);
   const appsFile = join(paths.dataDir, 'applications.md');
   const prompt = buildPrompt({
     epoch,
@@ -283,7 +287,7 @@ export async function inboxPass({ paths, config, agent, agentPath, today, deadli
   const answer = parseAnswer(run.answerText);
   if (!answer) return fail('answer was not a JSON array');
   const classify = inboxDeps.classify ?? agentClassifier({ agent, agentPath, runner, dataDir: paths.dataDir, today, deadline, now });
-  await stageAndApply({ paths, today, answer, runner, now, last, inboxDeps: { ...inboxDeps, classify }, digest });
+  await stageAndApply({ paths, today, answer, runner, now, last, epoch, inboxDeps: { ...inboxDeps, classify }, digest });
   return { ok: true, reason: '' };
 }
 
@@ -291,7 +295,7 @@ export async function inboxPass({ paths, config, agent, agentPath, today, deadli
 // when every status update succeeded and no mail was left unread at the cap: a failed set-status leaves its message
 // unseen, and a moved window would never search it, or the unread mail, again.
 // --classify-outcomes lets the scheduled pass classify outcome mail with the pass's own agent while lever T7 is off (G3).
-async function stageAndApply({ paths, today, answer, runner, now, last, inboxDeps, digest }) {
+async function stageAndApply({ paths, today, answer, runner, now, last, epoch, inboxDeps, digest }) {
   mkdirSync(paths.dataDir, { recursive: true });
   const file = join(paths.dataDir, `inbox-${today}.json`);
   // A message id reaches the digest, so only a plain token is kept; the bad text is counted, never printed.
@@ -301,7 +305,7 @@ async function stageAndApply({ paths, today, answer, runner, now, last, inboxDep
   writeFileSync(file, `${JSON.stringify(messages)}\n`);
   const lines = [];
   try {
-    const result = await runInbox(['--backend', 'connector', '--input', file, '--resolve', '--classify-outcomes', '--root', paths.root, '--data-dir', paths.dataDir, '--today', today], { ...inboxDeps, out: (l) => lines.push(l) });
+    const result = await runInbox(['--backend', 'connector', '--input', file, '--resolve', '--classify-outcomes', '--since', String(epoch), '--root', paths.root, '--data-dir', paths.dataDir, '--today', today], { ...inboxDeps, out: (l) => lines.push(l) });
     const { pack } = stepRunners({ root: paths.root, dataDir: paths.dataDir, packRoot: paths.packRoot, runner });
     let merged = false;
     try {

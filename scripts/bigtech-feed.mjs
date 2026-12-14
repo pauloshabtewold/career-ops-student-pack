@@ -52,10 +52,11 @@ function pendingLines(text) {
   return out.join('\n');
 }
 
-// URLs and company+title pairs already known; read-only.
+// URLs and company+title pairs already known, and the hosts each pair sits on (boards); read-only.
 export function knownState(dataDir, stagingText) {
   const urls = new Set();
   const pairs = new Set();
+  const boards = new Map();
   const lists = [readIf(join(dataDir, 'pipeline.md')), readIf(join(dataDir, 'applications.md')), stagingText];
   for (const txt of lists) for (const m of txt.matchAll(/https?:\/\/[^\s|)\]>]+/g)) urls.add(urlKey(m[0]));
   for (const line of readIf(join(dataDir, 'scan-history.tsv')).split('\n')) {
@@ -66,11 +67,22 @@ export function knownState(dataDir, stagingText) {
     for (const l of txt.split('\n')) {
       if (!l.startsWith('- ') || !l.includes(' | ')) continue;
       const c = l.split('|').map((x) => x.trim());
-      if (c.length >= 3) pairs.add(`${compact(c[1])}|${compact(c[2])}`);
+      if (c.length < 3) continue;
+      const ck = `${compact(c[1])}|${compact(c[2])}`;
+      pairs.add(ck);
+      boards.set(ck, [...(boards.get(ck) ?? []), hostOf(/https?:\/\/\S+/.exec(c[0])?.[0] ?? '')]);
     }
   }
-  return { urls, pairs };
+  return { urls, pairs, boards };
 }
+
+const hostOf = (u) => {
+  try {
+    return new URL(u).hostname.toLowerCase();
+  } catch {
+    return '';
+  }
+};
 
 // Title filter of the student's fields: the include rules (when any) and the early-career pattern or the source's own
 // early-career flag, minus the exclude rules. With no preset early_career pattern (a config without presets) the shared
@@ -129,9 +141,14 @@ export async function bigtechFeed({ paths, today, sources = DEFAULT_SOURCES, sou
         st.matching++;
         const uk = urlKey(j.url);
         const ck = `${compact(j.company)}|${compact(j.title)}`;
-        if (known.urls.has(uk) || known.pairs.has(ck) || blacklisted(j.company)) continue;
+        const host = hostOf(j.url);
+        // AMD and Apple post one intern title as several requisitions in different cities on their own site, so a
+        // same-site twin is another opening and is staged too; the title on another site is the same opening twice
+        // (merge-post repeatsTwin). Mirror: personal local/v2/scripts/bigtech-feed.mjs and gov-feed.mjs (F-08).
+        const twinElsewhere = (known.boards.get(ck) ?? []).some((h) => h && host && h !== host);
+        if (known.urls.has(uk) || twinElsewhere || blacklisted(j.company)) continue;
         known.urls.add(uk);
-        known.pairs.add(ck);
+        known.boards.set(ck, [...(known.boards.get(ck) ?? []), host]);
         if (rows.length >= limit) continue;
         st.new++;
         rows.push(`- [ ] ${j.url} | ${cell(j.company)} | ${cell(j.title)} | ${cell(j.location)} | note: src=bigtech; imported=${today}`);

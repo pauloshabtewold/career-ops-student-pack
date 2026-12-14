@@ -259,6 +259,9 @@ const CLOSED_TABLE = [
     'This opportunity is filled through a competitive process.',
     'This role is now filled on a rotating basis each term.',
     'Applications will be accepted until this opportunity has been filled.',
+    // review 2026-12-14 TR-13: the fetch's closed line counts only as a whole line of its own, as fetch-jd writes it.
+    'If the portal shows "Applications closed (canApply: false)", refresh the page.',
+    'Applications closed (canApply: false) only for the 2025 cohort; the 2026 cohort is open.',
   ].map((s) => [s, false]),
   ...[
     'This position has been filled.',
@@ -314,6 +317,11 @@ const CLOSED_TABLE = [
     'The role you are looking for has been filled.',
     'The requisition is closed until the hiring freeze ends.',
     'This posting is closed to new applicants.',
+    // review 2026-12-14 TR-13: the closed line fetch-jd puts in a Workday, SmartRecruiters, Zoho or UltiPro posting's text.
+    'Location: Austin, TX\nJob type: Full time\nApplications closed (canApply: false)\n\nBuild internal tools.',
+    'Applications closed (active: false)\n\nJoin our intern class.',
+    'Location: Remote\nApplications closed (OpportunityIsClosed: true)',
+    'Applications closed (the career site shows the posting as filled)\n\nSoftware intern.',
   ].map((s) => [s, true]),
 ];
 
@@ -599,6 +607,24 @@ const SALARY_TABLE = [
   ['Base salary: $90,000 - $110,000 (equity potential)', yr(90000, 110000), '$110,000'],
   ['Salary: $90,000 - $110,000 (bonus potential up to 10%)', yr(90000, 110000), '$110,000'],
   ['Base salary: $100,000 - $115,000 (relocation provided for out-of-state hires)', yr(100000, 115000), '$115,000'],
+  // r7 (AP-1): a perk or extra-pay range (home office or learning budget, housing support or subsidy, tuition assistance,
+  // commission, overtime) is never base pay, even when it says "per year" and comes before the real base range. A job
+  // title with one of those words ("Budget Analyst", "Housing Coordinator") does not make a base range a perk.
+  ['Perks: home office budget of $10,000 - $12,000 per year. Base salary: $90,000 - $110,000.', yr(90000, 110000), '$110,000'],
+  ['Annual learning budget of $10,000 - $15,000 per year. Salary: $95,000 - $115,000.', yr(95000, 115000), '$115,000'],
+  ['Tuition assistance of $10,000 - $20,000 per year. The base pay range is $90,000 - $110,000.', yr(90000, 110000), '$110,000'],
+  ['On-target commission of $20,000 - $40,000 per year. Base salary: $90,000 - $110,000.', yr(90000, 110000), '$110,000'],
+  ['Interns receive housing support of $2,000 - $3,000 per month. Pay: $40 - $50 per hour.', hr(40, 50), TARGET],
+  ['Overtime pay: $60 - $70 per hour. Base pay: $40 - $50 per hour.', hr(40, 50), TARGET],
+  ['Budget Analyst salary: $90,000 - $110,000.', yr(90000, 110000), '$110,000'],
+  ['Housing Coordinator pay: $90,000 - $110,000 per year.', yr(90000, 110000), '$110,000'],
+  ['Base salary: $90,000 - $110,000 plus commission.', yr(90000, 110000), '$110,000'],
+  ['Commissioning Engineer salary: $90,000 - $110,000.', yr(90000, 110000), '$110,000'],
+  // qr-1b (QR1B-3): a salary or hiring budget is the base pay itself, and overtime after a range is a note, not its label.
+  ['The salary budget for this position is $90,000 - $110,000.', yr(90000, 110000), '$110,000'],
+  ['Budget: $90,000 - $110,000 per year.', yr(90000, 110000), '$110,000'],
+  ['Hiring budget for this role: $90,000 - $110,000.', yr(90000, 110000), '$110,000'],
+  ['Compensation: $70,000 - $85,000 per year, non-exempt (overtime pay applies).', yr(70000, 85000), '$85,000'],
   ...[
     'Sign-on bonus (paid after 90 days): $10,000 - $20,000',
     'Annual bonus, $10,000 - $20,000 depending on performance',
@@ -636,6 +662,20 @@ const SALARY_TABLE = [
     'Pay: $3,000 - $6,000 (relocation allowance, one-time)',
     'Salary: $10,000 - $15,000 (sign-on bonus)',
     'Compensation: $8,000 - $12,000 (relocation stipend, available on request)',
+    // r7 (AP-1): perk and extra-pay ranges alone.
+    'Perks: home office budget of $10,000 - $12,000 per year.',
+    'Annual learning budget of $10,000 - $15,000 per year',
+    'Tuition assistance of $10,000 - $20,000 per year',
+    'On-target commission of $20,000 - $40,000 per year',
+    'Interns receive housing support of $2,000 - $3,000 per month',
+    '$1,500 - $2,500 monthly housing subsidy',
+    'Overtime pay: $60 - $70 per hour',
+    'Commission: $20,000 - $40,000 per year',
+    // qr-1b (QR1B-3): a perk budget named either way, and an overtime range, are still never base pay.
+    'Annual budget for conferences of $10,000 - $15,000 per year.',
+    'We offer $10,000 - $15,000 per year as a wellness budget.',
+    'Home office budget: $10,000 - $12,000 per year',
+    'Overtime rate: $60 - $70 per hour',
   ].map((s) => [s, null, TARGET]),
 ];
 
@@ -675,11 +715,11 @@ const ADVERSARIAL_SIZE = 200_000;
 const fill = (unit) => unit.repeat(Math.ceil(ADVERSARIAL_SIZE / unit.length)).slice(0, ADVERSARIAL_SIZE);
 const ADVERSARIAL = {
   scam: ['application fee deposit fee deposit is ', 'you must pay buy send wire purchase deposit ', 'Send wire transfer notifications gift card orders cashier check ', 'buy gift cards customers scratch send the codes pay for your ', 'no application fee is required by the company deposit ', 'send you a check deposit it buy from our vendor balance ', '(gift card (wire transfer ('],
-  closed: ['this position is filled ', 'until the position the position has been filled or and ', 'this position is now filled this role is no longer the job you are looking for ', 'applications have closed now hiring ', '(this job is closed ('],
+  closed: ['this position is filled ', 'until the position the position has been filled or and ', 'this position is now filled this role is no longer the job you are looking for ', 'applications have closed now hiring ', '(this job is closed (', 'Applications closed (canApply: false Applications closed (active: false '],
   never: ['without no not clearance weekend ', 'security clearance: ', 'clearance level required: none clearance - not ', 'without clearance unable to consider will be rejected ', '(clearance (not required ('],
   language: ['(Spanish preferred (English required ', 'English proficiency required and Spanish proficiency ', 'fluent fluent Spanish Spanish required ', 'Spanish (Portuguese not required) (French ', 'Spanish not Portuguese not required, '],
   agency: ['We are hiring for our client, a bank, and seeking interns to support our client, a utility ', 'on behalf of our client, our client, hiring seeking looking for ', 'our client, a bank, we are looking to hire for our client to build ', 'seeking an intern to support our client, a utility ', 'Command Staffing Recruiting Bureau of ('],
-  salary: ['Salary: $90,000 - $110,000, bonus eligible ', '$1 - $2 ( ( ( sign-on bonus, ', 'Salary: $90,000 - $110,000 (sign-on bonus, ( ', 'Base pay $1 - $2 10% bonus target up to ', '$1 - '],
+  salary: ['Salary: $90,000 - $110,000, bonus eligible ', 'home office budget housing support subsidy tuition commission overtime $1 - ', 'budget for budget for learning budget Budget: $1 - $2 (overtime pay applies) ', '$1 - $2 ( ( ( sign-on bonus, ', 'Salary: $90,000 - $110,000 (sign-on bonus, ( ', 'Base pay $1 - $2 10% bonus target up to ', '$1 - '],
 };
 const RULES = {
   scam: (t) => riskRules({ text: t, company: 'Acme Bank' }),

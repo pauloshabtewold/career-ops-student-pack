@@ -96,7 +96,7 @@ async function cmdApprove({ paths, positionals, say, today, runner }) {
 // click the page never confirmed: the application, email or LinkedIn send may or may not have gone out. An application
 // item has no approval state: it is filled and waits for the student's submit (its summary was shown), waits to be
 // filled in a session, is blocked (the site refused the click; the student clicks or comes back to it), or was dropped
-// after that block (apply-gate.mjs drop).
+// (apply-gate.mjs drop), after a block or before any fill.
 function sayBatchStatus(batch, id, rows, say, dataDir) {
   const mine = rows.filter((r) => detailValue(r.detail, 'batch') === id);
   const itemsWith = (pred) => new Set(mine.filter(pred).map((r) => Number(detailValue(r.detail, 'item'))));
@@ -111,7 +111,7 @@ function sayBatchStatus(batch, id, rows, say, dataDir) {
   const finishReason = new Map((batch.finishYourself ?? []).map((f) => [f.link, f.reason]));
   const waiting = (n) => {
     if (!apply) return approved.has(n) ? 'approved, waiting' : batch.approved ? 'not approved' : 'waiting for approval';
-    if (dropped.has(n)) return 'blocked, then dropped (not applying)';
+    if (dropped.has(n)) return blocked.has(n) ? 'blocked, then dropped (not applying)' : 'dropped (not applying)';
     if (blocked.has(n)) return 'blocked, user clicks or comes back';
     return existsSync(join(dataDir, 'fill-plans', id, `${n}.shown.json`)) ? 'filled, waiting for submit' : 'to fill in a session';
   };

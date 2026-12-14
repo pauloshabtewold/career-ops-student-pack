@@ -4,6 +4,11 @@
 // pick [--n 20]      JSON of the newest unaudited judgment FAIL rows
 // apply <results>    consumes 'AUDIT: KEEP|WRONG | url | X.X/5 | reason' lines only (any other non-blank line refuses the
 //                    file, exit 2); WRONG rows return to Pending
+// recheck [--n 100]  every other free-rule FAIL (closed, years, degree, never word, work mode, seniority, language, agency,
+//                    citizenship, sponsorship, scam): reruns today's free rules on the row's saved job text, no model
+//                    call. A row no rule fails any more returns to Pending with no verdict, so daily-triage triages it
+//                    again on a fresh fetch; a row a rule still fails stays in Skipped, audited
+// Mirror: personal local/v2/scripts/fail-audit.mjs.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { UsageError, parseArgs, runCli, isMain } from '../lib/args.mjs';
@@ -13,10 +18,12 @@ import { LockTimeoutError, withLock } from '../lib/dir-lock.mjs';
 import { appendLines, ensureSections, formatRow, getSection, parsePipeline, parseRow, rowNoteEntries, serializePipeline } from '../lib/pipeline-md.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { load as loadJd } from '../lib/jd-store.mjs';
-import { WEAK_ONLY_REASON } from '../lib/posting-risk.mjs';
+import { WEAK_ONLY_REASON, isRisky, riskReason, riskRules } from '../lib/posting-risk.mjs';
 import { appendTsv } from '../lib/tsv.mjs';
 import { writeAtomic } from '../lib/tsv.mjs';
-import { ruleFailReason } from './daily-triage.mjs';
+import { prefsFromConfig } from '../lib/job-prefs.mjs';
+import { ruleHit } from '../lib/shared/job-filters.mjs';
+import { ruleFailReason, rowHistory } from './daily-triage.mjs';
 
 export const DEFAULT_JUDGMENT_KEYWORDS = ['grad', 'graduation', 'term', 'experience', 'level', 'start', 'clearance', 'contract', 'pay', 'location'];
 const AUDIT_HEADER = ['date', 'url', 'verdict', 'score', 'reason'];
@@ -120,6 +127,76 @@ export function fixedRuleCheck(config, dataDir) {
   };
 }
 
+// A free-rule FAIL reason as daily-triage writes it (preModel, filterRows, the scam rules); recheck takes the ones the
+// judgment pick leaves out.
+const RULE_REASON = /^rule\s/i;
+// The rules filterRows runs on a row's cells before any fetch: the work mode the location cell names, the title's level
+// and the company name of an agency. A row they dropped has no saved text, and they need none to run again.
+const CELL_RULE_REASON = /^rule (?:work-mode|seniority|agency: company name)\b/i;
+export const RECHECK_N = 100;
+
+// The free-rule FAILs pickRows never picks, so a rule fixed since (PRs 115 and 116 changed closed, scam, language,
+// agency, years and never words) would otherwise keep its wrong drops for good. Rows with saved job text, whose rules are
+// rerun on it without a fetch, and rows a cell rule dropped before any fetch, whose rule is rerun on the cells; a text
+// rule's row without saved text would take a slot every week without being read. Newest first, at most n per run, like
+// pick; each row checked is marked audited, so the next run reaches the older ones.
+export function recheckPicks(doc, { n = RECHECK_N, hasText = () => true, duplicateReason = 'first', requireTriage, ...options } = {}) {
+  const isJudgment = reasonPredicate(options);
+  const rows = [];
+  for (const line of getSection(doc, 'Skipped')?.lines ?? []) {
+    const row = parseRow(line);
+    if (!row || row.notes.has('audited')) continue;
+    const reason = (duplicateReason === 'last' ? row.notes.get('reason') : rowNoteEntries(line).find(([k]) => k === 'reason')?.[1]) ?? '';
+    if (!RULE_REASON.test(reason) || MECHANICAL.test(reason) || isJudgment(reason) || !(hasText(row.url) || CELL_RULE_REASON.test(reason))) continue;
+    rows.push({ date: row.notes.get('triaged') ?? row.notes.get('imported') ?? '', url: row.url });
+  }
+  return new Set(rows.sort((a, b) => b.date.localeCompare(a.date) || a.url.localeCompare(b.url)).slice(0, n).map((r) => r.url));
+}
+
+// Reruns stillFails(row) (the free rules on the saved text, or null) on the picked rows: a pass returns the row to
+// Pending with no reason and no triage note, so daily-triage triages it again and its fetch sees the posting as it is
+// today; a fail stays in Skipped, audited, with the rule it fails now in the audit log.
+export function recheckRules(doc, picks, today, stillFails) {
+  ensureSections(doc);
+  const sec = getSection(doc, 'Skipped');
+  const back = [];
+  const auditRows = [];
+  sec.lines = sec.lines.flatMap((line) => {
+    const row = parseRow(line);
+    if (!row || !picks.has(row.url)) return [line];
+    const rule = stillFails(row);
+    const was = rowNoteEntries(line).find(([k]) => k === 'reason')?.[1] ?? '';
+    row.notes.set('audited', today);
+    auditRows.push({ date: today, url: row.url, verdict: rule ? 'KEEP' : 'REOPEN', score: rule ? '0.0' : '', reason: (rule ? `still fails ${rule}` : `free rules pass now (was ${was})`).replace(/[|;\n\t]/g, ',') });
+    if (rule) return [formatRow(row)];
+    row.checkbox = ' ';
+    for (const k of ['reason', 'triage']) row.notes.delete(k);
+    back.push(formatRow(row));
+    return [];
+  });
+  appendLines(doc, 'Pending', back);
+  return { auditRows, reopened: back.length, kept: auditRows.length - back.length };
+}
+
+// Today's free rules on a row's saved job text: daily-triage's job-text and profile rules, then the scam and ghost rules
+// with the row's repost history (reposts=, posted=), as daily-triage passes it. A row with no saved text gets the cell
+// rules filterRows ran on it before the fetch.
+export function freeRuleCheck(config, dataDir, today) {
+  const ruleFail = ruleFailReason(config);
+  const { profile } = prefsFromConfig(config ?? {});
+  return (row) => {
+    const text = loadJd(dataDir, row.url);
+    if (!text.trim()) {
+      const hit = ruleHit({ ...row, text: '' }, profile);
+      return hit ? `rule ${hit.rule}: ${hit.reason}` : null;
+    }
+    const rule = ruleFail(row, text);
+    if (rule) return rule;
+    const risks = riskRules({ text, company: row.company, ...rowHistory(row, today) });
+    return isRisky(risks) ? riskReason(risks) : null;
+  };
+}
+
 export const AUDIT_FORMAT = 'AUDIT: KEEP|WRONG | <url> | <score>/5 | <reason>';
 export const FORMAT_HINT = `fail-audit: write one line per row you re-read to a results file, nothing else: ${AUDIT_FORMAT} (KEEP: the FAIL was right; WRONG: it was wrong, with your 0.0-5.0 score), then run fail-audit.mjs apply <results.txt>`;
 
@@ -136,7 +213,7 @@ export function parseAudit(text) {
 }
 
 async function main() {
-  const { command, positionals, flags } = parseArgs(process.argv.slice(2), { commands: ['pick', 'apply'], flags: { n: 'int' } });
+  const { command, positionals, flags } = parseArgs(process.argv.slice(2), { commands: ['pick', 'apply', 'recheck'], flags: { n: 'int' } });
   const paths = resolvePaths({ root: flags.root, dataDir: flags.dataDir });
   const config = await loadStudentConfig({ root: paths.root });
   const pipelineFile = join(paths.dataDir, 'pipeline.md');
@@ -145,6 +222,25 @@ async function main() {
     console.log(JSON.stringify(pickRows(parsePipeline(readFileSync(pipelineFile, 'utf8')), { n: flags.n ?? 20, ...auditOptions(config) }), null, 2));
     // stderr, so stdout stays plain JSON for a caller that parses it.
     console.error(FORMAT_HINT);
+    return 0;
+  }
+  if (command === 'recheck') {
+    let result;
+    try {
+      result = await withLock(pipelineFile, () => {
+        const doc = parsePipeline(readFileSync(pipelineFile, 'utf8'));
+        const picks = recheckPicks(doc, { n: flags.n ?? RECHECK_N, hasText: (url) => Boolean(loadJd(paths.dataDir, url).trim()), ...auditOptions(config) });
+        const res = recheckRules(doc, picks, today, freeRuleCheck(config, paths.dataDir, today));
+        if (!flags.dryRun) writeAtomic(pipelineFile, serializePipeline(doc));
+        return res;
+      });
+    } catch (err) {
+      if (!(err instanceof LockTimeoutError)) throw err;
+      console.error(`fail-audit: ${err.lockDir} is held by another process; pipeline.md left unchanged`);
+      return 1;
+    }
+    if (!flags.dryRun && result.auditRows.length) await appendTsv(join(paths.dataDir, 'triage-audit.tsv'), AUDIT_HEADER, result.auditRows);
+    console.log(JSON.stringify({ rechecked: result.auditRows.length, reopened: result.reopened, kept: result.kept }));
     return 0;
   }
   if (positionals.length !== 1) throw new UsageError('usage: fail-audit.mjs apply <results.txt>');

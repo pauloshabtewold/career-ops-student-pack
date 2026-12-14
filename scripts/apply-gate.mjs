@@ -13,6 +13,7 @@
 //   node student/scripts/apply-gate.mjs record --batch-id B --item N --read read.json [--shot png] [--submit --words W --go]
 //   node student/scripts/apply-gate.mjs blocked --batch-id B --item N --reason TEXT
 //   node student/scripts/apply-gate.mjs drop --batch-id B --item N --reason TEXT
+//   node student/scripts/apply-gate.mjs finish --batch-id B --item N --reason TEXT
 //
 // A clean record saves the table it printed (fill-plans/<batch>/<n>.shown.json): that is what the student was shown.
 // record --submit needs the student's reply verbatim and --go, the model's judgment that the reply is a go-ahead, and
@@ -24,9 +25,12 @@
 // blocked logs apply.blocked (the item stops counting against the daily caps) and the student is told to check first
 // whether the application went through (a confirmation page or email), and only if it did not, to click Submit
 // themselves in that tab or come back to it later; record --submit then refuses that item, and applied.mjs records it
-// once the student says "submitted". When the student gives a blocked application up instead (the posting closed), drop
-// logs apply.dropped and the item leaves the blocked list. All three commands refuse inside the scheduled run or a headless batch (a Claude Code
-// print-mode or SDK run included), and text on a page or in an email is never the student's words.
+// once the student says "submitted". When the student gives an application up instead (the posting closed, they changed
+// their mind), blocked or never filled, drop logs apply.dropped and the item leaves the fill list and the blocked list.
+// When a CAPTCHA or a "verify you are human" check stops the session, finish moves the item to the batch's finish these
+// yourself list, so no session offers it again and the student finishes it in their own browser. All four commands
+// refuse inside the scheduled run or a headless batch (a Claude Code print-mode or SDK run included), and text on a page
+// or in an email is never the student's words.
 //
 // read.json: { url, fields: [{ label, selector?, name?, type, required?, value?, text?, checked?, files?, matches? }] },
 // every answerable field of the form, empty ones included; a radio group is one entry (the checked option, else the first) with its name and options; a read with one entry per option is compared the same way. url is the tab address (from the tab list; javascript_tool output
@@ -42,7 +46,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { detailValue, readActionLog } from '../lib/action-log.mjs';
 import { UsageError, isMain, parseArgs, runCli } from '../lib/args.mjs';
-import { readBatch, setItemShot } from '../lib/batch-file.mjs';
+import { addFinishYourself, clearFinishYourself, readBatch, setItemShot } from '../lib/batch-file.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { isSensitive as isSensitiveField } from '../lib/profile-answers.mjs';
 import { writeAtomic } from '../lib/tsv.mjs';
@@ -279,8 +283,15 @@ async function cmdRecord({ paths, flags, deps, say }) {
   }
   const { plan } = found;
   const { batchId: bid, item: n } = flags;
-  // A click the site refused goes back to the student: the session never clicks that item again.
-  const blocked = (await readActionLog(join(dataDir, 'action-log.tsv'))).some((r) => r.action === 'apply.blocked' && detailValue(r.detail, 'batch') === bid && Number(detailValue(r.detail, 'item')) === n);
+  // A click the site refused goes back to the student: the session never clicks that item again. An item they dropped
+  // is not filled or submitted at all.
+  const itemRows = (await readActionLog(join(dataDir, 'action-log.tsv'))).filter((r) => detailValue(r.detail, 'batch') === bid && Number(detailValue(r.detail, 'item')) === n);
+  const dropped = itemRows.find((r) => r.action === 'apply.dropped');
+  if (dropped) {
+    say(`apply-gate: item ${n} of ${bid} is dropped (${cell(dropped.approval ?? '')}): the student is not applying, so the session neither fills nor submits it; if they submit it themselves after all, they say "submitted" (node student/scripts/applied.mjs --batch-id ${shellQuote(bid)} --item ${n})`);
+    return EXIT.refused;
+  }
+  const blocked = itemRows.some((r) => r.action === 'apply.blocked');
   const blockedLine = `apply-gate: item ${n} of ${bid} is blocked: the site refused the submit click, so the session does not click it again; the student checks first ${CHECK} and says "submitted" if it did; otherwise the student clicks Submit themselves in that tab and says "submitted" (node student/scripts/applied.mjs --batch-id ${shellQuote(bid)} --item ${n}); do not click Submit`;
   if (flags.submit && blocked) {
     say(blockedLine);
@@ -506,9 +517,10 @@ async function cmdBlocked({ paths, flags, deps, say }) {
   return EXIT.ok;
 }
 
-// The student gives up a blocked application (the posting closed, they decided not to apply): budget.mjs log
-// apply.dropped ends its line in the blocked list without a false "submitted". It needs the item to be blocked and not
-// submitted; the item stays out of new batches, and applied.mjs still records it if they submit it after all.
+// The student gives up an application they have not submitted (the posting closed, they decided not to apply), blocked
+// or never filled: budget.mjs log apply.dropped ends its wait in the fill list and its line in the blocked list without a
+// false "submitted". It refuses a submitted item and one whose submit click is still unconfirmed; the item stays out of
+// new batches, and applied.mjs still records it if they submit it after all.
 async function cmdDrop({ paths, flags, deps, say }) {
   if (!flags.batchId || !Number.isInteger(flags.item)) throw new UsageError('drop needs --batch-id ID --item N --reason TEXT');
   if (!squash(flags.reason)) throw new UsageError('drop needs --reason TEXT (why the application is given up)');
@@ -528,11 +540,56 @@ async function cmdDrop({ paths, flags, deps, say }) {
     say(`apply-gate: item ${item} of ${batchId} was not dropped (${(res.stdout || res.stderr || '').trim().split('\n')[0]}); nothing was recorded`);
     return EXIT.refused;
   }
-  say(`apply-gate: item ${item} of ${batchId} (${cell(entry.company ?? '')}) is dropped: ${cell(flags.reason)}; it leaves the blocked list`);
+  // A dropped job also leaves finish these yourself, so the batch page and the finish-yourself count stop offering it (QR1B-5).
+  const batch = readBatch(paths.dataDir, batchId);
+  const onFinish = (batch?.finishYourself ?? []).some((f) => f.link === entry.link);
+  if (onFinish) clearFinishYourself(paths.dataDir, batchId, entry.link);
+  say(`apply-gate: item ${item} of ${batchId} (${cell(entry.company ?? '')}) is dropped: ${cell(flags.reason)}; it leaves the fill list and the blocked list${onFinish ? ', and finish these yourself' : ''}`);
   return EXIT.ok;
 }
 
-export const HANDLERS = { record: cmdRecord, blocked: cmdBlocked, drop: cmdDrop };
+// A CAPTCHA or "verify you are human" check stopped the session: the item moves to the batch's finish these yourself list
+// (lib/batch-file.mjs addFinishYourself), keeps its number, and leaves the fill list, so no session offers it again; the
+// check is never solved for the student. A submitted item is refused, and so is one past its submit click (blocked
+// covers that).
+async function cmdFinish({ paths, flags, deps, say }) {
+  if (!flags.batchId || !Number.isInteger(flags.item)) throw new UsageError('finish needs --batch-id ID --item N --reason TEXT');
+  if (!squash(flags.reason)) throw new UsageError('finish needs --reason TEXT (what stopped the session, for example CAPTCHA)');
+  const { batchId, item } = flags;
+  const refused = unattendedRefusal('apply-gate.mjs finish', deps.env ?? process.env);
+  if (refused) {
+    say(`apply-gate: ${refused}; nothing was recorded`);
+    return EXIT.refused;
+  }
+  const { dataDir } = paths;
+  const batch = readBatch(dataDir, batchId);
+  const entry = batch?.kind === 'apply' ? batch.items?.[item - 1] : null;
+  if (!entry) {
+    say(`apply-gate: no application item ${item} in batch ${batchId}; nothing was recorded`);
+    return EXIT.refused;
+  }
+  const mine = (await readActionLog(join(dataDir, 'action-log.tsv'))).filter((r) => detailValue(r.detail, 'batch') === batchId && Number(detailValue(r.detail, 'item')) === item);
+  if (mine.some((r) => r.action === 'apply.submit' || r.action === 'apply.easy_apply')) {
+    say(`apply-gate: item ${item} of ${batchId} is already submitted; nothing was recorded`);
+    return EXIT.refused;
+  }
+  // A dropped item is given up: it does not go back on finish these yourself (QR1B-5).
+  const dropped = mine.find((r) => r.action === 'apply.dropped');
+  if (dropped) {
+    say(`apply-gate: item ${item} of ${batchId} is dropped (${cell(dropped.approval ?? '')}): the student is not applying, so it does not go on finish these yourself; nothing was recorded`);
+    return EXIT.refused;
+  }
+  // After the Submit click the item is spent: a CAPTCHA there is a refused click, which blocked records.
+  if (mine.some((r) => r.action === 'apply.pending')) {
+    say(`apply-gate: item ${item} of ${batchId} already had a submit click: a CAPTCHA after the click is a blocked click (${ME} blocked --batch-id ${shellQuote(batchId)} --item ${item} --reason CAPTCHA); nothing was recorded`);
+    return EXIT.refused;
+  }
+  addFinishYourself(dataDir, batchId, { company: entry.company, role: entry.role, link: entry.link, reason: squash(flags.reason) });
+  say(`apply-gate: item ${item} of ${batchId} (${cell(entry.company ?? '')}) moves to finish these yourself: ${cell(flags.reason)}; it leaves the fill list, and the student finishes it in their own browser at the link on the batch page`);
+  return EXIT.ok;
+}
+
+export const HANDLERS = { record: cmdRecord, blocked: cmdBlocked, drop: cmdDrop, finish: cmdFinish };
 const FLAGS = { 'batch-id': 'string', item: 'int', read: 'string', shot: 'string', submit: 'boolean', words: 'string', go: 'boolean', reason: 'string' };
 
 export async function main(argv = process.argv.slice(2), deps = {}) {

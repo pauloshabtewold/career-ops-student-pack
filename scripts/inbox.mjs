@@ -6,6 +6,8 @@
 // (lib/handshake-links.mjs resolveTracked). A failed lookup leaves the link as it was. deps.trackFetch replaces fetch.
 // Usage: inbox.mjs --backend connector --input F | paste --file F | gmail-plugin
 //                  [--root R] [--data-dir D] [--today YYYY-MM-DD] [--dry-run] [--propose-only] [--resolve] [--classify-outcomes]
+//                  [--since EPOCH_SECONDS]
+// Mail older than inbox_lookback_days is skipped, unless --since (the inbox pass's search start) reaches further back.
 // --resolve looks each alert job up on the employer's own public board (Greenhouse, Lever or Ashby), so the row can
 // reach Pending with the employer's URL; it reads robots.txt first and makes at most RESOLVE_LOOKUPS requests per run.
 // Status changes go only through upstream set-status.mjs, always with --row: a bare tracker number is refused (exit 3)
@@ -529,7 +531,7 @@ function persist({ paths, flags, out, fresh, seenFile }) {
 
 // Returns the exit code and the counts the scheduled inbox pass puts in its digest line.
 export async function runInbox(argv, deps = {}) {
-  const { flags } = parseArgs(argv, { flags: { backend: 'string', input: 'string', file: 'string', 'propose-only': 'boolean', resolve: 'boolean', 'classify-outcomes': 'boolean' } });
+  const { flags } = parseArgs(argv, { flags: { backend: 'string', input: 'string', file: 'string', 'propose-only': 'boolean', resolve: 'boolean', 'classify-outcomes': 'boolean', since: 'int' } });
   const print = deps.out ?? ((l) => console.log(l));
   const runner = deps.runner ?? defaultRunner;
   const paths = resolvePaths({ root: flags.root, dataDir: flags.dataDir });
@@ -546,7 +548,10 @@ export async function runInbox(argv, deps = {}) {
   const messages = loadMessages(backend, flags);
   const limits = effectiveLimits(config ?? {}).values;
   const clock = createClock({ today: flags.today, timezone: config?.timezone });
-  const cutoff = clock.now().getTime() - limits.inbox_lookback_days * DAY_MS;
+  // --since (epoch seconds) is the inbox pass's search start: a pass after days with the computer off searches back to its
+  // last pass, so the mail it hands over may be older than the lookback and is still read (SC-1).
+  const lookback = clock.now().getTime() - limits.inbox_lookback_days * DAY_MS;
+  const cutoff = Number.isInteger(flags.since) ? Math.min(lookback, flags.since * 1000) : lookback;
   const seenFile = join(paths.dataDir, '.student-inbox-seen');
   const seen = new Set(existsSync(seenFile) ? readFileSync(seenFile, 'utf8').split('\n').map((l) => l.trim()).filter(Boolean) : []);
   const assessmentDomains = deps.assessmentDomains ?? loadMerged(config?.presets ?? [])?.assessment_domains ?? [];

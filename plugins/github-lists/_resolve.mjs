@@ -109,8 +109,60 @@ export function locOverlap(a, b) {
   return [...locTokens(a)].some((t) => tb.has(t));
 }
 
-export function pickPosting(candidates, title, location) {
+// The cities a location names, for the guessed-board check: each place of a list ("New York, NY; Austin, TX") read up
+// to its first comma, with work-mode, country, state-code and filler words dropped ("Hybrid - Chicago, IL" is chicago,
+// "Austin TX" is austin, "Remote in USA" and "Multiple Locations" name none). A few metro names everyone abbreviates
+// map to their cities, so "NYC" is new york and "Bay Area" (bay, once "area" is dropped) the bay cities. Whole city names are compared, so a shared
+// state code ("Dallas, TX" and "Austin, TX") or a word inside another name ("York, PA" in "New York, NY") never fits.
+// Short forms are spelled out first ("St. Louis" is saint louis, "Ft. Worth" fort worth, "Mt. Laurel" mount laurel), a
+// Workday-style "US-NY-New York" is read as its city, and the five boroughs are new york (QR2-9).
+const BAY_AREA = ['san francisco', 'oakland', 'san jose', 'berkeley', 'palo alto', 'mountain view', 'sunnyvale', 'menlo park', 'redwood city', 'cupertino', 'fremont', 'san mateo', 'south san francisco'];
+const CITY_ALIAS = new Map([
+  ['nyc', ['new york']], ['new york city', ['new york']], ['manhattan', ['new york']], ['sf', BAY_AREA], ['san fran', ['san francisco']],
+  ['bay', BAY_AREA], ['sf bay', BAY_AREA], ['san francisco bay', BAY_AREA], ['silicon valley', BAY_AREA],
+  ['la', ['los angeles']], ['dc', ['washington']], ['washington dc', ['washington']], ['washington d c', ['washington']], ['philly', ['philadelphia']],
+  ['brooklyn', ['new york']], ['queens', ['new york']], ['bronx', ['new york']], ['the bronx', ['new york']], ['staten island', ['new york']],
+]);
+const SHORT_WORD = new Map([['st', 'saint'], ['ft', 'fort'], ['mt', 'mount']]);
+// "US-NY-New York", "USA-TX-Fort Worth": a country code, a state code, then the city.
+const CODED_PLACE = /^\s*[a-z]{2,3}-([a-z]{2})-([^-]+)$/;
+const STATE_CODES = new Set('al ak az ar ca co ct de dc fl ga hi id il in ia ks ky la me md ma mi mn ms mo mt ne nv nh nj nm ny nc nd oh ok or pa ri sc sd tn tx ut vt va wa wv wi wy'.split(' '));
+const PLACE_FILLER = new Set(['hq', 'headquarters', 'remote', 'hybrid', 'onsite', 'on', 'site', 'office', 'in', 'person', 'multiple', 'various', 'several', 'location', 'locations', 'area', 'greater', 'metro', 'metropolitan', 'region', 'us', 'usa', 'u', 's', 'united', 'states', 'america', 'anywhere', 'nationwide', 'flexible', 'only', 'based', 'work', 'from', 'home']);
+function citiesIn(s) {
+  const out = new Set();
+  for (const raw of String(s ?? '').toLowerCase().replace(/\([^)]*\)/g, ' ').split(/[;|/]|\s+or\s+|\s+and\s+/)) {
+    const coded = CODED_PLACE.exec(raw);
+    const place = coded && STATE_CODES.has(coded[1]) ? coded[2] : raw.split(',')[0];
+    // The trailing state code goes before the short forms are spelled out, so "Bozeman MT" is Montana, not mount (QR3-10).
+    const words = place.replace(/[^a-z]+/g, ' ').split(' ').filter((w) => w && !PLACE_FILLER.has(w));
+    if (words.length > 1 && STATE_CODES.has(words.at(-1))) words.pop();
+    for (let i = 0; i < words.length; i++) words[i] = SHORT_WORD.get(words[i]) ?? words[i];
+    const city = words.join(' ');
+    if (!city || (words.length === 1 && STATE_CODES.has(city) && !CITY_ALIAS.has(city))) continue;
+    for (const c of CITY_ALIAS.get(city) ?? [city]) out.add(c);
+  }
+  return out;
+}
+
+// Whether a board posting's location can be the one the row names. A posting with no location, or a row that names no
+// city (empty, "United States", "Hybrid", "Multiple Locations"), proves nothing either way, except that a remote row
+// needs a remote posting. A posting that names no city fits unless it is remote and the row names a city. Otherwise
+// the two must share a city.
+export function locationFits(loc, location) {
+  if (!String(loc ?? '').trim() || !String(location ?? '').trim()) return true;
+  const rowCities = citiesIn(location);
+  if (!rowCities.size) return !/\bremote\b/i.test(location) || /\bremote\b/i.test(loc);
+  const boardCities = citiesIn(loc);
+  if (!boardCities.size) return !/\bremote\b/i.test(loc);
+  return [...boardCities].some((c) => rowCities.has(c));
+}
+
+// guessed: the board was found by a slug guessed from the company name, so it may be another company of the same name
+// (a one-word name like Mercury). A title match alone is then not enough: a posting whose location does not fit the
+// row's is declined (FD-4), even when it is the only match.
+export function pickPosting(candidates, title, location, { guessed = false } = {}) {
   let hits = candidates.filter((j) => j.url && titlesMatch(j.title, title));
+  if (guessed) hits = hits.filter((j) => locationFits(j.loc, location));
   if (hits.length > 1 && location) {
     const near = hits.filter((j) => locOverlap(j.loc, location));
     hits = near.length ? near : hits;
@@ -242,7 +294,7 @@ export function createResolver({ fetch, sleep = (ms) => new Promise((r) => setTi
       for (const k of ['greenhouse', 'lever', 'ashby']) {
         const jobs = await board(k, slug);
         if (!jobs) continue;
-        const hit = pickPosting(jobs, title, location);
+        const hit = pickPosting(jobs, title, location, { guessed: true });
         if (hit) return { url: hit.url, how: `board-${k}` };
       }
     }

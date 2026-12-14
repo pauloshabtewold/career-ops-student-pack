@@ -162,7 +162,7 @@ test('RS-6 upload names keep letters that do not decompose to ASCII and skip a n
     ['Casey Placeholder, III', 'Casey_Placeholder_resume.pdf'],
     ['王小明', '王小明_resume.pdf'],
     ['김 민준', '김_민준_resume.pdf'],
-    ['José María de la Cruz', 'Jose_Cruz_resume.pdf'],
+    ['José María de la Cruz', 'Jose_de_la_Cruz_resume.pdf'],
     ['', 'resume.pdf'],
   ];
   for (const [name, file] of cases) assert.equal(resumeFileName(name), file, name);

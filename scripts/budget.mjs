@@ -143,8 +143,12 @@ const CHECKABLE = [
 // in the student's own Chrome: the same compare-and-set, and it counts as that send until the send is logged.
 // apply.blocked releases an apply.pending row whose click the site refused (logged by apply-gate.mjs blocked);
 // apply.dropped ends the wait of such a blocked item the student gave up on (logged by apply-gate.mjs drop).
-const OBSERVED = ['apply.form_ok', 'linkedin.accept', 'linkedin.reply', 'linkedin.declined', 'apply.track-confirm', 'apply.policy', 'batch.approve', 'apply.pending', 'apply.blocked', 'apply.dropped', 'gmail.pending', 'linkedin.pending'];
+// linkedin.skipped and linkedin.closed are logged by scripts/linkedin-send.mjs pending when the profile page refused an
+// item: skipped keeps it out of linkedin-send next for the rest of that day, so the items behind it go; closed ends it
+// for good (a connection request to someone already a 1st-degree connection), so it counts as used like a send (AI-2).
+const OBSERVED = ['apply.form_ok', 'linkedin.accept', 'linkedin.reply', 'linkedin.declined', 'apply.track-confirm', 'apply.policy', 'batch.approve', 'apply.pending', 'apply.blocked', 'apply.dropped', 'gmail.pending', 'linkedin.pending', 'linkedin.skipped', 'linkedin.closed'];
 const PENDING = ['apply.pending', 'gmail.pending', 'linkedin.pending'];
+const CLOSED = ['linkedin.closed'];
 // Send kinds. The outreach ones need a logged, unused approved batch item; a follow-up is checked as apply.followup and
 // as its channel (gmail.send with --followup) with the same batch item, and both checks run before either is logged.
 // The apply ones need the student's reply, judged a go (--go), on the pending row instead (no batch approval).
@@ -518,12 +522,12 @@ function gapOrOk({ group, rows, nowMs, remainingFrom }) {
 
 const listOf = (text) => String(text ?? '').split(',').map((n) => Number(n.trim())).filter(Number.isInteger);
 
-// True only when a logged batch.approve for batchId lists item and no send or pending row was logged yet for that batch-id
-// and item. One function serves every send kind, so an approval is spent once in total, across kinds.
+// True only when a logged batch.approve for batchId lists item and no send, pending or closed row was logged yet for that
+// batch-id and item. One function serves every send kind, so an approval is spent once in total, across kinds.
 export function approvedItem(rows, batchId, item) {
   if (!batchId || !Number.isInteger(item)) return false;
   const approved = rows.some((r) => r.action === 'batch.approve' && detailValue(r.detail, 'batch') === batchId && listOf(detailValue(r.detail, 'items')).includes(item));
-  const used = rows.some((r) => (SEND_KINDS.includes(r.action) || PENDING.includes(r.action)) && detailValue(r.detail, 'batch') === batchId && Number(detailValue(r.detail, 'item')) === item);
+  const used = rows.some((r) => (SEND_KINDS.includes(r.action) || PENDING.includes(r.action) || CLOSED.includes(r.action)) && detailValue(r.detail, 'batch') === batchId && Number(detailValue(r.detail, 'item')) === item);
   return approved && !used;
 }
 
@@ -1024,9 +1028,9 @@ const overCapNote = (reason) => ` (over cap: ${reason}; the student clicked Subm
 // apply.pending, logged right before the submit click: the student's reply (--approval) and the model's judgment that it
 // is a go-ahead (--go) must pass the shared submitApprovalRefusal, the item must not be submitted or mid-submit already, and the daily submit ceiling must still
 // allow one more, so two submits of different items never both pass the last daily slot. --kind names the send kind
-// (apply.submit by default, apply.easy_apply for Easy Apply). An item with an apply.blocked row is refused: the session
-// never clicks it again, and only applied.mjs, after the student clicked Submit themselves, passes --user-clicked; their
-// own click is the approval there, so --user-clicked needs no --go.
+// (apply.submit by default, apply.easy_apply for Easy Apply). An item with an apply.blocked or apply.dropped row is
+// refused: the session never clicks it again, and only applied.mjs, after the student clicked Submit themselves, passes
+// --user-clicked; their own click is the approval there, so --user-clicked needs no --go.
 function logPending(env) {
   const { flags, config, session, clock } = env;
   const kind = flags.kind ?? 'apply.submit';
@@ -1040,6 +1044,9 @@ function logPending(env) {
   const gate = (rows) => {
     if (itemSpent(rows, key)) return `refused: item ${flags.item} of batch ${flags.batchId} is already submitted or mid-submit`;
     if (!flags.userClicked && rows.some((r) => r.action === 'apply.blocked' && itemKey(r) === key)) return `refused: item ${flags.item} of batch ${flags.batchId} is blocked: the site refused the session's submit click, so the student clicks Submit themselves and says "submitted" (applied.mjs); do not click Submit`;
+    // A dropped item (apply-gate.mjs drop, blocked first or not) is never clicked by the session either (QR1B-4).
+    const dropped = rows.find((r) => r.action === 'apply.dropped' && itemKey(r) === key);
+    if (!flags.userClicked && dropped) return `refused: item ${flags.item} of batch ${flags.batchId} is dropped (${dropped.approval ?? ''}): the student is not applying, so the session neither fills nor submits it; if they submit it themselves after all, they say "submitted" (applied.mjs); do not click Submit`;
     return null;
   };
   // The daily, per-company and Easy Apply caps are re-checked on the fresh rows under the lock, so two sessions never
@@ -1093,10 +1100,12 @@ async function logBlocked({ flags, file, mkRow }) {
   });
 }
 
-// apply.dropped, logged by apply-gate.mjs drop when the student decides not to finish a blocked application (the
-// posting closed, they changed their mind): the item needs an apply.blocked row, no send row and no earlier
-// apply.dropped row. It only ends the item's line in the blocked list; the item stays unspent and its posting is still
-// not prepared again. The reason goes in the row's free-text approval column.
+// apply.dropped, logged by apply-gate.mjs drop when the student decides not to finish an application they have not
+// submitted (the posting closed, they changed their mind), blocked or never filled: the item needs no send row, no
+// earlier apply.dropped row and no submit click still in flight (a pending row no blocked row released: that click may
+// have gone through, so it is checked first). It ends the item's wait in the fill list and its line in the blocked list;
+// the item stays unspent and its posting is still not prepared again. The reason goes in the row's free-text approval
+// column.
 async function logDropped({ flags, file, mkRow }) {
   if (!flags.batchId || !Number.isInteger(flags.item)) throw new UsageError('apply.dropped needs --batch-id and --item of the application item');
   if (flags.dryRun) {
@@ -1113,8 +1122,9 @@ async function logDropped({ flags, file, mkRow }) {
       return EXIT.refused;
     };
     if (mine.some((r) => APPLY_SENDS.includes(r.action))) return refuse('is already logged as submitted');
-    if (!mine.some((r) => r.action === 'apply.blocked')) return refuse('is not blocked');
     if (mine.some((r) => r.action === 'apply.dropped')) return refuse('is already dropped');
+    const released = releasedPending(rows);
+    if (mine.some((r) => r.action === 'apply.pending' && !released.has(r))) return refuse('has a submit click that was never confirmed or marked blocked; check whether it went through first');
     const reason = String(flags.reason ?? '').replace(/[;=\t\r\n]+/g, ' ').trim().slice(0, 200);
     const row = mkRow('apply.dropped', { target: flags.target ?? '', company: flags.company ?? '', detail: [`batch=${flags.batchId}`, `item=${flags.item}`].join(';'), approval: reason });
     if (!existsSync(file) || statSync(file).size === 0) writeFileSync(file, `${LOG_HEADER.join('\t')}\n`);

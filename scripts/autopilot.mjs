@@ -101,6 +101,17 @@ export async function blockedApply(dataDir) {
   return out;
 }
 
+// Links of apply batch items the student dropped (an apply.dropped row, apply-gate.mjs drop). They stay in waitingLinks,
+// so the posting is not prepared again, but nothing waits on them: the rank line does not count them as waiting.
+export function droppedLinks(dataDir, rows) {
+  const out = new Set();
+  for (const r of rows.filter((x) => x.action === 'apply.dropped')) {
+    const link = readBatch(dataDir, detailValue(r.detail, 'batch') ?? '')?.items?.[Number(detailValue(r.detail, 'item')) - 1]?.link;
+    if (link) out.add(linkKey(link));
+  }
+  return out;
+}
+
 // The posting key from lib/url-key.mjs (query ids such as gh_jid kept, tracking parameters dropped); a link it cannot
 // parse is compared as its trimmed, lowercased text.
 export const linkKey = (url) => urlKey(url) ?? String(url ?? '').trim().replace(/\/+$/, '').toLowerCase();
@@ -410,7 +421,9 @@ export async function autopilot({ paths, today, deps = {} }) {
   let cap = dailyCap(config);
   await step('rank', async () => {
     cap = dailyCap(config);
-    const waitingSet = waitingLinks(paths.dataDir, await readActionLog(join(paths.dataDir, 'action-log.tsv')));
+    const actionRows = await readActionLog(join(paths.dataDir, 'action-log.tsv'));
+    const waitingSet = waitingLinks(paths.dataDir, actionRows);
+    const dropped = droppedLinks(paths.dataDir, actionRows);
     // The list is ranked at the daily count (so the role mix holds at that count); spares follow it, so a row already
     // waiting, kept out, held or closed at the live check gives its slot to the next one. fill-plan stops at the count.
     const ranked = JSON.parse(child('rank-queue.mjs', ['--json', '--n', String(cap), '--spares', String(cap + waitingSet.size + keptOutCount(paths.dataDir))]) || '[]');
@@ -419,14 +432,15 @@ export async function autopilot({ paths, today, deps = {} }) {
     // digest names it with the guided offer.
     const kept = fresh.map((r) => ({ r, why: keptOutReason(paths.dataDir, r.url, today) })).filter((k) => k.why);
     rows = fresh.filter((r) => !kept.some((k) => k.r === r));
-    const already = ranked.length - fresh.length;
+    const gaveUp = ranked.filter((r) => dropped.has(linkKey(r.url))).length;
+    const already = ranked.length - fresh.length - gaveUp;
     const keptLine = (r, why) => {
       if (why === NO_JOB_TEXT) return `kept out: ${r.company} (${r.url}): no job text found; ${KEPT_OUT_OFFER}`;
       if (NO_SUBMIT_REASONS.includes(why)) return finishGuide(r.company, r.url, why);
       return `finish these yourself: ${r.company} (${r.url}): ${why}; apply on the page yourself, or ${KEPT_OUT_OFFER}`;
     };
     const keptLines = kept.map(({ r, why }) => keptLine(r, why));
-    return [`${Math.min(rows.length, cap)} row(s) ranked for today${rows.length > cap ? ` (${rows.length - cap} spare)` : ''}${already ? `; ${already} already waiting for your approval` : ''}${kept.length ? `; ${kept.length} kept out` : ''}`, ...keptLines];
+    return [`${Math.min(rows.length, cap)} row(s) ranked for today${rows.length > cap ? ` (${rows.length - cap} spare)` : ''}${already ? `; ${already} already waiting for your approval` : ''}${gaveUp ? `; ${gaveUp} dropped earlier` : ''}${kept.length ? `; ${kept.length} kept out` : ''}`, ...keptLines];
   });
   if (rows.length) await step('read forms', () => readForms({ paths, today, rows: rows.slice(0, cap), gateOpen: readGateOpen(config, record, 'form'), deps }));
   await step('prepare applications', () => prepareApplications({ paths, today, child, rows, cap }));
