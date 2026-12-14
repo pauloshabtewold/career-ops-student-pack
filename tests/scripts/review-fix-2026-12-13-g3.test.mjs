@@ -107,7 +107,7 @@ const FX_URL = 'https://job-boards.greenhouse.io/initech/jobs/7005';
 const NO_URL_HEAD = ['| # | Date | Company | Role | Score | Status | PDF | Report | Notes |', '|---|---|---|---|---|---|---|---|---|'];
 const fxRun = (tracker) => async (script, args) => {
   if (script === 'reserve-report-num.mjs') return { code: 0, stdout: args.length ? '' : '011\n', stderr: '' };
-  if (script === 'merge-tracker.mjs') return { code: 0, stdout: '🔄 Update: #5 Initech — Software Engineer Intern (', stderr: '' };
+  if (script === 'merge-tracker.mjs') return { code: 0, stdout: '🔄 Update: #5 Initech \u2014 Software Engineer Intern (', stderr: '' };
   if (script === 'set-status.mjs') writeFileSync(tracker, readFileSync(tracker, 'utf8').replace('| Evaluated |', '| Applied |'));
   return { code: 0, stdout: '', stderr: '' };
 };
