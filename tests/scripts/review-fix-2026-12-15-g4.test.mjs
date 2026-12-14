@@ -137,7 +137,7 @@ test('OU-2 an address that is not the saved profile is skipped for today, so nex
   }
 });
 
-test('OU-2 a saved member-id link that lands on the person’s own address is taken; another person’s page is not', async () => {
+test("OU-2 a saved member-id link that lands on the person's own address is taken; another person's page is not", async () => {
   const saved = 'https://www.linkedin.com/in/ACoAABcdEfGh123/';
   const card = (name) => ({ url: 'https://www.linkedin.com/in/contact-alpha-42/', text: `Home\n${name}\nEngineer\n· 2nd\nConnect More\nAbout` });
   assert.equal(sameProfile('https://www.linkedin.com/in/acoaabcdefgh123/', card(A), A), true);
@@ -185,7 +185,7 @@ async function poll(r, message, today) {
   return { code, text: lines.join('\n'), calls };
 }
 
-test('OU-4 an interviewer’s second reply is answered with a reply, never left for a referral ask no planner drafts', async () => {
+test("OU-4 an interviewer's second reply is answered with a reply, never left for a referral ask no planner drafts", async () => {
   const r = makeRoot({ config: 'outreach:\n  school: "State University"\n' });
   try {
     r.write('cv.md', '# Sam Placeholder\n\n- Built a Python service\n');
@@ -207,7 +207,7 @@ test('OU-4 an interviewer’s second reply is answered with a reply, never left 
   }
 });
 
-test('OU-6 an interview invite from a tracked company’s own address is left to the inbox step; an untracked one is still answered', async () => {
+test("OU-6 an interview invite from a tracked company's own address is left to the inbox step; an untracked one is still answered", async () => {
   for (const tracked of [true, false]) {
     const r = makeRoot({ config: 'outreach:\n  school: "State University"\n' });
     try {
