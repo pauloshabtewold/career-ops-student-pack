@@ -45,7 +45,8 @@ const INBOX_DEADLINE_MARGIN_MS = 60 * 1000;
 const agentFlagsFor = ({ agent, agentPath, claude }) => (agentPath ? ['--agent', agent, '--agent-path', agentPath] : claude ? ['--claude', claude] : []);
 
 export const MISSED_FILE = '.missed-runs.txt';
-// The start of both lines daily.mjs prints when it stops early (a config parse error, a failed lock or snapshot).
+// The start of both lines daily.mjs prints when it stops early: a config parse error or a setup error (main), or an error
+// inside the locked run, such as a failed snapshot. A held lock prints its own line ("another run is in progress").
 export const DAILY_STOPPED_LINE = 'student-daily: stopped';
 
 // The autopilot runs on every non-manual schedule once setup is done. Setup records chrome_in_schedule with the schedule
@@ -179,6 +180,12 @@ function failedStepLines({ dataDir, today, failed, out }) {
   }
 }
 
+// What the stop line says about the rest of the day: daily.mjs stopped before writing its digest, which can be before its
+// feeds and merge (a config or snapshot error) or after some of them (an error while building the digest), but this
+// wrapper still starts the inbox pass, daily triage and autopilot after it when the config turns them on, and their
+// lines and spend show the same day.
+const STOPPED_TAIL = 'it stopped before its digest, so its feeds and merge may not have run; the inbox pass, triage and autopilot still run when turned on';
+
 // daily.mjs stopped before its digest, so the day would otherwise have no digest and the health line nothing to read;
 // one it already wrote (it always has a Failures section) is kept as it is. A digest whose sections are only ones other
 // steps appended (the hourly job's Hourly section, which can come before the daily run) gets the stop line under its
@@ -189,7 +196,7 @@ function stoppedDigest({ dataDir, today, why, out }) {
     const headings = readFileSync(file, 'utf8').match(/^## .*$/gm) ?? [];
     if (!headings.length || headings.includes('## Failures')) return;
     try {
-      appendDigestLines({ dataDir, today, heading: 'Failures', lines: [`daily run: ${why}; nothing else in the daily run ran`] });
+      appendDigestLines({ dataDir, today, heading: 'Failures', lines: [`daily run: ${why}; ${STOPPED_TAIL}`] });
     } catch (err) {
       out(`scheduled: digest line not written (${oneLine(err.message)})`);
     }
@@ -197,7 +204,7 @@ function stoppedDigest({ dataDir, today, why, out }) {
   }
   try {
     mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(file, [`# Student daily run ${today}`, '', '## Failures', `- daily run: ${why}; nothing else in the daily run ran`, ''].join('\n'));
+    writeFileSync(file, [`# Student daily run ${today}`, '', '## Failures', `- daily run: ${why}; ${STOPPED_TAIL}`, ''].join('\n'));
   } catch (err) {
     out(`scheduled: digest not written (${oneLine(err.message)})`);
   }

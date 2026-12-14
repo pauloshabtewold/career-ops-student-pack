@@ -33,7 +33,7 @@ import { HANDSHAKE_SEARCH_URL, awaitsHandshakeLink } from '../lib/handshake-link
 import { appendLines, ensureSections, formatRow, getSection, parsePipeline, parseRow, serializePipeline } from '../lib/pipeline-md.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { recruitingCycleStart } from '../lib/presets.mjs';
-import { politeFetch } from '../lib/robots.mjs';
+import { ROBOTS_REFUSAL_HEADER, ROBOTS_UNREACHABLE, politeFetch } from '../lib/robots.mjs';
 import { blacklistDomains } from '../lib/shared/board-proposals.mjs';
 import { CYCLE_START_RE, DEFAULT_CYCLE_START, companyTitleKey, cycleStart as cycleFromDay, parseTracker, trackerIndex } from '../lib/shared/job-filters.mjs';
 import { isShortLink, resolveShortLink } from '../lib/shared/short-links.mjs';
@@ -59,11 +59,12 @@ const isAggregator = (host) => AGGREGATORS.some((a) => host === a || host.endsWi
 // True for a URL on an aggregator host (flagged.mjs refuses one as an employer URL).
 export const isAggregatorUrl = (url) => isAggregator(hostOf(url));
 const ctKey = (company, title) => `${compact(company)}|${compact(title)}`;
-// The employer board a row's URL is on, or '' for a needs-url placeholder, an aggregator URL or a Handshake search
-// placeholder (scripts/inbox.mjs, for an alert job whose id was lost): those name no employer posting, so they can neither
-// prove two rows are one opening nor that they are two.
+// The employer board a row's URL is on, or '' for a needs-url placeholder, an aggregator URL, a Handshake search
+// placeholder (scripts/inbox.mjs, for an alert job whose id was lost) or a list short link not expanded yet: those name
+// no employer posting, so they can neither prove two rows are one opening nor that they are two. A short link hides its
+// board, so counting go.vansh.nyc as one dropped every employer posting of the same title (FD-4).
 const boardOf = (url) => {
-  const host = /^https?:\/\//i.test(url) && !String(url).startsWith(HANDSHAKE_SEARCH_URL) ? hostOf(url).replace(/^www\./, '') : '';
+  const host = /^https?:\/\//i.test(url) && !String(url).startsWith(HANDSHAKE_SEARCH_URL) && !isShortLink(url) ? hostOf(url).replace(/^www\./, '') : '';
   return host && !isAggregator(host) ? host : '';
 };
 // Whether a row on this board repeats one of the known boards for the same company+title, the shared rule
@@ -147,7 +148,7 @@ function parseStaging(text) {
 // student queued, or one fresh-scan kept as a separate opening, would vanish with no trace (F-04); triage judges
 // duplicates and logs them. today stamps flagged=<day> on a row moved to Flagged (scripts/flagged.mjs expires it 14 days
 // later).
-function reviewPending(doc, sidecar, known, stats, changes, today, expansions = new Map(), tried = new Set()) {
+function reviewPending(doc, sidecar, known, stats, changes, today, expansions = new Map(), tried = new Set(), robots = new Set()) {
   const pending = getSection(doc, 'Pending');
   const flagged = [];
   pending.lines = pending.lines.flatMap((line) => {
@@ -155,7 +156,7 @@ function reviewPending(doc, sidecar, known, stats, changes, today, expansions = 
     if (!row || row.checkbox === null) return [line];
     // Both run: every github-lists row has a sidecar entry, so a short-circuit left its short link unexpanded.
     const joined = joinSidecar(row, sidecar, stats);
-    const expanded = expandPending(row, expansions, stats, tried, today);
+    const expanded = expandPending(row, expansions, stats, tried, today, robots);
     const changed = joined || expanded;
     if (needsEmployer(row)) {
       row.checkbox = null;
@@ -169,10 +170,20 @@ function reviewPending(doc, sidecar, known, stats, changes, today, expansions = 
     known.remember(row);
     return [changed ? formatRow(row) : line];
   });
-  for (const line of doc.blocks.flatMap((b) => (b.name === 'Pending' ? [] : b.lines))) {
-    const row = parseLoose(line);
-    const key = row && row.url && !isPlaceholder(row.url) ? urlKey(row.url) : null;
-    if (key) known.urls.add(key);
+  // Flagged rows count for company+title too, as in the personal merge: a needs-url alert row has no url key, so without
+  // this every later alert repeating the job added it to Flagged again (FD-3). A Flagged row has no employer board, so it
+  // never knocks out an employer posting of the same title (repeatsTwin).
+  for (const line of flagged) known.remember(parseLoose(line));
+  for (const block of doc.blocks.filter((b) => b.name !== 'Pending')) {
+    for (const line of block.lines) {
+      const row = parseLoose(line);
+      if (row && block.name === 'Flagged' && row.url) {
+        known.remember(row);
+        continue;
+      }
+      const key = row && row.url && !isPlaceholder(row.url) ? urlKey(row.url) : null;
+      if (key) known.urls.add(key);
+    }
   }
   return flagged;
 }
@@ -215,21 +226,23 @@ function skipReason(row, known, blacklisted) {
 // A Pending short link this merge tried (pendingShortLinks) becomes its posting the same way as a staged one, so the
 // url-key dedupe below and daily-triage's T13 duplicate check see the employer address. One the budget left over again
 // stays as it is. True when the row changed.
-function expandPending(row, expansions, stats, tried, today) {
-  if (!awaitsExpansion(row) || !(expansions.get(row.url) || tried.has(row.url))) return false;
-  expandRow(row, expansions, tried, today);
+function expandPending(row, expansions, stats, tried, today, robots = new Set()) {
+  if (!awaitsExpansion(row) || !(expansions.get(row.url) || tried.has(row.url) || robots.has(row.url))) return false;
+  expandRow(row, expansions, tried, today, robots);
   if (!isShortLink(row.url)) stats.expanded++;
   return true;
 }
 
 // A staged short link becomes the posting it expands to (orig= keeps the short link, and an earlier check=url goes); one
-// with no expansion keeps its short link and is marked check=url, plus tried=<day> when a request was sent for it.
-function expandRow(row, expansions, tried = new Set(), today = '') {
+// with no expansion keeps its short link and is marked check=url, plus tried=<day> when a request was sent for it, or
+// robots=<day> when the short-link host's robots.txt refuses it (no request was sent, and none will be while it does).
+function expandRow(row, expansions, tried = new Set(), today = '', robots = new Set()) {
   if (!isShortLink(row.url)) return row;
   const target = expansions.get(row.url);
   if (!target) {
     row.notes.set('check', 'url');
     if (tried.has(row.url) && today) row.notes.set('tried', today);
+    else if (robots.has(row.url) && today) row.notes.set('robots', today);
     return row;
   }
   if (row.notes.get('check') === 'url') row.notes.delete('check');
@@ -239,10 +252,10 @@ function expandRow(row, expansions, tried = new Set(), today = '') {
 }
 
 // A Pending row whose list short link no request has been sent for yet: an earlier merge ran out of its time budget
-// first (FD-1). A row with tried= got its answer, and one with orig= was queued by the student with its short link;
-// fill-plan expands those. daily-triage holds a waiting row, so it is judged on its posting and url dedupe sees the ATS
-// address.
-export const awaitsExpansion = (row) => isShortLink(row.url) && !row.notes.has('tried') && !row.notes.has('orig');
+// first (FD-1). A row with tried= got its answer, one with robots= is refused by the host's robots.txt, and one with
+// orig= was queued by the student with its short link; fill-plan expands those. daily-triage holds a waiting row, so it
+// is judged on its posting and url dedupe sees the ATS address.
+export const awaitsExpansion = (row) => isShortLink(row.url) && !row.notes.has('tried') && !row.notes.has('robots') && !row.notes.has('orig');
 
 // How long one merge may spend on short links, and how many expansions in a row may fail before the rest are left
 // unexpanded: the same bound as the personal github-feed (DEFAULT_BUDGET_S, EXPAND_FAILURES_MAX), so a short-link host
@@ -259,10 +272,21 @@ export async function expandLinks(urls, fetchFn, opts = {}) {
 
 // expandLinks, plus tried: the short links a request was sent for that gave no usable target (failed or refused). A link
 // left over the budget or after the run of failures got no request, so it is not in tried and a later merge asks again.
+// robots maps each link politeFetch refused locally under robots.txt to the reason (ROBOTS_REFUSAL_HEADER): no request
+// was sent, so it is neither tried nor a failure, and the checker answers every later link of that host from its cache
+// without a request, so the loop goes on. Counting it as a failure marked three links tried= per merge with no request
+// and left the rest held from triage for days (FD-2).
 export async function expandWithin(urls, fetchFn, { budgetMs = EXPAND_BUDGET_MS, maxFailures = EXPAND_FAILURES_MAX, now = Date.now } = {}) {
   const deadline = now() + budgetMs;
   const out = new Map();
   const tried = new Set();
+  const robots = new Map();
+  let refusal = '';
+  const watched = async (url, init) => {
+    const res = await fetchFn(url, init);
+    refusal = res?.headers?.get?.(ROBOTS_REFUSAL_HEADER) ?? '';
+    return res;
+  };
   let failures = 0;
   for (const url of new Set(urls)) {
     if (!isShortLink(url)) continue;
@@ -270,12 +294,32 @@ export async function expandWithin(urls, fetchFn, { budgetMs = EXPAND_BUDGET_MS,
       out.set(url, null);
       continue;
     }
-    const { url: target, refused } = await resolveShortLink(url, { fetchFn });
+    refusal = '';
+    const { url: target, refused } = await resolveShortLink(url, { fetchFn: watched });
+    out.set(url, target);
+    if (refusal) {
+      robots.set(url, refusal);
+      continue;
+    }
     failures = target || refused ? 0 : failures + 1;
     if (!target) tried.add(url);
-    out.set(url, target);
   }
-  return { out, tried };
+  return { out, tried, robots };
+}
+
+// The short links robots.txt refuses for good (a disallow or a crawl delay over the cap) get robots=<day> and go to
+// triage; an unreadable robots.txt may read by the next merge, so those links are left to wait for it.
+const robotsMarked = (robots) => new Set([...robots].filter(([, reason]) => reason !== ROBOTS_UNREACHABLE).map(([url]) => url));
+
+// One line per kind of robots refusal in this merge, so the student sees why short links stayed unexpanded.
+function robotsNotices(robots) {
+  const hosts = (urls) => [...new Set(urls.map((u) => hostOf(u)))].join(', ');
+  const marked = [...robots].filter(([, reason]) => reason !== ROBOTS_UNREACHABLE);
+  const waiting = [...robots].filter(([, reason]) => reason === ROBOTS_UNREACHABLE).map(([url]) => url);
+  const lines = [];
+  if (marked.length) lines.push(`merge-post: robots.txt on ${hosts(marked.map(([u]) => u))} refuses ${marked.length} short link(s) (${marked[0][1]}); no request was sent, so they go to triage on their title, noted robots=`);
+  if (waiting.length) lines.push(`merge-post: robots.txt on ${hosts(waiting)} could not be read, so ${waiting.length} short link(s) were not expanded; no request was sent and they wait for the next merge`);
+  return lines;
 }
 
 // The short links to expand in this merge: every one in Pending no request was sent for yet (awaitsExpansion), then
@@ -296,7 +340,7 @@ export async function expandStaged(stagingText, fetchFn, opts = {}, pipelineText
   return expandWithin([...pendingShortLinks(pipelineText), ...parseStaging(stagingText).map((r) => r.url)], fetchFn, opts);
 }
 
-export function plan({ doc, stagingText, applicationsText, blacklistText, sidecar, expansions = new Map(), tried = new Set(), today = '', cycleStart = DEFAULT_CYCLE_START }) {
+export function plan({ doc, stagingText, applicationsText, blacklistText, sidecar, expansions = new Map(), tried = new Set(), robots = new Set(), today = '', cycleStart = DEFAULT_CYCLE_START }) {
   const stats = { staged: 0, dupUrl: 0, dupCT: 0, workdayRepost: 0, blacklisted: 0, malformed: 0, joined: 0, flagged: 0, added: 0, replaced: 0, expanded: 0 };
   const apps = applicationsKeys(applicationsText, cycleFromDay(today, cycleStart));
   const blacklisted = blacklistMatcher(blacklistText);
@@ -311,7 +355,7 @@ export function plan({ doc, stagingText, applicationsText, blacklistText, sideca
     if (req) known.req.add(req);
   };
   const changes = [];
-  const flagged = reviewPending(doc, sidecar, known, stats, changes, today, expansions, tried);
+  const flagged = reviewPending(doc, sidecar, known, stats, changes, today, expansions, tried, robots);
   // Pending Handshake search placeholders by company+title: the employer's own posting of the same company and title
   // takes the placeholder's line, so the row the student was asked to fix by hand gets its posting link and no second
   // row appears.
@@ -324,7 +368,7 @@ export function plan({ doc, stagingText, applicationsText, blacklistText, sideca
 
   const added = [];
   const history = [];
-  const staged = parseStaging(stagingText).map((row) => expandRow(row, expansions, tried, today));
+  const staged = parseStaging(stagingText).map((row) => expandRow(row, expansions, tried, today, robots));
   stats.staged = staged.length;
   for (const row of staged) {
     const skip = skipReason(row, known, blacklisted);
@@ -378,7 +422,8 @@ export async function mergePost({ dataDir, today, dryRun = false, lockOptions, f
   const earlyPipeline = readIf(pipelineFile);
   // A dry run sends nothing: its staged short links show as check=url rows and Pending ones stay as they are.
   const wanted = parseStaging(early).some((r) => isShortLink(r.url)) || pendingShortLinks(earlyPipeline).length > 0;
-  const { out: expansions, tried } = !dryRun && wanted ? await expandStaged(early, fetchFn ?? politeFetch(), expandOptions, earlyPipeline) : { out: new Map(), tried: new Set() };
+  const { out: expansions, tried, robots } = !dryRun && wanted ? await expandStaged(early, fetchFn ?? politeFetch(), expandOptions, earlyPipeline) : { out: new Map(), tried: new Set(), robots: new Map() };
+  const notices = robotsNotices(robots);
   return withLock(
     pipelineFile,
     async () => {
@@ -393,10 +438,11 @@ export async function mergePost({ dataDir, today, dryRun = false, lockOptions, f
         sidecar: { lookup: (url) => lookup(sidecarData, url) },
         expansions,
         tried,
+        robots: robotsMarked(robots),
         today,
         cycleStart,
       });
-      if (dryRun) return { ...result, changes: result.changes.slice(0, 10) };
+      if (dryRun) return { ...result, notices, changes: result.changes.slice(0, 10) };
       writeAtomic(pipelineFile, serializePipeline(doc));
       if (result.history.length) {
         const current = readIf(historyFile);
@@ -407,7 +453,7 @@ export async function mergePost({ dataDir, today, dryRun = false, lockOptions, f
       // Only the part read above is removed; anything a feed appended meanwhile stays for the next run.
       const after = readIf(stagingFile);
       if (stagingText && after.startsWith(stagingText)) writeFileSync(stagingFile, after.slice(stagingText.length));
-      return result;
+      return { ...result, notices };
     },
     lockOptions,
   );
@@ -449,6 +495,7 @@ async function main(argv = process.argv.slice(2), deps = {}) {
     return 1;
   }
   console.log(JSON.stringify(res.stats));
+  for (const notice of res.notices) console.log(notice);
   if (flags.dryRun) for (const c of res.changes) console.log(`  ${c}`);
   return 0;
 }
