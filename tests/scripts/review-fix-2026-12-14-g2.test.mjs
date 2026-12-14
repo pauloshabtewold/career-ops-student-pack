@@ -121,7 +121,7 @@ const CLIENT = 'posted by an agency for an unnamed client';
 const AGENCY_TABLE = [
   ...['Workforce Solutions Greater Dallas', 'Workforce Solutions for the Heart of Texas', 'Workforce Solutions Capital Area', 'Talent Acquisition Partners of Ohio State University', 'Recruiting Innovation Lab'].map((c) => [[c, ''], null]),
   ...['Adecco Workforce Solutions', 'Workforce Solutions', 'Workforce Solutions Group', 'Workforce Solutions, Inc.', 'Bright Talent Acquisition Partners', 'Hays Recruitment', 'The Recruiting Lab', 'State Street Recruiting Group'].map((c) => [[c, ''], NAME(c)]),
-  [['Acme Consulting', 'We are seeking interns for one of our clients’ projects in healthcare analytics.'], null],
+  [['Acme Consulting', 'We are seeking interns for one of our clients\u2019 projects in healthcare analytics.'], null],
   [['Acme Consulting', "We are seeking interns for one of our clients' projects in healthcare analytics."], null],
   [['Acme Consulting', "We are hiring analysts for one of our client's engagements in retail."], null],
   [['Fabrikam', 'We are seeking interns for one of our clients in healthcare analytics.'], CLIENT],
@@ -137,7 +137,7 @@ const ADVERSARIAL = {
   pay: ['pay $28,000 for the full for the full 12 weeks ', 'salary $40,000 for the for the for the '],
   degree: ['PhD candidates must have PhD students required to ', "Master's holders required master's "],
   scam: ['must pay the state board license fee state board ', 'buy components from approved suppliers buy ', 'their own wine key their own drug screening reimbursed '],
-  agency: ["for one of our clients' for one of our clients’ projects ", 'Workforce Solutions of the University of '],
+  agency: ["for one of our clients' for one of our clients\u2019 projects ", 'Workforce Solutions of the University of '],
 };
 
 const RULES = {
