@@ -185,6 +185,10 @@ const NEVER_TABLE = [
   ['clearance', 'No candidates will be considered without clearance.', true],
   ['unpaid', 'There is no compensation for this unpaid position.', true],
   ['unpaid', 'This internship offers no stipend and is unpaid.', true],
+  ['clearance', 'Please do not apply without an active Secret clearance.', true],
+  ['clearance', 'Not open to candidates without an active TS clearance.', true],
+  ['clearance', 'Applicants without a current clearance need not apply.', true],
+  ['clearance', 'You cannot start without an active clearance.', true],
 ];
 
 // [sentence, language asked for the user does not speak (spoken: english), or null]
@@ -218,6 +222,12 @@ const LANGUAGE_TABLE = [
   ['Fluent English is a must, Spanish welcome.', null],
   ['Must be fluent in English and Spanish is a plus.', null],
   ['Bilingual Spanish/English required for client-facing roles - a big plus for all others.', null],
+  ['Must be fluent in English, Spanish, and Portuguese.', 'spanish'],
+  ['Must be bilingual, English and Spanish.', 'spanish'],
+  ['Proficient in reading, writing, and speaking Japanese.', 'japanese'],
+  ['Must be fluent, both written and spoken, in Mandarin.', 'mandarin'],
+  ['Must have fluency (written, verbal) in Korean.', 'korean'],
+  ['Requirements: fluent, professional-level French.', 'french'],
 ];
 
 // [[company, text], agency reason or null]
