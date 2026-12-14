@@ -8,7 +8,7 @@
 import { join } from 'node:path';
 import { refreshOverride } from '../lib/agents-override.mjs';
 import { parseArgs, runCli, isMain } from '../lib/args.mjs';
-import { loadStudentConfig } from '../lib/config.mjs';
+import { loadStudentConfig, presetProblem } from '../lib/config.mjs';
 import { verifyAndRestore } from '../lib/integrity.mjs';
 import { isOn, readOverrides } from '../lib/levers.mjs';
 import { readProfileAnswers } from '../lib/profile-answers.mjs';
@@ -103,6 +103,8 @@ export async function sessionStart({ root, packRoot, dataDir = resolvePaths({ ro
   } catch (err) {
     problem = `config problem: ${String(err.message).split('\n')[0]}`;
   }
+  const presets = config && presetProblem(config, packRoot ?? resolvePaths({ root }).packRoot);
+  if (presets) problem = `config problem: ${presets}`;
   // The last lines decide what the agent does next, so they are never the ones cut by the line cap.
   let tail;
   // A file that exists but does not load is a typo to fix, not a missing setup: the interview re-run reads the file first

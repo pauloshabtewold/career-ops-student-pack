@@ -16,7 +16,7 @@
 // --check starts nothing: it tests each enabled step (daily run dry run, inbox pass check, triage agent present), prints
 // one 'check <step>: ok|off|failed (<reason>)' line per step and exits 1 when an enabled step failed. schedule.mjs verify uses it.
 // Exit 0 always otherwise: a scheduler that sees a failure retries, and every step already reports its own problems.
-import { appendFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { UsageError, parseArgs, runCli, isMain } from '../lib/args.mjs';
 import { createClock } from '../lib/clock.mjs';
@@ -180,10 +180,21 @@ function failedStepLines({ dataDir, today, failed, out }) {
 }
 
 // daily.mjs stopped before its digest, so the day would otherwise have no digest and the health line nothing to read;
-// one it already wrote is kept as it is.
+// one it already wrote (it always has a Failures section) is kept as it is. A digest whose sections are only ones other
+// steps appended (the hourly job's Hourly section, which can come before the daily run) gets the stop line under its
+// own Failures heading, so the digest the student reads says the daily run stopped and the health line reads FAIL.
 function stoppedDigest({ dataDir, today, why, out }) {
   const file = join(dataDir, 'digest', `student-${today}.md`);
-  if (existsSync(file)) return;
+  if (existsSync(file)) {
+    const headings = readFileSync(file, 'utf8').match(/^## .*$/gm) ?? [];
+    if (!headings.length || headings.includes('## Failures')) return;
+    try {
+      appendDigestLines({ dataDir, today, heading: 'Failures', lines: [`daily run: ${why}; nothing else in the daily run ran`] });
+    } catch (err) {
+      out(`scheduled: digest line not written (${oneLine(err.message)})`);
+    }
+    return;
+  }
   try {
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, [`# Student daily run ${today}`, '', '## Failures', `- daily run: ${why}; nothing else in the daily run ran`, ''].join('\n'));
