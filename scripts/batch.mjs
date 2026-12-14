@@ -95,7 +95,8 @@ async function cmdApprove({ paths, positionals, say, today, runner }) {
 // jobs with their direct links and reasons. An apply.pending, gmail.pending or linkedin.pending row with no send row is a
 // click the page never confirmed: the application, email or LinkedIn send may or may not have gone out. An application
 // item has no approval state: it is filled and waits for the student's submit (its summary was shown), waits to be
-// filled in a session, or is blocked (the site refused the click; the student clicks or comes back to it).
+// filled in a session, is blocked (the site refused the click; the student clicks or comes back to it), or was dropped
+// after that block (apply-gate.mjs drop).
 function sayBatchStatus(batch, id, rows, say, dataDir) {
   const mine = rows.filter((r) => detailValue(r.detail, 'batch') === id);
   const itemsWith = (pred) => new Set(mine.filter(pred).map((r) => Number(detailValue(r.detail, 'item'))));
@@ -103,12 +104,14 @@ function sayBatchStatus(batch, id, rows, say, dataDir) {
   const released = releasedPending(mine);
   const pending = itemsWith((r) => ['apply.pending', 'gmail.pending', 'linkedin.pending'].includes(r.action) && !released.has(r));
   const blocked = itemsWith((r) => r.action === 'apply.blocked');
+  const dropped = itemsWith((r) => r.action === 'apply.dropped');
   const apply = batch.kind === 'apply';
   const done = apply ? 'submitted' : 'sent';
   const approved = new Set(batch.approved?.items ?? []);
   const finishReason = new Map((batch.finishYourself ?? []).map((f) => [f.link, f.reason]));
   const waiting = (n) => {
     if (!apply) return approved.has(n) ? 'approved, waiting' : batch.approved ? 'not approved' : 'waiting for approval';
+    if (dropped.has(n)) return 'blocked, then dropped (not applying)';
     if (blocked.has(n)) return 'blocked, user clicks or comes back';
     return existsSync(join(dataDir, 'fill-plans', id, `${n}.shown.json`)) ? 'filled, waiting for submit' : 'to fill in a session';
   };
