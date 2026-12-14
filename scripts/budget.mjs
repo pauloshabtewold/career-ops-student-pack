@@ -1028,9 +1028,9 @@ const overCapNote = (reason) => ` (over cap: ${reason}; the student clicked Subm
 // apply.pending, logged right before the submit click: the student's reply (--approval) and the model's judgment that it
 // is a go-ahead (--go) must pass the shared submitApprovalRefusal, the item must not be submitted or mid-submit already, and the daily submit ceiling must still
 // allow one more, so two submits of different items never both pass the last daily slot. --kind names the send kind
-// (apply.submit by default, apply.easy_apply for Easy Apply). An item with an apply.blocked row is refused: the session
-// never clicks it again, and only applied.mjs, after the student clicked Submit themselves, passes --user-clicked; their
-// own click is the approval there, so --user-clicked needs no --go.
+// (apply.submit by default, apply.easy_apply for Easy Apply). An item with an apply.blocked or apply.dropped row is
+// refused: the session never clicks it again, and only applied.mjs, after the student clicked Submit themselves, passes
+// --user-clicked; their own click is the approval there, so --user-clicked needs no --go.
 function logPending(env) {
   const { flags, config, session, clock } = env;
   const kind = flags.kind ?? 'apply.submit';
@@ -1044,6 +1044,9 @@ function logPending(env) {
   const gate = (rows) => {
     if (itemSpent(rows, key)) return `refused: item ${flags.item} of batch ${flags.batchId} is already submitted or mid-submit`;
     if (!flags.userClicked && rows.some((r) => r.action === 'apply.blocked' && itemKey(r) === key)) return `refused: item ${flags.item} of batch ${flags.batchId} is blocked: the site refused the session's submit click, so the student clicks Submit themselves and says "submitted" (applied.mjs); do not click Submit`;
+    // A dropped item (apply-gate.mjs drop, blocked first or not) is never clicked by the session either (QR1B-4).
+    const dropped = rows.find((r) => r.action === 'apply.dropped' && itemKey(r) === key);
+    if (!flags.userClicked && dropped) return `refused: item ${flags.item} of batch ${flags.batchId} is dropped (${dropped.approval ?? ''}): the student is not applying, so the session neither fills nor submits it; if they submit it themselves after all, they say "submitted" (applied.mjs); do not click Submit`;
     return null;
   };
   // The daily, per-company and Easy Apply caps are re-checked on the fresh rows under the lock, so two sessions never

@@ -620,6 +620,11 @@ const SALARY_TABLE = [
   ['Housing Coordinator pay: $90,000 - $110,000 per year.', yr(90000, 110000), '$110,000'],
   ['Base salary: $90,000 - $110,000 plus commission.', yr(90000, 110000), '$110,000'],
   ['Commissioning Engineer salary: $90,000 - $110,000.', yr(90000, 110000), '$110,000'],
+  // qr-1b (QR1B-3): a salary or hiring budget is the base pay itself, and overtime after a range is a note, not its label.
+  ['The salary budget for this position is $90,000 - $110,000.', yr(90000, 110000), '$110,000'],
+  ['Budget: $90,000 - $110,000 per year.', yr(90000, 110000), '$110,000'],
+  ['Hiring budget for this role: $90,000 - $110,000.', yr(90000, 110000), '$110,000'],
+  ['Compensation: $70,000 - $85,000 per year, non-exempt (overtime pay applies).', yr(70000, 85000), '$85,000'],
   ...[
     'Sign-on bonus (paid after 90 days): $10,000 - $20,000',
     'Annual bonus, $10,000 - $20,000 depending on performance',
@@ -666,6 +671,11 @@ const SALARY_TABLE = [
     '$1,500 - $2,500 monthly housing subsidy',
     'Overtime pay: $60 - $70 per hour',
     'Commission: $20,000 - $40,000 per year',
+    // qr-1b (QR1B-3): a perk budget named either way, and an overtime range, are still never base pay.
+    'Annual budget for conferences of $10,000 - $15,000 per year.',
+    'We offer $10,000 - $15,000 per year as a wellness budget.',
+    'Home office budget: $10,000 - $12,000 per year',
+    'Overtime rate: $60 - $70 per hour',
   ].map((s) => [s, null, TARGET]),
 ];
 
@@ -709,7 +719,7 @@ const ADVERSARIAL = {
   never: ['without no not clearance weekend ', 'security clearance: ', 'clearance level required: none clearance - not ', 'without clearance unable to consider will be rejected ', '(clearance (not required ('],
   language: ['(Spanish preferred (English required ', 'English proficiency required and Spanish proficiency ', 'fluent fluent Spanish Spanish required ', 'Spanish (Portuguese not required) (French ', 'Spanish not Portuguese not required, '],
   agency: ['We are hiring for our client, a bank, and seeking interns to support our client, a utility ', 'on behalf of our client, our client, hiring seeking looking for ', 'our client, a bank, we are looking to hire for our client to build ', 'seeking an intern to support our client, a utility ', 'Command Staffing Recruiting Bureau of ('],
-  salary: ['Salary: $90,000 - $110,000, bonus eligible ', 'home office budget housing support subsidy tuition commission overtime $1 - ', '$1 - $2 ( ( ( sign-on bonus, ', 'Salary: $90,000 - $110,000 (sign-on bonus, ( ', 'Base pay $1 - $2 10% bonus target up to ', '$1 - '],
+  salary: ['Salary: $90,000 - $110,000, bonus eligible ', 'home office budget housing support subsidy tuition commission overtime $1 - ', 'budget for budget for learning budget Budget: $1 - $2 (overtime pay applies) ', '$1 - $2 ( ( ( sign-on bonus, ', 'Salary: $90,000 - $110,000 (sign-on bonus, ( ', 'Base pay $1 - $2 10% bonus target up to ', '$1 - '],
 };
 const RULES = {
   scam: (t) => riskRules({ text: t, company: 'Acme Bank' }),

@@ -46,7 +46,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { detailValue, readActionLog } from '../lib/action-log.mjs';
 import { UsageError, isMain, parseArgs, runCli } from '../lib/args.mjs';
-import { addFinishYourself, readBatch, setItemShot } from '../lib/batch-file.mjs';
+import { addFinishYourself, clearFinishYourself, readBatch, setItemShot } from '../lib/batch-file.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { isSensitive as isSensitiveField } from '../lib/profile-answers.mjs';
 import { writeAtomic } from '../lib/tsv.mjs';
@@ -540,7 +540,11 @@ async function cmdDrop({ paths, flags, deps, say }) {
     say(`apply-gate: item ${item} of ${batchId} was not dropped (${(res.stdout || res.stderr || '').trim().split('\n')[0]}); nothing was recorded`);
     return EXIT.refused;
   }
-  say(`apply-gate: item ${item} of ${batchId} (${cell(entry.company ?? '')}) is dropped: ${cell(flags.reason)}; it leaves the fill list and the blocked list`);
+  // A dropped job also leaves finish these yourself, so the batch page and the finish-yourself count stop offering it (QR1B-5).
+  const batch = readBatch(paths.dataDir, batchId);
+  const onFinish = (batch?.finishYourself ?? []).some((f) => f.link === entry.link);
+  if (onFinish) clearFinishYourself(paths.dataDir, batchId, entry.link);
+  say(`apply-gate: item ${item} of ${batchId} (${cell(entry.company ?? '')}) is dropped: ${cell(flags.reason)}; it leaves the fill list and the blocked list${onFinish ? ', and finish these yourself' : ''}`);
   return EXIT.ok;
 }
 
@@ -567,6 +571,12 @@ async function cmdFinish({ paths, flags, deps, say }) {
   const mine = (await readActionLog(join(dataDir, 'action-log.tsv'))).filter((r) => detailValue(r.detail, 'batch') === batchId && Number(detailValue(r.detail, 'item')) === item);
   if (mine.some((r) => r.action === 'apply.submit' || r.action === 'apply.easy_apply')) {
     say(`apply-gate: item ${item} of ${batchId} is already submitted; nothing was recorded`);
+    return EXIT.refused;
+  }
+  // A dropped item is given up: it does not go back on finish these yourself (QR1B-5).
+  const dropped = mine.find((r) => r.action === 'apply.dropped');
+  if (dropped) {
+    say(`apply-gate: item ${item} of ${batchId} is dropped (${cell(dropped.approval ?? '')}): the student is not applying, so it does not go on finish these yourself; nothing was recorded`);
     return EXIT.refused;
   }
   // After the Submit click the item is spent: a CAPTCHA there is a refused click, which blocked records.

@@ -48,6 +48,7 @@ import { runResult } from '../lib/run.mjs';
 import { withTempDir } from '../lib/temp-dir.mjs';
 import { parseLiveness } from './liveness-sweep.mjs';
 import { check as factCheck, claimSentences, claimsName } from '../lib/fact-gate.mjs';
+import { detailValue } from '../lib/action-log.mjs';
 import { clean } from '../lib/clean-text.mjs';
 import { checkAndReview } from '../lib/self-check.mjs';
 import { activeBullets, cvBullets, cvVocabulary, insertBankBullets } from '../lib/shared/bullet-bank.mjs';
@@ -60,10 +61,10 @@ import { addMatches, consistencyProblems, isProtectedQuestion, needsAccount, pic
 import { applyRewrites, checkRewrites, dropIds, lengthenedIds, mergeRepair, namedIds, orderAndDrop, orderSkills, parseTailorReply, repairPrompt, restoreBullets, tailorPrompt } from '../lib/shared/resume-tailor.mjs';
 import { pageOverflow } from '../lib/page-overflow.mjs';
 import { JOB_RESERVE_CALLS, UsageCapError, remainingCalls } from '../lib/shared/usage-cap.mjs';
-import { writeAtomic } from '../lib/tsv.mjs';
+import { parseTsv, writeAtomic } from '../lib/tsv.mjs';
 import { urlKey } from '../lib/url-key.mjs';
 import { append, zeroRow } from '../lib/usage-ledger.mjs';
-import { effectiveLimits } from './budget.mjs';
+import { effectiveLimits, releasedPending } from './budget.mjs';
 import { applyTriageFile, parseResults } from './apply-triage.mjs';
 import { dailyCap, referredContact } from './rank-queue.mjs';
 import { keyOfFromConfig } from '../lib/job-prefs.mjs';
@@ -1332,6 +1333,21 @@ export async function fillPlans({ paths, rows, today, limit = Infinity, into = n
   return { code: 0, ids, ready: ready.length, flagged: used - ready.length, held, unknown };
 }
 
+// Why a batch item may not be prepared again, or null: --again rebuilds an item still waiting for its fill or submit
+// only. A submitted item's plan is the record of what was sent, a mid-submit one (a pending row no blocked row released)
+// may have gone out, and a dropped or finish-yourself item is not filled by a session any more (QR1B-6).
+function itemState(dataDir, batch, id, item) {
+  const rows = parseTsv(existsSync(join(dataDir, 'action-log.tsv')) ? readFileSync(join(dataDir, 'action-log.tsv'), 'utf8') : '').rows;
+  const mine = rows.filter((r) => detailValue(r.detail, 'batch') === id && Number(detailValue(r.detail, 'item')) === item);
+  const released = releasedPending(rows);
+  if (mine.some((r) => r.action === 'apply.submit' || r.action === 'apply.easy_apply')) return 'already submitted';
+  if (mine.some((r) => r.action === 'apply.pending' && !released.has(r))) return 'mid-submit (its submit click was never confirmed or marked blocked)';
+  if (mine.some((r) => r.action === 'apply.dropped')) return 'dropped';
+  const link = batch.items[item - 1]?.link;
+  if ((batch.finishYourself ?? []).some((f) => f.link === link)) return 'on finish these yourself';
+  return null;
+}
+
 // The batch item a stale package resume belongs to, for --again: the posting url from the manifest.json beside the
 // resume (lib/shared/app-package.mjs savePackage), then the newest apply batch item with that link. { batchId, item, row },
 // the row in the shape rank-queue gives fill-plan; a usage error names what is missing.
@@ -1350,6 +1366,8 @@ export function againTarget(dataDir, file) {
     const k = batch.items.findIndex((it) => it.link && urlKey(it.link) === urlKey(url));
     if (k < 0) continue;
     const it = batch.items[k];
+    const state = itemState(dataDir, batch, id, k + 1);
+    if (state) throw new UsageError(`--again: item ${k + 1} of ${id} is ${state}, so it is not prepared again; a new package now would not be the one ${state === 'already submitted' ? 'that was sent' : 'the batch shows'}`);
     const old = it.plan && existsSync(it.plan) ? JSON.parse(readFileSync(it.plan, 'utf8')) : {};
     return { batchId: id, item: k + 1, row: { url, company: it.company, role: it.role, title: it.role, score: old.score ?? it.score } };
   }
