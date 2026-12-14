@@ -151,7 +151,10 @@ function reviewPending(doc, sidecar, known, stats, changes, today, expansions = 
   pending.lines = pending.lines.flatMap((line) => {
     const row = parseLoose(line);
     if (!row || row.checkbox === null) return [line];
-    const changed = joinSidecar(row, sidecar, stats) || expandPending(row, expansions, stats);
+    // Both run: every github-lists row has a sidecar entry, so a short-circuit left its short link unexpanded.
+    const joined = joinSidecar(row, sidecar, stats);
+    const expanded = expandPending(row, expansions, stats);
+    const changed = joined || expanded;
     if (needsEmployer(row)) {
       row.checkbox = null;
       row.notes.set('flag', 'needs-url');
