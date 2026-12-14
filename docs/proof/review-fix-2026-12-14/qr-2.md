@@ -105,7 +105,7 @@ FAIL  null                               | Students graduating in 2027 (May or D
 FAIL  null                               | Candidates graduating in 2027 for any program are not eligible for this cohort.
 FAIL  graduating 2027 not eligible       | This program is not open to students graduating in May 2027.
 FAIL  graduating 2027 not eligible       | Open to all students except those graduating in 2027.
-FAIL  null                               | Students graduating in 2027 with a bachelor’s degree will not be considered.
+FAIL  null                               | Students graduating in 2027 with a bachelor's degree will not be considered.
 FAIL  graduating class 2028              | Eligibility: Class of 2028 - Summer 2027.
 FAIL  graduating class 2025 or 2026      | Class of 2025 - Class of 2026 graduates only.
 FAIL  graduation window 2027 to 2028     | Must be graduating in December 2027 - May 2028.
@@ -222,7 +222,7 @@ FAIL  graduating 2027 not eligible       | Students graduating in 2027 (May or D
 FAIL  graduating 2027 not eligible       | Candidates graduating in 2027 for any program are not eligible for this cohort.
 FAIL  graduating 2027 not eligible       | This program is not open to students graduating in May 2027.
 FAIL  graduating 2027 not eligible       | Open to all students except those graduating in 2027.
-FAIL  null                               | Students graduating in 2027 with a bachelor’s degree will not be considered.
+FAIL  null                               | Students graduating in 2027 with a bachelor's degree will not be considered.
 FAIL  graduating class 2028              | Eligibility: Class of 2028 - Summer 2027.
 FAIL  graduating class 2025 or 2026      | Class of 2025 - Class of 2026 graduates only.
 FAIL  graduation window 2027 to 2028     | Must be graduating in December 2027 - May 2028.
