@@ -30,7 +30,8 @@ import { loadStudentConfig } from '../lib/config.mjs';
 import { runHeadless } from '../lib/headless.mjs';
 import { readStyles } from '../lib/outreach-lessons.mjs';
 import { ping } from '../lib/outreach-ping.mjs';
-import { contactRecords, inviteAccepted, lower } from '../lib/outreach-state.mjs';
+import { contactRecords, interviewerSet, inviteAccepted, isInterviewer, lower, readInterviewStore } from '../lib/outreach-state.mjs';
+import { domainMatches } from '../lib/outcome-rules.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { readGmail, readPage, readProbeRecord } from '../lib/read-runner.mjs';
 import { readGateOpen } from '../lib/shared/read-runner-core.mjs';
@@ -44,6 +45,7 @@ import { BOUNCES_FILE, splitName } from './email-address.mjs';
 import { guardSkip, linkedinGate } from './linkedin-guard.mjs';
 import { FOUND_FILE, appliedPostings, draftProblems, notAfterOf, readTemplates, recordStop, studentFacts } from './outreach-day.mjs';
 import { outreachState } from './outreach-state.mjs';
+import { trackerCompanies } from './inbox.mjs';
 import { append as appendLedger, runSource, zeroRow } from '../lib/usage-ledger.mjs';
 import { companyKey } from '../lib/company-key.mjs';
 
@@ -116,8 +118,13 @@ async function logObserved({ paths, actionRows, now, today }, action, who, key =
 
 const DRAFT_KIND = { thanks: 'thanks', 'invite-reply': 'invite-reply', reply: 'reply' };
 
-// outreach-state's due referral ask for this contact (with the channel it goes on), else undefined.
-const askDue = async (dataDir, who, now) => (await outreachState(dataDir, now)).due.find((d) => d.action === 'referral-ask' && lower(d.name) === lower(who.name) && lower(d.company) === lower(who.company));
+// outreach-state's due referral ask for this contact (with the channel it goes on), else undefined. An interviewer never
+// gets one: outreach-day and outreach-drafts drop interviewers from their due contacts (QR1B-8), so an ask said to be
+// coming would never be drafted and the reply would go unanswered; their reply is drafted here like any other (OU-4).
+const askDue = async (dataDir, who, now, contactRows) => {
+  if (isInterviewer(interviewerSet({ contactRows, store: readInterviewStore(dataDir) }), who.name, who.company)) return undefined;
+  return (await outreachState(dataDir, now)).due.find((d) => d.action === 'referral-ask' && lower(d.name) === lower(who.name) && lower(d.company) === lower(who.company));
+};
 
 // One drafting call for one reply, in the contact's tone, checked like every outreach draft; held when it still fails.
 // A LinkedIn reply keeps the contact's stored conversation style; reply-watch only reads the styles ledger, since a style
@@ -173,6 +180,8 @@ export async function poll({ paths, config, today, now, input, messages: given =
   const sign = signature({ name: studentName, school: config.outreach?.school ?? '', linkedin: config.outreach?.linkedin_url ?? '' });
   const ctx = { facts, sources: [cv, digest, ...Object.values(candidate).map(String)].join('\n'), sign, student: { name: studentName, school: config.outreach?.school ?? '' }, templates: deps.templates ?? readTemplates(paths.dataDir), styles: deps.styles ?? readStyles(paths.dataDir), agent: config.agent ?? 'claude', dataDir: paths.dataDir, today, source: deps.source ?? runSource(), root: paths.root, headless: deps.headless ?? runHeadless };
   const applied = appliedPostings(paths.dataDir, actionRows);
+  const appsFile = join(paths.dataDir, 'applications.md');
+  const tracked = trackerCompanies(existsSync(appsFile) ? readFileSync(appsFile, 'utf8') : '');
   const items = [];
   const notes = [];
   let replies = 0;
@@ -229,6 +238,13 @@ export async function poll({ paths, config, today, now, input, messages: given =
     if (event === 'referral-made') extra.push(handoffKit({ student: studentName, title: posting.title, company: who.company, jobId: posting.jobId, url: posting.url, blurbLines: cv.split('\n').filter((l) => /^\s*-\s/.test(l)).slice(0, 3).map((l) => l.replace(/^\s*-\s*/, '')) }));
     if (reaction.closePosting) notes.push(`${who.company}: the posting is closed; set its status (set-status.mjs) and send no referral ask for it`);
     if (event === 'rejection') notes.push(`${who.company}: rejection; record the outcome and keep the recruiter warm`);
+    // An interview invite mailed from a tracked company's own address is outcome mail: the inbox step answers it, and
+    // after-apply drafts the reply with three times to offer. A second reply drafted here would put two answers to one
+    // invite up for approval (OU-6), so this one is left to the inbox step.
+    if (event === 'interview' && who.channel === 'email' && tracked.some((c) => domainMatches(m.from, c))) {
+      notes.push(`${who.name} at ${who.company}: interview invite; the inbox step answers it (after-apply drafts the reply with times), so no second reply is drafted here`);
+      continue;
+    }
     if (!reaction.draft) {
       notes.push(`${who.name} at ${who.company}: ${reaction.note}`);
       continue;
@@ -241,7 +257,7 @@ export async function poll({ paths, config, today, now, input, messages: given =
     // that turn (once it is sent, no ask is due) or race the ask outreach-day drafts, so the outreach round drafts the
     // ask instead; the ask is the answer to this reply, on the channel of the contact's last message (email for a
     // contact the conversation ran with by email). A call request still gets its times now.
-    const ask = reaction.draft === 'reply' && !reaction.proposeTimes ? await askDue(paths.dataDir, who, now) : undefined;
+    const ask = reaction.draft === 'reply' && !reaction.proposeTimes ? await askDue(paths.dataDir, who, now, contactRows) : undefined;
     if (ask) {
       notes.push(`${who.name} at ${who.company}: outreach-state recommends the referral ask now; the next outreach round drafts it ${ask.channel === 'email' ? 'by email' : 'on LinkedIn'} as the answer to this reply, so no separate reply is drafted`);
       continue;
