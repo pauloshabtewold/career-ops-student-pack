@@ -32,9 +32,12 @@ function addMonthsIso(today, months) {
 
 /**
  * tracks: [{kind, graduation: 'YYYY-MM'}]; calendar: preset recruiting_calendar.
- * Internship terms are the calendar terms of the cycle year that start within lead_months and before the internship
- * graduation (an internship needs the student still enrolled). New-grad years follow the cycle year, which steps
- * forward in rollover_month because that is when employers open next year's postings.
+ * Internship terms all start before the internship graduation (an internship needs the student still enrolled). They are
+ * the calendar terms of the cycle year, plus the terms of this calendar year that have not started yet once the cycle
+ * year has stepped past it. The cycle year steps forward in rollover_month because that is when employers open next
+ * year's postings, so from then on every term of it counts; before then its terms count when they start within
+ * lead_months. A term of this year that has not started is still hiring after the rollover (a Fall co-op posted in July),
+ * and a row naming it that the prefilter failed would be skipped for good. New-grad years follow the cycle year.
  */
 export function computeCycle({ tracks, calendar, today, experienceYears = 0 }) {
   const thisYear = Number(today.slice(0, 4));
@@ -46,11 +49,14 @@ export function computeCycle({ tracks, calendar, today, experienceYears = 0 }) {
 
   const terms = [];
   if (internEnd) {
-    for (const t of calendar.terms) {
-      const start = `${cycleYear}-${pad(t.start_month)}-01`;
-      // A December start is labelled with the following year, matching how job lists name winter terms.
-      const year = t.start_month === 12 ? cycleYear + 1 : cycleYear;
-      if (start <= horizon && start < internEnd) terms.push({ name: t.name, year, start });
+    for (const y of [...new Set([thisYear, cycleYear])]) {
+      for (const t of calendar.terms) {
+        const start = `${y}-${pad(t.start_month)}-01`;
+        // A December start is labelled with the following year, matching how job lists name winter terms.
+        const year = t.start_month === 12 ? y + 1 : y;
+        const counts = y === cycleYear ? start <= horizon || cycleYear > thisYear : start > today;
+        if (counts && start < internEnd) terms.push({ name: t.name, year, start });
+      }
     }
   }
   const finals = tracks.filter((t) => t.kind === 'newgrad').map((t) => parseYm(t.graduation));
