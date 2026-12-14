@@ -29,6 +29,7 @@ import { createClock } from '../lib/clock.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { runHeadless } from '../lib/headless.mjs';
 import { readActiveStyles, readLessons, readStyles, recordStyles } from '../lib/outreach-lessons.mjs';
+import { companyKey } from '../lib/company-key.mjs';
 import { closedStage, contactRecords, inviteAccepted, lastChannel, lower, nextAction, withPendingSends } from '../lib/outreach-state.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { parsePipeline } from '../lib/pipeline-md.mjs';
@@ -157,13 +158,17 @@ export function planDay({ queue, found, records, contactRows = [], actionRows = 
   const sameDayKeys = new Set(todays.map((r) => lower(r.company)));
   const posting = (r) => ({ company: r.company, title: r.title ?? '', url: r.url ?? '', jobId: jobIdOf({ url: r.url, notes: r.notes }) });
 
+  // Interviewers are reached only through their after-apply items (outreach-drafts draftItems), never with a same-day
+  // message or a referral ask mid-process, the same rule outreach-drafts applies to its due contacts (OU-2).
+  const interviewers = new Set(contactRows.filter((x) => lower(x.type) === 'interviewer').map((x) => `${lower(x.name)}|${companyKey(x.company)}`));
+
   // Existing contacts first: same-day messages and referral asks.
   for (const r of companies.values()) {
     const p = posting(r);
     const sameDay = sameDayKeys.has(lower(r.company));
     for (const c of records.filter((x) => lower(x.company) === lower(r.company))) {
       const key = keyOf(c.name, c.company);
-      if (stops.has(key) || waiting.has(key) || closedStage(c, nowMs)) continue;
+      if (stops.has(key) || waiting.has(key) || closedStage(c, nowMs) || interviewers.has(`${lower(c.name)}|${companyKey(c.company)}`)) continue;
       const stored = styles?.assigned.get(key)?.style ?? '';
       // A referral ask only when outreach-state recommends one: two exchanges (rapport), or more under the contact's style,
       // their reply unanswered, an open posting.

@@ -26,7 +26,7 @@ import { loadStudentConfig } from '../lib/config.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { runResult } from '../lib/run.mjs';
 import { splitFrame } from '../lib/shared/linkedin-guard.mjs';
-import { approvedText, itemProblem, profileFor, profileProblem, profileUrl, sendKind, sendSteps, sentConfirmed } from '../lib/shared/linkedin-send.mjs';
+import { alreadyConnected, approvedText, itemProblem, profileFor, profileProblem, profileUrl, sendKind, sendSteps, sentConfirmed } from '../lib/shared/linkedin-send.mjs';
 import { archiveMessage } from '../lib/thread-archive.mjs';
 import { readTsv } from '../lib/tsv.mjs';
 import { append as appendLedger, zeroRow } from '../lib/usage-ledger.mjs';
@@ -45,12 +45,15 @@ export async function savedProfiles(paths) {
   return rows.map((r) => ({ name: r.name, company: r.company, url: r.profile_url }));
 }
 
-// Approved, unspent LinkedIn items of outreach batches, in batch and item order: [{ id, n, item, kind }].
-export async function approvedLinkedIn(paths, batchId) {
+// Approved, unspent LinkedIn items of outreach batches, in batch and item order: [{ id, n, item, kind, skipped }].
+// skipped is true for an item the profile page refused today (a linkedin.skipped row of that date): next passes over it
+// so the items behind it go, and tries it again the next day (AI-2).
+export async function approvedLinkedIn(paths, batchId, today = null) {
   const rows = await readActionLog(join(paths.dataDir, 'action-log.tsv'));
+  const skippedToday = (id, n) => rows.some((r) => r.action === 'linkedin.skipped' && r.date === today && detailValue(r.detail, 'batch') === id && Number(detailValue(r.detail, 'item')) === n);
   return listBatches(paths.dataDir).filter((id) => !batchId || id === batchId).flatMap((id) => {
     const b = readBatch(paths.dataDir, id);
-    return (b?.items ?? []).map((item, i) => ({ id, n: i + 1, item, kind: sendKind(item) })).filter((q) => q.kind && approvedItem(rows, q.id, q.n));
+    return (b?.items ?? []).map((item, i) => ({ id, n: i + 1, item, kind: sendKind(item) })).filter((q) => q.kind && approvedItem(rows, q.id, q.n)).map((q) => ({ ...q, skipped: skippedToday(q.id, q.n) }));
   });
 }
 
@@ -83,8 +86,8 @@ function mustItem(paths, flags) {
 }
 
 async function cmdNext(ctx) {
-  const { paths, flags, config, say } = ctx;
-  const queue = await approvedLinkedIn(paths, flags.batchId);
+  const { paths, flags, config, today, say } = ctx;
+  const queue = await approvedLinkedIn(paths, flags.batchId, today);
   if (!queue.length) {
     say('linkedin-send: no approved LinkedIn item is waiting');
     return EXIT.refused;
@@ -93,6 +96,10 @@ async function cmdNext(ctx) {
   let waits = 0;
   let needsCount = false;
   for (const q of queue) {
+    if (q.skipped) {
+      say(`linkedin-send: ${nameOf(q)} skipped for today: its profile page refused it earlier today; next names it again tomorrow`);
+      continue;
+    }
     const problem = itemProblem(q.item, { notesOn: notesOn(config) }) ?? profileFor(q.item, profiles).problem;
     if (problem) {
       say(`linkedin-send: ${nameOf(q)} cannot go: ${problem}`);
@@ -147,7 +154,17 @@ async function cmdPending(ctx) {
   if (profile.problem) return refuse(profile.problem);
   if (profileUrl(page.url) !== profile.url) return refuse(`Chrome shows ${page.url}, not the saved profile ${profile.url}`);
   const onPage = profileProblem(q.kind, page, q.item.target);
-  if (onPage) return refuse(onPage);
+  if (onPage) {
+    // A refused item is recorded, so next moves on to the items behind it instead of naming this one again (AI-2): a
+    // connection request to someone already a 1st-degree connection is closed for good, any other refusal skips the item
+    // for the rest of today.
+    if (alreadyConnected(q.kind, page, q.item.target)) {
+      budget(ctx, ['log', 'linkedin.closed', ...idArgs(q)]);
+      return refuse(`${q.item.target} is already a 1st-degree connection, so this connection request is closed and next moves on`);
+    }
+    budget(ctx, ['log', 'linkedin.skipped', ...idArgs(q)]);
+    return refuse(`${onPage}; skipped for today, so next moves on to the items behind it`);
+  }
   const res = budget(ctx, ['log', 'linkedin.pending', '--kind', q.kind, ...idArgs(q), ...noteArgs(q), ...pendingArgs(q, flags)]);
   if (res.code === EXIT.wait) {
     say(`linkedin-send: ${nameOf(q)} waits: ${res.out.replace(/^wait: /, '')}; click nothing yet`);

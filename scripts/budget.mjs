@@ -143,8 +143,12 @@ const CHECKABLE = [
 // in the student's own Chrome: the same compare-and-set, and it counts as that send until the send is logged.
 // apply.blocked releases an apply.pending row whose click the site refused (logged by apply-gate.mjs blocked);
 // apply.dropped ends the wait of such a blocked item the student gave up on (logged by apply-gate.mjs drop).
-const OBSERVED = ['apply.form_ok', 'linkedin.accept', 'linkedin.reply', 'linkedin.declined', 'apply.track-confirm', 'apply.policy', 'batch.approve', 'apply.pending', 'apply.blocked', 'apply.dropped', 'gmail.pending', 'linkedin.pending'];
+// linkedin.skipped and linkedin.closed are logged by scripts/linkedin-send.mjs pending when the profile page refused an
+// item: skipped keeps it out of linkedin-send next for the rest of that day, so the items behind it go; closed ends it
+// for good (a connection request to someone already a 1st-degree connection), so it counts as used like a send (AI-2).
+const OBSERVED = ['apply.form_ok', 'linkedin.accept', 'linkedin.reply', 'linkedin.declined', 'apply.track-confirm', 'apply.policy', 'batch.approve', 'apply.pending', 'apply.blocked', 'apply.dropped', 'gmail.pending', 'linkedin.pending', 'linkedin.skipped', 'linkedin.closed'];
 const PENDING = ['apply.pending', 'gmail.pending', 'linkedin.pending'];
+const CLOSED = ['linkedin.closed'];
 // Send kinds. The outreach ones need a logged, unused approved batch item; a follow-up is checked as apply.followup and
 // as its channel (gmail.send with --followup) with the same batch item, and both checks run before either is logged.
 // The apply ones need the student's reply, judged a go (--go), on the pending row instead (no batch approval).
@@ -518,12 +522,12 @@ function gapOrOk({ group, rows, nowMs, remainingFrom }) {
 
 const listOf = (text) => String(text ?? '').split(',').map((n) => Number(n.trim())).filter(Number.isInteger);
 
-// True only when a logged batch.approve for batchId lists item and no send or pending row was logged yet for that batch-id
-// and item. One function serves every send kind, so an approval is spent once in total, across kinds.
+// True only when a logged batch.approve for batchId lists item and no send, pending or closed row was logged yet for that
+// batch-id and item. One function serves every send kind, so an approval is spent once in total, across kinds.
 export function approvedItem(rows, batchId, item) {
   if (!batchId || !Number.isInteger(item)) return false;
   const approved = rows.some((r) => r.action === 'batch.approve' && detailValue(r.detail, 'batch') === batchId && listOf(detailValue(r.detail, 'items')).includes(item));
-  const used = rows.some((r) => (SEND_KINDS.includes(r.action) || PENDING.includes(r.action)) && detailValue(r.detail, 'batch') === batchId && Number(detailValue(r.detail, 'item')) === item);
+  const used = rows.some((r) => (SEND_KINDS.includes(r.action) || PENDING.includes(r.action) || CLOSED.includes(r.action)) && detailValue(r.detail, 'batch') === batchId && Number(detailValue(r.detail, 'item')) === item);
   return approved && !used;
 }
 
