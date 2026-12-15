@@ -7,11 +7,8 @@
 // passes the locked facts of lib/shared/application-writing.mjs and the fact gate (facts only from cv.md, the bank and
 // the student's stated ties; the posting grounds nothing but the company and role names) and the writing-rule cleanup.
 // A failing letter gets one repair call when the job still has one, then it is flagged, never sent.
-// --pdf FILE.pdf renders the passed letter to that PDF (build-resume.mjs renderLetter: the profile name, contact line
-// and date around the body); a flagged letter is never rendered.
-// Usage: cover.mjs --posting FILE --company NAME --role TITLE [--out FILE] [--pdf FILE.pdf] [--cv FILE] [--root R]
-// Exit 0 letter written, 1 flagged (the reason is printed) or PDF render failed, 2 usage, 4 --pdf waiting for a browser
-// slot.
+// Usage: cover.mjs --posting FILE --company NAME --role TITLE [--out FILE] [--cv FILE] [--root R]
+// Exit 0 letter written, 1 flagged (the reason is printed), 2 usage.
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -26,7 +23,6 @@ import { resolvePaths } from '../lib/paths.mjs';
 import { readProfileAnswers } from '../lib/profile-answers.mjs';
 import { urlKey } from '../lib/url-key.mjs';
 import { baseLetterText, checkLetter, letterOf, letterPrompt, letterShape, writingRepairPrompt } from '../lib/shared/application-writing.mjs';
-import { renderLetter } from './build-resume.mjs';
 import { cvBullets, cvVocabulary } from '../lib/shared/bullet-bank.mjs';
 import { isProtectedQuestion } from '../lib/shared/form-answers.mjs';
 
@@ -231,8 +227,7 @@ export const stockNotes = (text) => stockPhrases(text).map((p) => `letter keeps 
 const nameFromCv = (cv) => /^#\s+(.+)$/m.exec(cv)?.[1].trim() ?? '';
 
 async function main() {
-  const { flags } = parseArgs(process.argv.slice(2), { flags: { posting: 'string', company: 'string', role: 'string', url: 'string', out: 'string', cv: 'string', pdf: 'string' } });
-  if (flags.pdf && !/\.pdf$/i.test(flags.pdf)) throw new UsageError('--pdf needs a FILE.pdf');
+  const { flags } = parseArgs(process.argv.slice(2), { flags: { posting: 'string', company: 'string', role: 'string', url: 'string', out: 'string', cv: 'string' } });
   if (!flags.posting || !flags.company || !flags.role) throw new UsageError('usage: cover.mjs --posting FILE --company NAME --role TITLE [--url POSTING_URL] [--out FILE]');
   const paths = resolvePaths({ root: flags.root, dataDir: flags.dataDir });
   const config = (await loadStudentConfig({ root: paths.root })) ?? {};
@@ -253,14 +248,6 @@ async function main() {
   }
   for (const n of res.notes) console.log(`cover: note: ${n}`);
   console.log(`cover: wrote ${res.path}`);
-  if (flags.pdf) {
-    const built = renderLetter({ root: paths.root, letter: res.path, pdf: flags.pdf, config });
-    if (built.code !== 0) {
-      console.log(`cover: letter PDF not rendered: ${built.error}`);
-      return built.code === 4 ? 4 : 1;
-    }
-    console.log(`cover: wrote ${built.pdf}`);
-  }
   return 0;
 }
 

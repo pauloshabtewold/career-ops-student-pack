@@ -9,10 +9,7 @@
 // the check fails (macOS PDFKit is not run in the pack; the tagged PDF pass covers it). A PDF older
 // than its cv (--cv, else a cv.md beside the PDF, else the career-ops folder's cv.md) or the code that renders it is
 // stale and fails, naming the newer file.
-// With --posting FILE (the saved job text), the posting's requirement terms the cv never names are printed as one note
-// to add to cv.md if true (lib/fact-gate.mjs requirementTerms, lib/shared/resume-checks.mjs softChecks postingTerms);
-// the note never fails the check. Mirror: personal local/v2/scripts/check-resume.mjs keywordGapNotes.
-// Usage: check-resume.mjs --pdf FILE --html FILE --variant NAME [--cv FILE] [--posting FILE] [--root R]
+// Usage: check-resume.mjs --pdf FILE --html FILE --variant NAME [--cv FILE] [--root R]
 // Exit 0 ok, 1 mismatch (one line per problem), 2 usage or unknown variant.
 import { existsSync, readFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
@@ -22,8 +19,7 @@ import { resolvePaths } from '../lib/paths.mjs';
 import { atsTextProblems, htmlSections } from '../lib/ats-text.mjs';
 import { extractPdfText } from '../lib/pdf-text.mjs';
 import { readResume, shownPath, staleness } from '../lib/ats-read.mjs';
-import { atsChars, softChecks } from '../lib/shared/resume-checks.mjs';
-import { requirementTerms } from '../lib/fact-gate.mjs';
+import { atsChars } from '../lib/shared/resume-checks.mjs';
 import { PACKAGES_DIR } from '../lib/shared/app-package.mjs';
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
@@ -184,23 +180,14 @@ export async function checkResume({ pdf, html, variant, config, cv, root, reader
   return { code: problems.length ? 1 : 0, problems, pages, ...(pdfkit ? { pdfkit } : {}) };
 }
 
-// The keyword gap note of a posting against the cv text: [] when every requirement term is named, else one line.
-export function keywordGapNotes(cvText, postingText) {
-  return softChecks(cvText, postingText, {}, { postingTerms: requirementTerms(postingText) }).filter((n) => n.startsWith('posting asks for ')).map((n) => `note: ${n}`);
-}
-
 async function main() {
-  const { flags } = parseArgs(process.argv.slice(2), { flags: { pdf: 'string', html: 'string', variant: 'string', cv: 'string', posting: 'string' } });
-  if (!flags.pdf || !flags.html || !flags.variant) throw new UsageError('usage: check-resume.mjs --pdf FILE --html FILE --variant NAME [--cv FILE] [--posting FILE]');
-  for (const f of [flags.pdf, flags.html, ...(flags.posting ? [flags.posting] : [])]) if (!existsSync(f)) throw new UsageError(`no such file ${f}`);
+  const { flags } = parseArgs(process.argv.slice(2), { flags: { pdf: 'string', html: 'string', variant: 'string', cv: 'string' } });
+  if (!flags.pdf || !flags.html || !flags.variant) throw new UsageError('usage: check-resume.mjs --pdf FILE --html FILE --variant NAME [--cv FILE]');
+  for (const f of [flags.pdf, flags.html]) if (!existsSync(f)) throw new UsageError(`no such file ${f}`);
   const { root } = resolvePaths({ root: flags.root });
   const config = await loadStudentConfig({ root });
   if (!config) throw new UsageError('config/student.yml is missing');
   const notes = [];
-  if (flags.posting) {
-    const cvFile = cvSource(flags.pdf, flags.cv, root);
-    if (cvFile && existsSync(cvFile)) notes.push(...keywordGapNotes(readFileSync(cvFile, 'utf8'), readFileSync(flags.posting, 'utf8')));
-  }
   const res = await checkResume({ pdf: flags.pdf, html: flags.html, variant: flags.variant, config, cv: flags.cv, root, notes });
   for (const n of notes) console.log(n);
   if (res.code === 0) console.log(`check-resume: OK ${flags.variant} (${res.pages} page${res.pages === 1 ? '' : 's'}${res.pdfkit ? `, ${res.pdfkit}` : ''})`);

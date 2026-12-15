@@ -8,10 +8,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DEFAULT_ORDER, SKILLS_SECOND_ORDER, buildResume, letterHeader, renderLetter, resumeOrder } from '../../scripts/build-resume.mjs';
 import { writeCover } from '../../scripts/cover.mjs';
-import { keywordGapNotes } from '../../scripts/check-resume.mjs';
 import { requirementTerms } from '../../lib/fact-gate.mjs';
 import { bankFromCv } from '../../lib/shared/bullet-bank.mjs';
 import { orderAndDrop } from '../../lib/shared/resume-tailor.mjs';
+import { softChecks } from '../../lib/shared/resume-checks.mjs';
 
 const CV = `# Jordan Testwell
 
@@ -154,13 +154,14 @@ test('M-008-AC4 the software preset renders Skills second after Education; anoth
   }
 });
 
-test('M-008-AC5 check-resume prints posting terms missing from cv.md as "add to cv.md if true"', () => {
+test('M-008-AC5 the keyword gap note (softChecks with requirementTerms, as fill-plan calls it) lists posting terms missing from cv.md as "add to cv.md if true"', () => {
   const posting = 'Requirements:\n- Experience with Go and Kafka\n- Familiarity with AWS\n- Python';
   const terms = requirementTerms(posting);
   assert.ok(terms.some((t) => /kafka/i.test(t)), terms.join(', '));
-  const notes = keywordGapNotes(CV, posting);
+  const gap = (job) => softChecks(CV, job, {}, { postingTerms: requirementTerms(job) }).filter((n) => n.startsWith('posting asks for '));
+  const notes = gap(posting);
   assert.equal(notes.length, 1);
-  assert.match(notes[0], /^note: posting asks for .*Kafka.*; add to cv\.md if true$/);
+  assert.match(notes[0], /^posting asks for .*Kafka.*; add to cv\.md if true$/);
   assert.doesNotMatch(notes[0], /Python/);
-  assert.deepEqual(keywordGapNotes(CV, 'Requirements:\n- Python and SQL'), []);
+  assert.deepEqual(gap('Requirements:\n- Python and SQL'), []);
 });
