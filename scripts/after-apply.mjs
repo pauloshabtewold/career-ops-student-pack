@@ -25,11 +25,15 @@
 //        [--busy FILE] [--date YYYY-MM-DD] [--mark-added UID] [--mark-removed UID] [--replies-waiting N] [--root R] [--data-dir D] [--today D]
 //   commands: oa, oa-done, plan, invite, interview, interviewed, followup-sent, offer, rejected, due, calendar,
 //   interview-time (an explicit time in later mail about an invited interview becomes a pending interview), confirm
-//   [--id ID | --company C] (the student's one-word OK on a pending interview: runs interview --at for it).
+//   [--id ID | --company C] (the student's one-word OK on a pending interview: runs interview --at for it), stale
+//   [--accept <tracker#|all>] (lists the stale rows; --accept closes one, or every one but interviews and offers, as
+//   Rejected through set-status.mjs, only on the user's own word naming the row: --scheduled or an unattended run is
+//   refused, exit 3).
+// due closes at most after_apply.stale_max_per_run stale rows a run, the oldest first, and proposes the rest.
 // due also lists the open inbox proposals (data/inbox-proposals.json), so they stay in every digest until answered.
 // The prep pack gets the posting's top requirements (its archived text and the triage cache's missing list), the round
 // type read from the invite and the cached research note (scripts/research-cache.mjs) for the company.
-// Exit 0 ok, 2 usage.
+// Exit 0 ok, 2 usage, 3 refused.
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
@@ -47,7 +51,7 @@ import { withLock } from '../lib/dir-lock.mjs';
 import { parsePipeline, sectionRows } from '../lib/pipeline-md.mjs';
 import { parseTsv, writeAtomic, writeTsvAtomic } from '../lib/tsv.mjs';
 import { urlKey } from '../lib/url-key.mjs';
-import { afterApply, busyState, emptyStore, localParts, markQueued, matchStories, postingRefOf, postingRequirements, postingSkills, researchStubFilled, researchStubName, verdictMissing, zonedMs } from '../lib/shared/after-apply.mjs';
+import { afterApply, busyState, emptyStore, localParts, markQueued, matchStories, postingRefOf, postingRequirements, postingSkills, researchStubFilled, researchStubName, staleAcceptRefusal, verdictMissing, zonedMs } from '../lib/shared/after-apply.mjs';
 import { proposalLines, readProposals, PROPOSALS_FILE } from '../lib/shared/inbox-proposals.mjs';
 import { BIG_EMPLOYERS } from '../lib/shared/job-filters.mjs';
 import { loadCache } from '../lib/triage-cache.mjs';
@@ -55,7 +59,7 @@ import { DEFAULT_CACHE_DAYS, createCache } from './research-cache.mjs';
 import { calendarEvent, toIcs } from '../lib/shared/calendar-ics.mjs';
 import { queueInterviewerItems } from './outreach-drafts.mjs';
 
-export const COMMANDS = ['oa', 'oa-done', 'plan', 'invite', 'interview', 'interviewed', 'followup-sent', 'offer', 'rejected', 'due', 'calendar', 'interview-time', 'confirm'];
+export const COMMANDS = ['oa', 'oa-done', 'plan', 'invite', 'interview', 'interviewed', 'followup-sent', 'offer', 'rejected', 'due', 'calendar', 'interview-time', 'confirm', 'stale'];
 export const STORE_FILE = 'after-apply.json';
 const readJson = (file, fallback) => {
   try {
@@ -601,7 +605,7 @@ export function takeRepeated(argv, name) {
 export async function main(argv = process.argv.slice(2), deps = {}) {
   const iv = takeRepeated(argv, 'interviewer');
   const nt = takeRepeated(iv.rest, 'note');
-  const { command, flags } = parseArgs(nt.rest, { flags: { company: 'string', role: 'string', text: 'string', deadline: 'string', received: 'string', at: 'string', minutes: 'int', contact: 'string', busy: 'string', date: 'string', 'mark-added': 'string', 'mark-removed': 'string', 'replies-waiting': 'int', interviewer: 'string', note: 'string', id: 'string' } });
+  const { command, flags } = parseArgs(nt.rest, { flags: { company: 'string', role: 'string', text: 'string', deadline: 'string', received: 'string', at: 'string', minutes: 'int', contact: 'string', busy: 'string', date: 'string', 'mark-added': 'string', 'mark-removed': 'string', 'replies-waiting': 'int', interviewer: 'string', note: 'string', id: 'string', accept: 'string', scheduled: 'boolean' } });
   if (!COMMANDS.includes(command)) throw new UsageError(`usage: after-apply.mjs <${COMMANDS.join('|')}> [flags]`);
   const paths = resolvePaths({ root: flags.root, dataDir: flags.dataDir });
   const say = deps.say ?? console.log;
@@ -610,13 +614,21 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     calendarCommand(paths.dataDir, flags, say, config?.timezone || createClock({ timezone: config?.timezone }).timeZone);
     return 0;
   }
-  const needsCompany = !['plan', 'due', 'confirm'].includes(command);
+  const needsCompany = !['plan', 'due', 'confirm', 'stale'].includes(command);
+  if (flags.accept !== undefined && (command !== 'stale' || !/^(all|\d+)$/.test(String(flags.accept).trim()))) throw new UsageError('--accept goes with stale and takes a tracker # or all');
   if (needsCompany && !flags.company) throw new UsageError(`${command} needs --company`);
   if (flags.text && !existsSync(flags.text)) throw new UsageError(`no text file ${flags.text}`);
   if (flags.deadline && !/^\d{4}-\d{2}-\d{2}$/.test(flags.deadline)) throw new UsageError('--deadline must be YYYY-MM-DD');
   if ((iv.values.length || nt.values.length) && !['invite', 'interview', 'interviewed'].includes(command)) throw new UsageError('--interviewer and --note go with invite, interview or interviewed');
   if (iv.values.some((v) => !String(v).split(':')[0].trim())) throw new UsageError("--interviewer needs a name: 'NAME' or 'NAME:ROLE'");
-  const input = { company: flags.company, role: flags.role, text: flags.text ? readFileSync(flags.text, 'utf8') : '', deadline: flags.deadline, received: flags.received, at: flags.at, minutes: flags.minutes, contact: flags.contact, interviewers: iv.values, notes: nt.values, date: flags.date, id: flags.id };
+  if (command === 'stale' && flags.accept !== undefined) {
+    const refused = staleAcceptRefusal(flags, deps.env ?? process.env);
+    if (refused) {
+      say(`after-apply: ${refused}`);
+      return 3;
+    }
+  }
+  const input = { company: flags.company, role: flags.role, text: flags.text ? readFileSync(flags.text, 'utf8') : '', deadline: flags.deadline, received: flags.received, at: flags.at, minutes: flags.minutes, contact: flags.contact, interviewers: iv.values, notes: nt.values, date: flags.date, id: flags.id, accept: flags.accept };
   try {
     const res = await runAfterApply(command, input, { root: flags.root, dataDir: flags.dataDir, today: flags.today, busyFile: flags.busy, runner: deps.runner, say, nowMs: deps.nowMs, config: deps.config, repliesWaiting: flags.repliesWaiting });
     for (const n of res.notices) say(`notice: ${n}`);

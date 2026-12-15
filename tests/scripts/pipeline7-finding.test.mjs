@@ -219,9 +219,13 @@ test('M-003-AC6 setup with a signed-in agent sets automation scheduled-discovery
   }
 });
 
-test('M-003-AC7 setup keeps automation manual when the agent check fails', async () => {
+// Round 7: the schedule step no longer waits on the browser extension, so a student without it still gets zero-model
+// discovery; an explicit manual answer in the interview is what keeps automation manual.
+test('M-003-AC7 setup keeps automation manual when the interview chose manual, with or without the browser extension', async () => {
   const r = setupRoot();
   try {
+    mkdirSync(r.dataDir, { recursive: true });
+    writeFileSync(join(r.dataDir, 'interview-answers.json'), JSON.stringify({ automation: 'manual' }));
     const d = setupDeps(r);
     await setupFlow({ paths: r.paths, flags: { slotCmd: '', skipSignin: ALL_SIGNINS }, today: TODAY, deps: d.deps });
     assert.equal(r.config().automation, 'manual');

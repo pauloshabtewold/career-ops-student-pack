@@ -103,6 +103,9 @@ chrome_in_schedule: unset
 # The day setup asked once whether to open the closed finding gates (Gmail alert reading, LinkedIn job search); "" until
 # asked. The gates themselves stay as set in mailbox.schedule and outreach.linkedin_risk_ack.
 finding_gates_asked: ""
+# The day setup offered once to turn on mailbox.schedule (job-alert mail read by the scheduled runs); "" until offered.
+# The answer itself is mailbox.schedule, which stays off unless the student says yes.
+mailbox_schedule_asked: ""
 # LinkedIn saved searches the hourly fresh scan rotates through, at most 5; it still reads one page per hour in total.
 # Empty: one search per role archetype (the first 5).
 linkedin_searches: []
@@ -135,8 +138,9 @@ browser:
 # followup_max_extra more, followup_gap_days apart, and one check-in draft on an Applied row with no reply
 # followup_first_days after it was sent (at most 3 a run); stale_days: days a status may sit before the row is closed as
 # Rejected (ghosted) (0 never closes it; an Interview or Offer row is only proposed, never closed); stale_max_per_run:
-# more stale rows than this in one run are all proposed and none closed; reapply_cooldown_days: wait after a rejection
-# before applying there again. The daily run places an open OA's work blocks (oa_hours) once per deadline.
+# at most this many stale rows close a run, oldest first; the rest are proposed and close on later runs; 0 closes none;
+# reapply_cooldown_days: wait after a rejection before applying there again. The daily run places an open OA's work
+# blocks (oa_hours) once per deadline.
 after_apply:
   oa_hours: ["18:00-21:00"]
   oa_days: []

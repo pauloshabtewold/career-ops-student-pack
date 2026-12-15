@@ -55,7 +55,8 @@ test('M-003-S8 without --browser-ready the flow stops at the browser step with g
     assert.match(text, /^Next: set up Claude in Chrome \(or the Codex Chrome plugin\) in your own Chrome$/m);
     assert.match(text, /^Type: I set up the browser extension$/m);
     assert.doesNotMatch(text, /automation Chrome|open my automation Chrome|schedule-probe/);
-    assert.equal(d.schedules.length, 0, 'the flow stops before the schedule');
+    // Round 7: the schedule step no longer waits on the browser step.
+    assert.equal(d.schedules.length, 1, 'the schedule step runs although the browser step is not done');
   } finally {
     r.cleanup();
   }

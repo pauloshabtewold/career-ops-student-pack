@@ -146,8 +146,9 @@ export function fieldSelector(field) {
   return undefined;
 }
 
-// Every mapped field gets its value by code; an unmapped field is filled from a saved question, else a general rule
-// (application_answers.rules, lib/shared/answer-rules.mjs), or listed as unknown.
+// Every mapped field gets its value by code; an unmapped field, or a keyed field with no value under its key, is filled
+// from a saved question (never an EEO or salary field), else a general rule (application_answers.rules,
+// lib/shared/answer-rules.mjs), or listed as unknown.
 // form = { url, fields } with raw fields (mapped here through lib/ats-fields.mjs) or fields mapForm already mapped.
 // A sensitive field (SSN, card, bank) gets no value and is listed in blocked: the student fills it, it is never asked
 // as an unknown question, so its answer never reaches the answer bank. A protected question with no EEO key (Citizenship
@@ -181,8 +182,9 @@ export function resolveFields(form, ctx) {
       else notes.push(`"${f.label}" is a protected question with no exact saved answer; you answer it on this form`);
     } else {
       const mappedValue = f.key ? answerFor(f.key, ctx, f) : undefined;
-      // An address or education field with no saved answer under its key still takes a saved question with its wording.
-      const hit = f.key && !(PROFILE_FIELD_KEYS[f.key] && mappedValue === undefined) ? null : matchQuestionHit(ctx.answers, f.label, f);
+      // A keyed field with no answer under its key (an address, education, sponsorship or how-did-you-hear field) still
+      // takes a saved question with its wording; an EEO or salary field never does.
+      const hit = mappedValue !== undefined || eeo || f.key === SALARY_KEY ? null : matchQuestionHit(ctx.answers, f.label, f);
       value = f.key ? mappedValue ?? hit?.value : hit?.value;
       // A reworded question answered through its canonical key carries that key, so session-fill's savedKeyFits check
       // applies to any value the session records over it, and the saved wording it came from (reusedFrom), which the

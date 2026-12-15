@@ -122,10 +122,11 @@ test('review 2: stale close-out skips rows with live after-apply items, uses the
   const noLog = afterApply('due', { store: emptyStore(), nowMs: at, tz: TZ, tracker: [{ num: '9', company: 'Hand Co', status: 'Applied', lastDate: '2026-09-01', fromLog: false }] });
   assert.deepEqual(noLog.statusChanges, [], 'a row with no status history is proposed, not changed');
   assert.match(noLog.lines.join('\n'), /stale: Hand Co looks stale \(Applied \d+ days\); proposed Rejected \(ghosted\), not changed: no status history/);
-  const many = Array.from({ length: 5 }, (_, i) => ({ num: String(20 + i), company: `Old ${i}`, status: 'Applied', lastDate: '2026-09-01', fromLog: true }));
+  // Round 7: a burst of stale rows is spread out, the oldest stale_max_per_run closing this run and the rest proposed.
+  const many = Array.from({ length: 5 }, (_, i) => ({ num: String(20 + i), company: `Old ${i}`, status: 'Applied', lastDate: `2026-09-0${5 - i}`, fromLog: true }));
   const mass = afterApply('due', { store: emptyStore(), nowMs: at, tz: TZ, tracker: many });
-  assert.deepEqual(mass.statusChanges, [], 'more than stale_max_per_run rows at once are all proposals');
-  assert.equal(mass.lines.filter((l) => /proposed Rejected \(ghosted\), not changed: 5 rows look stale at once \(limit 3 a run\)/.test(l)).length, 5);
+  assert.deepEqual(mass.statusChanges.map((c) => c.num), ['24', '23', '22'], 'the oldest stale_max_per_run rows close this run');
+  assert.equal(mass.lines.filter((l) => /proposed Rejected \(ghosted\), not changed: 5 rows look stale at once \(limit 3 a run\)/.test(l)).length, 2);
 });
 
 test('review 9: a follow-up is drafted once per step, not again every day', () => {
