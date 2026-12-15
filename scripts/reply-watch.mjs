@@ -297,7 +297,7 @@ export async function poll({ paths, config, today, now, input, messages: given =
   if (!dryRun) writeSeen(paths.dataDir, seen);
   for (const n of notes) say(`reply-watch: ${n}`);
   const ids = !dryRun && items.length ? writeBatches(paths.dataDir, { date: today, kind: 'outreach', items }) : [];
-  if (items.length) await ping({ dataDir: paths.dataDir, config, kind: 'reply', line: `${items.length} outreach repl${items.length === 1 ? 'y' : 'ies'} drafted in ${ids.join(', ')}`, count: items.length, fetchFn: deps.fetchFn, env: deps.env, now });
+  if (items.length) await ping({ dataDir: paths.dataDir, root: paths.root, config, kind: 'reply', line: `${items.length} outreach repl${items.length === 1 ? 'y' : 'ies'} drafted in ${ids.join(', ')}`, count: items.length, fetchFn: deps.fetchFn, env: deps.env, now });
   say(`reply-watch: ${fresh.length} new message(s), ${replies} from outreach contacts, ${items.length} draft(s)${ids.length ? ` in ${ids.join(', ')}` : ''}`);
   return { new: fresh.length, replies, drafts: items.length, ids, notes };
 }

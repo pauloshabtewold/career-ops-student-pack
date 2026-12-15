@@ -12,8 +12,12 @@
 // Once the schedule step is done it asks, once, for the class timetable; --classes "Mon Wed 10:00-11:15; Tue Thu 1-2:30pm"
 // seeds after_apply.interview_days, interview_hours and oa_hours around it (lib/shared/after-apply.mjs
 // scheduleFromClasses), only for the keys config/student.yml does not set yet.
+// Once the schedule is installed it also asks, once, whether the student wants phone alerts (optional): --push-url
+// https://ntfy.sh/<topic> puts the URL in .env as CAREER_OPS_PUSH_URL (never in config/student.yml, which names only the
+// variable) and turns outreach.ping to push, so OA and invite alerts, failed runs and a daily run missing for 30 hours
+// reach the phone as counts only.
 // Usage: setup-flow.mjs [--browser-ready] [--signed-in LinkedIn,Gmail,Handshake] [--skip-signin Handshake] [--slot-cmd CMD]
-//        [--classes "TIMETABLE"] [--root R] [--data-dir D] [--today D]
+//        [--classes "TIMETABLE"] [--push-url https://...] [--root R] [--data-dir D] [--today D]
 // Exit 0 always; the block says what is next.
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -32,6 +36,7 @@ import { fillCheck } from '../lib/shared/fill-check.mjs';
 import { append, zeroRow } from '../lib/usage-ledger.mjs';
 import { LINKEDIN_ACK_LINE, ackGiven } from '../lib/shared/linkedin-guard.mjs';
 import { scheduleFromClasses } from '../lib/shared/after-apply.mjs';
+import { pushSetUp } from '../lib/outreach-ping.mjs';
 import * as yaml from 'js-yaml';
 
 export const STATE_FILE = 'setup-state.json';
@@ -223,6 +228,48 @@ export function classScheduleAsk({ config, root, state, today, say }) {
   return true;
 }
 
+// The environment variable that holds the push URL, in the career-ops folder's .env (lib/outreach-ping.mjs reads it there
+// when the scheduled job's environment does not carry it).
+export const PUSH_ENV = 'CAREER_OPS_PUSH_URL';
+
+/**
+ * pushAsk({ config, state, today, say }) -> whether it asked. One optional question for a phone push URL once a schedule
+ * runs, then state.push_asked=<today>; nothing when push is already set up, automation is manual or it was asked before.
+ */
+export function pushAsk({ config, state, today, say }) {
+  if (!config || state.push_asked || pushSetUp(config) || config.automation === 'manual') return false;
+  say(`setup: phone alerts (optional): a short push when an online assessment or an interview invite arrives, a scheduled run fails, or no daily run has happened for 30 hours; it carries counts only, never a name or a company. Install the free ntfy app, subscribe to a topic name only you know, then type: node student/scripts/setup-flow.mjs --push-url https://ntfy.sh/<your-topic>. Or skip it and read the digest instead.`);
+  state.push_asked = today;
+  return true;
+}
+
+/**
+ * savePushUrl({ root, url, say }) -> true when saved. An https URL goes into <root>/.env as CAREER_OPS_PUSH_URL (an
+ * existing line is replaced, other lines kept); config/student.yml gets only the variable's name
+ * (outreach.ping_push_url_env) and outreach.ping: push. Anything else is refused with a line.
+ */
+export function savePushUrl({ root, url, say }) {
+  const text = String(url ?? '').trim();
+  let ok = false;
+  try {
+    ok = new URL(text).protocol === 'https:' && !/\s/.test(text);
+  } catch {
+    ok = false;
+  }
+  if (!ok) {
+    say('setup: the push URL must be one https address, such as https://ntfy.sh/<your-topic>; nothing saved');
+    return false;
+  }
+  const envFile = join(root, '.env');
+  const before = (existsSync(envFile) ? readFileSync(envFile, 'utf8') : '').replace(/\s+$/, '');
+  const kept = before ? before.split('\n').filter((l) => !new RegExp(`^\\s*(?:export\\s+)?${PUSH_ENV}\\s*=`).test(l)) : [];
+  writeFileSync(envFile, `${[...kept, `${PUSH_ENV}=${text}`].join('\n')}\n`, { mode: 0o600 });
+  writeConfigKey({ root }, 'outreach.ping_push_url_env', PUSH_ENV);
+  writeConfigKey({ root }, 'outreach.ping', 'push');
+  say(`setup: phone alerts on; the URL is in .env as ${PUSH_ENV} (config/student.yml names only the variable), and every push carries counts only`);
+  return true;
+}
+
 function defaultDeps({ paths, config }) {
   return {
     buildResume: async ({ cvFile, outDir }) => (await import('./build-resume.mjs')).buildResume({ root: paths.root, cvFile, outDir, config }),
@@ -294,6 +341,8 @@ export async function setupFlow({ paths: given, flags = {}, today, deps = {} }) 
     say('setup: browser slot command saved to config/student.yml');
   }
   if (config && String(flags.classes ?? '').trim()) seedClassSchedule({ root: paths.root, text: flags.classes, say });
+  if (config && String(flags.pushUrl ?? '').trim() && savePushUrl({ root: paths.root, url: flags.pushUrl, say })) config = await loadStudentConfig({ root: paths.root });
+  else if (!config && String(flags.pushUrl ?? '').trim()) say('setup: the push URL was not saved: config/student.yml does not exist yet; finish setup, then run it again with --push-url');
 
   // New pack permissions merge into an existing .claude/settings.local.json, keeping every entry the student has there
   // (setup.mjs writes a missing file).
@@ -365,6 +414,7 @@ export async function setupFlow({ paths: given, flags = {}, today, deps = {} }) 
       findingGatesAsk({ config, root: paths.root, today, say });
       schoolAsk({ config, root: paths.root, state, today, say });
       classScheduleAsk({ config, root: paths.root, state, today, say });
+      pushAsk({ config, state, today, say });
       return true;
     }],
   ];
@@ -396,7 +446,7 @@ export async function setupFlow({ paths: given, flags = {}, today, deps = {} }) 
 }
 
 async function main() {
-  const { flags } = parseArgs(process.argv.slice(2), { flags: { 'browser-ready': 'boolean', 'signed-in': 'string', 'skip-signin': 'string', 'slot-cmd': 'string', classes: 'string' } });
+  const { flags } = parseArgs(process.argv.slice(2), { flags: { 'browser-ready': 'boolean', 'signed-in': 'string', 'skip-signin': 'string', 'slot-cmd': 'string', classes: 'string', 'push-url': 'string' } });
   const paths = resolvePaths({ root: flags.root, dataDir: flags.dataDir });
   const today = createClock({ today: flags.today }).today();
   await setupFlow({ paths, flags, today });

@@ -66,7 +66,7 @@ export async function observeLinkedIn({ paths, config = {}, page, verdict: given
     const url = String(page?.url ?? '').replace(/[;\s]/g, '').slice(0, 200);
     await appendAction(logFile(paths), mkRow(paths, now, today, GUARD_ACTION, `state=${verdict.state}${url ? `;url=${url}` : ''}`));
   }
-  if (step.ping) await ping({ dataDir: paths.dataDir, config, kind: 'guard', line: step.ping, now, fetchFn: deps.fetchFn, env: deps.env });
+  if (step.ping) await ping({ dataDir: paths.dataDir, root: paths.root, config, kind: 'guard', line: step.ping, now, fetchFn: deps.fetchFn, env: deps.env });
   return { verdict, mode: step.mode, ping: step.ping, weeklyLimit };
 }
 

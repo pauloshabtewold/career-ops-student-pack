@@ -143,21 +143,22 @@ function formRows(dataDir) {
 const linkedinInUse = (config, rows) => Boolean(String(config.outreach?.linkedin_risk_ack ?? '').trim()) || rows.some((r) => String(r.action).startsWith('linkedin.'));
 
 // Flagged rows listed per run: each one is a careers-page lookup or a page read, so a session works a few at a time and
-// the rest wait for the next session (or expire to Skipped after 14 days, scripts/flagged.mjs).
-// Ten, newest first: with five oldest-first the rows most likely still open aged out to Skipped before a session
-// reached them.
-export const FLAGGED_MAX = 10;
+// the rest wait for the next session (or expire to Skipped after 14 days, scripts/flagged.mjs). Five, the number the
+// mode works in a session (modes/browser-queue.md), nearest expiry first: the oldest flagged= day is the next row lost to
+// Skipped, so it is worked before rows that still have days left.
+export const FLAGGED_MAX = 5;
 
 // The command names the row by its id (flagged.mjs rowId), never by its URL: that URL came from alert mail or an
 // aggregator and does not go into a command line. The employer URL and the reason go in single quotes.
 const flaggedGate = (id) => `find this posting on the employer's own careers page, or read the page once through the read gate (modes/browser-queue.md, Flagged rows); then node student/scripts/flagged.mjs resolve --id ${id} --employer-url '<employer posting URL>', or node student/scripts/flagged.mjs drop --id ${id} --reason '<why>'`;
 
-// Up to FLAGGED_MAX 'flagged:' items, newest rows first by their flagged= day (a row with no day sorts last).
+// Up to FLAGGED_MAX 'flagged:' items, nearest expiry first: the oldest flagged= day first (a row with no day has its 14
+// days start at the next expire run, so it sorts last).
 export function flaggedItems(dataDir) {
   const file = join(dataDir, 'pipeline.md');
   if (!existsSync(file)) return [];
   const day = ({ row }) => row.notes.get('flagged') ?? '';
-  const rows = flaggedRows(parsePipeline(readFileSync(file, 'utf8'))).sort((a, b) => day(b).localeCompare(day(a)));
+  const rows = flaggedRows(parsePipeline(readFileSync(file, 'utf8'))).sort((a, b) => (!day(a) - !day(b)) || day(a).localeCompare(day(b)));
   return rows.slice(0, FLAGGED_MAX).map(({ row }) => ({
     id: `flagged:${rowId(row)}`,
     kind: 'read',

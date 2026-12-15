@@ -59,7 +59,7 @@ import { addFinishYourself, clearFinishYourself, readBatch, setItemShot } from '
 import { resolvePaths } from '../lib/paths.mjs';
 import { isSensitive as isSensitiveField } from '../lib/profile-answers.mjs';
 import { writeAtomic } from '../lib/tsv.mjs';
-import { attestsFact, isProtectedQuestion, pickOption } from '../lib/shared/form-answers.mjs';
+import { YES_NO_KEYS, attestsFact, commitsTo, firstWordOf, isProtectedQuestion, pickOption, yesNoOption } from '../lib/shared/form-answers.mjs';
 import { FIELDS_DIR, authorizationYesNo, formFieldsFile } from '../lib/ats-fields.mjs';
 import { formUrlOf, otherPostingForm } from '../lib/shared/form-url.mjs';
 import { submitApprovalRefusal } from '../lib/shared/submit-words.mjs';
@@ -172,6 +172,15 @@ export function kept(planned, got) {
   if (typeof got.matches === 'boolean') return got.matches;
   if (kind === 'file') return (got.files ?? []).map(baseName).includes(baseName(planned.value));
   if (kind === 'checkbox' || kindOf(got) === 'checkbox') return Boolean(got.checked) === YES.test(squash(planned.value));
+  // An authorization Yes or No the fill took as the one option starting with it ("Yes, I am authorized ..."): kept when the
+  // picked option starts with that yes or no and, with the plan's options known, is the only one that does. A saved
+  // answer read as Yes ("US citizen") counts only while the options are unknown; with them known the plan holds its pick.
+  const options = Array.isArray(planned.options) && planned.options.length ? planned.options : null;
+  const yesNo = YES_NO_KEYS.includes(planned.key) ? [planned.value, ...(options ? [] : [authorizationYesNo(planned.key, planned.value)])].map((v) => low(v)).find((v) => v === 'yes' || v === 'no') : null;
+  if (yesNo && (kind === 'radio' || kind === 'combobox' || isChoice(kind) || isChoice(kindOf(got)) || kindOf(got) === 'radio')) {
+    const picked = String(got.text || got.value || '');
+    if ((kindOf(got) !== 'radio' || got.checked) && firstWordOf(picked) === yesNo && (!options || low(yesNoOption(yesNo, options)) === low(picked))) return true;
+  }
   if (kind === 'radio' || kindOf(got) === 'radio') return Boolean(got.checked) && [low(got.text), low(got.value)].includes(low(planned.value));
   if (isChoice(kind) || isChoice(kindOf(got))) return [low(got.text), low(got.value)].includes(low(planned.value));
   // A react-select combobox lists its options only while its menu is open, so the form read found none and the plan
@@ -240,9 +249,10 @@ export function compareRead(plan, read) {
   // A required consent box the session ticks is grounded when plan.consents lists it, or when its label only agrees to a
   // document (privacy, terms, a policy or notice) and states no fact about the student; a box that certifies citizenship,
   // work authorization, age, a record or a protected status (attestsFact) is a legal attestation and needs a plan row,
-  // even when plan.consents lists it. Any other filled field is EXTRA.
+  // even when plan.consents lists it. A box that commits the student to something (commitsTo: relocation, on-site days,
+  // availability, a drug screening) is never a consent either. Any other filled field is EXTRA.
   const consents = plan.consents ?? [];
-  const isPlannedConsent = (f) => (!attestsFact(f.label) && consents.some((c) => (c.selector && c.selector === f.selector) || (c.label && low(c.label) === low(f.label)))) || (kindOf(f) === 'checkbox' && Boolean(f.required) && CONSENT.test(String(f.label ?? '')) && DOC_CONSENT.test(String(f.label ?? '')) && !attestsFact(f.label) && !isSensitiveField({ label: f.label, type: kindOf(f) }));
+  const isPlannedConsent = (f) => (!attestsFact(f.label) && !commitsTo(f.label) && consents.some((c) => (c.selector && c.selector === f.selector) || (c.label && low(c.label) === low(f.label)))) || (kindOf(f) === 'checkbox' && Boolean(f.required) && CONSENT.test(String(f.label ?? '')) && DOC_CONSENT.test(String(f.label ?? '')) && !attestsFact(f.label) && !commitsTo(f.label) && !isSensitiveField({ label: f.label, type: kindOf(f) }));
   // A hand-off field (an id, card or account number) is filled only by the user and never planned: the read blanks its
   // value and says only whether it holds anything (present). Filled, it is the user's own entry, not an unplanned value;
   // required and empty, only the user can fill it.

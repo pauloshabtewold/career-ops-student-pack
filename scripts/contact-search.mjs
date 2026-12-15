@@ -21,6 +21,7 @@ import { join } from 'node:path';
 import { appendAction, readActionLog } from '../lib/action-log.mjs';
 import { UsageError, isMain, parseArgs, runCli } from '../lib/args.mjs';
 import { createClock } from '../lib/clock.mjs';
+import { localDay } from '../lib/shared/local-day.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { closedStage, contactRecords, keyOf, lower } from '../lib/outreach-state.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
@@ -33,6 +34,7 @@ import { alumniSearch, laneSearch, peopleAt, rankContacts, schoolFromCv } from '
 import { evaluate } from './budget.mjs';
 import { guardSkip, linkedinGate, observeLinkedIn } from './linkedin-guard.mjs';
 import { FOUND_FILE, FOUND_HEADER, loadQueue, stoppedKeys } from './outreach-day.mjs';
+import { recordWebSample } from './email-address.mjs';
 
 export const SEARCH_ACTION = 'linkedin.contact_search';
 
@@ -187,15 +189,20 @@ async function cmdSearch({ paths, config, flags, now, today, deps, say, viaDue =
       return 3;
     }
     let people = [];
-    for (let pageNo = 1; pageNo <= COMPANY_READS_PER_DAY; pageNo += 1) {
+    let page = 0;
+    let faceted = null;
+    for (let read = 1; read <= COMPANY_READS_PER_DAY; read += 1) {
       if ((await readsToday(paths.dataDir, flags.company, today)) >= COMPANY_READS_PER_DAY) {
         say(`contact-search: ${flags.company} already had ${COMPANY_READS_PER_DAY} people-search reads today; next read tomorrow`);
-        return pageNo > 1 ? 0 : 4;
+        return read > 1 ? 0 : 4;
       }
-      const url = laneSearch(flags.company, { school, companyId: readIds(paths.dataDir)[lower(flags.company)] ?? null, page: pageNo });
-      const res = await readOnePage({ paths, config, url, now, today, deps, say, company: flags.company });
+      const companyId = readIds(paths.dataDir)[lower(flags.company)] ?? null;
+      page += 1;
+      faceted = Boolean(companyId);
+      const url = laneSearch(flags.company, { school, companyId, page });
+      const res = await readOnePage({ paths, config, url, now, today, deps, say, company: flags.company, faceted });
       if (res.code !== 0) return res.code;
-      await logRead(paths.dataDir, flags.company, today, pageNo);
+      await logRead(paths.dataDir, flags.company, today, page);
       people = peopleAt(parsePeople(res.text, flags.company), flags.company, url);
       // Page 2 only when page 1 has nobody in a lane at the company.
       if (rankContacts(people, { school }).length) break;
@@ -227,7 +234,7 @@ async function alumniRead({ paths, config, school, now, today, deps, say, compan
   return 0;
 }
 
-async function readOnePage({ paths, config, url, now, today, deps, say, company, tag = {} }) {
+async function readOnePage({ paths, config, url, now, today, deps, say, company, tag = {}, faceted = false }) {
   const flags = { company };
   {
     const history = await readActionLog(join(paths.dataDir, 'action-log.tsv'));
@@ -242,7 +249,7 @@ async function readOnePage({ paths, config, url, now, today, deps, say, company,
       return { code: 3 };
     }
     // Logged before the read, so a read that fails still uses its place in the hour.
-    await appendAction(join(paths.dataDir, 'action-log.tsv'), { ts: now.toISOString(), date: today, session: 'contact-search', action: SEARCH_ACTION, target: 'contact-search', company: flags.company, approval: '', detail: '' });
+    await appendAction(join(paths.dataDir, 'action-log.tsv'), { ts: now.toISOString(), date: today, session: 'contact-search', action: SEARCH_ACTION, target: 'contact-search', company: flags.company, approval: '', detail: faceted ? FACETED_DETAIL : '' });
     const res = await (deps.readPage ?? readPage)({ paths, id: `contacts:${flags.company}`, url, today, say: () => {} });
     if (!res?.ok) {
       // Every failed read goes to the guard: a sign-in page pauses LinkedIn jobs, a CAPTCHA stops them for the day.
@@ -279,35 +286,56 @@ async function cmdWeb({ paths, config, flags, say }) {
   return 0;
 }
 
-async function cmdAdd({ paths, flags, today, say }) {
+async function cmdAdd({ paths, config, flags, today, say }) {
   if (!flags.company || !flags.name || !flags.headline) throw new UsageError('add needs --company, --name and --headline');
   if (flags.email && (!isEmail(flags.email) || !SOURCES.includes(flags.emailSource ?? '') || flags.emailSource === 'pattern')) throw new UsageError(`--email needs a real address and --email-source, one of ${SOURCES.filter((s) => s !== 'pattern').join(', ')}`);
   const person = { company: flags.company, name: flags.name, headline: flags.headline, email: flags.email ?? '', email_source: flags.email ? flags.emailSource : '', profile_url: flags.profileUrl ?? '', degree: flags.degree ?? '', mutual: flags.mutual ?? '', timezone: flags.timezone ?? '', source: flags.source ?? 'web', school: flags.school ?? '' };
   await saveFound(paths.dataDir, [person], today);
   say(`contact-search: kept ${flags.name} at ${flags.company}`);
+  // The address the web step found for this person also teaches its domain's pattern (no network call).
+  if (flags.email && (await recordWebSample({ paths, email: flags.email, name: flags.name, source: flags.emailSource, today, own: [config?.outreach?.ping_address] }))) say(`contact-search: ${flags.email.trim().toLowerCase()} kept as an address sample`);
   return 0;
 }
 
 // A company searched this recently (a logged linkedin.contact_search) is not searched again by `due`, so a company whose
 // search found nobody does not take the hourly LinkedIn reads every day.
 export const RESEARCH_DAYS = 7;
+// The action-log detail of a lane search read under the currentCompany facet (a learned LinkedIn company id).
+export const FACETED_DETAIL = 'faceted';
 
 // Companies of the outreach queue, in queue order (today's applications first, then the warm-up ranks), with no contact
 // found yet, no contacts.tsv row and no search in the last RESEARCH_DAYS. A company whose LinkedIn company id is known
 // (companyIds, lowercase names) is searched again, under the currentCompany facet, once no saved person there can still
 // be reached: every found row is out of the lanes (school is the alumni lane's), or closed (declined, closed, withdrawn
 // or stopped: the closed set of 'name|company' keys), and every contacts.tsv row is closed too.
-export function dueCompanies({ queue = [], found = [], contactRows = [], actionRows = [], nowMs, companyIds = new Set(), closed = new Set(), school = '' }) {
+// Such a company whose searches in the last RESEARCH_DAYS were all today and none faceted is due again the same day,
+// while its reads today (readRows, contact-search-reads.tsv rows of today) are under COMPANY_READS_PER_DAY.
+export function dueCompanies({ queue = [], found = [], contactRows = [], actionRows = [], nowMs, companyIds = new Set(), closed = new Set(), school = '', readRows = [], today = '', tz = '' }) {
   const open = (r) => !closed.has(keyOf(r.name, r.company));
   const reachable = (f) => open(f) && rankContacts([{ ...f, degree: Number(f.degree) || null, mutual: Number(f.mutual) || 0, known: f.source === 'known' }], { school }).length > 0;
   const saved = new Set([...found, ...contactRows].map((r) => lower(r.company)));
   const live = new Set([...found.filter(reachable), ...contactRows.filter(open)].map((r) => lower(r.company)));
   const known = new Set([...saved].filter((k) => !companyIds.has(k) || live.has(k)));
-  const recent = new Set(actionRows.filter((r) => r.action === SEARCH_ACTION && nowMs - (r.ms ?? Date.parse(r.ts)) < RESEARCH_DAYS * 86400000).map((r) => lower(r.company)));
+  const recentRows = actionRows.filter((r) => r.action === SEARCH_ACTION && nowMs - (r.ms ?? Date.parse(r.ts)) < RESEARCH_DAYS * 86400000);
+  const recent = new Set(recentRows.map((r) => lower(r.company)));
+  const facetedRecently = new Set(recentRows.filter((r) => r.detail === FACETED_DETAIL).map((r) => lower(r.company)));
+  // A company whose LinkedIn id was learned by today's plain search runs its faceted search the same day instead of
+  // waiting out RESEARCH_DAYS, still within COMPANY_READS_PER_DAY reads that day (and the hourly limit cmdSearch keeps).
+  const readsOn = (k) => readRows.filter((r) => r.date === today && lower(r.company) === k).length;
+  // The local date of a logged search (the zone today is in), so an evening search in a US zone is still today's.
+  const dayOf = (r) => {
+    const raw = r.ts ? String(r.ts) : Number.isFinite(r.ms) ? r.ms : null;
+    if (raw === null) return '';
+    if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return raw;
+    const at = new Date(raw);
+    return Number.isNaN(at.getTime()) ? String(raw).slice(0, 10) : localDay(at, tz);
+  };
+  const searchedTodayOnly = (k) => Boolean(today) && recentRows.every((r) => lower(r.company) !== k || dayOf(r) === today);
+  const waits = (k) => recent.has(k) && !(companyIds.has(k) && !facetedRecently.has(k) && searchedTodayOnly(k) && readsOn(k) < COMPANY_READS_PER_DAY);
   const out = [];
   for (const q of queue) {
     const k = lower(q.company);
-    if (k && !known.has(k) && !recent.has(k) && !out.some((c) => lower(c) === k)) out.push(q.company);
+    if (k && !known.has(k) && !waits(k) && !out.some((c) => lower(c) === k)) out.push(q.company);
   }
   return out;
 }
@@ -354,7 +382,8 @@ async function cmdDue({ paths, config, flags, now, today, deps, say }) {
   const { rows: contactRows } = await readTsv(join(paths.dataDir, 'contacts.tsv'));
   const queue = deps.queue ?? (await loadQueue({ paths, config, today, actionRows, n: config.outreach?.warm_to ?? 50 }));
   const closed = await closedKeys({ dataDir: paths.dataDir, contactRows, actionRows, nowMs: now.getTime() });
-  const due = dueCompanies({ queue, found, contactRows, actionRows, nowMs: now.getTime(), companyIds: new Set(Object.keys(readIds(paths.dataDir))), closed, school: outreachSchool(config, paths.root) });
+  const readRows = (await readTsv(join(paths.dataDir, READS_FILE))).rows;
+  const due = dueCompanies({ queue, found, contactRows, actionRows, nowMs: now.getTime(), companyIds: new Set(Object.keys(readIds(paths.dataDir))), closed, school: outreachSchool(config, paths.root), readRows, today, tz: config?.timezone ?? '' });
   if (!due.length) {
     say(`contact-search: no company to search (every queued company has contacts or was searched in the last ${RESEARCH_DAYS} days)`);
     return alumniPass({ paths, config, queue, found, now, today, deps, say });

@@ -105,17 +105,17 @@ test('M-003-AC10 a github-lists pass whose list fails leaves the step ok and nam
 
 const AGG = (n) => `https://www.indeed.com/viewjob?jk=p7${n}`;
 
-test('M-003-AC3 flagged auto-resolve moves a found row to Pending, keeps the rest, and the queue lists at most 10 newest first', async () => {
+test('M-003-AC3 flagged auto-resolve moves a found row to Pending, keeps the rest, and the queue lists at most 5, nearest expiry first', async () => {
   const r = makeRoot();
   try {
     const flagged = Array.from({ length: 12 }, (_, i) => line(AGG(i), `Fakeco ${i}`, 'Data Intern', 'Remote', `flag=needs-url; flagged=2026-12-${String(i + 1).padStart(2, '0')}; src=alerts`));
     flagged.push(line('https://jobs.example.com/review', 'Fakeco Review', 'Data Intern', 'Remote', 'flag=review; flagged=2026-12-14'));
     r.write('data/pipeline.md', pipelineText({ flagged }));
     const items = flaggedItems(r.data);
-    assert.equal(FLAGGED_MAX, 10);
-    assert.equal(items.length, 10);
-    assert.match(JSON.stringify(items[0]), /Fakeco Review/, 'the newest row comes first');
-    assert.doesNotMatch(JSON.stringify(items), /Fakeco 0\b|Fakeco 1\b/, 'the two oldest wait');
+    assert.equal(FLAGGED_MAX, 5);
+    assert.equal(items.length, 5);
+    assert.match(JSON.stringify(items[0]), /Fakeco 0\b/, 'the oldest flagged day (nearest expiry) comes first');
+    assert.doesNotMatch(JSON.stringify(items), /Fakeco Review|Fakeco 11\b/, 'the newest rows wait');
     const looked = [];
     const lookup = async (row) => (looked.push(row.company), row.company === 'Fakeco 11' ? { url: 'https://boards.greenhouse.io/fakeco11/jobs/42', how: 'greenhouse board in portals.yml' } : { url: null, how: 'not found at employer' });
     const lines = [];

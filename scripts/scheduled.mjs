@@ -7,7 +7,8 @@
 // allows today and stays under run_lock_hours (triageChildTimeoutMs in daily-triage.mjs); it also gets that timeout as
 // --deadline so it ends cleanly before the kill.
 // Usage: scheduled.mjs [--root R] [--data-dir D] [--today YYYY-MM-DD] [--log-file F] [--agent claude|codex] [--agent-path PATH] [--claude PATH] [--check] [--fresh]
-// --fresh is the hourly entry: the zero-token fresh-scan.mjs, then (under scheduled-discovery-plus-triage, when it added
+// --fresh is the hourly entry; it also pushes once when no daily run has started for 30 hours (dailyGapPush, push set
+// up only). The zero-token fresh-scan.mjs, then (under scheduled-discovery-plus-triage, when it added
 // rows) daily-triage.mjs --hourly on at most 20 of them, then autopilot.mjs --hourly, whose reads (replies, contact
 // search) go only through the read runner (lib/read-runner.mjs) while readGateOpen holds; nothing scheduled submits or
 // sends. Both entries set CAREER_OPS_SCHEDULED=1 for themselves and their children, so the browser queue refuses to run
@@ -66,7 +67,7 @@ export function runsAutopilot(config) {
 
 // Writes the missed-slots line the digest reads, or removes a stale one; a first run has nothing missed and days recorded
 // as paused are never missed runs. A ledger that cannot be read counts as nothing missed, so the run itself still goes ahead.
-export async function catchUp({ dataDir, config, kind, start, out }) {
+export async function catchUp({ dataDir, root = null, config, kind, start, out }) {
   const file = join(dataDir, MISSED_FILE);
   try {
     const rows = await readRuns(dataDir);
@@ -75,7 +76,7 @@ export async function catchUp({ dataDir, config, kind, start, out }) {
     if (line) writeFileSync(file, `${line}\n`);
     else rmSync(file, { force: true });
     // The next run after the computer was off or asleep pushes the missed count when a push URL is set up.
-    if (line) await notifyPush({ dataDir, config, kind: 'missed', line, count: missed.dates.length + missed.count, out });
+    if (line) await notifyPush({ dataDir, root, config, kind: 'missed', line, count: missed.dates.length + missed.count, out });
   } catch (err) {
     rmSync(file, { force: true });
     out(`scheduled: run ledger unreadable (${oneLine(err.message)}); missed runs not counted`);
@@ -126,7 +127,7 @@ export async function dailyRanToday({ root, dataDir, today = null, load = loadSt
 
 async function dailySteps({ root, packRoot, passThrough, agent, agentPath, claude, dataDir, today, runner, out, start, falseDrop, judge }) {
   const early = await loadStudentConfig({ root }).catch(() => null);
-  await catchUp({ dataDir, config: early, kind: 'daily', start, out });
+  await catchUp({ dataDir, root, config: early, kind: 'daily', start, out });
   let ran = 0;
   // { name, why } per step that crashed, timed out or printed its stop line, as the personal scheduled.mjs keeps them.
   const failed = [];
@@ -206,7 +207,7 @@ async function dailySteps({ root, packRoot, passThrough, agent, agentPath, claud
   }
   if (runsAutopilot(config)) child('autopilot.mjs', [], CHILD_TIMEOUT_MS, [AUTOPILOT_STOPPED_LINE]);
   failedStepLines({ dataDir, today: day, failed, out });
-  await failurePush({ dataDir, config: config ?? early, count: (daily !== true ? 1 : 0) + failed.length, out });
+  await failurePush({ dataDir, root, config: config ?? early, count: (daily !== true ? 1 : 0) + failed.length, out });
   try {
     // A run whose daily step or every step stopped did nothing the day needed, so it is not a success: run health
     // reports it and the next run lists this day as missed. Any other failed step leaves the run ok, as personal records
@@ -226,23 +227,40 @@ async function dailySteps({ root, packRoot, passThrough, agent, agentPath, claud
   return 0;
 }
 
+// The hourly job's alert for a daily run that stopped (the computer was on, since the hourly job ran, but no daily run
+// started): once the newest daily run in the ledger started DAILY_GAP_HOURS ago or more, one count-only push, once per gap
+// (DAILY_GAP_MARKER holds the start of the daily run the gap follows). Only with push set up and automation not manual;
+// a ledger with no daily run yet (a fresh install) has no gap. Returns whether it pushed. deps { fetch, env } for tests.
+export const DAILY_GAP_HOURS = 30;
+export const DAILY_GAP_MARKER = '.daily-gap-pushed';
+export async function dailyGap({ dataDir, root = null, config, nowMs = Date.now(), out = () => {}, deps = {} }) {
+  if (!config || config.automation === 'manual' || !pushSetUp(config)) return false;
+  const last = (await readRuns(dataDir)).filter((r) => r.kind === 'daily' && Number.isFinite(Date.parse(r.start ?? ''))).map((r) => r.start).sort().at(-1);
+  if (!last || nowMs - Date.parse(last) < DAILY_GAP_HOURS * 3600000) return false;
+  const marker = join(dataDir, DAILY_GAP_MARKER);
+  if (existsSync(marker) && readFileSync(marker, 'utf8').trim() === last) return false;
+  writeFileSync(marker, `${last}\n`);
+  await notifyPush({ dataDir, root, config, kind: 'stale-daily', line: `no daily run since ${last}`, count: 1, out, deps });
+  return true;
+}
+
 // Push for run problems follows lib/outreach-ping.mjs pushSetUp, the rule the inbox pass's urgent push follows too.
 export { pushSetUp };
 
 // One count-only push (kind failure or missed) when push is set up; with none the digest lines are all the student gets.
 // A push failure is kept in pings.md by ping().
-async function notifyPush({ dataDir, config, kind, line, count, out, deps = {} }) {
+async function notifyPush({ dataDir, root = null, config, kind, line, count, out, deps = {} }) {
   if (!count || !pushSetUp(config)) return;
   try {
-    await ping({ dataDir, config: { ...config, outreach: { ...config.outreach, ping: 'push' } }, kind, line, count, ...(deps.fetch ? { fetchFn: deps.fetch } : {}), ...(deps.env ? { env: deps.env } : {}) });
+    await ping({ dataDir, root, config: { ...config, outreach: { ...config.outreach, ping: 'push' } }, kind, line, count, ...(deps.fetch ? { fetchFn: deps.fetch } : {}), ...(deps.env ? { env: deps.env } : {}) });
   } catch (err) {
     out(`scheduled: ${kind} push not sent (${oneLine(err.message)})`);
   }
 }
 
 // One count-only push per run that had a failed step (a daily stop counts as one).
-async function failurePush({ dataDir, config, count, out }) {
-  await notifyPush({ dataDir, config, kind: 'failure', line: `${count} scheduled step${count === 1 ? '' : 's'} failed`, count, out });
+async function failurePush({ dataDir, root = null, config, count, out }) {
+  await notifyPush({ dataDir, root, config, kind: 'failure', line: `${count} scheduled step${count === 1 ? '' : 's'} failed`, count, out });
 }
 
 // One digest line and one run-log line per failed step, in the personal wording ("daily step <name> failed (<why>)"),
@@ -368,6 +386,11 @@ export async function freshRun({ root, packRoot, passThrough, agent, agentPath, 
     out(`scheduled: hourly run not recorded (${stepErrorText(err)})`);
   }
   const config = await loadStudentConfig({ root }).catch(() => null);
+  try {
+    await dailyGap({ dataDir, root, config, out });
+  } catch (err) {
+    out(`scheduled: daily-run gap not checked (${stepErrorText(err)})`);
+  }
   try {
     const pid = sweep({ root, packRoot, dataDir });
     // ats-sweep.mjs only proposes when the config cannot be read, so the line must not promise portals.yml changes then.

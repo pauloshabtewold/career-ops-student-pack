@@ -6,6 +6,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createFakeUpstream } from '../helpers/fake-upstream.mjs';
 import { PACK_ROOT, line, pipelineText, jobUrl } from '../helpers/script-harness.mjs';
+import { ALERT_MAIL_UNREAD_LINE } from '../../lib/feed-health.mjs';
 
 function setup() {
   const up = createFakeUpstream();
@@ -16,8 +17,9 @@ function setup() {
 }
 const run = (up, today) => spawnSync(process.execPath, [join(PACK_ROOT, 'scripts', 'daily.mjs'), '--root', up.root, '--data-dir', join(up.root, 'data'), '--today', today], { cwd: PACK_ROOT, encoding: 'utf8', timeout: 120000 });
 const digest = (s, today) => readFileSync(join(s.data, 'digest', `student-${today}.md`), 'utf8');
-// PD-037: alert mail never runs under the test runner, so the section also names that gated feed as not run in 7 days.
-const GATED = '- alert-mail: not run in 7 days (gate: the Gmail read gate (chrome_in_schedule and a read probe pass))';
+// PD-037: alert mail never runs under the test runner. With the inbox pass off and the Gmail read gate closed, the
+// section says the alert mail is unread (round 5) in place of the gated feed's not-run line.
+const GATED = ALERT_MAIL_UNREAD_LINE;
 const feedLines = (text) => (text.split('## Feed health\n')[1] ?? '').split('\n\n')[0].split('\n').filter(Boolean);
 
 test('W-027 the digest has a Feed health section and the first run flags nothing', () => {

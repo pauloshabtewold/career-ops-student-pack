@@ -6,7 +6,8 @@
 // At 40 or more applications with an outcome it adds the verdict 'your scores predict interviews: yes|no' (higher fit
 // bands get the higher interview rate); below that it prints 'not enough outcomes'. --refit fits a logistic model of
 // interview on fit score and posting age once 60 or more applications have an outcome and prints the proposed weights
-// only: nothing here changes a weight, a score or a file.
+// only: nothing here changes a weight, a score or a file. Without --refit the report shows the refit's progress ('N of 60
+// outcomes'), then the command to print the proposal; the Sunday digest carries the full report (outcomeReportLines).
 // The counting, the verdict and the refit are lib/shared/outcome-stats.mjs, shared with the personal report.
 // Usage: outcome-report.mjs [--refit] [--json] [--root R] [--data-dir D] [--today YYYY-MM-DD]
 // Exit 0 always (an empty tracker gives an empty report), 2 usage.
@@ -19,13 +20,16 @@ import { trackerRows } from './after-apply.mjs';
 import { MIN_GROUP } from '../lib/reply-rates.mjs';
 import { VERDICT_MIN, outcomeRows, rateBy, refit, reportLines, verdict } from '../lib/shared/outcome-stats.mjs';
 
+// The command a report without --refit names once 60 outcomes exist (before that it shows 'N of 60 outcomes').
+export const REFIT_COMMAND = 'node student/scripts/outcome-report.mjs --refit';
+
 const readRows = (dataDir, today) => {
   const logFile = join(dataDir, 'status-log.tsv');
   return outcomeRows(trackerRows(dataDir), existsSync(logFile) ? readFileSync(logFile, 'utf8') : '', today);
 };
 
 /**
- * outcomeSummary({ dataDir, today }) -> one digest line for the Sunday notes: applied and interviewed counts, the source
+ * outcomeSummary({ dataDir, today }) -> a one-line summary of the report: applied and interviewed counts, the source
  * with the best interview rate among sources with MIN_GROUP or more applications, and the verdict (or how many outcomes
  * it still needs). Empty string when no row has been applied.
  */
@@ -44,6 +48,16 @@ export function outcomeSummary({ dataDir, today }) {
   ].filter(Boolean).join('; ');
 }
 
+/**
+ * outcomeReportLines({ dataDir, today }) -> the full report lines for the Sunday digest (the same lines the report
+ * prints: rates by source, fit band, posting age and resume variant, the refit progress and the verdict); [] when no row
+ * has been applied.
+ */
+export function outcomeReportLines({ dataDir, today }) {
+  const rows = readRows(dataDir, today);
+  return rows.length ? reportLines(rows, { verdictLine: true, refitCommand: REFIT_COMMAND }) : [];
+}
+
 export async function main(argv = process.argv.slice(2), deps = {}) {
   const { flags } = parseArgs(argv, { flags: { refit: 'boolean' } });
   const paths = resolvePaths({ root: flags.root, dataDir: flags.dataDir });
@@ -52,7 +66,7 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
   const rows = readRows(paths.dataDir, today);
   const refitResult = flags.refit ? refit(rows) : undefined;
   if (flags.json) say(JSON.stringify({ rows: rows.length, bySource: rateBy(rows, 'source'), byBand: rateBy(rows, 'band'), byAge: rateBy(rows, 'age'), byVariant: rateBy(rows, 'variant'), verdict: verdict(rows), ...(flags.refit ? { refit: refitResult } : {}) }));
-  else for (const l of reportLines(rows, { refitResult, verdictLine: true })) say(l);
+  else for (const l of reportLines(rows, { refitResult, verdictLine: true, refitCommand: REFIT_COMMAND })) say(l);
   return 0;
 }
 

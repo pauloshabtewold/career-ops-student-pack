@@ -50,7 +50,7 @@ import { loadMerged } from '../lib/presets.mjs';
 import { findAtEmployer } from '../plugins/github-lists/_resolve.mjs';
 import { effectiveLimits } from './budget.mjs';
 import { runAfterApply } from './after-apply.mjs';
-import { OA_VENDOR_DOMAINS, parseProposedTime } from '../lib/shared/after-apply.mjs';
+import { OA_VENDOR_DOMAINS, ghostClosed, parseProposedTime } from '../lib/shared/after-apply.mjs';
 import { PROPOSALS_FILE, addProposals, readProposals, resolveProposal, writeProposals } from '../lib/shared/inbox-proposals.mjs';
 
 const BACKENDS = ['connector', 'paste', 'gmail-plugin'];
@@ -150,7 +150,7 @@ export function trackerCompanies(text) {
     const cells = raw.trim().replace(/^\||\|$/g, '').split('|').map((c) => c.trim());
     if (raw.trim().startsWith('|') && /^\d+$/.test(cells[0]) && cells[2]) {
       const entry = byName.get(cells[2]) ?? { name: cells[2], rows: [] };
-      entry.rows.push({ num: cells[0], role: cells[3] ?? '', status: cells[5] ?? '' });
+      entry.rows.push({ num: cells[0], role: cells[3] ?? '', status: cells[5] ?? '', notes: cells[8] ?? '' });
       byName.set(cells[2], entry);
     }
   }
@@ -168,6 +168,7 @@ const PROPOSAL_TEXT = {
   conflict: 'conflicting mail on the same day; check by hand',
   assessment: 'assessment sender but no tracker company found; check by hand',
   held: 'status is already past this step; check by hand',
+  ghosted: 'this row was closed after no reply (ghosted); the mail may reopen it, accept to set the new status',
   ambiguous: 'more than one open application here and the mail names none of their roles alone; check by hand',
   outcomeConflict: 'conflicting outcome mail from this company on the same day; check by hand',
   offer: 'looks like an offer; consider Offer',
@@ -540,7 +541,17 @@ async function applyOutcome({ m, c }, company, env) {
     return propose(m, company, PROPOSAL_TEXT.outcomeConflict, out);
   }
   const { row } = picked;
-  if (decision.status && row && PAST[decision.status]?.test(row.status)) return propose(m, company, `${PROPOSAL_TEXT.held} (status ${row.status}, mail looks like ${decision.status})`, out);
+  if (decision.status && row && PAST[decision.status]?.test(row.status)) {
+    // A row closed after no reply (Rejected with a ghosted: note) was never rejected: a later OA, invite or offer is kept
+    // as a proposal the student accepts, with its reminders or reply draft; a real rejection stays held.
+    if (decision.status !== 'Rejected' && ghostClosed(row.status, row.notes)) {
+      kept(PROPOSAL_TEXT.ghosted);
+      const hook = { Assessment: 'oa', Interview: 'invite' }[decision.status];
+      if (hook && !flags.dryRun) out.followups.push({ command: hook, company, role: row.role, text: `${m.subject} ${m.snippet}`, received: m.date });
+      return propose(m, company, `${PROPOSAL_TEXT.ghosted} (mail looks like ${decision.status})`, out);
+    }
+    return propose(m, company, `${PROPOSAL_TEXT.held} (status ${row.status}, mail looks like ${decision.status})`, out);
+  }
   // An ATS-relayed rejection sets only when exactly one row is in play: the one the mail names, or the only open one.
   if (decision.by === 'relay' && !(picked.named || (entry?.rows ?? []).filter((r) => !CLOSED.test(r.status)).length === 1)) {
     kept(PROPOSAL_TEXT.relayRows);

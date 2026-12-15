@@ -17,7 +17,7 @@ import * as yaml from 'js-yaml';
 import { UsageError, isMain, parseArgs, runCli } from '../lib/args.mjs';
 import { clean, stockPhrases } from '../lib/clean-text.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
-import { claimsName, companyOutsideSentences, check as factCheck, repairEmployerProblems, stripInvisible } from '../lib/fact-gate.mjs';
+import { claimSentences, claimsName, companyOutsideSentences, check as factCheck, repairEmployerProblems, stripInvisible } from '../lib/fact-gate.mjs';
 import { runHeadless } from '../lib/headless.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { readProfileAnswers } from '../lib/profile-answers.mjs';
@@ -163,11 +163,38 @@ const onlyCompany = (gate, company) => gate.length === 1 && gate[0].toLowerCase(
 export const companySentenceProblem = (company, sentences) => `these sentences name ${company} outside the opening sentence; rewrite each one with no reference to the company or its people at all (no name, no "you" or "your", no "there", "the company" or "the team"; this replaces any instruction to say "your team" for these sentences), keeping only your own facts, or delete it, and claim no work for or with them: ${sentences.map((s) => JSON.stringify(s)).join(' ')}`;
 
 // The letter text the fact gate reads: the one quoted copy of the company fact left out, as fill-plan's answerGate does
-// for a why-us answer, unless the fact stands in an experience claim ("I built <fact>"), which is still read.
+// for a why-us answer, unless the fact stands in an experience claim ("I built <fact>"), which is still read. With no
+// quoted copy, a paraphrase of the fact is left out word by word (below).
 const escapeText = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// The honest application frame ("I am applying for the <role> role at <company>"), which is no claim and keeps its words.
+const APPLY_FRAME = /\bI(?:\s+am|['\u2019]m)\s+applying\b[^.!?\n]*/iu;
+const wordKey = (w) => w.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+const FIRST_PERSON = /(?<![\p{L}\p{N}])(?:I|[Mm]y|[Mm]e|[Oo]ur|[Ww]e)(?![\p{L}\p{N}])/u;
 export function withoutLetterFact(text, fact) {
   const words = String(fact ?? '').trim().split(/\s+/).filter(Boolean);
-  return words.length && !claimsName(text, fact) ? String(text).replace(new RegExp(words.map(escapeText).join('\\s+'), 'iu'), ' ') : text;
+  if (!words.length || claimsName(text, fact)) return text;
+  const exact = new RegExp(words.map(escapeText).join('\\s+'), 'iu');
+  if (exact.test(String(text))) return String(text).replace(exact, ' ');
+  // A paraphrase, as a why-us answer may carry one: the first sentence that uses at least half of the fact's longer words
+  // loses the words it shares with the fact, outside its application frame, unless the rest of it speaks in the first
+  // person (I, my, me, our, we: "I built ...", "My background includes ..."), which is a claim about the writer and is
+  // still read whole. Every word the fact does not hold is still gated.
+  const shared = new Set(words.map(wordKey).filter(Boolean));
+  const longer = [...shared].filter((w) => w.length > 3);
+  const uses = (s) => {
+    const have = new Set((s.match(/[\p{L}\p{N}][\p{L}\p{N}'\u2019]*/gu) ?? []).map(wordKey));
+    return longer.length > 0 && longer.filter((w) => have.has(w)).length >= Math.ceil(longer.length / 2);
+  };
+  const drop = (part) => part.replace(/[\p{L}\p{N}][\p{L}\p{N}'\u2019]*/gu, (w) => (shared.has(wordKey(w)) ? ' ' : w));
+  let done = false;
+  return String(text).replace(/[^.!?\n]+[.!?]*/gu, (sentence) => {
+    if (done || !uses(sentence)) return sentence;
+    const frame = APPLY_FRAME.exec(sentence);
+    const [pre, post] = frame ? [sentence.slice(0, frame.index), sentence.slice(frame.index + frame[0].length)] : [sentence, ''];
+    if (FIRST_PERSON.test(`${pre} ${post}`) || claimSentences(`${pre} ${post}`).length) return sentence;
+    done = true;
+    return frame ? `${drop(pre)}${frame[0]}${drop(post)}` : drop(sentence);
+  });
 }
 
 // The company fact a letter may carry: a why-us answer's checked company_fact, unless it names the company, which the

@@ -47,8 +47,9 @@ import { withLock } from '../lib/dir-lock.mjs';
 import { parsePipeline, sectionRows } from '../lib/pipeline-md.mjs';
 import { parseTsv, writeAtomic, writeTsvAtomic } from '../lib/tsv.mjs';
 import { urlKey } from '../lib/url-key.mjs';
-import { afterApply, emptyStore, localParts, markQueued, matchStories, postingRefOf, postingRequirements, verdictMissing, zonedMs } from '../lib/shared/after-apply.mjs';
+import { afterApply, emptyStore, localParts, markQueued, matchStories, postingRefOf, postingRequirements, researchStubFilled, researchStubName, verdictMissing, zonedMs } from '../lib/shared/after-apply.mjs';
 import { proposalLines, readProposals, PROPOSALS_FILE } from '../lib/shared/inbox-proposals.mjs';
+import { BIG_EMPLOYERS } from '../lib/shared/job-filters.mjs';
 import { loadCache } from '../lib/triage-cache.mjs';
 import { DEFAULT_CACHE_DAYS, createCache } from './research-cache.mjs';
 import { calendarEvent, toIcs } from '../lib/shared/calendar-ics.mjs';
@@ -239,12 +240,16 @@ async function prepInputs(paths, config, company, role, today, row = null) {
   const missing = url ? verdictMissing(await cachedVerdict(paths.dataDir, url)) : [];
   const note = researchNote(paths, config, company, today);
   const intel = intelNote(paths.root, company);
+  // The research stub written at the invite (data/prep/research-<company>.md) once the student has written in it.
+  const stub = join(paths.dataDir, 'prep', researchStubName(company));
+  const filledStub = existsSync(stub) && researchStubFilled(readIf(stub)) ? stub : null;
   const gaps = gapsOf(row?.notes);
   return {
     resume: plan?.resume ?? null,
     cover: plan?.cover ?? null,
     posting: jdFile,
-    research: note?.file ?? intel,
+    postingUrl: url,
+    research: note?.file ?? intel ?? filledStub,
     researchFresh: note ? note.fresh : undefined,
     // With no saved posting the stories are matched against the role title and the gaps triage noted.
     stories: matchStories(readIf(join(paths.root, 'interview-prep', 'story-bank.md')), postingText || [role, ...gaps].join(' ')),
@@ -268,6 +273,79 @@ function intelNote(root, company) {
   if (!key || !existsSync(dir)) return null;
   const f = readdirSync(dir).find((n) => n.endsWith('.md') && n !== 'story-bank.md' && ownsPrepNote(n, key));
   return f ? join(dir, f) : null;
+}
+
+// ---- story bank seed ----
+
+const SEED_SECTIONS = /experience|project|leadership|employment|\bwork\b|activit|research|volunteer/i;
+const SEED_MAX = 8;
+const SEED_STOP = new Set('built wrote made created helped worked using with from that this have into over using used about their them they your were been also more most than then when what which while across within through including for and the our'.split(' '));
+const seedTerms = (text) => [...new Set(String(text).toLowerCase().split(/[^a-z0-9+#]+/).filter((w) => w.length >= 4 && !SEED_STOP.has(w) && !/^\d+$/.test(w)))].slice(0, 4);
+
+/**
+ * seedStoryBank(cvText, today) -> the text of a draft interview-prep/story-bank.md from the resume bullets under the
+ * experience, project and leadership sections of cv.md, at most SEED_MAX stories, in the entry format of upstream
+ * templates/story-bank.template.md; '' when cv.md has no such bullet. Each story's Action line is one bullet as cv.md
+ * writes it, so every figure in it is cv.md's own, and it carries **Provenance:** source: cv.md. Situation, Task and
+ * Result are left for the student to write.
+ */
+export function seedStoryBank(cvText, today = '') {
+  const stories = [];
+  let section = '';
+  let place = '';
+  for (const raw of String(cvText ?? '').split(/\r?\n/)) {
+    const line = raw.trim();
+    const h2 = /^##\s+(.+)$/.exec(line);
+    if (h2) {
+      section = h2[1].replace(/[*_[\]{}]|\.smallcaps/g, '').trim();
+      place = '';
+      continue;
+    }
+    const h3 = /^###\s+(.+)$/.exec(line);
+    if (h3) {
+      place = h3[1].replace(/[*_]/g, '').trim();
+      continue;
+    }
+    const bullet = /^[-*\u2022]\s+(.+)$/.exec(line);
+    if (!bullet || !SEED_SECTIONS.test(section) || stories.length >= SEED_MAX) continue;
+    const text = bullet[1].replace(/\s+/g, ' ').trim();
+    if (text.length < 20) continue;
+    const theme = /project/i.test(section) ? 'Project' : /leadership|activit|volunteer/i.test(section) ? 'Leadership' : 'Experience';
+    const head = text.split(' ').slice(0, 8).join(' ').replace(/[.,;:]+$/, '');
+    stories.push([
+      `### [${theme}] ${place ? `${place}: ` : ''}${head}${text.split(' ').length > 8 ? '...' : ''}`,
+      `**Source:** cv.md, ${section}${place ? `, ${place}` : ''}`,
+      '**S (Situation):** Draft: the setting, in your own words.',
+      '**T (Task):** Draft: what you were responsible for.',
+      `**A (Action):** ${text}`,
+      '**R (Result):** Draft: what changed, with figures only if they are in cv.md.',
+      '**Provenance:** source: cv.md',
+      `**Best for questions about:** ${seedTerms(text).join(', ') || theme.toLowerCase()}`,
+    ].join('\n'));
+  }
+  if (!stories.length) return '';
+  return [
+    '# Story Bank: drafts seeded from cv.md',
+    '',
+    `Seeded${today ? ` on ${today}` : ''} from your resume bullets so the interview prep pack can match stories to a posting. Each Action line is a bullet exactly as cv.md writes it. Fill in the Situation, Task and Result in your own words, with figures only from cv.md, and delete a story you would not tell.`,
+    '',
+    '## Stories',
+    '',
+    stories.join('\n\n'),
+    '',
+  ].join('\n');
+}
+
+// Writes interview-prep/story-bank.md from cv.md when no story bank exists yet, so the prep pack has stories to match.
+// Returns the line to say, or '' when nothing was written.
+function seedStoryBankIfMissing(root, today) {
+  const file = join(root, 'interview-prep', 'story-bank.md');
+  if (existsSync(file)) return '';
+  const text = seedStoryBank(readIf(join(root, 'cv.md')), today);
+  if (!text) return '';
+  writeAtomic(file, text);
+  const n = (text.match(/^### /gm) ?? []).length;
+  return `story bank: ${n} draft stories seeded from cv.md into interview-prep/story-bank.md; fill in each Situation, Task and Result in your own words`;
 }
 
 const firstName = (root) => {
@@ -305,20 +383,27 @@ export async function runAfterApply(command, input, opts = {}) {
       return { lines: [line], drafts: [], events: [], prep: null, statusChanges: [], contacts: [], requests: [], written: [], notices: [], queued: null };
     }
     const p = pending[0];
-    return runAfterApply('interview', { ...input, id: undefined, company: p.company, role: p.role || input.role, at: p.at }, { ...opts, config, nowMs });
+    return runAfterApply('interview', { ...input, id: undefined, company: p.company, role: p.role || input.role, at: p.at, minutes: input.minutes ?? p.minutes }, { ...opts, config, nowMs });
   }
   const busyFile = opts.busyFile ?? join(paths.dataDir, 'calendar', 'busy.json');
   const busy = readJson(busyFile, null);
   const tracker = trackerRows(paths.dataDir);
   const row = input.company ? tracker.filter((r) => same(r.company, input.company)).at(-1) : null;
   const filled = { ...input, num: input.num ?? row?.num ?? null, role: input.role ?? row?.role ?? '' };
-  if (command === 'interview' || command === 'invite') filled.prep = await prepInputs(paths, config, filled.company, filled.role, clock.today(), row);
+  const seeded = command === 'interview' || command === 'invite' ? seedStoryBankIfMissing(paths.root, clock.today()) : '';
+  if (command === 'interview' || command === 'invite') {
+    // The research stub's facts: the company's tracker rows and the contacts saved there.
+    const companyRows = tracker.filter((r) => same(r.company, filled.company)).map((r) => ({ num: r.num, date: r.date, role: r.role, status: r.status }));
+    const contacts = parseTsv(readIf(join(paths.dataDir, 'contacts.tsv'))).rows.filter((c) => c.name && same(c.company, filled.company)).map((c) => ({ name: c.name, type: c.type ?? '' }));
+    filled.prep = { ...(await prepInputs(paths, config, filled.company, filled.role, clock.today(), row)), companyRows, contacts };
+  }
   const closings = command === 'due' ? await closingInputs(paths.dataDir, tracker) : [];
   const thanksSent = command === 'due' ? await thanksSentFrom(paths.dataDir) : [];
   const checkinCovered = command === 'due' ? await submittedCompanies(paths.dataDir) : [];
-  const res = afterApply(command, { store: readJson(storeFile, emptyStore()), input: filled, settings: config?.after_apply ?? {}, nowMs, tz, name: firstName(paths.root), busy: Array.isArray(busy) ? busy : [], busyKnown: Array.isArray(busy), tracker, closings, repliesWaiting: opts.repliesWaiting, thanksSent, checkinCovered });
+  const res = afterApply(command, { store: readJson(storeFile, emptyStore()), input: filled, settings: config?.after_apply ?? {}, nowMs, tz, name: firstName(paths.root), busy: Array.isArray(busy) ? busy : [], busyKnown: Array.isArray(busy), tracker, closings, repliesWaiting: opts.repliesWaiting, thanksSent, checkinCovered, bigEmployers: BIG_EMPLOYERS });
   const written = [];
   const notices = [];
+  if (seeded) res.lines.push(seeded);
   const today = clock.today();
   // An invite or later mail that names an explicit date and time leaves a pending interview in the store (shared
   // afterApply); it is booked only when the student confirms it. due lists the open inbox proposals as well.
@@ -345,6 +430,12 @@ export async function runAfterApply(command, input, opts = {}) {
   if (res.prep) {
     const file = join(paths.dataDir, 'prep', res.prep.name);
     writeAtomic(file, res.prep.text);
+    written.push(file);
+  }
+  // The research stub is written once: a file already there (the student's own notes) is never replaced.
+  if (res.research && !existsSync(join(paths.dataDir, 'prep', res.research.name))) {
+    const file = join(paths.dataDir, 'prep', res.research.name);
+    writeAtomic(file, res.research.text);
     written.push(file);
   }
   // due runs every day: its calendar files are summed up in one line instead of one line per file.

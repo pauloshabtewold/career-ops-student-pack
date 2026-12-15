@@ -32,6 +32,8 @@ import { ping, pushSetUp } from '../lib/outreach-ping.mjs';
 import { effectiveLimits } from './budget.mjs';
 import { recordRun } from '../lib/run-ledger.mjs';
 import { EXCERPT_CHARS, agentClassifier, assessmentSenders, runInbox } from './inbox.mjs';
+import { harvestInbox, ownAddresses } from './email-address.mjs';
+import { GHOST_SEARCH_DAYS, ghostClosed, lastLogDates } from '../lib/shared/after-apply.mjs';
 
 // 40 messages keeps the agent's reading, and so the token cost of one pass, bounded.
 export const MESSAGE_CAP = 40;
@@ -56,13 +58,18 @@ const ACTIVE_STATUSES = new Set(['applied', 'responded', 'assessment', 'intervie
 export const ACTIVE_DAYS = 90;
 
 /**
- * activeCompanies(applicationsText, today, days) -> the companies the inbox pass searches: tracker rows whose status is
- * Applied, Responded, Assessment, Interview or Offer and whose date is within the last days, newest first, every one of
- * them (buildPrompt splits them into searches of COMPANIES_PER_SEARCH; MESSAGE_CAP bounds what one pass reads, the
- * personal rule). The columns are read from the tracker's header row.
+ * activeCompanies(applicationsText, today, days, { statusLog }) -> the companies the inbox pass searches, newest first:
+ * tracker rows whose status is Applied, Responded, Assessment, Interview or Offer and whose date is within the last days,
+ * and rows closed after no reply (Rejected with a "ghosted:" note, shared/after-apply.mjs ghostClosed) for
+ * GHOST_SEARCH_DAYS after the close, dated by their last status-log.tsv line (statusLog, the file's text; the row date
+ * when the log has none), so a late invite after a ghost close is still read. Every one of them is searched
+ * (buildPrompt splits them into searches of COMPANIES_PER_SEARCH; MESSAGE_CAP bounds what one pass reads). The columns
+ * are read from the tracker's header row.
  */
-export function activeCompanies(applicationsText, today, days = ACTIVE_DAYS) {
+export function activeCompanies(applicationsText, today, days = ACTIVE_DAYS, { statusLog = '' } = {}) {
   const from = new Date(Date.parse(`${today}T00:00:00Z`) - days * DAY_MS).toISOString().slice(0, 10);
+  const ghostFrom = new Date(Date.parse(`${today}T00:00:00Z`) - GHOST_SEARCH_DAYS * DAY_MS).toISOString().slice(0, 10);
+  const logged = lastLogDates(statusLog);
   let cols = null;
   const latest = new Map();
   for (const raw of String(applicationsText).split('\n')) {
@@ -70,13 +77,15 @@ export function activeCompanies(applicationsText, today, days = ACTIVE_DAYS) {
     const cells = raw.trim().replace(/^\||\|$/g, '').split('|').map((c) => c.trim());
     if (!cols && cells.some((c) => /^status$/i.test(c))) {
       const at = (name) => cells.findIndex((c) => c.toLowerCase() === name);
-      cols = { date: at('date'), company: at('company'), status: at('status') };
+      cols = { date: at('date'), company: at('company'), status: at('status'), notes: at('notes') };
       continue;
     }
     if (!cols || !/^\d+$/.test(cells[0])) continue;
-    const date = cells[cols.date] ?? '';
     const company = cells[cols.company] ?? '';
-    if (!company || !ACTIVE_STATUSES.has(String(cells[cols.status] ?? '').toLowerCase()) || !(date >= from && date <= today)) continue;
+    const status = String(cells[cols.status] ?? '');
+    const ghost = ghostClosed(status, cols.notes >= 0 ? cells[cols.notes] : '');
+    const date = ghost ? (logged.get(cells[0]) ?? cells[cols.date] ?? '') : (cells[cols.date] ?? '');
+    if (!company || !(ghost || ACTIVE_STATUSES.has(status.toLowerCase())) || !(date >= (ghost ? ghostFrom : from) && date <= today)) continue;
     if (date > (latest.get(company) ?? '')) latest.set(company, date);
   }
   return [...latest].sort((a, b) => b[1].localeCompare(a[1])).map(([name]) => name);
@@ -293,11 +302,13 @@ export async function inboxPass({ paths, config, agent, agentPath, today, deadli
   const last = lastPassMs(paths.dataDir);
   const epoch = Math.floor((last === null ? now() - limits.inbox_lookback_days * DAY_MS : Math.max(last - HOUR_MS, now() - STUCK_DAYS * DAY_MS)) / 1000);
   const appsFile = join(paths.dataDir, 'applications.md');
+  // The companies searched, ghost-closed ones included (status log); the sample harvest reads the same list.
+  const companies = activeCompanies(existsSync(appsFile) ? readFileSync(appsFile, 'utf8') : '', today, ACTIVE_DAYS, { statusLog: existsSync(join(paths.dataDir, 'status-log.tsv')) ? readFileSync(join(paths.dataDir, 'status-log.tsv'), 'utf8') : '' });
   const prompt = buildPrompt({
     epoch,
     check,
     assessmentDomains: inboxDeps.assessmentDomains ?? assessmentSenders(loadMerged(config?.presets ?? [])?.assessment_domains ?? []),
-    companies: activeCompanies(existsSync(appsFile) ? readFileSync(appsFile, 'utf8') : '', today),
+    companies,
     skipIds: check ? [] : overflowIds(paths.dataDir),
   });
   const timeout = Math.max(1000, Math.min(AGENT_TIMEOUT_MS, deadline - now()));
@@ -320,7 +331,7 @@ export async function inboxPass({ paths, config, agent, agentPath, today, deadli
   const answer = parseAnswer(run.answerText);
   if (!answer) return fail('answer was not a JSON array');
   const classify = inboxDeps.classify ?? agentClassifier({ agent, agentPath, runner, dataDir: paths.dataDir, today, deadline, now });
-  await stageAndApply({ paths, config, today, answer, runner, now, last, epoch, inboxDeps: { ...inboxDeps, classify }, digest });
+  await stageAndApply({ paths, config, today, answer, runner, now, last, epoch, inboxDeps: { ...inboxDeps, classify }, digest, companies });
   await ledger('ok');
   return { ok: true, reason: '' };
 }
@@ -329,7 +340,7 @@ export async function inboxPass({ paths, config, agent, agentPath, today, deadli
 // when every status update succeeded and no mail was left unread at the cap: a failed set-status leaves its message
 // unseen, and a moved window would never search it, or the unread mail, again.
 // --classify-outcomes lets the scheduled pass classify outcome mail with the pass's own agent while lever T7 is off (G3).
-async function stageAndApply({ paths, config = null, today, answer, runner, now, last, epoch, inboxDeps, digest }) {
+async function stageAndApply({ paths, config = null, today, answer, runner, now, last, epoch, inboxDeps, digest, companies = [] }) {
   mkdirSync(paths.dataDir, { recursive: true });
   const file = join(paths.dataDir, `inbox-${today}.json`);
   // A message id reaches the digest, so only a plain token is kept; the bad text is counted, never printed.
@@ -337,10 +348,18 @@ async function stageAndApply({ paths, config = null, today, answer, runner, now,
   const dropped = answer.messages.length - valid.length;
   const messages = valid.slice(0, MESSAGE_CAP).map((m) => ({ ...m, snippet: String(m?.snippet ?? '').slice(0, SNIPPET_CHARS) }));
   writeFileSync(file, `${JSON.stringify(messages)}\n`);
+  // Mail from a person on a tracked company's own domain teaches that domain's address pattern (no network call). The
+  // samples are a nice-to-have: a failed harvest (an unreadable profile or sample file) is one digest line, and the pass
+  // goes on to the OA and invite mail.
   const lines = [];
   try {
+    await harvestInbox({ paths, messages, companies, today, own: ownAddresses(paths, config) });
+  } catch (err) {
+    lines.push(`- address sample harvest failed (${oneLine(err?.message ?? err)}); the pass went on without it`);
+  }
+  try {
     const result = await runInbox(['--backend', 'connector', '--input', file, '--resolve', '--classify-outcomes', '--since', String(epoch), '--root', paths.root, '--data-dir', paths.dataDir, '--today', today], { ...inboxDeps, out: (l) => lines.push(l) });
-    const urgent = await pushUrgent({ dataDir: paths.dataDir, config, today, urgent: result.urgent, deps: inboxDeps, now });
+    const urgent = await pushUrgent({ dataDir: paths.dataDir, root: paths.root, config, today, urgent: result.urgent, deps: inboxDeps, now });
     if (urgent) lines.push(`- ${urgent}`);
     const { pack } = stepRunners({ root: paths.root, dataDir: paths.dataDir, packRoot: paths.packRoot, runner });
     let merged = false;
@@ -395,7 +414,7 @@ async function stageAndApply({ paths, config = null, today, answer, runner, now,
 // up (lib/outreach-ping.mjs pushSetUp, the same rule as the scheduled run's failure push), so the student hears of it the same morning rather than at the next session. An event pushed
 // once today is not pushed again (data/outreach/urgent-ping.json keeps today's ids). Returns the digest line, or ''.
 const URGENT_MARK = 'urgent-ping.json';
-export async function pushUrgent({ dataDir, config, today, urgent, deps = {}, now = Date.now }) {
+export async function pushUrgent({ dataDir, root = null, config, today, urgent, deps = {}, now = Date.now }) {
   if (!pushSetUp(config) || !urgent) return '';
   const mark = join(dataDir, 'outreach', URGENT_MARK);
   let done = [];
@@ -410,7 +429,7 @@ export async function pushUrgent({ dataDir, config, today, urgent, deps = {}, no
   if (!count) return '';
   const what = [fresh.oa.length ? `${fresh.oa.length} online assessment(s)` : '', fresh.invite.length ? `${fresh.invite.length} interview invite(s)` : ''].filter(Boolean).join(' and ');
   try {
-    await ping({ dataDir, config: { ...config, outreach: { ...config.outreach, ping: 'push' } }, kind: 'urgent', line: `${what} in today's mail`, count, oa: fresh.oa.length, invite: fresh.invite.length, fetchFn: deps.fetch ?? globalThis.fetch, env: deps.env ?? process.env, now: new Date(now()) });
+    await ping({ dataDir, root, config: { ...config, outreach: { ...config.outreach, ping: 'push' } }, kind: 'urgent', line: `${what} in today's mail`, count, oa: fresh.oa.length, invite: fresh.invite.length, fetchFn: deps.fetch ?? globalThis.fetch, env: deps.env ?? process.env, now: new Date(now()) });
     mkdirSync(join(dataDir, 'outreach'), { recursive: true });
     writeFileSync(mark, `${JSON.stringify({ date: today, ids: [...done, ...fresh.oa.map((id) => `oa:${id}`), ...fresh.invite.map((id) => `invite:${id}`)] })}\n`);
     return `urgent push sent: ${what}`;

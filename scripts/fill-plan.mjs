@@ -26,7 +26,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import * as yaml from 'js-yaml';
 import { UsageError, isMain, parseArgs, runCli } from '../lib/args.mjs';
 import { atsTextProblems, htmlSections } from '../lib/ats-text.mjs';
-import { COVER_TEXT_KEY, EMPTY_READ_TRIES, FIELDS_DIR, SALARY_KEY, SENSITIVE_KEY, atsOf, authorizationYesNo, formGaveUp, mapField, mapForm, readFormDoc } from '../lib/ats-fields.mjs';
+import { COVER_TEXT_KEY, EMPTY_READ_TRIES, FIELDS_DIR, PROFILE_FIELD_KEYS, SALARY_KEY, SENSITIVE_KEY, atsOf, authorizationYesNo, formGaveUp, mapField, mapForm, readFormDoc } from '../lib/ats-fields.mjs';
 import { loadOrSync } from '../lib/bank-store.mjs';
 import { listBatches, readBatch, writeBatches, updateBatch } from '../lib/batch-file.mjs';
 import { createClock } from '../lib/clock.mjs';
@@ -49,6 +49,7 @@ import { withTempDir } from '../lib/temp-dir.mjs';
 import { parseLiveness } from './liveness-sweep.mjs';
 import { check as factCheck, claimSentences, claimsName, postingTermGroups } from '../lib/fact-gate.mjs';
 import { detailValue } from '../lib/action-log.mjs';
+import { COMMON_WORDS } from '../lib/common-words.mjs';
 import { clean } from '../lib/clean-text.mjs';
 import { checkAndReview } from '../lib/self-check.mjs';
 import { activeBullets, cvBullets, cvVocabulary, insertBankBullets } from '../lib/shared/bullet-bank.mjs';
@@ -124,7 +125,8 @@ export function answerFor(key, { answers, candidate, comp, intern, posted = null
     if (part === 'portfolio') return candidate.portfolio_url ?? candidate.github ?? undefined;
     return blank(candidate[part]) ? undefined : candidate[part];
   }
-  const v = valueAt(answers ?? {}, key);
+  // An address or education key reads the first of its saved-answer names that holds a value; none is guessed.
+  const v = PROFILE_FIELD_KEYS[key] ? PROFILE_FIELD_KEYS[key].map((name) => valueAt(answers ?? {}, name)).find((x) => !blank(x)) : valueAt(answers ?? {}, key);
   if (typeof v === 'boolean') return v ? 'Yes' : 'No';
   return blank(v) ? undefined : v;
 }
@@ -174,8 +176,10 @@ export function resolveFields(form, ctx) {
       if (saved) source = `saved ${saved.key}`;
       else notes.push(`"${f.label}" is a protected question with no exact saved answer; you answer it on this form`);
     } else {
-      const hit = f.key ? null : matchQuestionHit(ctx.answers, f.label, f);
-      value = f.key ? answerFor(f.key, ctx, f) : hit?.value;
+      const mappedValue = f.key ? answerFor(f.key, ctx, f) : undefined;
+      // An address or education field with no saved answer under its key still takes a saved question with its wording.
+      const hit = f.key && !(PROFILE_FIELD_KEYS[f.key] && mappedValue === undefined) ? null : matchQuestionHit(ctx.answers, f.label, f);
+      value = f.key ? mappedValue ?? hit?.value : hit?.value;
       // A reworded question answered through its canonical key carries that key, so session-fill's savedKeyFits check
       // applies to any value the session records over it, and the saved wording it came from (reusedFrom), which the
       // apply-gate summary names beside the field.
@@ -610,7 +614,7 @@ async function repairOnce(ctx, { row, settings, vocabulary, bankById, base, fit,
   const parsedRepair = reply.error ? null : parseTailorReply(reply.text, ids);
   const repairError = reply.error ?? (parsedRepair.ok ? null : parsedRepair.error);
   if (repairError) logRepairError(ctx.dataDir, row, repairError);
-  const merged = mergeRepair(passed, parsedRepair?.picks ?? [], bankById, { vocabulary, ids, posting: job.posting, cv: base });
+  const merged = mergeRepair(passed, parsedRepair?.picks ?? [], bankById, { vocabulary, ids, posting: job.posting, cv: base, common: COMMON_WORDS });
   const regated = factGate(merged.passed, bankById, base, job);
   const unbacked = ids.filter((id) => merged.passed.has(id) && !regated.passed.has(id));
   const next = restoreBullets(merged.passed, unbacked);
@@ -645,7 +649,7 @@ async function resumeFor({ row, cv, outDir, root, deps, date, dataDir, agent, se
   // the extra prompt lines and reply shape, and its parts are read from the same reply.
   const { parsed, slotUsed, text: replyText } = await writeRewrites(ctx, tailorPrompt({ bullets, posting: row.jobText, settings, extra: writing?.extra ?? [], reply: writing?.reply ?? null }), bullets.map((b) => b.id));
   const written = { draft: writing ? parseWritingReply(replyText) : null, sourceOf: Object.fromEntries(bullets.map((b) => [b.id, bankById.get(b.id).text])) };
-  const locked = checkRewrites(parsed.picks, bankById, { vocabulary, posting: job.posting, cv: base });
+  const locked = checkRewrites(parsed.picks, bankById, { vocabulary, posting: job.posting, cv: base, common: COMMON_WORDS });
   const gated = factGate(locked.passed, bankById, base, job);
   let passed = gated.passed;
   const failed = [...locked.failed, ...gated.failed];

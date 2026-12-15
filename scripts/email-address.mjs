@@ -10,14 +10,15 @@
 //        [--root R] [--data-dir D] [--json]
 // Exit codes: 0 an address (resolve) or a sample saved, 2 usage, 3 skipped (the reason is printed).
 import { resolveMx as dnsResolveMx } from 'node:dns/promises';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import * as yaml from 'js-yaml';
 import { readActionLog } from '../lib/action-log.mjs';
 import { UsageError, isMain, parseArgs, runCli } from '../lib/args.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { appendTsv, readTsv } from '../lib/tsv.mjs';
-import { ONE_SAMPLE_NOTE, SOURCES, chooseAddress, domainOf, finderSamples, finderVerify, isEmail, mxCheck, patternOf, patternWatch, samplesFromText } from '../lib/shared/email-address.mjs';
+import { ONE_SAMPLE_NOTE, SOURCES, chooseAddress, companyDomain, domainOf, employerMailDomain, finderSamples, finderVerify, isEmail, mxCheck, patternOf, patternWatch, samplesFromText, websiteDomain } from '../lib/shared/email-address.mjs';
 
 export const SAMPLES_FILE = join('outreach', 'email-samples.tsv');
 export const BOUNCES_FILE = join('outreach', 'bounces.tsv');
@@ -107,6 +108,53 @@ export async function harvestSamples({ paths, text, source, url = '', domain = '
   const fresh = found.filter((r) => !known.has(r.email)).map((r) => ({ ...r, added: today ?? new Date().toISOString().slice(0, 10) }));
   if (fresh.length) await appendTsv(join(paths.dataDir, SAMPLES_FILE), SAMPLE_HEADER, fresh);
   return fresh.length;
+}
+
+// The user's own addresses (the profile email and the outreach ping address), which are never kept as a sample.
+export function ownAddresses(paths, config = {}) {
+  const file = join(paths.configDir ?? join(paths.root, 'config'), 'profile.yml');
+  const candidate = existsSync(file) ? (yaml.load(readFileSync(file, 'utf8'))?.candidate ?? {}) : {};
+  return [candidate.email, config?.outreach?.ping_address].filter(Boolean);
+}
+
+const SENDER = /[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}/;
+
+/**
+ * harvestInbox({ paths, messages, companies, today, own }) -> rows added. Each message of an inbox pass ({ from, text } or
+ * { from, snippet }) whose sender's domain is a tracked company's own domain (shared websiteDomain: the domain's name is
+ * the company's name, no prefix or fuzzy match) goes through harvestSamples with source inbox and that domain, so a
+ * recruiter's "Jane Doe <jane.doe@example.com>" teaches example.com its pattern. Webmail, job boards, ATS hosts and the
+ * user's own addresses (own) never give a sample. Reads only the messages handed in; no network call.
+ */
+export async function harvestInbox({ paths, messages = [], companies = [], today, own = [] }) {
+  let added = 0;
+  for (const m of Array.isArray(messages) ? messages : []) {
+    const from = String(m?.from ?? '');
+    const sender = SENDER.exec(from)?.[0]?.toLowerCase() ?? '';
+    const domain = sender ? companyDomain(`https://${domainOf(sender)}`) : null;
+    if (!domain || domain !== domainOf(sender) || !companies.some((c) => websiteDomain(`https://${domain}`, c) === domain)) continue;
+    added += await harvestSamples({ paths, text: `${from}\n${m?.text ?? m?.snippet ?? ''}`, source: 'inbox', domain, today, own });
+  }
+  return added;
+}
+
+/**
+ * recordWebSample({ paths, email, name, source, url, today, own }) -> 1 when a person's address found on the web or in
+ * text already read (contact-search add --email A --email-source S, source S: web-sample by default) is kept as a
+ * sample of its domain, else 0. It is kept only when its local part follows one of the known patterns for that name (so
+ * the name and the address belong together), the domain is an employer's (no webmail, job board or ATS), it is not one
+ * of the user's own addresses and it is not already a sample. A pattern still needs MIN_PATTERN_SAMPLES samples, or
+ * carries ONE_SAMPLE_NOTE with one.
+ */
+export async function recordWebSample({ paths, email, name, source = 'web-sample', url = '', today, own = [] }) {
+  const address = String(email ?? '').trim().toLowerCase();
+  const { first, last } = splitName(name);
+  if (!['web-sample', 'posting', 'company-page', 'inbox'].includes(source) || !isEmail(address) || !last || !employerMailDomain(address) || !patternOf(address, { first, last })) return 0;
+  if (own.some((e) => String(e ?? '').trim().toLowerCase() === address)) return 0;
+  const { rows } = await readTsv(join(paths.dataDir, SAMPLES_FILE));
+  if (rows.some((r) => String(r.email).toLowerCase() === address)) return 0;
+  await appendTsv(join(paths.dataDir, SAMPLES_FILE), SAMPLE_HEADER, [{ email: address, first, last, source, url, added: today ?? new Date().toISOString().slice(0, 10) }]);
+  return 1;
 }
 
 async function cmdResolve({ paths, config, flags, deps, say }) {

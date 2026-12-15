@@ -55,7 +55,7 @@ import { outreachState } from './outreach-state.mjs';
 import { expireRows, expiredBySource, flaggedCount, recordExpired } from './flagged.mjs';
 import { recheckLine, weeklyRecheck } from './fail-audit.mjs';
 import { writeAtomic } from '../lib/tsv.mjs';
-import { outcomeSummary } from './outcome-report.mjs';
+import { outcomeReportLines } from './outcome-report.mjs';
 
 const HOUR_MS = 3600000;
 const DAY_MS = 24 * HOUR_MS;
@@ -175,9 +175,9 @@ function runSteps({ root, dataDir, packRoot, today, config, limits, runner, resu
 }
 
 // A health check that throws becomes one digest line; it never fails the run.
-function healthLines({ dataDir, today, results }) {
+function healthLines({ dataDir, today, results, alertMailUnread = false }) {
   try {
-    return feedHealth({ dataDir, today, results });
+    return feedHealth({ dataDir, today, results, alertMailUnread });
   } catch (err) {
     return [`- not checked (${oneLine(err.message)})`];
   }
@@ -387,15 +387,15 @@ async function expireFlagged(dataDir, today, notes) {
 }
 
 // The Sunday notes: Flagged rows expired this week by source, the look-alike suggestions written that day and the
-// outcome report's summary line (scripts/outcome-report.mjs outcomeSummary; none before the first applied row).
+// full outcome report (scripts/outcome-report.mjs outcomeReportLines: rates by source, fit band, posting age and resume
+// variant, the refit progress and the verdict; none before the first applied row).
 export function sundayNotes(dataDir, today) {
   const notes = [];
   const bySrc = [...expiredBySource(dataDir, today)].sort((a, b) => b[1] - a[1]);
   notes.push(`flagged expired this week by source: ${bySrc.length ? bySrc.map(([src, n]) => `${src} ${n}`).join(', ') : 'none'}`);
   const names = [...readIf(join(dataDir, 'lookalike-suggestions.md')).matchAll(/^\d+\. ([^:\n]+):/gm)].map((m) => m[1].trim());
   notes.push(`look-alike companies: ${names.length} suggestion(s)${names.length ? ` (${names.slice(0, 3).join(', ')}); say which to add` : ''}`);
-  const outcomes = outcomeSummary({ dataDir, today });
-  if (outcomes) notes.push(outcomes);
+  notes.push(...outcomeReportLines({ dataDir, today }).map((l) => l.trim()));
   return notes;
 }
 
@@ -425,7 +425,7 @@ async function scanGate(root, dataDir, config, notes, fetchFn) {
 // it only when outreach.ping is push). Nothing to send when nothing is due, and at most one a day: data/outreach/
 // due-ping.json holds the day of the last one, so a re-run or a catch-up run the same day sends nothing more. A failure
 // is recorded, never thrown, so the daily run still exits 0.
-export async function sendDuePing({ dataDir, config, count, fetchFn = globalThis.fetch, env = process.env, now = new Date(), today = now.toISOString().slice(0, 10) }) {
+export async function sendDuePing({ dataDir, root = null, config, count, fetchFn = globalThis.fetch, env = process.env, now = new Date(), today = now.toISOString().slice(0, 10) }) {
   if (!(count > 0)) return null;
   const mark = join(dataDir, 'outreach', 'due-ping.json');
   try {
@@ -434,7 +434,7 @@ export async function sendDuePing({ dataDir, config, count, fetchFn = globalThis
     // An unreadable mark is replaced below: one more ping beats none.
   }
   try {
-    const res = await outreachPing({ dataDir, config: config ?? {}, kind: 'due', line: `${count} item(s) due today; see the due today block of the digest`, count, fetchFn, env, now });
+    const res = await outreachPing({ dataDir, root, config: config ?? {}, kind: 'due', line: `${count} item(s) due today; see the due today block of the digest`, count, fetchFn, env, now });
     writeFileSync(mark, `${JSON.stringify({ date: today })}\n`);
     return res;
   } catch (err) {
@@ -472,11 +472,12 @@ async function lockedRun({ root, dataDir, packRoot, today, now, config, limits, 
     }
   }
   if (config) await recheckWeekly({ root, dataDir, config, today, notes });
-  const feedLines = healthLines({ dataDir, today, results });
+  // With the scheduled inbox pass off and the Gmail read gate closed nothing reads the job-alert mail, so the digest says so.
+  const feedLines = healthLines({ dataDir, today, results, alertMailUnread: Boolean(config) && config.mailbox?.schedule !== 'on' && !alertsOn(config, dataDir) });
   const health = config ? await runHealthLines({ dataDir, config, nowMs: now().getTime() }) : [];
   const { lines: summary, skillMade } = config ? await digestSummary({ root, dataDir, today, nowMs: now().getTime(), config, limits, dueToday, warnings: [...healthWarnings(health), ...feedWarnings(feedLines)] }) : { lines: [], skillMade: false };
   const failedCount = writeDigest({ dataDir, today, results, notes, flags, summary, health, config, feedLines });
-  if (config) await sendDuePing({ dataDir, config, count: dueToday.length, fetchFn: pingFetch, env, now: now(), today });
+  if (config) await sendDuePing({ dataDir, root, config, count: dueToday.length, fetchFn: pingFetch, env, now: now(), today });
   if (config) {
     const zero = (step, feature) => zeroRow({ date: today, step, feature, rows: 1 });
     await appendLedger(dataDir, [zero('digest', 'U5'), zero('catch-up', 'G5'), zero('reply-rates', 'G4'), ...(skillMade ? [zero('skill-gap', 'H5')] : [])]);

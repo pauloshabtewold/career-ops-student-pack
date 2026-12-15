@@ -668,7 +668,8 @@ const DRAFT_CALLS = 3;
  * an approved plan through fill-plan sessionDraft; each passing answer is recorded with source drafted. A failed check,
  * no posting text or a usage-cap hold leaves the box empty and in plan.unknown with the reason, exit 4; draft text that
  * did not pass is never written. Every draft goes through review-app runReview (fresh context, no tools) before it is
- * recorded: a REVISE verdict or a failed review call holds every box the same way.
+ * recorded: a draft the reviewer flags is held the same way and the clean drafts are recorded; a REVISE verdict that
+ * names no draft, or a failed review call, holds every box.
  */
 export async function draftItem({ paths, batchId, item, today, deps = {}, now = () => new Date().toISOString(), say }) {
   const got = loadItem(paths, batchId, item);
@@ -698,16 +699,22 @@ export async function draftItem({ paths, batchId, item, today, deps = {}, now = 
   const cv = readCv(paths);
   const res = await (deps.sessionDraft ?? sessionDraft)(plan, { cv, ties: personalTies(paths.root, cv), candidate: readProfileDoc(paths).candidate ?? {}, jobText: jobText.slice(0, 6000), headless: deps.headless ?? runHeadless, agent: config.agent ?? 'claude', dataDir: paths.dataDir, date: today });
   if (res.held) return holdAll(open, res.held);
-  const passed = res.answers.filter((a) => a.text);
-  if (passed.length) {
+  const drafted = res.answers.filter((a) => a.text);
+  // The fresh-context reviewer reads every draft before it enters the plan: a draft it flags is left for the student and
+  // the clean ones are kept; a REVISE that names no draft, or a failed review call, holds them all.
+  const flaggedByReview = [];
+  if (drafted.length) {
     let rev;
     try {
-      rev = await (deps.runReview ?? runReview)({ cv, posting: jobText.slice(0, 6000), drafts: passed.map((a, i) => ({ id: `a${i + 1}`, label: a.label, text: a.text })), config, paths, deps: { headless: deps.headless } });
+      rev = await (deps.runReview ?? runReview)({ cv, posting: jobText.slice(0, 6000), drafts: drafted.map((a, i) => ({ id: `a${i + 1}`, label: a.label, text: a.text })), config, paths, deps: { headless: deps.headless } });
     } catch (err) {
       return holdAll(open, `the fresh-context review failed (${flat(err.message, 200)})`);
     }
-    if (rev.verdict !== 'CLEAN') return holdAll(open, `the fresh-context review returned REVISE${rev.flagged?.length ? ` for ${rev.flagged.map((l) => JSON.stringify(l)).join(', ')}` : ''}`);
+    const flagged = (rev.flagged ?? []).filter((l) => drafted.some((a) => a.label === l));
+    if (rev.verdict !== 'CLEAN' && !flagged.length) return holdAll(open, 'the fresh-context review returned REVISE');
+    flaggedByReview.push(...flagged);
   }
+  const passed = drafted.filter((a) => !flaggedByReview.includes(a.label));
   let next = plan;
   if (passed.length) {
     backupOnce(file);
@@ -718,9 +725,9 @@ export async function draftItem({ paths, batchId, item, today, deps = {}, now = 
     for (const a of passed) next = withNote(dropUnknown(next, a.label), `drafted in the session: ${JSON.stringify(a.label)}${a.source?.company_fact ? ` (company fact: ${flat(a.source.company_fact, 120)}${a.source.tie ? `; tie: ${flat(a.source.tie, 120)}` : ''})` : ''}`);
     next = markSession(next, passed.map((a) => a.label), now());
   }
-  const failed = [...res.answers.filter((a) => !a.text).map((a) => a.label), ...res.noTie];
+  const failed = [...res.answers.filter((a) => !a.text).map((a) => a.label), ...res.noTie, ...flaggedByReview];
   for (const label of failed) {
-    const why = res.noTie.includes(label) ? 'needs a personal tie (personal_ties in config/profile.yml) or your own answer' : 'the draft did not pass the checks';
+    const why = res.noTie.includes(label) ? 'needs a personal tie (personal_ties in config/profile.yml) or your own answer' : flaggedByReview.includes(label) ? 'the fresh-context review returned REVISE for it; answer it yourself' : 'the draft did not pass the checks';
     next = withNote(addUnknown(next, label), `draft not written for ${JSON.stringify(label)}: ${why}`);
   }
   if (next === plan) return EXIT.ok;
@@ -755,7 +762,8 @@ function pageScript({ paths, flags, positionals, say }) {
     return EXIT.missing;
   }
   const fields = (got.plan.fields ?? []).filter((f) => f.selector && !empty(f.value) && f.key !== SENSITIVE_KEY && !(Boolean(f.slot) || String(f.kind ?? f.type ?? '').toLowerCase() === 'file' || /^upload\./.test(String(f.key ?? ''))));
-  say(pageFillScript(fields));
+  // A saved authorization ("US citizen") is read as its Yes for a dropdown whose options say yes or no at length.
+  say(pageFillScript(fields.map((f) => ({ ...f, yesNo: authorizationYesNo(f.key, f.value) ?? undefined }))));
   return EXIT.ok;
 }
 
