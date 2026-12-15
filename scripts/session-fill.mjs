@@ -881,7 +881,40 @@ async function importRead({ paths, flags, say, now }) {
   writeAtomic(file, `${JSON.stringify({ ats: atsOf(read.url || url), url, ...(read.url && read.url !== url ? { pageUrl: read.url } : {}), form: read.form, submit: read.submit, ...(read.submitText ? { submitText: read.submitText } : {}), fields: read.fields }, null, 2)}\n`);
   say(`session-fill: saved the page read of ${read.fields.length} field(s) as the form read of ${url}${read.submit ? '' : ' (no submit button found)'}; fill-plan builds the plan's fields from it; a plan already in a batch is filled in the session from the page (session-fill.mjs answer)`);
   if (planned && !(planned.plan.fields ?? []).length && read.fields.length) await fieldsIntoPlan({ paths, planned, read, item: flags.item, at: now(), say });
+  else if (planned && read.fields.length) await laterPageIntoPlan({ paths, planned, read, item: flags.item, at: now(), say });
   return EXIT.ok;
+}
+
+// The key a plan field is held by: its selector, else its label.
+const fieldKeyOf = (f) => f.selector ?? (f.label ? `label:${f.label}` : null);
+
+// A later page of a multi-page form (Workday or iCIMS step 2+) read into a plan that already holds the earlier pages'
+// fields: each field of this read whose selector the plan does not hold is added, answered by code as fill-plan would
+// (saved answers, rules, handling), and its unanswered labels join unknown. The fields the plan already holds keep their
+// values, so nothing answered earlier is changed.
+async function laterPageIntoPlan({ paths, planned, read, item, at, say }) {
+  const { file, plan } = planned;
+  const got = await planFieldsFromRead({ paths, plan, read });
+  const held = new Set((plan.fields ?? []).map(fieldKeyOf).filter(Boolean));
+  const added = got.fields.filter((f) => !held.has(fieldKeyOf(f)));
+  if (!added.length) {
+    say(`session-fill: item ${item} (${flat(plan.company)}): the plan already holds every field of this read`);
+    return;
+  }
+  backupOnce(file);
+  const addedLabels = new Set(added.map((f) => f.label).filter(Boolean));
+  const answered = added.filter((f) => !f.slot && !empty(f.value)).map((f) => f.label || f.selector);
+  const heldUploads = new Set((plan.uploads ?? []).map((u) => u.selector));
+  const next = markSession({
+    ...plan,
+    fields: [...(plan.fields ?? []), ...added],
+    unknown: [...new Set([...(plan.unknown ?? []), ...got.unknown.filter((l) => addedLabels.has(l))])],
+    blocked: [...new Set([...(plan.blocked ?? []), ...got.blocked])],
+    uploads: [...(plan.uploads ?? []), ...got.uploads.filter((u) => !heldUploads.has(u.selector))],
+    notes: [...new Set([...(plan.notes ?? []), ...got.notes])],
+  }, answered, at);
+  writePlan(file, next);
+  say(`session-fill: item ${item} (${flat(plan.company)}): added the ${added.length} new field(s) of this page to the plan, ${answered.length} answered by code; run leftovers for the rest, then page-script`);
 }
 
 // A plan built before its form was read gets the read's fields, answered by code as fill-plan would, so letter finds the

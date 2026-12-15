@@ -6,7 +6,7 @@
 // lists and orders work and gates LinkedIn page reads: it never clicks, fills, submits or sends. Each item names the
 // gate that does the work (modes/run.md, modes/browser-queue.md). A LinkedIn read spends its budget at begin, before the
 // page opens, and done ingests only a page captured under a live single-use token.
-// Usage: browser-queue.mjs list [--json] | begin <item-id> | done <item-id> --token T --page FILE | script
+// Usage: browser-queue.mjs list [--json] | begin <item-id> | done <item-id> --token T --page FILE | script [jobs]
 //        [--root R] [--data-dir D] [--today YYYY-MM-DD]
 // Exit 0 ok, 2 usage, 3 refused, 4 wait (a budget limit; the line names the earliest time).
 import { createHash, randomBytes } from 'node:crypto';
@@ -28,7 +28,7 @@ import { parsePipeline } from '../lib/pipeline-md.mjs';
 import { readTsv } from '../lib/tsv.mjs';
 import { NOTHING_WAITING, TOKEN_TTL_MS, linkedinAction, listableSkip, orderItems, renderQueue } from '../lib/shared/browser-queue.mjs';
 import { ackGiven, guardMode, guardRefusal } from '../lib/shared/linkedin-guard.mjs';
-import { CAPTURE_SCRIPT, parseCapture, readOutputFromCapture } from '../lib/shared/page-capture.mjs';
+import { CAPTURE_SCRIPT, LINKEDIN_JOBS_CAPTURE_SCRIPT, parseCapture, readOutputFromCapture } from '../lib/shared/page-capture.mjs';
 import { formUrlOf } from '../lib/shared/form-url.mjs';
 import { blockedApply, blockedWaitingLine, linkKey, submittedLinks, unsubmittedApply } from './autopilot.mjs';
 import { CEILINGS, approvedItem, evaluate } from './budget.mjs';
@@ -259,7 +259,8 @@ async function cmdBegin({ paths, config, positionals, deps, say }) {
   });
   say(`url: ${url}`);
   say(`token: ${token}`);
-  say('capture: run the output of browser-queue.mjs script in the page with javascript_tool and save the result to a file');
+  // A job-search page renders its cards as the list scrolls, so its capture script scrolls the list first.
+  say(`capture: run the output of browser-queue.mjs script${id === 'linkedin-fresh' ? ' jobs' : ''} in the page with javascript_tool and save the result to a file`);
   return EXIT.ok;
 }
 
@@ -314,12 +315,15 @@ async function cmdDone({ paths, config, positionals, flags, deps, say }) {
     say(`LinkedIn showed a ${res.state} page; LinkedIn work is ${res.mode}`);
     return EXIT.refused;
   }
-  say(`browser-queue: ${id} done (${Object.entries(res).filter(([k]) => !['mode', 'state'].includes(k)).map(([k, v]) => `${k} ${v}`).join(', ') || 'ok'})`);
+  // A job-search capture counts its cards, so a read that yields few is visible here.
+  const counted = capture.cards === undefined ? res : { ...res, cards: capture.cards };
+  say(`browser-queue: ${id} done (${Object.entries(counted).filter(([k]) => !['mode', 'state'].includes(k)).map(([k, v]) => `${k} ${v}`).join(', ') || 'ok'})`);
   return EXIT.ok;
 }
 
-async function cmdScript({ say }) {
-  say(CAPTURE_SCRIPT);
+// `script` prints the page capture script; `script jobs` the LinkedIn job-search one, which scrolls the results first.
+async function cmdScript({ positionals = [], say }) {
+  say(positionals[0] === 'jobs' ? LINKEDIN_JOBS_CAPTURE_SCRIPT : CAPTURE_SCRIPT);
   return EXIT.ok;
 }
 
@@ -334,7 +338,7 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     return EXIT.refused;
   }
   const { command, positionals: rest, flags } = parseArgs(argv, { flags: { token: 'string', page: 'string' } });
-  if (!Object.hasOwn(COMMANDS, command ?? '')) throw new UsageError('usage: browser-queue.mjs list [--json] | begin <item-id> | done <item-id> --token T --page FILE | script');
+  if (!Object.hasOwn(COMMANDS, command ?? '')) throw new UsageError('usage: browser-queue.mjs list [--json] | begin <item-id> | done <item-id> --token T --page FILE | script [jobs]');
   const paths = resolvePaths({ root: flags.root, dataDir: flags.dataDir });
   const config = await loadConfig(paths);
   return COMMANDS[command]({ paths, config, positionals: rest, flags, deps: { ...deps, ...(flags.today ? { today: flags.today } : {}) }, say });

@@ -287,26 +287,38 @@ const childLines = (child, script, args, name, env = null) => {
   }
 };
 
-// The day the hourly job last ran the contact search (YYYY-MM-DD, local). The daily run starts before the LinkedIn window
-// opens, so the search runs from the hourly job instead, on its first run inside the window each day.
+// The day the hourly job last ran the contact search and how many times ("YYYY-MM-DD N", local). The daily run starts
+// before the LinkedIn window opens, so the search runs from the hourly job instead, on its first runs inside the window.
 export const CONTACT_SEARCH_DAY_FILE = '.contact-search-day';
 const minutesOf = (hhmm) => {
   const [h, m] = String(hhmm).split(':').map(Number);
   return h * 60 + m;
 };
 
-// Whether this hourly run searches contacts: not yet today and inside budget.mjs's LinkedIn window (local time).
+// Hourly runs a day that search contacts. Each run reads at most linkedin_contact_search_per_hour pages (2 per company),
+// so three runs an hour or more apart search about three times the companies one run did, under the same ceilings.
+export const CONTACT_SEARCH_RUNS_PER_DAY = 3;
+// The runs recorded for a local date in the day file ("YYYY-MM-DD N"; a bare date from an older version is one run).
+export function contactSearchRuns(text, date) {
+  const [day, n] = String(text ?? '').trim().split(/\s+/);
+  return day === date ? Math.max(1, Number(n) || 1) : 0;
+}
+
+// Whether this hourly run searches contacts: fewer than CONTACT_SEARCH_RUNS_PER_DAY runs today and inside budget.mjs's
+// LinkedIn window (local time).
 export function contactSearchDue({ dataDir, local }) {
   const file = join(dataDir, CONTACT_SEARCH_DAY_FILE);
-  if (existsSync(file) && readFileSync(file, 'utf8').trim() === local.date) return { due: false, reason: 'already ran today' };
+  if (existsSync(file) && contactSearchRuns(readFileSync(file, 'utf8'), local.date) >= CONTACT_SEARCH_RUNS_PER_DAY) return { due: false, reason: `already ran ${CONTACT_SEARCH_RUNS_PER_DAY} times today` };
   const mins = local.hour * 60 + local.minute;
   if (mins < minutesOf(CEILINGS.window_start.value) || mins >= minutesOf(CEILINGS.window_end.value)) return { due: false, reason: `outside the LinkedIn window of ${CEILINGS.window_start.value} to ${CEILINGS.window_end.value}` };
   return { due: true };
 }
 
-// The day is recorded before the child runs, so a search that fails or waits at the hourly limit is not retried every hour.
+// The run is counted before the child runs, so a search that fails or waits at the hourly limit uses one of the day's runs.
 function contactSearchStep({ child, dataDir, local, env }) {
-  writeFileSync(join(dataDir, CONTACT_SEARCH_DAY_FILE), `${local.date}\n`);
+  const file = join(dataDir, CONTACT_SEARCH_DAY_FILE);
+  const runs = existsSync(file) ? contactSearchRuns(readFileSync(file, 'utf8'), local.date) : 0;
+  writeFileSync(file, `${local.date} ${runs + 1}\n`);
   return childLines(child, 'contact-search.mjs', ['due'], 'contact-search', env).slice(-1);
 }
 

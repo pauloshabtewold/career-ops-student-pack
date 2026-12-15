@@ -217,10 +217,11 @@ test('M-003-S7 due twice on one day leaves one pending.json entry per uid; an ev
   const pending = () => JSON.parse(readFileSync(join(s.data, 'calendar', 'pending.json'), 'utf8'));
   const uids = pending().map((e) => e.iCalUID);
   assert.equal(uids.length, new Set(uids).size, uids.join(', '));
-  assert.deepEqual(uids.sort(), [uid('closing-tailspin-toys.data-intern-2026-12-15'), uid('oa.northwind-robotics.software-engineer-intern')]);
+  // The first due also placed the open OA's work block (the workload plan); the second due did not place it again.
+  assert.deepEqual(uids.sort(), [uid('closing-tailspin-toys.data-intern-2026-12-15'), uid('oa-block.northwind-robotics.software-engineer-intern'), uid('oa.northwind-robotics.software-engineer-intern')]);
   await run(s, ['calendar', '--mark-added', uid('closing-tailspin-toys.data-intern-2026-12-15')]);
   await run(s, ['due']);
-  assert.deepEqual(pending().map((e) => e.iCalUID), [uid('oa.northwind-robotics.software-engineer-intern')]);
+  assert.deepEqual(pending().map((e) => e.iCalUID).sort(), [uid('oa-block.northwind-robotics.software-engineer-intern'), uid('oa.northwind-robotics.software-engineer-intern')]);
   // A changed closing date is a new uid and is offered again.
   writeFileSync(join(s.data, 'applications.md'), `${APPS.trimEnd()}\n| 4 | 2026-11-30 | Tailspin Toys | Data Intern | 4.1/5 | Evaluated | no | none | closes=2026-12-17 |\n`);
   await run(s, ['due']);

@@ -61,7 +61,7 @@ import { archiveMessage } from '../lib/thread-archive.mjs';
 import { readTsv } from '../lib/tsv.mjs';
 import { append as appendLedger, ledgerRow, read as readLedger, runSource, zeroRow } from '../lib/usage-ledger.mjs';
 import { approvedItem, effectiveLimits, outreachRefusal, withLinkedInPending } from './budget.mjs';
-import { outreachState } from './outreach-state.mjs';
+import { appliedOpen, outreachState } from './outreach-state.mjs';
 import { jobIdOf, pickStyle } from '../lib/shared/outreach-plan.mjs';
 import { REFERRAL_ASK_EMAIL_INSTRUCTION, REFERRAL_ASK_INSTRUCTION, REPLY_ASK_PROBLEM, STYLE_IDS, checkEmail, hasFirstMessageAsk, hasReplyAsk, referralAskCheck, referralAskFrame, verifierFlags, styleGuidance } from '../lib/shared/outreach-text.mjs';
 import { companyKey } from '../lib/company-key.mjs';
@@ -232,6 +232,13 @@ function contactLines(contact) {
 // The facts known about the reader, which a sentence about them must stay within (verifierFlags).
 // The contact's name is not a fact about them: a draft naming the reader backs no claim about their work with it.
 export const contactFacts = (job) => [job.contact?.company, job.contact?.headline, job.contact?.profile, job.replyText].filter(Boolean).join('\n');
+
+// The claim check runs on Claude whenever the claude CLI is available, so a draft the codex fallback wrote is still
+// checked by another model; without Claude it runs on the drafting agent, and the batch carries SAME_AGENT_CHECK_NOTE
+// (checkFlags) so the user sees that the check was not independent.
+export const SAME_AGENT_CHECK_NOTE = 'claim check ran on the same agent that drafted (codex): Claude was not available, so the check is not independent';
+export const verifierAgent = (drafting, resolve = resolveAgentPath) => (resolve('claude') ? 'claude' : drafting);
+export const checkFlags = (drafting, verifier) => (drafting !== 'claude' && verifier === drafting ? [SAME_AGENT_CHECK_NOTE] : []);
 
 // Outreach drafting runs on Claude (Sonnet, the MID tier) whenever the claude CLI is available, whatever config.agent
 // says; otherwise on the configured codex agent, said in one line. Drafting sends nothing either way.
@@ -621,8 +628,8 @@ function nameFlag(name) {
 // malformed verdict). frame holds the lines code wrote into the message (greeting, sign-off, signature), passed as known
 // true. Returns { claims } (an empty list passes) or { flag } when the check failed or never answered in the required
 // JSON: the caller holds the draft, never sends it unchecked.
-// The agent is draftAgent's (Claude at the MID tier, Sonnet, when the claude CLI exists; else codex, said in one line by the
-// caller).
+// The agent is the caller's verifierAgent (Claude at the MID tier, Sonnet, when the claude CLI exists; else the drafting
+// agent, which the caller's batch names with SAME_AGENT_CHECK_NOTE).
 export async function verifyClaims({ cv, digest = '', contact, title = '', replyText = '', draft, frame = [], known = [], agent = 'claude', dataDir, root = null, date, source, headless, feature = 'P4' }) {
   const job = { action: 'connect', channel: 'linkedin', contact: { name: contact?.name ?? '', company: contact?.company ?? '' }, ...(title ? { application: { title } } : {}), ...(replyText ? { replyText } : {}) };
   const facts = [...known, ...frame.filter((l) => String(l).trim()).map((l) => `Code writes this line into the message: "${String(l).trim()}"`)];
@@ -656,9 +663,11 @@ async function draftOne(job, ctx) {
   }
 }
 
-async function draftLoop(job, { cv, digest = '', sources = '', records = {}, lessons = '', roundTag = fenceTag(), agent, dataDir, date, headless, source, t5On = false, root = null }) {
+async function draftLoop(job, { cv, digest = '', sources = '', records = {}, lessons = '', roundTag = fenceTag(), agent: drafter, verifyAgent = null, dataDir, date, headless, source, t5On = false, root = null }) {
   const call = async (prompt, step) => {
     const before = dataDir ? (await readLedger(dataDir, { from: date, to: date })).length : 0;
+    // The claim check runs on verifyAgent (Claude whenever it is there, verifierAgent), drafting on the drafting agent.
+    const agent = step === 'outreach-verify' ? verifyAgent ?? drafter : drafter;
     try {
       const instructions = step === 'outreach-verify' ? '' : DRAFT_STYLE_RULES;
       return (await headless({ agent, prompt, step, feature: FEATURE[job.action], dataDir, date, source, root, timeoutMs: OUTREACH_CALL_TIMEOUT_MS, ...(instructions ? { instructions } : {}) })).text;
@@ -854,16 +863,18 @@ function readCandidate(paths) {
   return yaml.load(readFileSync(file, 'utf8'))?.candidate ?? {};
 }
 
-// The open posting per company (company key -> { title, jobId }), from the Pending rows of data/pipeline.md, the rows
-// outreach-state reads as open postings; the first row of a company wins.
-export function openPostingsByCompany(dataDir) {
+// The open posting per company (company key -> { title, jobId }), from the Pending rows of data/pipeline.md, then the
+// applied postings still open (outreach-state appliedOpen), the rows outreach-state reads as open postings; the first
+// row of a company wins, so a Pending posting comes before an applied one.
+export function openPostingsByCompany(dataDir, nowMs = Date.now()) {
   const file = join(dataDir, 'pipeline.md');
   const out = new Map();
-  if (!existsSync(file)) return out;
-  for (const { row } of sectionRows(parsePipeline(readFileSync(file, 'utf8')), 'Pending')) {
-    const key = companyKey(String(row.company ?? ''));
-    if (key && !out.has(key)) out.set(key, { title: row.title ?? '', jobId: jobIdOf({ url: row.url, notes: row.notes ? formatNotes(row.notes) : '' }) });
-  }
+  const add = (company, title, jobId) => {
+    const key = companyKey(String(company ?? ''));
+    if (key && !out.has(key)) out.set(key, { title: title ?? '', jobId });
+  };
+  if (existsSync(file)) for (const { row } of sectionRows(parsePipeline(readFileSync(file, 'utf8')), 'Pending')) add(row.company, row.title, jobIdOf({ url: row.url, notes: row.notes ? formatNotes(row.notes) : '' }));
+  for (const r of appliedOpen(dataDir, nowMs)) add(r.company, r.role, jobIdOf({ url: r.url, notes: r.notes }));
   return out;
 }
 
@@ -1131,7 +1142,7 @@ export async function outreachDrafts({ paths, today, replies = [], deps = {}, sa
   const plan = mode === 'off' ? { due: [], replies: [], deferred: 0, refused: 0 } : planRound({ due: open, replies: answer, actionRows, contactRows, waiting: waitingItems(paths.dataDir), config, today, nowMs });
   if (plan.refused) say(`outreach-drafts: ${plan.refused} due contact(s) left out: budget.mjs would refuse the send (company or hygiene rule)`);
   if (plan.deferred) say(`outreach-drafts: ${plan.deferred} more due contact(s) past today's send allowance; drafted on a later day`);
-  const contactJobs = mode === 'off' ? [] : draftJobs({ due: plan.due, followups: [], replies: plan.replies, t6On: false, postings: deps.postings ?? openPostingsByCompany(paths.dataDir), ...notes });
+  const contactJobs = mode === 'off' ? [] : draftJobs({ due: plan.due, followups: [], replies: plan.replies, t6On: false, postings: deps.postings ?? openPostingsByCompany(paths.dataDir, nowMs), ...notes });
   const candidate = readCandidate(paths);
   const cv = readCv(paths.root);
   const signature = signatureOf(candidate, cv);
@@ -1143,7 +1154,8 @@ export async function outreachDrafts({ paths, today, replies = [], deps = {}, sa
   const sorted = mode === 'off' ? [] : sortedOut(replies, t6On);
   if (mode === 'off') say('outreach-drafts: outreach is off; no contact outreach drafted');
   const digest = readDigest(paths.root);
-  const ctx = { cv, digest, sources: sourcesOf(cv, digest, candidate), records: { actionRows, contactRows }, lessons: deps.lessons ?? readLessons(paths.dataDir), roundTag: fenceTag(), agent: draftAgent(config, say, deps.resolveAgentPath), dataDir: paths.dataDir, date: today, headless: deps.headless ?? runHeadless, source: deps.source ?? runSource(), t5On, root: paths.root };
+  const agent = draftAgent(config, say, deps.resolveAgentPath);
+  const ctx = { cv, digest, sources: sourcesOf(cv, digest, candidate), records: { actionRows, contactRows }, lessons: deps.lessons ?? readLessons(paths.dataDir), roundTag: fenceTag(), agent, verifyAgent: verifierAgent(agent, deps.resolveAgentPath), dataDir: paths.dataDir, date: today, headless: deps.headless ?? runHeadless, source: deps.source ?? runSource(), t5On, root: paths.root };
   const drafts = [];
   for (const job of jobs) drafts.push(await draftOne(job, ctx));
   const ready = drafts.filter((d) => !d.flags.length);
@@ -1166,7 +1178,7 @@ export async function outreachDrafts({ paths, today, replies = [], deps = {}, sa
     say(`outreach-drafts: outreach is drafts; ${toFile.length} contact draft(s) in ${draftsFile}, none batched for sending`);
   }
   const items = batched.map(itemOf);
-  const ids = items.length ? writeBatches(paths.dataDir, { date: today, kind: 'outreach', items }) : [];
+  const ids = items.length ? writeBatches(paths.dataDir, { date: today, kind: 'outreach', items, flags: checkFlags(ctx.agent, ctx.verifyAgent) }) : [];
   // A drawn style is kept only once its opener is in a batch or the drafts file; a flagged draft records nothing.
   const written = mode === 'drafts' ? ready.filter((d) => !isApp(d)) : batched;
   await recordStyles(paths.dataDir, written.filter((d) => d.newStyle).map((d) => ({ date: today, name: d.contact.name, company: d.contact.company, style: d.style })));
@@ -1217,7 +1229,9 @@ export async function addFollowupTo({ paths, today, which, email, deps = {}, say
   const cv = readCv(paths.root);
   const digest = readDigest(paths.root);
   job.signature = signatureOf(candidate, cv);
-  const d = await draftOne(job, { cv, digest, sources: sourcesOf(cv, digest, candidate), records, lessons: deps.lessons ?? readLessons(paths.dataDir), roundTag: fenceTag(), agent: draftAgent(config, say, deps.resolveAgentPath), dataDir: paths.dataDir, date: today, headless: deps.headless ?? runHeadless, source: deps.source ?? runSource(), root: paths.root });
+  const agent = draftAgent(config, say, deps.resolveAgentPath);
+  const verifyAgent = verifierAgent(agent, deps.resolveAgentPath);
+  const d = await draftOne(job, { cv, digest, sources: sourcesOf(cv, digest, candidate), records, lessons: deps.lessons ?? readLessons(paths.dataDir), roundTag: fenceTag(), agent, verifyAgent, dataDir: paths.dataDir, date: today, headless: deps.headless ?? runHeadless, source: deps.source ?? runSource(), root: paths.root });
   if (d.flags.length) {
     say(`outreach-drafts: ${f.company} follow-up flagged and kept out of the batch: ${d.flags.join('; ')}`);
     for (const line of guidedFooter({ step: `the ${f.company} follow-up was flagged and kept out of the batch; add a true fact it names to cv.md, then draft it again`, prompt: `follow up with ${f.company} at ${email}`, why: 'a draft that names something your cv.md does not hold is never sent.' })) say(line);
@@ -1228,11 +1242,12 @@ export async function addFollowupTo({ paths, today, which, email, deps = {}, say
   let id;
   let n;
   if (open) {
-    const next = updateBatch(paths.dataDir, open.id, (b) => ({ ...b, items: [...b.items, item] }));
+    const same = checkFlags(agent, verifyAgent);
+    const next = updateBatch(paths.dataDir, open.id, (b) => ({ ...b, items: [...b.items, item], ...(same.length ? { flags: [...new Set([...(b.flags ?? []), ...same])] } : {}) }));
     id = next.id;
     n = next.items.length;
   } else {
-    [id] = writeBatches(paths.dataDir, { date: today, kind: 'outreach', items: [item] });
+    [id] = writeBatches(paths.dataDir, { date: today, kind: 'outreach', items: [item], flags: checkFlags(agent, verifyAgent) });
     n = 1;
   }
   say(`outreach-drafts: ${f.company} follow-up to ${email} is item ${n} of ${id}; it goes out only after you approve it`);

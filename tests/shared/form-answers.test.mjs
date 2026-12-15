@@ -262,9 +262,10 @@ test('salaryAnswer moves the target into the posting range: max when the range i
   assert.equal(salaryAnswer(comp, field, { intern: false, posted: postedRange('$110,000 - $125,000') }), '$125,000');
   assert.equal(salaryAnswer(comp, field, { intern: false, posted: postedRange('$140K\u2013$180K') }), '$160,000');
   assert.equal(salaryAnswer(comp, { type: 'number' }, { intern: false, posted: postedRange('$140K to $180K') }), '160000');
-  // A range that holds the target, or one in the other unit, keeps the target as written.
+  // A range that holds the target keeps the target as written. An hourly posting against the annual target is compared
+  // through the year (r3: an annual figure never lands in an hourly posting's box), so here its max answers in hours.
   assert.equal(salaryAnswer(comp, field, { intern: false, posted: postedRange('$120,000 to $150,000') }), '$130K base (new grad)');
-  assert.equal(salaryAnswer(comp, field, { intern: false, posted: postedRange('$30/hr - $40/hr') }), '$130K base (new grad)');
+  assert.equal(salaryAnswer(comp, field, { intern: false, posted: postedRange('$30/hr - $40/hr') }), '$40/hr');
   assert.equal(salaryAnswer(comp, field, { intern: true, posted: postedRange('$30/hr - $40/hr') }), '$40/hr');
   assert.equal(salaryAnswer(comp, field, { intern: true, posted: postedRange('$50 - $60 per hour') }), '$55/hr');
 });
@@ -305,10 +306,36 @@ test('salaryAnswer reads a target with the K only on the high end ("$150-200K") 
   assert.equal(salaryAnswer(comp, field, { posted: postedRange('Base salary: $90,000 - $110,000') }), '$110,000');
   // Same answers as the "$150K-200K" spelling: the target's low end is compared with the posting.
   assert.equal(salaryAnswer(comp, field, { posted: postedRange('Base salary: $170,000 - $190,000') }), salaryAnswer({ target_range: '$150K-200K' }, field, { posted: postedRange('Base salary: $170,000 - $190,000') }));
-  assert.equal(salaryAnswer(comp, field, { posted: postedRange('Base salary: $140,000 - $160,000') }), '$150-200K');
+  // r3: a posting range that holds the target's low end cuts the answer at the posted max.
+  assert.equal(salaryAnswer(comp, field, { posted: postedRange('Base salary: $140,000 - $160,000') }), '$150,000 - $160,000');
   assert.equal(salaryAnswer(comp, { type: 'number' }), '150000');
   assert.equal(salaryAnswer({ target_range: '$80-100K' }, { type: 'number' }), '80000');
   // An hourly range and a written-out figure are unchanged.
   assert.equal(salaryAnswer({ target_range: '$40-50/hr' }, { type: 'number' }), '40');
   assert.equal(salaryAnswer({ target_range: '$150,000-200K' }, { type: 'number' }), '150000');
+});
+
+// r3 salary: an hourly posting with an annual-only target is answered in the posting's unit (or the unit the question
+// names), never with the annual range; a posting range that holds the target answers with the target cut at the posted max.
+test('salaryAnswer converts an annual target for an hourly posting and clamps an in-range target to the posted max', () => {
+  const comp = { target_range: '$110K-$130K' };
+  const generic = { label: 'Salary expectations', type: 'text' };
+  // 40-50/hr tops out under $110K a year (2080 h): the posted max, in hours.
+  assert.equal(salaryAnswer(comp, generic, { posted: postedRange('Pay: $40 - $50 per hour') }), '$50/hr');
+  // 50-70/hr holds the target: the target in hours, cut at the posted max.
+  assert.equal(salaryAnswer(comp, generic, { posted: postedRange('Pay: $50 - $70 per hour') }), '$52.88 - $62.50/hr');
+  assert.equal(salaryAnswer(comp, generic, { posted: postedRange('Pay: $50 - $60 per hour') }), '$52.88 - $60/hr');
+  assert.equal(salaryAnswer(comp, { type: 'number' }, { posted: postedRange('Pay: $50 - $70 per hour') }), '52.88');
+  for (const posting of ['Pay: $40 - $50 per hour', 'Pay: $50 - $70 per hour']) {
+    assert.doesNotMatch(salaryAnswer(comp, generic, { posted: postedRange(posting) }), /K|110,000|130,000/, posting);
+  }
+  // A question that names the year keeps the annual target.
+  assert.equal(salaryAnswer(comp, { label: 'Desired annual salary', type: 'text' }, { posted: postedRange('Pay: $50 - $70 per hour') }), '$110K-$130K');
+  // In-range annual posting: the target cut at the posted max; a range above the target's top keeps it as written.
+  assert.equal(salaryAnswer(comp, generic, { posted: postedRange('Base salary $95,000 - $120,000') }), '$110,000 - $120,000');
+  assert.equal(salaryAnswer(comp, generic, { posted: postedRange('Base salary $100,000 - $140,000') }), '$110K-$130K');
+  assert.equal(salaryAnswer(comp, generic, { posted: postedRange('Base salary $110,000 - $110,000') }), '$110,000');
+  // The earlier rules hold: under the target -> posted max, above it -> midpoint.
+  assert.equal(salaryAnswer(comp, generic, { posted: postedRange('Base salary $80,000 - $100,000') }), '$100,000');
+  assert.equal(salaryAnswer(comp, generic, { posted: postedRange('Base salary $140,000 - $180,000') }), '$160,000');
 });

@@ -131,10 +131,12 @@ browser:
   slot_cmd: ""
 # After applying (scripts/after-apply.mjs). oa_hours: when OA work blocks go on the calendar; interview_days and
 # interview_hours: the slots offered for an interview (your best hours override the mid-morning default); buffer_minutes:
-# clear time kept around other events; follow-ups: the first follow-up_first_days after an interview, then at most
-# followup_max_extra more, followup_gap_days apart; stale_days: days a status may sit before the process is closed as
-# Discarded (0 never closes it); stale_max_per_run: more stale rows than this in one run are all proposed and none
-# closed; reapply_cooldown_days: wait after a rejection before applying there again.
+# clear time kept around other events; follow-ups: the first followup_first_days after an interview, then at most
+# followup_max_extra more, followup_gap_days apart, and one check-in draft on an Applied row with no reply
+# followup_first_days after it was sent (at most 3 a run); stale_days: days a status may sit before the row is closed as
+# Rejected (ghosted) (0 never closes it; an Interview or Offer row is only proposed, never closed); stale_max_per_run:
+# more stale rows than this in one run are all proposed and none closed; reapply_cooldown_days: wait after a rejection
+# before applying there again. The daily run places an open OA's work blocks (oa_hours) once per deadline.
 after_apply:
   oa_hours: ["18:00-21:00"]
   oa_days: []
@@ -165,7 +167,9 @@ metrics:
 # student/scripts/linkedin-guard.mjs ack --yes); empty keeps LinkedIn search and inbox reading off. warm_from and warm_to
 # are the ranks of the companies warmed ahead of their applications. email_finder_key_env and ping_push_url_env name
 # environment variables (the variable holds the key or push URL; this file never does). ping: off, email-self (to
-# ping_address, your own address only) or push (a phone push with counts and no names).
+# ping_address, your own address only) or push (a phone push with counts and no names). The run alerts (failed steps,
+# missed runs, a new OA or interview invite) push when ping is push, or when ping_push_url_env is set and ping is not
+# off; ping: off turns every push off.
 outreach:
   linkedin_risk_ack: ""
   # off (the default) sends connection requests with no note; on restores notes under the free-note limit.

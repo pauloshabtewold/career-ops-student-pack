@@ -38,6 +38,7 @@ import { compScore, locationScore } from '../lib/shared/job-score.mjs';
 import { MIN_GROUP, earlyPart, freshnessPart, historyPart, isAggregator, likelihood, networkPart } from '../lib/shared/likelihood.mjs';
 import { holdDecision } from '../lib/shared/outreach-plan.mjs';
 import { reapplyHolds } from '../lib/shared/after-apply.mjs';
+import { furthestStage, reachedStates } from '../lib/shared/outcome-stats.mjs';
 
 // The after-apply store (after-apply.json in the data dir), or null when it is missing or unreadable.
 export const readStore = (dataDir) => {
@@ -81,7 +82,7 @@ const INVITE_CANCEL = /status:accepted|do-not-contact|do-not-ask|skipped/i;
 // A contact who declined or asked not to be contacted adds no referral, warm or pending state.
 const DECLINED = /status:declined|\bdeclined\b|do-not-contact/i;
 
-// contacts.tsv columns: date, company, name, stage (connect | accepted | referral-ask | referred | declined).
+// contacts.tsv columns: date, company, name, stage (connect | accepted | replied | referral-ask | referred | declined).
 function stageState(text, keyOf) {
   const state = new Map();
   for (const r of parseTsv(text).rows) {
@@ -89,7 +90,7 @@ function stageState(text, keyOf) {
     if (!key || r.stage === 'declined' || DECLINED.test(r.notes ?? '')) continue;
     const s = state.get(key) ?? freshState();
     if (r.stage === 'referred') s.referred = true;
-    if (r.stage === 'accepted') s.warm = true;
+    if (r.stage === 'accepted' || r.stage === 'replied') s.warm = true;
     if (r.stage === 'connect') s.connectOn = newer(s.connectOn, r.date);
     if (r.stage === 'referral-ask') s.askedOn = newer(s.askedOn, r.date);
     state.set(key, s);
@@ -129,7 +130,7 @@ function statusNotesState(text, keyOf, today) {
     if (DECLINED.test(notes)) continue;
     const s = state.get(key) ?? freshState();
     if (/status:referred/i.test(notes)) s.referred = true;
-    if (/status:(?:warm|accepted)/i.test(notes)) s.warm = true;
+    if (/status:(?:warm|accepted|replied)/i.test(notes)) s.warm = true;
     for (const m of notes.matchAll(/status:asked\s+(\d{2}-\d{2})/gi)) {
       const on = resolveMonthDay(m[1], today);
       if (on) s.askedOn = newer(s.askedOn, on);
@@ -310,13 +311,16 @@ export function roleFamily(title) {
   return 'other';
 }
 
-// Tracker rows as reply-rate input: status, role family, and the src= and resume= tokens of the Notes column.
-export function trackerApps(applicationsText) {
-  return [...String(applicationsText ?? '').matchAll(/^\|\s*\d+\s*\|[^|]*\|[^|]*\|([^|]*)\|[^|]*\|([^|]*)\|[^|]*\|[^|]*\|([^|]*)\|/gm)].map((m) => ({
-    family: roleFamily(m[1]),
-    status: m[2].trim(),
-    source: /\bsrc=([^;\s]+)/.exec(m[3])?.[1] ?? '',
-    resume: /\bresume=([^;\s]+)/.exec(m[3])?.[1] ?? '',
+// Tracker rows as reply-rate input: status, the furthest stage the status ledger (data/status-log.tsv) knows, role
+// family, and the src= and resume= tokens of the Notes column.
+export function trackerApps(applicationsText, statusLogText = '') {
+  const reached = reachedStates(statusLogText);
+  return [...String(applicationsText ?? '').matchAll(/^\|\s*(\d+)\s*\|[^|]*\|[^|]*\|([^|]*)\|[^|]*\|([^|]*)\|[^|]*\|[^|]*\|([^|]*)\|/gm)].map(([, num, title, status, notes]) => [title, status.trim(), notes, furthestStage(status, reached.get(num))]).map((m) => ({
+    family: roleFamily(m[0]),
+    status: m[1],
+    stage: m[3],
+    source: /\bsrc=([^;\s]+)/.exec(m[2])?.[1] ?? '',
+    resume: /\bresume=([^;\s]+)/.exec(m[2])?.[1] ?? '',
   }));
 }
 
@@ -335,15 +339,20 @@ export const tiebreakValue = ({ closesIn = null, pay = null, location = null }) 
 // The shared ranker's input for one row: the base score (weights.triage x the interview likelihood), the repo's own nudges
 // (marquee, metro and effort, in score points), the contact tier flags and the posting's real age. Closing soon, then pay
 // and location, win ties through tiebreak.
+// Score points a company with at least one 1st-degree LinkedIn connection gets. A connection that never accepted a
+// request from you or replied is not a warm contact, so it never lifts a row into the warm tier.
+export const CONNECTION_NUDGE = 0.2;
+
 function scoreRow({ row, triage, key, age, state, closesIn }, { weights, marquee, metroTests, connections, appliedBefore, easyHosts, rates, base, haveContacts, payTarget, locations, jdText }) {
   const why = [];
   if (closesIn !== null) why.push(closesIn === 0 ? 'closes today' : `closes in ${closesIn} day${closesIn === 1 ? '' : 's'}`);
   const inMetro = metroTests.some((test) => test(row.location)) ? 1 : 0;
-  const nudge = weights.marquee * (marquee.has(key) ? 1 : 0) + weights.metro * inMetro + weights.effort * effortFactor(row, easyHosts);
+  // A bare LinkedIn connection is a small nudge only: the warm tier is for contacts who accepted or replied.
+  const nudge = weights.marquee * (marquee.has(key) ? 1 : 0) + weights.metro * inMetro + weights.effort * effortFactor(row, easyHosts) + (connections.get(key) ? CONNECTION_NUDGE : 0);
   const ageDays = age.realPosted ? age.age : null;
   const reposts = Number(row.notes.get('reposts')) || 0;
   const referral = Boolean(state.referred);
-  const warm = Boolean(state.warm || connections.get(key));
+  const warm = Boolean(state.warm);
   const lh = likelihood({
     fit: { value: triage, known: true },
     early: earlyPart({ title: row.title }),
@@ -408,9 +417,9 @@ export function normalizeWeights(given = {}) {
 // Scoring inputs shared by every row: weights, hosts, marquee names, metro tests, connections, history, reply rates and the
 // tie-break inputs (pay target, locations, saved job text). haveContacts is false when neither contacts.tsv nor
 // Connections.csv has any text, so the network part is unknown rather than 'none'.
-function scoringContext({ config, keyOf, connectionsText, applicationsText, contactsText = '', jdText = () => '' }) {
+function scoringContext({ config, keyOf, connectionsText, applicationsText, statusLogText = '', contactsText = '', jdText = () => '' }) {
   const given = config.rank?.weights ?? {};
-  const apps = trackerApps(applicationsText);
+  const apps = trackerApps(applicationsText, statusLogText);
   return {
     weights: normalizeWeights(given),
     easyHosts: (config.rank?.easy_apply_hosts ?? DEFAULT_EASY_HOSTS).map((h) => h.toLowerCase()),
@@ -418,8 +427,9 @@ function scoringContext({ config, keyOf, connectionsText, applicationsText, cont
     metroTests: metroTests(config.rank?.metros ?? [], config.rank?.metro_match ?? 'word'),
     connections: connectionCounts(connectionsText, keyOf),
     appliedBefore: new Set([...applicationsText.matchAll(/^\|\s*\d+\s*\|[^|]*\|\s*([^|]+?)\s*\|/gm)].map((m) => keyOf(m[1]))),
-    rates: replyRates(apps),
-    base: baseRate(apps),
+    // The history part reads the stage-weighted rate: an answer that reached an interview counts more than a reply.
+    rates: replyRates(apps, { byStage: true }),
+    base: baseRate(apps, { byStage: true }),
     haveContacts: Boolean(String(contactsText).trim() || String(connectionsText).trim()),
     payTarget: Number(config.job_prefs?.target_hourly) > 0 ? Number(config.job_prefs.target_hourly) : null,
     locations: config.locations ?? [],
@@ -456,14 +466,14 @@ export const dailyCap = (config = {}) => Math.min(Number.isInteger(config.daily_
 // jdText(url) returns the saved job text of a posting ('' when none), for the pay tie-break.
 // reapply: the after-apply store's reapply cooldowns ([{ company, role, until }], lib/shared/after-apply.mjs reapplyHolds),
 // held like a recent rejection.
-export function rankQueue({ doc, config, today, actionRows = [], contactsText = '', connectionsText = '', applicationsText = '', sidecarText = '', n, spares = 0, jdText = () => '', reapply = [] }) {
+export function rankQueue({ doc, config, today, actionRows = [], contactsText = '', connectionsText = '', applicationsText = '', statusLogText = '', sidecarText = '', n, spares = 0, jdText = () => '', reapply = [] }) {
   const { values: limits } = effectiveLimits(config);
   const pending = sectionRows(doc, 'Pending');
   const keyOf = keyOfFromConfig(config);
   const history = appliedHistory(applicationsText, keyOf);
   const { state: contacts, missing: contactsMissing } = contactState(contactsText, keyOf, { format: config.rank?.contacts_format, today });
   // A contacts file whose header lacks a needed column gives no contact state, so it counts as no contacts data.
-  const scoring = scoringContext({ config, keyOf, connectionsText, applicationsText, contactsText: contactsMissing.length ? '' : contactsText, jdText });
+  const scoring = scoringContext({ config, keyOf, connectionsText, applicationsText, statusLogText, contactsText: contactsMissing.length ? '' : contactsText, jdText });
   const closes = sidecarCloses(sidecarText);
   const holdOnConnect = config.rank?.hold_on_pending_connect !== false;
   const rules = blockRules({ config, pending, keyOf, history, submitted: submitCounts(actionRows, keyOf) });
@@ -521,6 +531,7 @@ async function main() {
     contactsText: read('contacts.tsv'),
     connectionsText: read('Connections.csv'),
     applicationsText: read('applications.md'),
+    statusLogText: read('status-log.tsv'),
     sidecarText: read('student-rows.tsv'),
     jdText: (url) => loadJd(paths.dataDir, url),
     n: flags.n ?? dailyCap(config),

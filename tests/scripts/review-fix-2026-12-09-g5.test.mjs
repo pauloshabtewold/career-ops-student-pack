@@ -46,7 +46,7 @@ test('R-02 Summary leads and Work Experience and Technical Skills rank as Experi
   assert.deepEqual(htmlSections(renderHtml(cv)), ['Summary', 'Education', 'Work Experience', 'Technical Skills']);
 });
 
-const draft = (answers) => draftAnswers({ cv: CV, ties: [TIE], candidate: { full_name: 'Casey Placeholder' } }, { needs: { questions: answers.map((a) => a.q) }, draft: { answers: new Map(answers.map((a) => [a.q.id, a.a])) }, counter: { calls: 2 }, jobText: POSTING, row: { company: 'Initrode' }, role: 'Platform Intern', facts: [] });
+const draft = (answers) => draftAnswers({ cv: CV, ties: [TIE], candidate: { full_name: 'Casey Placeholder' } }, { needs: { questions: answers.map((a) => a.q) }, draft: { answers: new Map(answers.map((a) => [a.q.id, a.a])) }, counter: { calls: 2, answerRepairs: 1 }, jobText: POSTING, row: { company: 'Initrode' }, role: 'Platform Intern', facts: [] });
 const filler = 'Every week I learn from careful testing and clear notes, and the work keeps getting better for each person who reads it.';
 
 test('R-03 an open answer naming tools the posting wants and cv.md lacks is not drafted, even written in lower case', async () => {
@@ -97,7 +97,7 @@ test('R-11 the apply loop says which variant check-resume takes and what to do w
 // Round 2: the posting's own fact may sit in a claim sentence; the company may not stand in an experience claim; a month
 // on the left joins only a month, a year or an end word; an explicit order places the summary.
 const FACT_POSTING = 'Platform Intern at Initrode\n\nAbout us: Initrode runs routing software for 40 hospitals on Kubernetes.\n\nRequirements:\n- Experience with Python';
-const draftFor = (jobText, q, a) => draftAnswers({ cv: CV, ties: [TIE], candidate: { full_name: 'Casey Placeholder' } }, { needs: { questions: [q] }, draft: { answers: new Map([[q.id, a]]) }, counter: { calls: 2 }, jobText, row: { company: 'Initrode' }, role: 'Platform Intern', facts: [] });
+const draftFor = (jobText, q, a) => draftAnswers({ cv: CV, ties: [TIE], candidate: { full_name: 'Casey Placeholder' } }, { needs: { questions: [q] }, draft: { answers: new Map([[q.id, a]]) }, counter: { calls: 2, answerRepairs: 1 }, jobText, row: { company: 'Initrode' }, role: 'Platform Intern', facts: [] });
 const WHY = { id: 'q2', label: 'Why Initrode?', kind: 'why-us', shape: answerShape({ words: 90 }) };
 
 test('R-03 a quoted company fact with a number and a tool in a claim sentence is drafted', async () => {

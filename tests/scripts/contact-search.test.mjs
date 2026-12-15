@@ -28,9 +28,11 @@ test('a saved people-search page: people in the lanes, ranked, kept in contacts-
   try {
     const res = await cli(r, ['search', '--company', 'Example Robotics', '--file', join(FIX, 'people-search.html')]);
     assert.equal(res.code, 0, res.out);
-    assert.match(res.out, /4 people read at Example Robotics, 3 in the outreach lanes/);
+    // A senior engineer is kept as the last engineer lane (round 3), so all four are in a lane, the senior one last.
+    assert.match(res.out, /4 people read at Example Robotics, 4 in the outreach lanes/);
     assert.match(res.out, /1\. Riley Sample \| university-recruiter/);
     assert.match(res.out, /2\. Jordan Fixture \| alumni-engineer/);
+    assert.match(res.out, /4\. Casey Stub \| senior-engineer/);
     const saved = r.read('data/contacts-found.tsv');
     assert.match(saved, /Morgan Mock/);
     assert.match(saved, /riley-sample-ex/);

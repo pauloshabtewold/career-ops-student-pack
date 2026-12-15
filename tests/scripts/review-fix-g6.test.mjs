@@ -47,7 +47,7 @@ test('RES-03 a drafted open answer is cleaned before its checks and filled clean
   const q = { id: 'q1', label: 'Anything else?', kind: 'open', shape: answerShape({ words: 80 }) };
   const text = `I am passionate about testing ${EM} I wrote end-to-end tests for the checkout page of the store and ran the regression suite every night. I fixed flaky tests so the team could trust the results, and I like ${LD}boring${RD} releases where nothing breaks. That work taught me to read failures closely and to keep a suite fast enough that people run it before every merge.`;
   const ctx = { cv: CV, ties: [], candidate: { full_name: 'Casey Placeholder' } };
-  const res = await draftAnswers(ctx, { needs: { questions: [q] }, draft: { answers: new Map([['q1', { text }]]) }, counter: { calls: 2 }, jobText: POSTING, row: { company: 'Initrode' }, role: 'QA Engineer', facts: [] });
+  const res = await draftAnswers(ctx, { needs: { questions: [q] }, draft: { answers: new Map([['q1', { text }]]) }, counter: { calls: 2, answerRepairs: 1 }, jobText: POSTING, row: { company: 'Initrode' }, role: 'QA Engineer', facts: [] });
   const filled = res.answers.get('q1');
   assert.ok(filled, JSON.stringify(res.notes));
   assert.ok(!new RegExp(`[${EM}${EN}${LD}${RD}]`).test(filled), filled);

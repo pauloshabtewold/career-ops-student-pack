@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-// Entry point the installed schedule starts. It runs the zero-token daily run first, then the inbox pass when
-// mailbox.schedule is on, then, only for scheduled-discovery-plus-triage, the model triage, each as its own child process
-// so one cannot stop the other. The inbox pass goes before triage so alert rows it stages are graded the same run.
+// Entry point the installed schedule starts. It runs the inbox pass first when mailbox.schedule is on, then the
+// zero-token daily run, then, only for scheduled-discovery-plus-triage, the model triage, each as its own child process
+// so one cannot stop the other. The inbox pass goes first so an OA or invite it reads is in the same morning's due-today
+// block and due ping, and alert rows it stages are graded the same run.
 // daily.mjs gets 60 minutes. The triage child gets a timeout that scales with the chunks the student's triage budget
 // allows today and stays under run_lock_hours (triageChildTimeoutMs in daily-triage.mjs); it also gets that timeout as
 // --deadline so it ends cleanly before the kill.
@@ -28,7 +29,7 @@ import { clearDailyRun, dayDone, lastSuccess, markDailyRun, missedLine, missedSl
 import { oneLine, stepErrorText } from '../lib/text.mjs';
 import { appendDigestLines } from '../lib/triage-budget.mjs';
 import { defaultRunner } from '../lib/upstream.mjs';
-import { ping } from '../lib/outreach-ping.mjs';
+import { ping, pushSetUp } from '../lib/outreach-ping.mjs';
 import { startSweepIfDue } from './ats-sweep.mjs';
 import { AUTOPILOT_STOPPED_LINE, HOURLY_STOPPED_LINE } from './autopilot.mjs';
 import { effectiveLimits } from './budget.mjs';
@@ -63,7 +64,7 @@ export function runsAutopilot(config) {
 
 // Writes the missed-slots line the digest reads, or removes a stale one; a first run has nothing missed and days recorded
 // as paused are never missed runs. A ledger that cannot be read counts as nothing missed, so the run itself still goes ahead.
-async function catchUp({ dataDir, config, kind, start, out }) {
+export async function catchUp({ dataDir, config, kind, start, out }) {
   const file = join(dataDir, MISSED_FILE);
   try {
     const rows = await readRuns(dataDir);
@@ -71,6 +72,8 @@ async function catchUp({ dataDir, config, kind, start, out }) {
     const line = missedLine(missed);
     if (line) writeFileSync(file, `${line}\n`);
     else rmSync(file, { force: true });
+    // The next run after the computer was off or asleep pushes the missed count when a push URL is set up.
+    if (line) await notifyPush({ dataDir, config, kind: 'missed', line, count: missed.dates.length + missed.count, out });
   } catch (err) {
     rmSync(file, { force: true });
     out(`scheduled: run ledger unreadable (${oneLine(err.message)}); missed runs not counted`);
@@ -143,12 +146,19 @@ async function dailySteps({ root, packRoot, passThrough, agent, agentPath, claud
       return `${script} stopped (${stepErrorText(err)})`;
     }
   };
+  const agentFlags = agentFlagsFor({ agent, agentPath, claude });
+  // The inbox pass runs before daily.mjs, as the personal run does, so an OA or invite it reads this morning is in
+  // today's due-today block and due ping; the pass pushes its own count-only alert for them when push is set up.
+  // inbox-pass.mjs reads --agent and --agent-path only, so a schedule with just --claude lets it use the configured agent.
+  if (early?.mailbox?.schedule === 'on') child('inbox-pass.mjs', [...(agentPath ? agentFlags : []), '--deadline', String(Date.now() + INBOX_TIMEOUT_MS - INBOX_DEADLINE_MARGIN_MS)], INBOX_TIMEOUT_MS, [INBOX_FAILED_LINE]);
   const daily = child('daily.mjs', ['--via-scheduled'], CHILD_TIMEOUT_MS, [DAILY_STOPPED_LINE]);
   // A daily stop is reported by stoppedDigest (its Failures line) and the failed ledger row, never by a failed-step line:
-  // a digest daily.mjs already wrote is kept exactly as it is.
+  // a digest daily.mjs already wrote is kept exactly as it is. Only the daily entry goes: a step that failed before it
+  // (the inbox pass) keeps its failed-step line and its place in the failure push count.
   if (daily !== true) {
     stoppedDigest({ dataDir, today: day, why: daily, out });
-    failed.length = 0;
+    const at = failed.findIndex((f) => f.name === 'daily');
+    if (at >= 0) failed.splice(at, 1);
   }
   // The digest has read the missed runs; a later manual daily run must not repeat them.
   rmSync(join(dataDir, MISSED_FILE), { force: true });
@@ -158,9 +168,6 @@ async function dailySteps({ root, packRoot, passThrough, agent, agentPath, claud
   } catch (err) {
     out(`scheduled: config unreadable (${oneLine(err.message)}); daily triage skipped`);
   }
-  const agentFlags = agentFlagsFor({ agent, agentPath, claude });
-  // inbox-pass.mjs reads --agent and --agent-path only, so a schedule with just --claude lets it use the configured agent.
-  if (config?.mailbox?.schedule === 'on') child('inbox-pass.mjs', [...(agentPath ? agentFlags : []), '--deadline', String(Date.now() + INBOX_TIMEOUT_MS - INBOX_DEADLINE_MARGIN_MS)], INBOX_TIMEOUT_MS, [INBOX_FAILED_LINE]);
   if (config?.automation === 'scheduled-discovery-plus-triage') {
     // The deadline is when this wrapper's timeout kills the child. daily-triage stops starting chunks it could not finish
     // by then, because a kill mid-call would lose that chunk's ledger row while the agent kept spending.
@@ -202,15 +209,23 @@ async function dailySteps({ root, packRoot, passThrough, agent, agentPath, claud
   return 0;
 }
 
-// One count-only push per run that had a failed step (a daily stop counts as one), only when outreach.ping is push; with
-// no push configured the digest lines above are all the student gets. A push failure is kept in pings.md by ping().
-async function failurePush({ dataDir, config, count, out }) {
-  if (!count || config?.outreach?.ping !== 'push') return;
+// Push for run problems follows lib/outreach-ping.mjs pushSetUp, the rule the inbox pass's urgent push follows too.
+export { pushSetUp };
+
+// One count-only push (kind failure or missed) when push is set up; with none the digest lines are all the student gets.
+// A push failure is kept in pings.md by ping().
+async function notifyPush({ dataDir, config, kind, line, count, out, deps = {} }) {
+  if (!count || !pushSetUp(config)) return;
   try {
-    await ping({ dataDir, config, kind: 'failure', line: `${count} scheduled step${count === 1 ? '' : 's'} failed`, count });
+    await ping({ dataDir, config: { ...config, outreach: { ...config.outreach, ping: 'push' } }, kind, line, count, ...(deps.fetch ? { fetchFn: deps.fetch } : {}), ...(deps.env ? { env: deps.env } : {}) });
   } catch (err) {
-    out(`scheduled: failure push not sent (${oneLine(err.message)})`);
+    out(`scheduled: ${kind} push not sent (${oneLine(err.message)})`);
   }
+}
+
+// One count-only push per run that had a failed step (a daily stop counts as one).
+async function failurePush({ dataDir, config, count, out }) {
+  await notifyPush({ dataDir, config, kind: 'failure', line: `${count} scheduled step${count === 1 ? '' : 's'} failed`, count, out });
 }
 
 // One digest line and one run-log line per failed step, in the personal wording ("daily step <name> failed (<why>)"),

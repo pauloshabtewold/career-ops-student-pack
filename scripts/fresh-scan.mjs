@@ -58,6 +58,8 @@ import { appendLines, ensureSections, formatRow, getSection, parsePipeline, sect
 import { loadMerged } from '../lib/presets.mjs';
 import { politeFetch } from '../lib/robots.mjs';
 import { readPage, readProbeRecord, recordSkip } from '../lib/read-runner.mjs';
+import { LINKEDIN_JOBS_CAPTURE_SCRIPT } from '../lib/shared/page-capture.mjs';
+import { blacklistDomainMatcher, blacklistMatcher } from './merge-post.mjs';
 import { runText } from '../lib/run.mjs';
 import { withTempDir } from '../lib/temp-dir.mjs';
 import { readGateOpen } from '../lib/shared/read-runner-core.mjs';
@@ -444,7 +446,7 @@ async function linkedinFresh({ paths, config, runner, notes, nowFn, sleep, force
   // page that loads moves the start of that search's next window. An explicit search leaves the rotation as it was.
   const at = nowFn();
   const pick = explicit ? { url: explicit.url, at: at.toISOString() } : beginFresh({ paths, config, now: at });
-  const read = await (deps.readPage ?? readPage)({ paths, id: FRESH_ID, url: pick.url, today, say: () => {} });
+  const read = await (deps.readPage ?? readPage)({ paths, id: FRESH_ID, url: pick.url, today, say: () => {}, script: LINKEDIN_JOBS_CAPTURE_SCRIPT });
   if (!read?.ok) {
     await guardSkip({ paths, config, reason: read?.reason, url: pick.url, now: at, today });
     notes.push(`fresh scan: LinkedIn page not read (skipped: ${read?.reason ?? 'error'}; the browser queue lists it)`);
@@ -457,7 +459,17 @@ async function linkedinFresh({ paths, config, runner, notes, nowFn, sleep, force
   }
   if (explicit) notes.push(`fresh scan: LinkedIn search "${explicit.search.keywords}" read (past ${explicit.windowS >= LINKEDIN_WINDOWS.week ? 'week' : 'hour'})`);
   else notes.push(`fresh scan: LinkedIn search ${pick.index + 1} of ${pick.count} read ("${pick.search.keywords}", past ${Math.round(pick.windowS / 60)} min)`);
+  notes.push(linkedinCardsLine(read.capture, done.read ?? 0));
   return { pages: 1, jobs: [], read: done.read ?? 0, added: done.added ?? 0 };
+}
+
+/**
+ * linkedinCardsLine(capture, parsed) -> the per-read card count line: the job cards the page linked after the capture
+ * script scrolled the results list (capture.cards, capture.scrolls), and the jobs parsed from it.
+ */
+export function linkedinCardsLine(capture, parsed) {
+  const cards = Number.isInteger(capture?.cards) ? capture.cards : null;
+  return `fresh scan: LinkedIn read ${cards === null ? 'an unknown number of' : cards} job cards${Number.isInteger(capture?.scrolls) ? ` after ${capture.scrolls} scroll(s)` : ''}, ${parsed} parsed`;
 }
 
 // Postings neither seen by an earlier scan nor in the pipeline; T13 off keeps the seen-file check only.
@@ -654,10 +666,15 @@ async function runPrefilter(paths, config, today) {
 // end here, so a job card is queued the same way whichever read found it. Returns { fresh, seed, added, failed }.
 // Postings a filter kept out never get here, so they are read and judged again on the next scan: a widened filter, a
 // changed preset or the next cycle brings them back.
-export async function ingestJobs({ paths, config, today, jobs, seedOnly = [], seenRows: given = null }) {
+export async function ingestJobs({ paths, config, today, jobs: all, seedOnly = [], seenRows: given = null }) {
   const seenFile = join(paths.dataDir, SEEN_FILE);
   const seenRows = given ?? (await readTsv(seenFile)).rows;
   const seen = new Set(seenRows.map((r) => r.url_key));
+  // data/blacklist.md companies (by name, or by board domain) never reach Pending from the hourly scan either, as
+  // merge-post.mjs drops them from the staged rows. They are not marked seen, so taking a company off the list lets its
+  // postings in on the next run.
+  const blacklistFile = join(paths.dataDir, 'blacklist.md');
+  const jobs = notBlacklisted(all, existsSync(blacklistFile) ? readFileSync(blacklistFile, 'utf8') : '');
   const split = freshOf(jobs, { seen, pipelineRows: readPipelineRows(paths.dataDir) });
   const fresh = withHistory(split.fresh, seenRows, today);
   const seed = seedOnly.filter((j) => !seen.has(urlKey(j.url)));
@@ -666,7 +683,15 @@ export async function ingestJobs({ paths, config, today, jobs, seedOnly = [], se
   const added = fresh.length || repeatTitles.size ? await mergeRows(paths.dataDir, fresh, today, { repeatTitles, allSeen: [...seenRows, ...newSeen] }) : 0;
   await appendTsv(seenFile, SEEN_HEADER, newSeen);
   const failed = added ? await runPrefilter(paths, config, today) : 0;
-  return { fresh, seed, added, failed };
+  return { fresh, seed, added, failed, blacklisted: all.length - jobs.length };
+}
+
+/** notBlacklisted(jobs, blacklistText) -> the jobs whose company and posting host no data/blacklist.md row names. */
+export function notBlacklisted(jobs, blacklistText) {
+  if (!String(blacklistText ?? '').trim()) return jobs;
+  const byName = blacklistMatcher(blacklistText);
+  const byDomain = blacklistDomainMatcher(blacklistText);
+  return jobs.filter((j) => !byName(j.company) && !byDomain(j.url));
 }
 
 // The board postings not seen before, run through the title rules, then the upstream location and age filters. Every
@@ -739,12 +764,51 @@ export async function freshScan({ paths, today, deps = {}, linkedinOnly = false,
   // finishFresh already queued the LinkedIn cards and appended them to the seen file, so the boards re-read it.
   const { seed, added: boardAdded, failed } = await ingestJobs({ paths, config, today, jobs, seedOnly, seenRows: linkedin.pages ? null : seenRows });
   const newLinkedin = linkedin.added ?? 0;
-  const added = boardAdded + newLinkedin;
+  const github = linkedinOnly ? { added: 0, failed: 0 } : await githubHourly({ paths, config, today, runner, notes });
+  const added = boardAdded + newLinkedin + github.added;
   const linkedinLine = linkedin.pages && linkedin.read !== undefined ? [`fresh LinkedIn page: ${linkedin.read} job card(s) read, ${newLinkedin} new row(s) in Pending noted src=fresh-linkedin`] : [];
-  const summary = `fresh scan: ${boards.length} board(s), ${added} new row(s), ${failed} failed the free rules${filtered.titles ? `, ${filtered.titles} dropped by the title rules` : ''}${filtered.places ? `, ${filtered.places} outside location_filter or max_posting_age_days` : ''}${seed.length ? `, ${seed.length} older posting(s) marked seen on a first scan` : ''}`;
+  const summary = `fresh scan: ${boards.length} board(s), ${added} new row(s), ${failed + github.failed} failed the free rules${filtered.titles ? `, ${filtered.titles} dropped by the title rules` : ''}${filtered.places ? `, ${filtered.places} outside location_filter or max_posting_age_days` : ''}${seed.length ? `, ${seed.length} older posting(s) marked seen on a first scan` : ''}`;
   appendFreshDigest({ dataDir: paths.dataDir, today, lines: [summary, ...linkedinLine, ...notes] });
   await appendLedger(paths.dataDir, [zeroRow({ date: today, step: 'fresh-scan', feature: 'U1', rows: boards.length }), zeroRow({ date: today, step: 'fresh-linkedin', feature: 'M12', rows: linkedin.pages })]);
   return { added, failed, boards: boards.length, boardFailures, linkedinPages: linkedin.pages, linkedinNew: newLinkedin, notes };
+}
+
+// The GitHub new-grad and intern lists, read every hour as well as in the daily run: the github-lists hook asks for each
+// list fully read earlier today with a conditional GET (If-None-Match / If-Modified-Since), so an unchanged list costs a
+// 304 and no parse, then merge-post moves the rows it staged into Pending and the free rules run on them. Only once the
+// list registry exists (setup wrote data/student-github-sources.json). { added, failed }; a failure is a note.
+export const GITHUB_HOURLY_TIMEOUT_MS = 60 * 1000;
+// merge-post may spend EXPAND_BUDGET_MS (120 s) expanding short links before it merges; the hourly run gives it a short
+// expansion budget and a kill timeout above that budget plus one request's own wait (robots read, polite gap, 15 s fetch
+// timeout), the 8 s lock wait and the merge, so the staged GitHub rows merge this hour. Links left over wait for the next
+// merge (the daily run's has the full budget).
+export const GITHUB_HOURLY_EXPAND_BUDGET_MS = 10 * 1000;
+export const GITHUB_HOURLY_MERGE_TIMEOUT_MS = 90 * 1000;
+export async function githubHourly({ paths, config, today, runner, notes }) {
+  const none = { added: 0, failed: 0 };
+  if (!existsSync(join(paths.dataDir, 'student-github-sources.json'))) return none;
+  try {
+    const env = { ...process.env, STUDENT_TODAY: today, STUDENT_PACK_ROOT: paths.packRoot };
+    runner(process.execPath, [join(paths.root, 'plugins.mjs'), 'run', 'github-lists'], { cwd: paths.root, env, timeout: GITHUB_HOURLY_TIMEOUT_MS });
+  } catch (err) {
+    notes.push(`fresh scan: GitHub lists not read this hour (${String(err?.message ?? err).split('\n')[0]})`);
+    return none;
+  }
+  const merged = packScript(paths, runner, 'merge-post.mjs', ['--today', today, '--expand-budget-ms', String(GITHUB_HOURLY_EXPAND_BUDGET_MS)], GITHUB_HOURLY_MERGE_TIMEOUT_MS);
+  if (!merged.ok) {
+    notes.push(`fresh scan: GitHub list rows not merged this hour (${firstLine(merged)})`);
+    return none;
+  }
+  let stats = {};
+  try {
+    stats = JSON.parse(merged.out.trim().split('\n')[0] || '{}');
+  } catch {
+    stats = {};
+  }
+  const added = Number(stats.added) || 0;
+  const failed = added ? await runPrefilter(paths, config, today) : 0;
+  if (added) notes.push(`fresh scan: GitHub lists (hourly, conditional GET): ${added} new row(s) in Pending`);
+  return { added, failed };
 }
 
 // True when the scan tried at least one board, every one failed, and no LinkedIn page was read either (the personal

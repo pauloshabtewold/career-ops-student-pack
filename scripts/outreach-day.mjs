@@ -40,10 +40,10 @@ import { resolveZone } from '../lib/shared/local-day.mjs';
 import { emailNotBefore, jobIdOf, linkedinKind, outreachAhead, pickStyle, rankContacts, schoolFromCv, splitBudget, spreadTimes, warmTargets } from '../lib/shared/outreach-plan.mjs';
 import { DEFAULT_TEMPLATES, OUTREACH_STYLES, STYLE_IDS, TEMPLATES_FILE, assembleEmail, assembleLinkedIn, checkEmail, checkLinkedIn, contactNameProblem, draftPrompt, messageFeatures, parseDrafts, parseTemplates, referralAskFrame, referralLinkEmail, signature } from '../lib/shared/outreach-text.mjs';
 import { isStopRequest } from '../lib/shared/reply-watch.mjs';
-import { SOURCES, companyDomain, websiteDomain } from '../lib/shared/email-address.mjs';
+import { ONE_SAMPLE_NOTE, SOURCES, companyDomain, websiteDomain } from '../lib/shared/email-address.mjs';
 import { effectiveLimits } from './budget.mjs';
 import { harvestSamples, resolveEmail } from './email-address.mjs';
-import { draftAgent, unsupportedFlag, verifyClaims } from './outreach-drafts.mjs';
+import { checkFlags, draftAgent, unsupportedFlag, verifierAgent, verifyClaims } from './outreach-drafts.mjs';
 import { rankQueue } from './rank-queue.mjs';
 import { cacheKey } from './research-cache.mjs';
 import { runSource } from '../lib/usage-ledger.mjs';
@@ -321,7 +321,7 @@ export function planDay({ queue, found, records, contactRows = [], actionRows = 
     const p = posting(r);
     // An interviewer found by search is no new contact either, under any spelling of the company (OU-5).
     const people = found.filter((f) => lower(f.company) === lower(r.company) && !byKey.has(keyOf(f.name, f.company)) && !stops.has(keyOf(f.name, f.company)) && !waiting.has(keyOf(f.name, f.company)) && !isInterviewer(interviewers, f.name, f.company));
-    const ranked = rankContacts(people.map((f) => ({ ...f, degree: Number(f.degree) || null, mutual: Number(f.mutual) || 0, known: f.source === 'known' })), { school, postingManager: r.manager ?? '' });
+    const ranked = rankContacts(people.map((f) => ({ ...f, degree: Number(f.degree) || null, mutual: Number(f.mutual) || 0, known: f.source === 'known' })), { school, postingManager: r.manager ?? '', postingTitle: r.title ?? '' });
     // A 1st-degree contact (a search result or a Connections.csv connection) is already a connection: linkedin-send
     // refuses a connect to them, so the first one gets an opener message instead (same-day for a company applied to
     // today, else an advice opener), and that replaces the connect at this company; the others are named in a skip line.
@@ -331,7 +331,8 @@ export function planDay({ queue, found, records, contactRows = [], actionRows = 
     if (openTo) jobs.push({ ...p, contact: openTo, channel: 'linkedin', kind: r.sameDay ? 'same-day' : 'advice', sameDay: r.sameDay });
     for (const c of connected.slice(1)) skipped.push({ company: r.company, reason: `${c.name} is already a 1st-degree connection; ${openTo.name} gets today's opener at this company` });
     const li = active.has(`${lower(r.company)}|linkedin`) || openTo ? null : ranked.find((c) => linkedinLane(c) && c.degree !== 1);
-    // An address counts when it was sourced, or built from a domain pattern that resolveEmail proved (two samples, MX, bounce watch).
+    // An address counts when it was sourced, or built from a domain pattern that resolveEmail proved (two samples, or one clear name-shaped sample marked
+    // ONE_SAMPLE_NOTE; MX, bounce watch).
     const usable = (c) => c.email && (SOURCES.includes(c.email_source) || c.email_source === 'pattern');
     const mail = active.has(`${lower(r.company)}|email`) ? null : ranked.find((c) => c.kind === 'university-recruiter' && usable(c));
     if (!mail && !active.has(`${lower(r.company)}|email`)) for (const c of ranked.filter((x) => x.kind === 'university-recruiter' && x.email_skip)) skipped.push({ company: r.company, reason: `no email for ${c.name}: ${c.email_skip}` });
@@ -497,7 +498,7 @@ function itemOf(j, { sign, studentName, notBefore }) {
   }
   if (j.channel === 'email') {
     const text = assembleEmail({ first: first(j.contact.name), body: j.draft.body, sign });
-    return { ...base, role: `${j.contact.name} (${j.kind}, email to ${j.contact.email})`, preview: text, message: text, to: j.contact.email, subject: j.draft.subject, not_after: notAfterOf(notBefore) };
+    return { ...base, role: `${j.contact.name} (${j.kind}, email to ${j.contact.email}${j.contact.email_note ? `; ${j.contact.email_note}` : ''})`, preview: text, message: text, to: j.contact.email, subject: j.draft.subject, not_after: notAfterOf(notBefore) };
   }
   const text = linkedInText(j, j.draft.body);
   return { ...base, role: `${j.contact.name} (${j.kind})`, preview: text, message: text };
@@ -553,7 +554,7 @@ export async function outreachDay({ paths, today, flags = {}, deps = {}, say = c
     const k = `${lower(f.name)}|${lower(domain)}`;
     if (!seenEmail.has(k)) seenEmail.set(k, domain ? await resolveEmail({ paths, config, name: f.name, domain, sourced, now: new Date(nowMs), noFinder: Boolean(flags.dryRun), deps: deps.email ?? {} }) : { skip: 'no domain' });
     const res = seenEmail.get(k);
-    resolved.push(res.skip ? { ...f, email: '', email_source: '', email_skip: res.skip } : { ...f, email: res.email, email_source: res.source });
+    resolved.push(res.skip ? { ...f, email: '', email_source: '', email_skip: res.skip } : { ...f, email: res.email, email_source: res.source, ...(res.samples === 1 ? { email_note: ONE_SAMPLE_NOTE } : {}) });
   }
   const styles = deps.styles ?? { assigned: readStyles(paths.dataDir), active: readActiveStyles(paths.dataDir) };
   // The alumni lane uses outreach.school, else the school cv.md's Education names (read here, never saved).
@@ -567,7 +568,9 @@ export async function outreachDay({ paths, today, flags = {}, deps = {}, say = c
   // Every draft that passes the rails goes through the claim check outreach-drafts runs (verifyClaims, same agent as the
   // drafting: Claude at Sonnet, else codex). With an injected runner (deps.headless) and no deps.verify the check
   // runs through that runner; only an explicit deps.verify of false (or null) turns it off.
-  ctx.verify = deps.verify === false || deps.verify === null ? null : deps.verify ? deps.verify : (v) => verifyClaims({ ...v, cv, digest, agent: ctx.agent, dataDir: paths.dataDir, root: paths.root, date: today, source: ctx.source, headless: ctx.headless });
+  // The claim check runs on Claude whenever it is there (verifierAgent), even when drafting fell back to codex.
+  ctx.verifyAgent = deps.verifyAgent ?? verifierAgent(ctx.agent, deps.resolveAgentPath);
+  ctx.verify = deps.verify === false || deps.verify === null ? null : deps.verify ? deps.verify : (v) => verifyClaims({ ...v, cv, digest, agent: ctx.verifyAgent, dataDir: paths.dataDir, root: paths.root, date: today, source: ctx.source, headless: ctx.headless });
   const needModel = plan.jobs.filter((j) => MODEL_KINDS.has(j.kind));
   const byCompany = new Map();
   for (const j of needModel) byCompany.set(lower(j.company), [...(byCompany.get(lower(j.company)) ?? []), j]);
@@ -597,7 +600,7 @@ export async function outreachDay({ paths, today, flags = {}, deps = {}, say = c
     writeFileSync(draftsFile, [`# Outreach day ${today}`, '', ...items.flatMap((it, i) => [`${i + 1}. ${it.role} | ${it.company} | not before ${it.not_before}`, '', it.message || it.preview, ''])].join('\n'));
     say(`outreach-day: outreach is drafts; ${items.length} item(s) in ${draftsFile}, none batched`);
   } else if (items.length) {
-    ids = writeBatches(paths.dataDir, { date: today, kind: 'outreach', items });
+    ids = writeBatches(paths.dataDir, { date: today, kind: 'outreach', items, flags: ctx.verify ? checkFlags(ctx.agent, ctx.verifyAgent) : [] });
   }
   // A drawn style is kept only once its opener reached the student's batch or drafts file; a held draft or a dry run
   // records nothing, and the same deterministic draw comes back next run.

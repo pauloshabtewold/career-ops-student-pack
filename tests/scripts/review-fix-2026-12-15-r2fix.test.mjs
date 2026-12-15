@@ -41,7 +41,7 @@ test('r2fix 1: Software Development Engineer titles (II, in Test) and SDE are en
   for (const headline of ['Software Development Engineer', 'Software Development Engineer II', 'Software Development Engineer in Test', 'SDE II at Example Retail', 'SDE']) {
     assert.equal(contactKind({ headline, company: 'Example Retail' }), 'early-career-engineer', headline);
   }
-  assert.equal(contactKind({ headline: 'Senior Software Development Engineer', company: 'Example Retail' }), null, 'senior stays out');
+  assert.equal(contactKind({ headline: 'Senior Software Development Engineer', company: 'Example Retail' }), 'senior-engineer', 'a senior engineer is a fallback lane after peers (round 3)');
   assert.equal(contactKind({ headline: 'Sales Engineer', company: 'Example Retail' }), null);
 });
 

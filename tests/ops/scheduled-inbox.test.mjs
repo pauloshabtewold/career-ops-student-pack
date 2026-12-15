@@ -1,5 +1,5 @@
 // Assumed (M-002): scheduledRun({ root, packRoot, passThrough, agent, agentPath, claude, runner, out }) reads config/student.yml.
-// With mailbox.schedule on it starts inbox-pass.mjs as its own child, between daily.mjs and daily-triage.mjs, as
+// With mailbox.schedule on it starts inbox-pass.mjs as its own child, before daily.mjs and daily-triage.mjs, as
 // runner(process.execPath, [script, ...args], { cwd, timeout }) with --agent, --agent-path and --deadline <epoch ms>.
 // A child that throws prints 'scheduled: inbox-pass.mjs stopped (<reason>)' through out and the run goes on. It never rejects.
 import { test } from 'node:test';
@@ -30,9 +30,9 @@ async function run(config, { fail = null, failWith = () => new Error('child fail
 }
 
 // M-002-S10-cdel
-test('M-002-S10-cdel mailbox.schedule on runs daily.mjs, then inbox-pass.mjs, then daily-triage.mjs', async () => {
+test('M-002-S10-cdel mailbox.schedule on runs inbox-pass.mjs, then daily.mjs, then daily-triage.mjs', async () => {
   const { calls } = await run(`automation: scheduled-discovery-plus-triage\n${MAILBOX_ON}`);
-  assert.deepEqual(names(calls), ['daily.mjs', 'inbox-pass.mjs', 'daily-triage.mjs']);
+  assert.deepEqual(names(calls), ['inbox-pass.mjs', 'daily.mjs', 'daily-triage.mjs']);
 });
 
 test('extra check: the inbox pass starts with node in the career-ops folder, the agent flags and a --deadline', async () => {
@@ -49,9 +49,9 @@ test('extra check: the inbox pass starts with node in the career-ops folder, the
   assert.ok(inbox.opts.timeout > 0 && inbox.opts.timeout <= 15 * 60 * 1000, 'a child timeout of at most 15 minutes');
 });
 
-test('extra check: mailbox.schedule on with scheduled-discovery runs daily.mjs then inbox-pass.mjs and no triage', async () => {
+test('extra check: mailbox.schedule on with scheduled-discovery runs inbox-pass.mjs then daily.mjs and no triage', async () => {
   const { calls } = await run(`automation: scheduled-discovery\n${MAILBOX_ON}`);
-  assert.deepEqual(names(calls), ['daily.mjs', 'inbox-pass.mjs']);
+  assert.deepEqual(names(calls), ['inbox-pass.mjs', 'daily.mjs']);
 });
 
 // M-002-S11-cdel
@@ -75,13 +75,13 @@ test('extra check: mailbox.schedule off runs daily.mjs and triage only', async (
 // M-002-S12-cdel
 test('M-002-S12-cdel an inbox-pass child that throws prints a stopped line, daily triage still runs and scheduledRun resolves', async () => {
   const { calls, text } = await run(`automation: scheduled-discovery-plus-triage\n${MAILBOX_ON}`, { fail: 'inbox-pass.mjs' });
-  assert.deepEqual(names(calls), ['daily.mjs', 'inbox-pass.mjs', 'daily-triage.mjs']);
+  assert.deepEqual(names(calls), ['inbox-pass.mjs', 'daily.mjs', 'daily-triage.mjs']);
   assert.match(text, /scheduled: inbox-pass\.mjs stopped/);
 });
 
 test('extra check: an inbox-pass child that times out is handled the same way', async () => {
   const timeout = () => Object.assign(new Error('spawnSync node ETIMEDOUT'), { code: 'ETIMEDOUT' });
   const { calls, text } = await run(`automation: scheduled-discovery-plus-triage\n${MAILBOX_ON}`, { fail: 'inbox-pass.mjs', failWith: timeout });
-  assert.deepEqual(names(calls), ['daily.mjs', 'inbox-pass.mjs', 'daily-triage.mjs']);
+  assert.deepEqual(names(calls), ['inbox-pass.mjs', 'daily.mjs', 'daily-triage.mjs']);
   assert.match(text, /scheduled: inbox-pass\.mjs stopped/);
 });

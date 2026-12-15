@@ -44,7 +44,7 @@ test('M-015-AC1 the inbox search covers every company with an active application
 });
 
 // A scheduled run whose inbox-pass child prints the failed line; outreach.ping and the push URL come from the caller.
-async function failedRun(config, env = {}) {
+async function failedRun(config, env = {}, { dailyThrows = false } = {}) {
   const r = makeRoot({ config: `automation: scheduled-discovery\nmailbox:\n  backend: connector\n  schedule: on\n${config}` });
   const pushes = [];
   const realFetch = globalThis.fetch;
@@ -55,7 +55,10 @@ async function failedRun(config, env = {}) {
   };
   Object.assign(process.env, env);
   const lines = [];
-  const runner = (cmd, args) => (basename(args[0]) === 'inbox-pass.mjs' ? `inbox pass: searching 3 companies\n${INBOX_FAILED_LINE} (Gmail search refused)\n` : '');
+  const runner = (cmd, args) => {
+    if (dailyThrows && basename(args[0]) === 'daily.mjs') throw new Error('daily child killed');
+    return basename(args[0]) === 'inbox-pass.mjs' ? `inbox pass: searching 3 companies\n${INBOX_FAILED_LINE} (Gmail search refused)\n` : '';
+  };
   try {
     await scheduledRun({ root: r.root, packRoot: PACK_ROOT, passThrough: [], agent: 'claude', agentPath: '/opt/sample/bin/claude', today: TODAY, runner, out: (l) => lines.push(String(l)) });
     const digest = [];
@@ -88,6 +91,14 @@ test('M-015-AC2 a failed inbox pass sends one count-only push when outreach.ping
   assert.equal(res.pushes[0].body, 'career-ops: 1 scheduled step failed today; see your digest.');
   assert.doesNotMatch(res.pushes[0].body, /inbox|Gmail|refused/i, 'the push names no step and no reason');
   assert.match(res.files, /daily step inbox-pass failed/);
+});
+
+test('R3 fix: a failed inbox pass before a stopped daily run is still counted in the push and written to the digest', async () => {
+  const res = await failedRun('outreach:\n  ping: push\n  ping_push_url_env: P7_TEST_PUSH_URL\n', { P7_TEST_PUSH_URL: 'https://push.example.com/topic-p7' }, { dailyThrows: true });
+  assert.equal(res.pushes.length, 1, JSON.stringify(res.pushes));
+  assert.equal(res.pushes[0].body, 'career-ops: 2 scheduled steps failed today; see your digest.');
+  assert.match(res.files, /daily step inbox-pass failed \(inbox pass: failed \(Gmail search refused\)\)/);
+  assert.doesNotMatch(res.files, /daily step daily failed/, 'the daily stop is reported by its own Failures line');
 });
 
 // M-015-S3 / AC3

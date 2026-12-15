@@ -22,6 +22,8 @@ import { archiveMessage } from '../lib/thread-archive.mjs';
 import { followupAddress } from './outreach-drafts.mjs';
 import { parseTsv } from '../lib/tsv.mjs';
 import { OUTREACH_STYLES } from '../lib/shared/outreach-text.mjs';
+import { parseTracker } from '../lib/shared/job-filters.mjs';
+import { appliedOpenPostings } from '../lib/shared/outreach-plan.mjs';
 
 const readIf = (f) => (existsSync(f) ? readFileSync(f, 'utf8') : '');
 
@@ -38,7 +40,11 @@ export async function outreachState(dataDir, now, { styles = readStyles(dataDir)
   // An unconfirmed gmail.pending counts as its email, so a contact with a pending first email gets no second opener.
   const actions = withPendingSends(await readActionLog(join(dataDir, 'action-log.tsv')));
   const contacts = contactRecords(parseTsv(readIf(join(dataDir, 'contacts.tsv'))).rows, actions);
-  const openPostings = new Set(sectionRows(parsePipeline(readIf(join(dataDir, 'pipeline.md')) || '# Pipeline\n'), 'Pending').flatMap(({ row }) => [lower(row.company), companyKey(String(row.company ?? ''))]).filter(Boolean));
+  // Open postings: the Pending rows, plus applied postings still open (appliedOpenPostings), so a referral ask that
+  // becomes ready after the application left Pending can still name the job.
+  const pending = sectionRows(parsePipeline(readIf(join(dataDir, 'pipeline.md')) || '# Pipeline\n'), 'Pending');
+  const applied = appliedOpen(dataDir, nowMs).map((row) => ({ row }));
+  const openPostings = new Set([...pending, ...applied].flatMap(({ row }) => [lower(row.company), companyKey(String(row.company ?? ''))]).filter(Boolean));
   const styleOf = (c) => styles.get(`${lower(c.name)}|${lower(c.company)}`)?.style ?? '';
   const all = contacts
     .map((c) => ({ name: c.name, company: c.company, style: styleOf(c), ...nextAction(c, { nowMs, openPostings, referralAfter: OUTREACH_STYLES[styleOf(c)]?.referralAfter }) }))
@@ -47,6 +53,9 @@ export async function outreachState(dataDir, now, { styles = readStyles(dataDir)
     .map((d) => (d.action === 'follow-up' || d.action === 'referral-ask' ? { ...d, ...lastChannel(actions, d.name, d.company) } : d));
   return { due: oneActivePerCompany(all, contacts, nowMs, { releaseDays }), followups: followupsDue(actions, nowMs), weekly: weeklySentBy(actions, nowMs) };
 }
+
+/** appliedOpen(dataDir, nowMs) -> the data/applications.md rows a referral ask may still name (appliedOpenPostings). */
+export const appliedOpen = (dataDir, nowMs) => appliedOpenPostings(parseTracker(readIf(join(dataDir, 'applications.md'))), { today: new Date(Number(nowMs)).toISOString().slice(0, 10) });
 
 function archive(paths, flags) {
   if (!flags.target || !flags.company || !flags.direction || !flags.textFile) throw new UsageError('archive needs --target, --company, --direction sent|received and --text-file');

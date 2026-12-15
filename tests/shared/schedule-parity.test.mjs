@@ -36,13 +36,14 @@ test('schedule parity: the table compares exactly the cadences it names, and eve
   assert.throws(() => stepsFor('other', 'daily'), /unknown repo other/);
 });
 
-test('schedule parity: daily pack names equal daily.mjs plannedSteps plus the children scheduledRun starts after it', async () => {
+test('schedule parity: daily pack names equal daily.mjs plannedSteps plus the children scheduledRun starts around it', async () => {
   const r = makeRoot({ config: CONFIG });
   try {
     const children = [];
     const runner = (cmd, args) => (children.push(basename(String(args[0]))), '');
     await scheduledRun({ root: r.root, packRoot: PACK_ROOT, passThrough: [], dataDir: r.data, agent: 'claude', agentPath: '/opt/sample/bin/claude', runner, out: () => {} });
-    assert.equal(children[0], 'daily.mjs', 'the wrapper starts daily.mjs first');
+    // With mailbox.schedule on the inbox pass goes first, as in the personal run, then daily.mjs.
+    assert.deepEqual(children.slice(0, 2), ['inbox-pass.mjs', 'daily.mjs'], 'the wrapper starts the inbox pass, then daily.mjs');
     // daily.mjs is the runner wrapper whose own steps plannedSteps lists, so it is not a step itself.
     const real = new Set([...WEEKDAY, ...children.filter((c) => c !== 'daily.mjs')]);
     assert.deepEqual(sorted(stepsFor('pack', 'daily')), sorted(real));

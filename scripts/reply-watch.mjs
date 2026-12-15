@@ -44,7 +44,7 @@ import { evaluate } from './budget.mjs';
 import { BOUNCES_FILE, harvestSamples, splitName } from './email-address.mjs';
 import { guardSkip, linkedinGate } from './linkedin-guard.mjs';
 import { FOUND_FILE, appliedPostings, draftProblems, notAfterOf, readTemplates, recordStop, studentFacts } from './outreach-day.mjs';
-import { draftAgent, unsupportedFlag, verifyClaims } from './outreach-drafts.mjs';
+import { draftAgent, unsupportedFlag, verifierAgent, verifyClaims } from './outreach-drafts.mjs';
 import { outreachState } from './outreach-state.mjs';
 import { trackerCompanies } from './inbox.mjs';
 import { append as appendLedger, runSource, zeroRow } from '../lib/usage-ledger.mjs';
@@ -192,7 +192,7 @@ export async function poll({ paths, config, today, now, input, messages: given =
   // Every reply draft that passes the rails goes through the claim check outreach-drafts runs (verifyClaims, the drafting
   // agent: Claude at Sonnet, else codex). With an injected runner (deps.headless) and no deps.verify the
   // check still runs, through that runner; only an explicit deps.verify of false (or null) turns it off.
-  ctx.verify = deps.verify === false || deps.verify === null ? null : deps.verify ? deps.verify : (v) => verifyClaims({ ...v, cv, digest, agent: ctx.agent, dataDir: paths.dataDir, root: paths.root, date: today, source: ctx.source, headless: ctx.headless });
+  ctx.verify = deps.verify === false || deps.verify === null ? null : deps.verify ? deps.verify : (v) => verifyClaims({ ...v, cv, digest, agent: verifierAgent(ctx.agent, deps.resolveAgentPath), dataDir: paths.dataDir, root: paths.root, date: today, source: ctx.source, headless: ctx.headless });
   const applied = appliedPostings(paths.dataDir, actionRows);
   const appsFile = join(paths.dataDir, 'applications.md');
   const tracked = trackerCompanies(existsSync(appsFile) ? readFileSync(appsFile, 'utf8') : '');

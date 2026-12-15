@@ -8,7 +8,7 @@
 // `add` keeps a contact the student or the agent found that way. Contacts are ranked by lane (lib/shared/outreach-plan.mjs).
 // Reading only: nothing here connects, follows or messages anyone.
 // Usage: contact-search.mjs search --company "Name" [--file PAGE.html] [--json]
-//        contact-search.mjs due   (the hourly job, once a day: searches the queued companies with no contact yet, in queue order)
+//        contact-search.mjs due   (the hourly job, up to 3 runs a day: searches the queued companies with no contact yet, in queue order)
 //        contact-search.mjs web --company "Name" [--school S]
 //        contact-search.mjs add --company "Name" --name "First Last" --headline "Title" [--email A --email-source S]
 //                               [--profile-url U] [--degree 2] [--mutual 3] [--timezone Area/City] [--source web|known]
@@ -29,7 +29,7 @@ import { readGateOpen } from '../lib/shared/read-runner-core.mjs';
 import { readTsv, writeAtomic, writeTsvAtomic } from '../lib/tsv.mjs';
 import { SOURCES, isEmail } from '../lib/shared/email-address.mjs';
 import { pageFromHtml, splitFrame } from '../lib/shared/linkedin-guard.mjs';
-import { companyIdFrom, laneSearch, peopleAt, rankContacts, schoolFromCv } from '../lib/shared/outreach-plan.mjs';
+import { laneSearch, peopleAt, rankContacts, schoolFromCv } from '../lib/shared/outreach-plan.mjs';
 import { evaluate } from './budget.mjs';
 import { guardSkip, linkedinGate, observeLinkedIn } from './linkedin-guard.mjs';
 import { FOUND_FILE, FOUND_HEADER, loadQueue } from './outreach-day.mjs';
@@ -68,7 +68,8 @@ const readIds = (dataDir) => {
     return {};
   }
 };
-const saveId = (dataDir, company, id) => {
+/** saveCompanyId(dataDir, company, id): keeps a learned LinkedIn company id, so later searches use the currentCompany facet. */
+export const saveCompanyId = (dataDir, company, id) => {
   const ids = readIds(dataDir);
   if (ids[lower(company)] !== id) writeAtomic(join(dataDir, COMPANY_IDS_FILE), `${JSON.stringify({ ...ids, [lower(company)]: id }, null, 2)}\n`);
 };
@@ -179,8 +180,6 @@ async function cmdSearch({ paths, config, flags, now, today, deps, say, viaDue =
       const res = await readOnePage({ paths, config, url, now, today, deps, say, company: flags.company });
       if (res.code !== 0) return res.code;
       await logRead(paths.dataDir, flags.company, today, pageNo);
-      const learned = companyIdFrom(res.text, flags.company);
-      if (learned) saveId(paths.dataDir, flags.company, learned);
       people = peopleAt(parsePeople(res.text, flags.company), flags.company, url);
       // Page 2 only when page 1 has nobody in a lane at the company.
       if (rankContacts(people, { school }).length) break;
@@ -278,7 +277,7 @@ export function dueCompanies({ queue = [], found = [], contactRows = [], actionR
   return out;
 }
 
-// The scheduled contact search (autopilot.mjs --hourly, once a day inside the LinkedIn window): the LinkedIn people search for each due company in turn, under the same gate as a
+// The scheduled contact search (autopilot.mjs --hourly, up to 3 runs a day inside the LinkedIn window): the LinkedIn people search for each due company in turn, under the same gate as a
 // single search (the risk acknowledgement, the guard and the hourly limit). The first wait or refusal stops the run; the
 // remaining companies wait for the next run.
 async function cmdDue({ paths, config, flags, now, today, deps, say }) {

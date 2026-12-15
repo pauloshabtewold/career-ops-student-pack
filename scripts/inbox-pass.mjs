@@ -28,6 +28,7 @@ import { appendDigestLines } from '../lib/triage-budget.mjs';
 import { append as appendLedger, ledgerRow } from '../lib/usage-ledger.mjs';
 import { defaultRunner } from '../lib/upstream.mjs';
 import { oneLine } from '../lib/text.mjs';
+import { ping, pushSetUp } from '../lib/outreach-ping.mjs';
 import { effectiveLimits } from './budget.mjs';
 import { recordRun } from '../lib/run-ledger.mjs';
 import { EXCERPT_CHARS, agentClassifier, assessmentSenders, runInbox } from './inbox.mjs';
@@ -319,7 +320,7 @@ export async function inboxPass({ paths, config, agent, agentPath, today, deadli
   const answer = parseAnswer(run.answerText);
   if (!answer) return fail('answer was not a JSON array');
   const classify = inboxDeps.classify ?? agentClassifier({ agent, agentPath, runner, dataDir: paths.dataDir, today, deadline, now });
-  await stageAndApply({ paths, today, answer, runner, now, last, epoch, inboxDeps: { ...inboxDeps, classify }, digest });
+  await stageAndApply({ paths, config, today, answer, runner, now, last, epoch, inboxDeps: { ...inboxDeps, classify }, digest });
   await ledger('ok');
   return { ok: true, reason: '' };
 }
@@ -328,7 +329,7 @@ export async function inboxPass({ paths, config, agent, agentPath, today, deadli
 // when every status update succeeded and no mail was left unread at the cap: a failed set-status leaves its message
 // unseen, and a moved window would never search it, or the unread mail, again.
 // --classify-outcomes lets the scheduled pass classify outcome mail with the pass's own agent while lever T7 is off (G3).
-async function stageAndApply({ paths, today, answer, runner, now, last, epoch, inboxDeps, digest }) {
+async function stageAndApply({ paths, config = null, today, answer, runner, now, last, epoch, inboxDeps, digest }) {
   mkdirSync(paths.dataDir, { recursive: true });
   const file = join(paths.dataDir, `inbox-${today}.json`);
   // A message id reaches the digest, so only a plain token is kept; the bad text is counted, never printed.
@@ -339,6 +340,8 @@ async function stageAndApply({ paths, today, answer, runner, now, last, epoch, i
   const lines = [];
   try {
     const result = await runInbox(['--backend', 'connector', '--input', file, '--resolve', '--classify-outcomes', '--since', String(epoch), '--root', paths.root, '--data-dir', paths.dataDir, '--today', today], { ...inboxDeps, out: (l) => lines.push(l) });
+    const urgent = await pushUrgent({ dataDir: paths.dataDir, config, today, urgent: result.urgent, deps: inboxDeps, now });
+    if (urgent) lines.push(`- ${urgent}`);
     const { pack } = stepRunners({ root: paths.root, dataDir: paths.dataDir, packRoot: paths.packRoot, runner });
     let merged = false;
     try {
@@ -347,8 +350,8 @@ async function stageAndApply({ paths, today, answer, runner, now, last, epoch, i
     } catch (err) {
       lines.push(`- merge-post failed (${oneLine(err.stderr || err.message)}); the rows stay staged for the next daily run`);
     }
-    // The scheduled run starts this pass after daily.mjs, whose prefilter has already run, so the alert rows merged just
-    // now get the free title rules here, before daily-triage spends a model call on them (PI-2).
+    // A pass started on its own, or a second run the same day, may come after daily.mjs's prefilter, so the alert rows
+    // merged just now get the free title rules here, before daily-triage spends a model call on them (PI-2).
     if (merged) {
       try {
         prefilterTriage(pack);
@@ -385,6 +388,34 @@ async function stageAndApply({ paths, today, answer, runner, now, last, epoch, i
     digest([summaryLine({ counts: result.counts, notRead: answer.notRead, dropped }), ...lines.filter((l) => l.startsWith('- ')).map((l) => l.slice(2))]);
   } finally {
     rmSync(file, { force: true });
+  }
+}
+
+// One count-only push right after the read when it found an OA or an interview invite (set or proposed) and push is set
+// up (lib/outreach-ping.mjs pushSetUp, the same rule as the scheduled run's failure push), so the student hears of it the same morning rather than at the next session. An event pushed
+// once today is not pushed again (data/outreach/urgent-ping.json keeps today's ids). Returns the digest line, or ''.
+const URGENT_MARK = 'urgent-ping.json';
+export async function pushUrgent({ dataDir, config, today, urgent, deps = {}, now = Date.now }) {
+  if (!pushSetUp(config) || !urgent) return '';
+  const mark = join(dataDir, 'outreach', URGENT_MARK);
+  let done = [];
+  try {
+    const saved = existsSync(mark) ? JSON.parse(readFileSync(mark, 'utf8')) : null;
+    if (saved?.date === today && Array.isArray(saved.ids)) done = saved.ids;
+  } catch {
+    // An unreadable mark is replaced below: one more push beats none.
+  }
+  const fresh = { oa: (urgent.oa ?? []).filter((id) => !done.includes(`oa:${id}`)), invite: (urgent.invite ?? []).filter((id) => !done.includes(`invite:${id}`)) };
+  const count = fresh.oa.length + fresh.invite.length;
+  if (!count) return '';
+  const what = [fresh.oa.length ? `${fresh.oa.length} online assessment(s)` : '', fresh.invite.length ? `${fresh.invite.length} interview invite(s)` : ''].filter(Boolean).join(' and ');
+  try {
+    await ping({ dataDir, config: { ...config, outreach: { ...config.outreach, ping: 'push' } }, kind: 'urgent', line: `${what} in today's mail`, count, oa: fresh.oa.length, invite: fresh.invite.length, fetchFn: deps.fetch ?? globalThis.fetch, env: deps.env ?? process.env, now: new Date(now()) });
+    mkdirSync(join(dataDir, 'outreach'), { recursive: true });
+    writeFileSync(mark, `${JSON.stringify({ date: today, ids: [...done, ...fresh.oa.map((id) => `oa:${id}`), ...fresh.invite.map((id) => `invite:${id}`)] })}\n`);
+    return `urgent push sent: ${what}`;
+  } catch (err) {
+    return `urgent push not sent (${oneLine(err?.message ?? String(err))})`;
   }
 }
 

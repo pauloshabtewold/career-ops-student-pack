@@ -253,6 +253,10 @@ async function digestSummary({ root, dataDir, today, nowMs, config, limits, dueT
   }
 }
 
+// Run-health problems as warnings at the top of the Today section, so a missed or failing run is read first; the Run
+// health section below keeps the full text. 'no problem found', an empty ledger and an unread one are not warnings.
+export const healthWarnings = (lines) => (lines ?? []).map((l) => String(l).replace(/^- /, '')).filter((l) => !/^(no problem found|no scheduled run recorded yet|not checked\b)/.test(l)).map((l) => `run health: ${l}`);
+
 // The run ledger judged at nowMs, one line per problem. An empty ledger (a manual run, a new install) has nothing to judge.
 export async function runHealthLines({ dataDir, config, nowMs }) {
   try {
@@ -283,6 +287,19 @@ function sweepLines(dataDir, today) {
   }
 }
 
+// The Inbox sections already in today's digest: the scheduled run starts the inbox pass before daily.mjs, so its lines
+// are kept when the digest is written again below.
+export function carriedInboxSections(existing) {
+  const out = [];
+  let keep = false;
+  for (const line of String(existing ?? '').split('\n')) {
+    if (/^#{1,2} /.test(line)) keep = line === '## Inbox';
+    if (keep) out.push(line);
+  }
+  while (out.length && out.at(-1).trim() === '') out.pop();
+  return out.length ? ['', ...out] : [];
+}
+
 // Writes the digest and returns the number of failed steps.
 function writeDigest({ dataDir, today, results, notes, flags = [], summary = [], health = [], config = null, feedLines = healthLines({ dataDir, today, results }) }) {
   const pending = sectionRows(parsePipeline(readIf(join(dataDir, 'pipeline.md')) || '# Pipeline\n'), 'Pending').length;
@@ -307,6 +324,7 @@ function writeDigest({ dataDir, today, results, notes, flags = [], summary = [],
     '',
     ...(health.length ? ['## Run health', ...health, ''] : []),
     ...summary,
+    ...carriedInboxSections(readIf(join(dataDir, 'digest', `student-${today}.md`))),
   ].join('\n');
   mkdirSync(join(dataDir, 'digest'), { recursive: true });
   writeFileSync(join(dataDir, 'digest', `student-${today}.md`), digest);
@@ -439,8 +457,8 @@ async function lockedRun({ root, dataDir, packRoot, today, now, config, limits, 
   }
   if (config) await recheckWeekly({ root, dataDir, config, today, notes });
   const feedLines = healthLines({ dataDir, today, results });
-  const { lines: summary, skillMade } = config ? await digestSummary({ root, dataDir, today, nowMs: now().getTime(), config, limits, dueToday, warnings: feedWarnings(feedLines) }) : { lines: [], skillMade: false };
   const health = config ? await runHealthLines({ dataDir, config, nowMs: now().getTime() }) : [];
+  const { lines: summary, skillMade } = config ? await digestSummary({ root, dataDir, today, nowMs: now().getTime(), config, limits, dueToday, warnings: [...healthWarnings(health), ...feedWarnings(feedLines)] }) : { lines: [], skillMade: false };
   const failedCount = writeDigest({ dataDir, today, results, notes, flags, summary, health, config, feedLines });
   if (config) await sendDuePing({ dataDir, config, count: dueToday.length, fetchFn: pingFetch, env, now: now(), today });
   if (config) {

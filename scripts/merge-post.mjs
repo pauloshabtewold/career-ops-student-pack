@@ -20,7 +20,8 @@
 //    first, and daily-triage holds it until then. Expanding here keeps url-key dedupe,
 //    liveness and triage on the employer address, and the expansion is done once, not on every fill-plan run.
 // Everything runs under the pipeline lock; the short links are expanded before it is taken, so a slow short-link host
-// never holds the lock. Usage: merge-post.mjs [--data-dir D] [--today D] [--cycle-start MM-DD] [--dry-run]
+// never holds the lock. Usage: merge-post.mjs [--data-dir D] [--today D] [--cycle-start MM-DD] [--expand-budget-ms N] [--dry-run]
+// --expand-budget-ms lowers the short-link expansion budget (EXPAND_BUDGET_MS) for a caller with a shorter kill timeout.
 // --cycle-start overrides config recruiting_cycle_start (unset, the primary preset's rollover month), which is read even with --today: the daily run, first-run and the
 // inbox pass pass only --today, and a cycle start they ignored would drop a title the student's setting reopens.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -481,7 +482,7 @@ export async function mergePost({ dataDir, today, dryRun = false, lockOptions, f
 }
 
 async function main(argv = process.argv.slice(2), deps = {}) {
-  const { flags } = parseArgs(argv, { flags: { 'cycle-start': 'string' } });
+  const { flags } = parseArgs(argv, { flags: { 'cycle-start': 'string', 'expand-budget-ms': 'int' } });
   const paths = resolvePaths({ root: flags.root, dataDir: flags.dataDir });
   // Missing config or empty timezone uses the host zone. Without --today a malformed config stops the run, as the day
   // depends on its timezone; with --today only the cycle start is read, and losing the merge (the only path from the
@@ -509,7 +510,8 @@ async function main(argv = process.argv.slice(2), deps = {}) {
   if (!CYCLE_START_RE.test(cycleStart)) throw new UsageError(`--cycle-start expects MM-DD, not ${cycleStart}`);
   let res;
   try {
-    res = await mergePost({ dataDir: paths.dataDir, today, dryRun: flags.dryRun, cycleStart });
+    if (flags.expandBudgetMs !== undefined && !(flags.expandBudgetMs >= 0)) throw new UsageError(`--expand-budget-ms expects 0 or more, not ${flags.expandBudgetMs}`);
+    res = await mergePost({ dataDir: paths.dataDir, today, dryRun: flags.dryRun, cycleStart, expandOptions: flags.expandBudgetMs === undefined ? {} : { budgetMs: Math.min(flags.expandBudgetMs, EXPAND_BUDGET_MS) } });
   } catch (err) {
     if (!(err instanceof LockTimeoutError)) throw err;
     console.error(`merge-post: ${err.lockDir} is held by another process; nothing changed`);

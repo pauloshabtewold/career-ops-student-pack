@@ -176,7 +176,7 @@ test('parity: contact-search due searches queued companies with no contact, skip
   }
 });
 
-test('parity: a 05:00 daily run does not search contacts; the first hourly run inside the LinkedIn window does, once a day', async () => {
+test('parity: a 05:00 daily run does not search contacts; the first hourly run inside the LinkedIn window does, up to three times a day', async () => {
   const config = `chrome_in_schedule: "yes"\n${ACK_LINE}`;
   const at = (hhmm, day = '2026-12-03') => () => zonedInstant(day, 'America/Chicago', ...hhmm.split(':').map(Number));
   const r = makeRoot({ config });
@@ -201,9 +201,11 @@ test('parity: a 05:00 daily run does not search contacts; the first hourly run i
     assert.ok(ix('reply-watch.mjs', 'linkedin') < ix('contact-search.mjs', 'due'), 'after the reply watch');
     await hour('09:00');
     await hour('21:59');
-    assert.equal(searches(), 1, 'once a day');
+    assert.equal(searches(), 3, 'up to CONTACT_SEARCH_RUNS_PER_DAY (3) runs a day');
+    await hour('21:30');
+    assert.equal(searches(), 3, 'no fourth run that day');
     await hour('08:30', '2026-12-04');
-    assert.equal(searches(), 2, 'again the next day');
+    assert.equal(searches(), 4, 'again the next day');
   } finally {
     r.cleanup();
   }

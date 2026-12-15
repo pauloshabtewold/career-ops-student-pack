@@ -356,7 +356,8 @@ test('M-003-S7 the same due on the same day yields the same uids, so the repo re
   const store = afterApply('oa', { store: emptyStore(), input: { company: 'Contoso', deadline: '2026-12-12', received: '2026-12-03' }, nowMs: NOW, tz: TZ }).store;
   const run = () => afterApply('due', { store, nowMs: NOW, tz: TZ, closings: [{ company: 'Tailspin Toys', date: '2026-12-20' }] }).events.map((e) => e.uid).sort();
   assert.deepEqual(run(), run());
-  assert.deepEqual(run(), [uid('closing-tailspin-toys-2026-12-20'), uid('oa.contoso')]);
+  // The open OA's work block is placed by the daily due too (once per deadline; this store was never saved back).
+  assert.deepEqual(run(), [uid('closing-tailspin-toys-2026-12-20'), uid('oa-block.contoso'), uid('oa.contoso')]);
 });
 
 test('M-003-S14 due prints today: lines for items due today, offer deadlines within 3 days, stale rows and replies waiting', () => {

@@ -93,7 +93,8 @@ test('checkLetter: body only, names the company, paragraph count and size', () =
   assert.equal(ok.text.split('\n\n').length, 3);
   const greet = checkLetter(['Dear team, Globex rocks.', para(10), 'Sincerely,'], letterShape({}), ctx);
   assert.ok(greet.hard.some((p) => /greeting or sign-off/.test(p)));
-  assert.ok(greet.soft.some((p) => /under 180/.test(p)));
+  // r3: a letter under its size is a hard problem the repair call fixes (it was a soft note).
+  assert.ok(greet.hard.some((p) => /under 180/.test(p)));
   const long = checkLetter([`Globex ${para(140)}`, para(140)], letterShape({ words: 150 }), ctx);
   assert.ok(long.hard.some((p) => /over the limit of 150/.test(p)));
   assert.ok(checkLetter([para(80), para(80), para(80)], letterShape({}), ctx).hard.some((p) => /does not name the company/.test(p)));

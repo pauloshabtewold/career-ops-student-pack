@@ -47,12 +47,12 @@ import { blank, matchQuestion, matchQuestionHit, readProfileAnswers, valueAt } f
 import { runResult } from '../lib/run.mjs';
 import { withTempDir } from '../lib/temp-dir.mjs';
 import { parseLiveness } from './liveness-sweep.mjs';
-import { check as factCheck, claimSentences, claimsName, requirementTerms } from '../lib/fact-gate.mjs';
+import { check as factCheck, claimSentences, claimsName, postingTermGroups } from '../lib/fact-gate.mjs';
 import { detailValue } from '../lib/action-log.mjs';
 import { clean } from '../lib/clean-text.mjs';
 import { checkAndReview } from '../lib/self-check.mjs';
 import { activeBullets, cvBullets, cvVocabulary, insertBankBullets } from '../lib/shared/bullet-bank.mjs';
-import { pageFill, shortWrapLines, softChecks, FILL_MIN } from '../lib/shared/resume-checks.mjs';
+import { keywordGap, keywordQuestions, pageFill, shortWrapLines, softChecks, FILL_MIN } from '../lib/shared/resume-checks.mjs';
 import { fillCheck } from '../lib/shared/fill-check.mjs';
 import { SHOW_FULL_FIRST, savePackage } from '../lib/shared/app-package.mjs';
 import { trimJobText } from '../lib/shared/job-score.mjs';
@@ -81,6 +81,8 @@ import { amazonJobId } from '../lib/shared/amazon-jobs.mjs';
 
 // A cover letter's calls: its own writing call and its own repair call.
 const LETTER_CALLS = 2;
+// The drafted answers' own repair call (draftAnswers), apart from the resume repair and the letter's calls.
+const ANSWER_REPAIR_CALLS = 1;
 
 const HANDSHAKE_HOST = /(^|\.)joinhandshake\.com$/i;
 // True for a posting on Handshake (app.joinhandshake.com and its school subdomains).
@@ -325,7 +327,7 @@ class HeldError extends Error {
 
 // One model call of the tailoring flow. A cap stop holds the job; any other failure is returned for the caller's one retry.
 async function tailorCall(ctx, prompt, step, feature = 'G7') {
-  // Every call of the job counts against its reserve of three (write, repair, review).
+  // Every call of the job counts against its reserve (write, resume repair, answer repair, review).
   if (ctx.counter) ctx.counter.calls += 1;
   try {
     return { text: String((await ctx.headless({ agent: ctx.agent, prompt, step, feature, dataDir: ctx.dataDir, date: ctx.date }))?.text ?? '') };
@@ -601,7 +603,7 @@ async function repairOnce(ctx, { row, settings, vocabulary, bankById, base, fit,
   const parsedRepair = reply.error ? null : parseTailorReply(reply.text, ids);
   const repairError = reply.error ?? (parsedRepair.ok ? null : parsedRepair.error);
   if (repairError) logRepairError(ctx.dataDir, row, repairError);
-  const merged = mergeRepair(passed, parsedRepair?.picks ?? [], bankById, { vocabulary, ids });
+  const merged = mergeRepair(passed, parsedRepair?.picks ?? [], bankById, { vocabulary, ids, posting: job.posting, cv: base });
   const regated = factGate(merged.passed, bankById, base, job);
   const unbacked = ids.filter((id) => merged.passed.has(id) && !regated.passed.has(id));
   const next = restoreBullets(merged.passed, unbacked);
@@ -634,7 +636,7 @@ async function resumeFor({ row, cv, outDir, root, deps, date, dataDir, agent, se
   // the extra prompt lines and reply shape, and its parts are read from the same reply.
   const { parsed, slotUsed, text: replyText } = await writeRewrites(ctx, tailorPrompt({ bullets, posting: row.jobText, settings, extra: writing?.extra ?? [], reply: writing?.reply ?? null }), bullets.map((b) => b.id));
   const written = { draft: writing ? parseWritingReply(replyText) : null, sourceOf: Object.fromEntries(bullets.map((b) => [b.id, bankById.get(b.id).text])) };
-  const locked = checkRewrites(parsed.picks, bankById, { vocabulary });
+  const locked = checkRewrites(parsed.picks, bankById, { vocabulary, posting: job.posting, cv: base });
   const gated = factGate(locked.passed, bankById, base, job);
   let passed = gated.passed;
   const failed = [...locked.failed, ...gated.failed];
@@ -706,8 +708,12 @@ async function resumeResult(ctx, row, rendered, first, settings, vocabulary, tai
   if (gapped.wait) return { wait: true, flags: [`resume not rendered: ${gapped.error}`] };
   const { text, out, questions, coursework } = gapped;
   const fill = out.res.fill ?? null;
-  // The posting's requirement terms the cv never names give one 'add to cv.md if true' note.
-  const notes = softChecks(text, row.jobText, settings, { vocabulary, postingTerms: requirementTerms(row.jobText ?? '') });
+  // The posting's requirement terms the cv never names: every required one, then the nice-to-have ones, as notes to add
+  // to cv.md only if true; each missing required term is also a question for the user (keywordQuestions), never added.
+  const terms = postingTermGroups(row.jobText ?? '');
+  const keywordAsks = keywordQuestions(keywordGap(text, terms));
+  const notes = softChecks(text, row.jobText, settings, { vocabulary, postingTerms: terms });
+  if (keywordAsks.length) notes.push(`keyword gap: ${keywordAsks.length} question(s) for you in resumeChecks.keywordQuestions; a term goes into cv.md only if true`);
   if (!fill) notes.push('page fill not measured');
   else if (fill.pages === 1 && fill.fill < FILL_MIN) notes.push(`page fill ${fill.fill.toFixed(2)} (under ${FILL_MIN})`);
   if (coursework) notes.push(`page fill: added Relevant Coursework from your own courses (${coursework.join(', ')})`);
@@ -719,7 +725,7 @@ async function resumeResult(ctx, row, rendered, first, settings, vocabulary, tai
   if (cut.length) notes.push(`page fit: left out ${cut.length} lowest-ranked bullet(s) to fit one page: ${cut.map((t) => `"${t}"`).join(', ')}`);
   if (extras.length) notes.push(`page fit: also left out ${extras.map((t) => `"${t}"`).join(', ')} to fit one page`);
   // html is the source the PDF was rendered from, the file check-resume --html reads (plan.resumeHtml).
-  return { ok: true, path: out.built.pdf, html: out.built.html ?? null, text, tailoring, checks: { notes, fill: fill?.fill ?? null, wraps: out.res.wraps ?? [], ...(questions.length ? { fillQuestions: questions } : {}) } };
+  return { ok: true, path: out.built.pdf, html: out.built.html ?? null, text, tailoring, checks: { notes, fill: fill?.fill ?? null, wraps: out.res.wraps ?? [], ...(questions.length ? { fillQuestions: questions } : {}), ...(keywordAsks.length ? { keywordQuestions: keywordAsks } : {}) } };
 }
 
 // Adds jd=<file> to the row's note in pipeline.md under the pipeline lock.
@@ -851,9 +857,9 @@ function answerGate(a, need, gate, factQuoted) {
   return terms.filter((t) => !why || !companyRef(t, gate, checked)).map((t) => `fact-gate: "${t}" is not in cv.md`);
 }
 
-// The writing call's drafts, checked: answers that pass become field values, the rest are asked; the letter and the
-// failed answers share one repair call while the job still has a write slot (two writing calls in all; the third call
-// of the reserve is the review). Returns { draft, answers: Map(id -> text), notes }.
+// The writing call's drafts, checked: answers that pass become field values, the rest are asked; the failed answers get
+// their own repair call (ANSWER_REPAIR_CALLS), whatever the resume repair used. Returns { draft, answers: Map(id ->
+// text), notes }.
 export async function draftAnswers(ctx, { needs, draft, counter, jobText, row, role, facts }) {
   const notes = [];
   if (!needs.questions.length) return { draft, answers: new Map(), sources: new Map(), notes };
@@ -873,9 +879,20 @@ export async function draftAnswers(ctx, { needs, draft, counter, jobText, row, r
     });
   let judged = judge(draft);
   const failed = judged.filter((j) => j.res.hard.length);
-  if (failed.length && counter.calls < 2) {
+  // The answers have their own repair call (ANSWER_REPAIR_CALLS), as the letter has its own: a resume repair or a
+  // writing retry earlier in the job never takes it. A usage cap reached on it leaves the failed answers to the user
+  // instead of holding the job.
+  if (failed.length && (counter.answerRepairs ?? 0) < ANSWER_REPAIR_CALLS) {
+    counter.answerRepairs = (counter.answerRepairs ?? 0) + 1;
     const failures = failed.map(({ q, a, res }) => ({ ...q, text: a?.text ?? '', problems: res.hard }));
-    const repair = await tailorCall({ ...ctx, agent: ctx.agentName, counter }, writingRepairPrompt({ failures, posting: jobText, ties: ctx.ties, company: row.company, role, facts }), 'write-repair', 'M8');
+    let repair;
+    try {
+      repair = await tailorCall({ ...ctx, agent: ctx.agentName, counter }, writingRepairPrompt({ failures, posting: jobText, ties: ctx.ties, company: row.company, role, facts }), 'write-repair', 'M8');
+    } catch (err) {
+      if (!(err instanceof HeldError)) throw err;
+      repair = { error: err.message };
+      notes.push(`answer repair skipped: ${err.message}`);
+    }
     const fixed = repair.error ? null : parseWritingReply(repair.text);
     if (fixed?.ok) {
       const merged = new Map(draft?.answers ?? []);

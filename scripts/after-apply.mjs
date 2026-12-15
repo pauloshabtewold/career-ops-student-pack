@@ -47,7 +47,7 @@ import { withLock } from '../lib/dir-lock.mjs';
 import { parsePipeline, sectionRows } from '../lib/pipeline-md.mjs';
 import { parseTsv, writeAtomic, writeTsvAtomic } from '../lib/tsv.mjs';
 import { urlKey } from '../lib/url-key.mjs';
-import { afterApply, emptyStore, localParts, markQueued, matchStories, postingRequirements, verdictMissing, zonedMs } from '../lib/shared/after-apply.mjs';
+import { afterApply, emptyStore, localParts, markQueued, matchStories, postingRefOf, postingRequirements, verdictMissing, zonedMs } from '../lib/shared/after-apply.mjs';
 import { proposalLines, readProposals, PROPOSALS_FILE } from '../lib/shared/inbox-proposals.mjs';
 import { loadCache } from '../lib/triage-cache.mjs';
 import { DEFAULT_CACHE_DAYS, createCache } from './research-cache.mjs';
@@ -69,9 +69,13 @@ const same = (a, b) => companyKey(String(a ?? '')) === companyKey(String(b ?? ''
 // Tracker rows with their last activity: the row date, or the latest status-log transition for that row (fromLog true).
 export function trackerRows(dataDir) {
   const lastByNum = new Map();
+  const appliedByNum = new Map();
   for (const line of readIf(join(dataDir, 'status-log.tsv')).split('\n')) {
-    const [num, date] = line.split('\t');
+    const [num, date, , to] = line.split('\t');
     if (/^\d+$/.test(num ?? '') && /^\d{4}-\d{2}-\d{2}/.test(date ?? '') && date.slice(0, 10) > (lastByNum.get(num) ?? '')) lastByNum.set(num, date.slice(0, 10));
+    // The ledger's latest move to Applied is the application date; the Date column of a row set to Applied by hand is
+    // the evaluation date, so a check-in never states it.
+    if (/^\d+$/.test(num ?? '') && /^\d{4}-\d{2}-\d{2}/.test(date ?? '') && /^applied$/i.test(String(to ?? '').trim()) && date.slice(0, 10) > (appliedByNum.get(num) ?? '')) appliedByNum.set(num, date.slice(0, 10));
   }
   const rows = [];
   for (const raw of readIf(join(dataDir, 'applications.md')).split('\n')) {
@@ -79,7 +83,7 @@ export function trackerRows(dataDir) {
     if (!raw.trim().startsWith('|') || !/^\d+$/.test(c[0])) continue;
     const date = /^\d{4}-\d{2}-\d{2}$/.test(c[1]) ? c[1] : '';
     const last = [date, lastByNum.get(c[0]) ?? ''].sort().at(-1);
-    rows.push({ num: c[0], date, company: c[2] ?? '', role: c[3] ?? '', score: c[4] ?? '', status: c[5] ?? '', notes: c[8] ?? '', lastDate: last, fromLog: lastByNum.has(c[0]) });
+    rows.push({ num: c[0], date, company: c[2] ?? '', role: c[3] ?? '', score: c[4] ?? '', status: c[5] ?? '', notes: c[8] ?? '', lastDate: last, fromLog: lastByNum.has(c[0]), appliedOn: appliedByNum.get(c[0]) ?? '', posting: postingRefOf(c.slice(2)) });
   }
   return rows;
 }
@@ -115,6 +119,14 @@ export async function closingInputs(dataDir, tracker) {
 // Thank-yous the approved send path recorded: gmail.send rows (logged by mail-send.mjs done after the send) whose batch
 // item is an interviewer thanks item. -> [{ company, role, target, at, round }] for afterApply's thanksSent, which counts
 // a send only for its own round.
+// Companies with an application submitted through the apply flow (apply.submit or apply.easy_apply): the outreach
+// follow-up (lib/outreach-state.mjs followupsDue) drafts their follow-up onto the approval batch, so the after-apply
+// check-in leaves them alone.
+export async function submittedCompanies(dataDir) {
+  const rows = await readActionLog(join(dataDir, 'action-log.tsv')).catch(() => []);
+  return [...new Set(rows.filter((r) => (r.action === 'apply.submit' || r.action === 'apply.easy_apply') && r.company).map((r) => r.company))];
+}
+
 export async function thanksSentFrom(dataDir) {
   const rows = await readActionLog(join(dataDir, 'action-log.tsv')).catch(() => []);
   const out = [];
@@ -210,22 +222,52 @@ async function cachedVerdict(dataDir, url) {
   }
 }
 
+// The saved posting for the prep pack: the fill plan's url, else (a role applied outside a batch) the tracker row's jd=
+// note token or its posting url, each looked up in the job-text store (data/jds/). No fetch: a posting never saved
+// stays unknown. -> { file, url } with file null when no saved text exists.
+function postingFile(dataDir, plan, row) {
+  const keyed = (url) => (url ? join(dataDir, 'jds', jdFileName(url)) : null);
+  const candidates = [[keyed(plan?.url), plan?.url], [row?.posting?.jd ? join(dataDir, 'jds', row.posting.jd) : null, row?.posting?.url], [keyed(row?.posting?.url), row?.posting?.url]];
+  const hit = candidates.find(([file]) => file && existsSync(file) && readIf(file).trim());
+  return hit ? { file: hit[0], url: hit[1] ?? '' } : { file: null, url: plan?.url ?? row?.posting?.url ?? '' };
+}
+
 async function prepInputs(paths, config, company, role, today, row = null) {
   const plan = sentPlan(paths.dataDir, company, role);
-  const jdFile = plan?.url ? join(paths.dataDir, 'jds', jdFileName(plan.url)) : null;
+  const { file: jdFile, url } = postingFile(paths.dataDir, plan, row);
   const postingText = jdFile ? readIf(jdFile) : '';
-  const missing = plan?.url ? verdictMissing(await cachedVerdict(paths.dataDir, plan.url)) : [];
+  const missing = url ? verdictMissing(await cachedVerdict(paths.dataDir, url)) : [];
   const note = researchNote(paths, config, company, today);
+  const intel = intelNote(paths.root, company);
+  const gaps = gapsOf(row?.notes);
   return {
     resume: plan?.resume ?? null,
     cover: plan?.cover ?? null,
-    posting: jdFile && existsSync(jdFile) ? jdFile : null,
-    research: note?.file ?? null,
+    posting: jdFile,
+    research: note?.file ?? intel,
     researchFresh: note ? note.fresh : undefined,
-    stories: matchStories(readIf(join(paths.root, 'interview-prep', 'story-bank.md')), postingText),
-    gaps: gapsOf(row?.notes),
-    requirements: postingRequirements(postingText, missing.length ? missing : gapsOf(row?.notes)),
+    // With no saved posting the stories are matched against the role title and the gaps triage noted.
+    stories: matchStories(readIf(join(paths.root, 'interview-prep', 'story-bank.md')), postingText || [role, ...gaps].join(' ')),
+    gaps,
+    requirements: postingRequirements(postingText, missing.length ? missing : gaps, 5, { cv: readIf(join(paths.root, 'cv.md')) }),
   };
+}
+
+// An interview-prep note file (<company>-<role>.md) belongs to the company whose key equals the key of a leading run of
+// its name's words: 'box-data-intern' is Box's, 'boxed-data-intern' is not ("Box" must not pick it).
+const ownsPrepNote = (file, key) => {
+  const words = file.replace(/\.md$/, '').split(/[-_\s]+/).filter(Boolean);
+  return Boolean(key) && words.some((_, i) => companyKey(words.slice(0, i + 1).join(' ')) === key);
+};
+
+// The company intel note the interview-prep mode writes (interview-prep/<company>-<role>.md), when no research note is
+// cached: the personal prep pack's fallback.
+function intelNote(root, company) {
+  const dir = join(root, 'interview-prep');
+  const key = companyKey(String(company ?? ''));
+  if (!key || !existsSync(dir)) return null;
+  const f = readdirSync(dir).find((n) => n.endsWith('.md') && n !== 'story-bank.md' && ownsPrepNote(n, key));
+  return f ? join(dir, f) : null;
 }
 
 const firstName = (root) => {
@@ -273,7 +315,8 @@ export async function runAfterApply(command, input, opts = {}) {
   if (command === 'interview') filled.prep = await prepInputs(paths, config, filled.company, filled.role, clock.today(), row);
   const closings = command === 'due' ? await closingInputs(paths.dataDir, tracker) : [];
   const thanksSent = command === 'due' ? await thanksSentFrom(paths.dataDir) : [];
-  const res = afterApply(command, { store: readJson(storeFile, emptyStore()), input: filled, settings: config?.after_apply ?? {}, nowMs, tz, name: firstName(paths.root), busy: Array.isArray(busy) ? busy : [], busyKnown: Array.isArray(busy), tracker, closings, repliesWaiting: opts.repliesWaiting, thanksSent });
+  const checkinCovered = command === 'due' ? await submittedCompanies(paths.dataDir) : [];
+  const res = afterApply(command, { store: readJson(storeFile, emptyStore()), input: filled, settings: config?.after_apply ?? {}, nowMs, tz, name: firstName(paths.root), busy: Array.isArray(busy) ? busy : [], busyKnown: Array.isArray(busy), tracker, closings, repliesWaiting: opts.repliesWaiting, thanksSent, checkinCovered });
   const written = [];
   const notices = [];
   const today = clock.today();

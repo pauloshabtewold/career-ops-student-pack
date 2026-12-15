@@ -54,8 +54,9 @@ test('M-011-AC3 an applied posting with no closed signal counts as open for the 
 });
 
 test('M-011-AC4 contactKind puts a manager headline at the company in the hiring-manager lane and the school alum in alumni-engineer', () => {
-  assert.equal(contactKind({ name: 'Sam Example', headline: 'Engineering Manager at Fakeco Labs', company: 'Fakeco Labs' }), 'hiring-manager');
-  assert.equal(contactKind({ name: 'Sam Example', headline: 'Head of Data at Fakeco Labs', company: 'Fakeco Labs' }), 'hiring-manager');
+  // Round 3: the manager headline must also name a team or function word of the posting title.
+  assert.equal(contactKind({ name: 'Sam Example', headline: 'Engineering Manager, Payments at Fakeco Labs', company: 'Fakeco Labs' }, { postingTitle: 'Software Engineer, Payments' }), 'hiring-manager');
+  assert.equal(contactKind({ name: 'Sam Example', headline: 'Head of Data at Fakeco Labs', company: 'Fakeco Labs' }, { postingTitle: 'Data Intern' }), 'hiring-manager');
   assert.equal(contactKind({ name: 'Ari Example', headline: 'Software Engineer at Fakeco Labs | State Tech alum', company: 'Fakeco Labs' }, { school: 'State Tech' }), 'alumni-engineer');
   assert.notEqual(contactKind({ name: 'Sam Example', headline: 'Engineering Manager', company: 'Fakeco Labs' }), 'hiring-manager', 'a manager headline naming no employer stays out');
 });

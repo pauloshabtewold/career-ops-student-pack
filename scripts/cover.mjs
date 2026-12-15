@@ -22,7 +22,7 @@ import { runHeadless } from '../lib/headless.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { readProfileAnswers } from '../lib/profile-answers.mjs';
 import { urlKey } from '../lib/url-key.mjs';
-import { baseLetterText, checkLetter, letterOf, letterPrompt, letterShape, writingRepairPrompt } from '../lib/shared/application-writing.mjs';
+import { baseLetterText, checkLetter, letterFactCheck, letterPrompt, letterReply, letterShape, writingRepairPrompt } from '../lib/shared/application-writing.mjs';
 import { cvBullets, cvVocabulary } from '../lib/shared/bullet-bank.mjs';
 import { isProtectedQuestion } from '../lib/shared/form-answers.mjs';
 
@@ -152,7 +152,7 @@ export function fillPlaceholders(text, { company = '', role = '' } = {}) {
 
 // The company passes the fact gate only in its honest frames (lib/fact-gate.mjs), so every writing call is told to name
 // it in the opening sentence only and say "your team" elsewhere.
-export const COMPANY_FRAME_RULE = (company, role) => `Name ${company} only in the opening sentence, as "I am applying for the ${role} role at ${company}." and nowhere else; elsewhere say "your team". Never say or imply that you have worked for, with or on their team, its products or its projects.`;
+export const COMPANY_FRAME_RULE = (company, role) => `Name ${company} only in the opening sentence, which ends "I am applying for the ${role} role at ${company}." (for example "Because <reason built on the company fact>, I am applying for the ${role} role at ${company}."), and nowhere else; elsewhere say "your team". Never say or imply that you have worked for, with or on their team, its products or its projects.`;
 
 // True when the gate's only finding is the target company named outside the allowed frames.
 const onlyCompany = (gate, company) => gate.length === 1 && gate[0].toLowerCase() === String(company ?? '').trim().toLowerCase();
@@ -219,19 +219,28 @@ export async function writeCover({ cv, posting, answers, company, role, presets 
   const call = async (prompt) => (await headless({ agent, prompt: [rules, COMPANY_FRAME_RULE(company, role), prompt].filter(Boolean).join('\n\n'), step: 'cover', feature: 'M8', dataDir, date, root, packRoot }))?.text ?? '';
   let calls = 0;
   let paragraphs = draft;
+  let ownFact = '';
   if (!paragraphs && callsLeft > 0) {
     calls += 1;
-    paragraphs = letterOf(await call(letterPrompt({ facts, posting, letter: shape, baseLetter: base, company, role, avoid, companyFact: fact })));
+    ({ paragraphs, fact: ownFact } = letterReply(await call(letterPrompt({ facts, posting, letter: shape, baseLetter: base, company, role, avoid, companyFact: fact }))));
   }
-  let res = letterProblems(paragraphs, shape, ctx);
+  // The letter's own company fact (its writing call quoted one when no why-us fact was given), checked as quoted from the
+  // posting before paragraph 1 may carry it; a why-us fact, when given, is the letter's fact.
+  const judge = () => {
+    const own = fact ? { fact, problem: null } : letterFactCheck(ownFact, posting, named.company);
+    const out = letterProblems(paragraphs, shape, { ...ctx, companyFact: own.fact });
+    return own.problem ? { ...out, companyOnly: false, hard: [...out.hard, own.problem] } : out;
+  };
+  let res = judge();
   if (res.hard.length && calls < callsLeft) {
     calls += 1;
     const quoted = res.companyOnly ? companyOutsideSentences(res.text, named.company) : [];
     const problems = quoted.length ? [...res.hard, companySentenceProblem(company, quoted)] : res.hard;
     const failures = [{ id: 'letter', shape, text: res.text, problems }];
-    paragraphs = letterOf(await call(writingRepairPrompt({ failures, posting, ties, company, role, facts }))) ?? paragraphs;
+    const fixed = letterReply(await call(writingRepairPrompt({ failures, posting, ties, company, role, facts })));
+    if (fixed.paragraphs) ({ paragraphs, fact: ownFact } = fixed);
     const draftText = res.text;
-    res = letterProblems(paragraphs, shape, ctx);
+    res = judge();
     const laundered = quoted.length ? repairEmployerProblems(draftText, res.text, named.company, ctx.gateSources) : [];
     if (laundered.length) return { ok: false, path: null, text: '', flags: laundered.slice(0, 3), notes: res.soft, calls };
   }

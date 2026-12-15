@@ -17,7 +17,7 @@ import { UsageError, isMain, parseArgs, runCli } from '../lib/args.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { appendTsv, readTsv } from '../lib/tsv.mjs';
-import { SOURCES, chooseAddress, domainOf, finderSamples, finderVerify, isEmail, mxCheck, patternOf, patternWatch, samplesFromText } from '../lib/shared/email-address.mjs';
+import { ONE_SAMPLE_NOTE, SOURCES, chooseAddress, domainOf, finderSamples, finderVerify, isEmail, mxCheck, patternOf, patternWatch, samplesFromText } from '../lib/shared/email-address.mjs';
 
 export const SAMPLES_FILE = join('outreach', 'email-samples.tsv');
 export const BOUNCES_FILE = join('outreach', 'bounces.tsv');
@@ -114,7 +114,7 @@ async function cmdResolve({ paths, config, flags, deps, say }) {
   if (flags.email && !SOURCES.includes(flags.source ?? '')) throw new UsageError(`--email needs --source, one of ${SOURCES.join(', ')}`);
   const sourced = flags.email ? [{ email: flags.email, source: flags.source }] : [];
   const res = await resolveEmail({ paths, config, name: flags.name, domain: flags.domain, sourced, deps });
-  say(flags.json ? JSON.stringify(res) : res.skip ? `email-address: skipped: ${res.skip}` : `email-address: ${res.email} (${res.source}${res.pattern ? `, pattern ${res.pattern}` : ''})`);
+  say(flags.json ? JSON.stringify(res) : res.skip ? `email-address: skipped: ${res.skip}` : `email-address: ${res.email} (${res.source}${res.pattern ? `, pattern ${res.pattern}` : ''}${res.samples === 1 ? `, ${ONE_SAMPLE_NOTE}` : ''})`);
   return res.skip ? 3 : 0;
 }
 
