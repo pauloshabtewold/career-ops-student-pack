@@ -61,7 +61,7 @@ test('r7 session start: a manual student gets the finding-run line when the CLI 
     assert.ok(!out.some((l) => /no daily finding runs/.test(l)), 'the manual line does not deny the run it sits beside');
     const none = await sessionStart({ root: p.root, packRoot: p.pack, update, refresh: () => ({}), t14On: false });
     assert.ok(!none.some((l) => /finding run started/.test(l)), none.join('\n'));
-    assert.match(readFileSync(join(PACK_ROOT, 'scripts', 'session-start.mjs'), 'utf8'), /sessionStart\(\{ root: paths\.root, packRoot: paths\.packRoot, discover: sessionDiscovery \}\)/, 'the CLI passes sessionDiscovery');
+    assert.match(readFileSync(join(PACK_ROOT, 'scripts', 'session-start.mjs'), 'utf8'), /const discover = process\.env\.NODE_TEST_CONTEXT \? null : sessionDiscovery;[\s\S]*sessionStart\(\{ root: paths\.root, packRoot: paths\.packRoot, discover \}\)/, 'the CLI passes sessionDiscovery outside node --test');
   } finally {
     p.cleanup();
   }

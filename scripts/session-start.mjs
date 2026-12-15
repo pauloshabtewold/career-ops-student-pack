@@ -317,7 +317,10 @@ export async function sessionStart({ root, packRoot, dataDir = resolvePaths({ ro
 async function main() {
   const { flags } = parseArgs(process.argv.slice(2), { flags: {} });
   const paths = resolvePaths({ root: flags.root });
-  for (const l of await sessionStart({ root: paths.root, packRoot: paths.packRoot, discover: sessionDiscovery })) console.log(l);
+  // Under node --test (NODE_TEST_CONTEXT, inherited by spawned scripts) the CLI starts no background finding run: a test's
+  // temp root must not get a detached daily.mjs that outlives it (on Windows it keeps the folder locked).
+  const discover = process.env.NODE_TEST_CONTEXT ? null : sessionDiscovery;
+  for (const l of await sessionStart({ root: paths.root, packRoot: paths.packRoot, discover })) console.log(l);
   return 0;
 }
 
