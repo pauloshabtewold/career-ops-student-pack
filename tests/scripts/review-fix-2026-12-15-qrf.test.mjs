@@ -197,3 +197,20 @@ test('QRF-7 the mode and usage docs name the clear list as the code reads it', (
   }
   assert.ok(mode.includes('a manager, lead, level-ladder (II, III, 2, 3) or PhD title goes to triage with the title level as a hint'));
 });
+
+// ---- QRF2-1 / QRF2-2 (second review round) ----
+
+test("QRF2-1: a fraud warning written as a condition, a report request or a third party's claim is no fee ask", async () => {
+  const { blanketSponsorRefusal } = await import('../../lib/shared/job-filters.mjs');
+  for (const s of ['If you are asked to pay a fee to apply, please report it.', 'If anyone tells you that you must pay an application fee, it is a scam.', 'Report any recruiter who says you are required to pay a deposit.']) assert.equal(explicitPaymentAsk(s), false, s);
+  for (const s of ['You must pay a $50 application fee.', 'A $50 application fee is required.', 'Please send a $100 deposit to secure your spot.']) assert.equal(explicitPaymentAsk(s), true, s);
+  assert.equal(typeof blanketSponsorRefusal, 'function');
+});
+
+test('QRF2-2: a blanket refusal next to a spelled-out student route is not clear', async () => {
+  const { blanketSponsorRefusal } = await import('../../lib/shared/job-filters.mjs');
+  assert.equal(blanketSponsorRefusal('We do not sponsor visas now or in the future. Optional Practical Training welcome.'), false);
+  assert.equal(blanketSponsorRefusal('We do not sponsor visas now or in the future. Curricular Practical Training students may apply.'), false);
+  assert.equal(blanketSponsorRefusal('We do not sponsor visas now or in the future. International students are welcome to apply.'), false);
+  assert.equal(blanketSponsorRefusal('We do not sponsor visas now or in the future.'), true);
+});

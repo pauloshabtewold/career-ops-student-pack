@@ -16,7 +16,8 @@
 // data/filter-drops.tsv for the weekly filter report: duplicates and postings already applied to (on any board) fail,
 // companies in process or recently rejected are held out of today's selection, and work mode, seniority, language,
 // graduation window, work authorization (citizenship or clearance the student cannot meet), pay below the minimum,
-// staffing agencies and sponsorship fail by rule when the hit is clear and go to the model as a hint when it is not. The model then lists each posting's requirements as met, partly or
+// staffing agencies and sponsorship fail by rule when the hit is clear and go to the model as a hint when it is not (a
+// must-have word the text never names is always clear). The model then lists each posting's requirements as met, partly or
 // missing against the whole bullet bank, citing bullet ids (lib/shared/job-score.mjs), and code writes the fit part of
 // the interview likelihood (lib/shared/likelihood.mjs: coverage, evidence and level) as the score, with a one-line reason
 // ending in the top 3 missing requirements. There is no score floor: the verdict stays PASS and the score only ranks. The

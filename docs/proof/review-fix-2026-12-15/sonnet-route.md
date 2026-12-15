@@ -258,3 +258,28 @@ try {
   rmSync(root, { recursive: true, force: true });
 }
 ```
+
+## After review round 2 (QRF2-1, QRF2-2)
+
+Probe: `node /tmp/merge8/qrf2probe.mjs <job-filters.mjs>` (true = clear, fails with no model call).
+
+```
+$ before
+explicitPaymentAsk true  If you are asked to pay a fee to apply, please report it.
+explicitPaymentAsk true  If anyone tells you that you must pay an application fee, it is a scam.
+explicitPaymentAsk true  Report any recruiter who says you are required to pay a deposit.
+explicitPaymentAsk true  You must pay a $50 application fee.
+explicitPaymentAsk true  A $50 application fee is required.
+blanketSponsorRefusal true  We do not sponsor visas now or in the future. Optional Practical Training welcome.
+blanketSponsorRefusal true  We do not sponsor visas now or in the future. International students are welcome to apply.
+blanketSponsorRefusal true  We do not sponsor visas now or in the future.
+$ after
+explicitPaymentAsk false  If you are asked to pay a fee to apply, please report it.
+explicitPaymentAsk false  If anyone tells you that you must pay an application fee, it is a scam.
+explicitPaymentAsk false  Report any recruiter who says you are required to pay a deposit.
+explicitPaymentAsk true  You must pay a $50 application fee.
+explicitPaymentAsk true  A $50 application fee is required.
+blanketSponsorRefusal false  We do not sponsor visas now or in the future. Optional Practical Training welcome.
+blanketSponsorRefusal false  We do not sponsor visas now or in the future. International students are welcome to apply.
+blanketSponsorRefusal true  We do not sponsor visas now or in the future.
+```
