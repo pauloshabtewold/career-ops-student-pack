@@ -43,26 +43,28 @@ test('TR-1 a reopened row is not failed as a duplicate of its own Skipped copy; 
   }
 });
 
+// Follow-up 2026-12-15 (sonnet route): the kept rule here was years, which is never clear now (its FAIL reopens to
+// triage, model with a hint); a must-have word the text never names is clear, so it stands in for a kept rule.
 test('TR-2 recheck reads a kept row again once the rules change, and an old audited= row once', () => {
-  const r = makeRoot();
+  const r = makeRoot({ config: 'must_have:\n  - Rust\n' });
   try {
     const [years, legacy] = [5101, 5102].map(jobUrl);
     r.write('data/pipeline.md', pipelineText({
       skipped: [
-        line(years, 'Sample Labs', 'ML Intern', 'Remote', 'triage=0.0; reason=rule years; triaged=2026-12-01'),
-        line(legacy, 'Sample Labs', 'QA Intern', 'Remote', 'triage=0.0; reason=rule years; triaged=2026-11-30; audited=2026-12-06'),
+        line(years, 'Sample Labs', 'ML Intern', 'Remote', 'triage=0.0; reason=rule must-have keyword; triaged=2026-12-01'),
+        line(legacy, 'Sample Labs', 'QA Intern', 'Remote', 'triage=0.0; reason=rule must-have keyword; triaged=2026-11-30; audited=2026-12-06'),
       ],
     }));
-    saveJd(r.data, years, 'ML Intern. Requires 6+ years of professional machine learning experience.');
-    saveJd(r.data, legacy, 'QA Intern. Requires 6+ years of professional QA experience.');
+    saveJd(r.data, years, 'ML Intern. Train models in Python.');
+    saveJd(r.data, legacy, 'QA Intern. Test web apps in Python.');
     const first = runScript('fail-audit', ['recheck'], r);
     assert.equal(first.code, 0, first.stderr);
     assert.deepEqual(last(first), { rechecked: 2, reopened: 0, kept: 2 }, 'a row an earlier recheck marked audited= is read again');
     const version = rowsOf(r.read('data/pipeline.md'), 'Skipped').find((x) => x.url === years).notes.get('rules');
     assert.match(version ?? '', /^[0-9a-f]{12}$/);
     assert.deepEqual(last(runScript('fail-audit', ['recheck'], r)), { rechecked: 0, reopened: 0, kept: 0 }, 'same rules: not read again');
-    // A config change is a rules change: the years rule now sees the student's own years.
-    writeFileSync(r.file('config/student.yml'), 'timezone: America/Chicago\nexperience_years: 6\n');
+    // A config change is a rules change: the must-have word is gone.
+    writeFileSync(r.file('config/student.yml'), 'timezone: America/Chicago\n');
     const again = runScript('fail-audit', ['recheck'], r);
     assert.deepEqual(last(again), { rechecked: 2, reopened: 2, kept: 0 }, again.stderr);
   } finally {
@@ -115,31 +117,35 @@ test('PI-1/TR-3 recheck reruns the prefilter row rule on its title and location 
   }
 });
 
+// Follow-up 2026-12-15 (sonnet route): a seniority title and an agency name are never clear rules now, so a WRONG
+// returns past them; a remote-only location cell (mode) is a clear cell rule and still keeps its WRONG row.
 test('TR-4/TRD-3 and TR-5/TRD-2 apply reruns cell rules on a WRONG row with no saved text and the scam rules on saved text', () => {
-  const r = makeRoot();
+  const r = makeRoot({ config: 'job_prefs:\n  work_modes: [onsite, hybrid]\n' });
   try {
-    const [fixed, still, agency, scam, clean] = [5401, 5402, 5403, 5404, 5405].map(jobUrl);
+    const [fixed, still, agency, scam, clean, mode] = [5401, 5402, 5403, 5404, 5405, 5406].map(jobUrl);
     r.write('data/pipeline.md', pipelineText({
       skipped: [
         line(fixed, 'Mercy Health', 'Staff Nurse III Extern', 'Austin, TX', 'triage=0.0; reason=rule seniority: level III+; triaged=2026-12-01'),
         line(still, 'Example Robotics', 'Accounting Intern Level 3', 'Austin, TX', 'triage=0.0; reason=rule seniority: level III+; triaged=2026-12-01'),
         line(agency, 'PayStart Staffing', 'Data Intern', 'Austin, TX', 'triage=0.0; reason=rule agency: company name reads as an agency (PayStart Staffing); triaged=2026-12-01'),
-        line(scam, 'Fabrikam', 'Ops Intern', 'Remote', 'triage=1.0; reason=rule pay: pays up to $10/hr, below your minimum $20/hr; triaged=2026-12-01'),
-        line(clean, 'Contoso', 'Web Intern', 'Remote', 'triage=1.0; reason=graduation window mismatch; triaged=2026-12-01'),
+        line(scam, 'Fabrikam', 'Ops Intern', 'Austin, TX', 'triage=1.0; reason=rule pay: pays up to $10/hr, below your minimum $20/hr; triaged=2026-12-01'),
+        line(clean, 'Contoso', 'Web Intern', 'Austin, TX', 'triage=1.0; reason=graduation window mismatch; triaged=2026-12-01'),
+        line(mode, 'Sample Labs', 'QA Intern', 'Remote / US', 'triage=0.0; reason=rule work-mode: remote posting; you want onsite or hybrid; triaged=2026-12-01'),
       ],
     }));
     saveJd(r.data, scam, 'Ops Intern. You must purchase a $300 starter kit by wire transfer before your first day.');
     saveJd(r.data, clean, 'Web Intern. Open to students graduating in 2027. Build pages in React.');
     const picked = JSON.parse(runScript('fail-audit', ['pick'], r).stdout).map((x) => x.url);
     for (const url of [fixed, still, agency, scam, clean]) assert.ok(picked.includes(url), `${url} is picked`);
-    writeFileSync(r.file('results.txt'), [fixed, still, agency, scam, clean].map((u) => `AUDIT: WRONG | ${u} | 4.0/5 | fits`).join('\n'));
+    writeFileSync(r.file('results.txt'), [fixed, still, agency, scam, clean, mode].map((u) => `AUDIT: WRONG | ${u} | 4.0/5 | fits`).join('\n'));
     const out = runScript('fail-audit', ['apply', r.file('results.txt')], r);
     assert.equal(out.code, 0, out.stderr);
     const doc = r.read('data/pipeline.md');
-    assert.deepEqual(rowsOf(doc, 'Pending').map((x) => x.url).sort(), [fixed, clean].sort());
+    assert.deepEqual(rowsOf(doc, 'Pending').map((x) => x.url).sort(), [fixed, still, agency, clean].sort());
     const log = r.read('data/triage-audit.tsv');
-    assert.match(log, /still fails rule seniority: level III\+/);
-    assert.match(log, /still fails rule agency/);
+    assert.doesNotMatch(log, /still fails rule seniority/);
+    assert.doesNotMatch(log, /still fails rule agency/);
+    assert.match(log, /still fails rule work-mode/);
     assert.match(log, /still fails rule scam: scam-payment/);
     assert.doesNotMatch(log, /not re-checked/);
   } finally {
@@ -155,7 +161,9 @@ test('TRD-1 the free rules, the saved copy and the cache read the text past 6000
   const fetched = await fetchPosting({ root: PACK_ROOT, row, runner: () => raw, mayFetch: async () => true });
   assert.ok(fetched.text.includes('6+ years'), 'the rules see the line past 6000 characters');
   const pre = preModel([{ row, ...fetched }], { student: studentFromConfig({}), cache: null, t1On: false, t16On: true, today: TODAY });
-  assert.match(pre.decided[0] ?? '', /rule years/);
+  // Follow-up 2026-12-15 (sonnet route): years is never a clear rule now, so the hit rides to the model as a hint.
+  assert.deepEqual(pre.decided, []);
+  assert.match(pre.send[0]?.hint ?? '', /\byears: /);
   assert.equal(modelText(fetched.text).length, 6000, 'the prompt is still cut');
 });
 

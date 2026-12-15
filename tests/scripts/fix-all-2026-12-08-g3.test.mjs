@@ -16,7 +16,7 @@ import { parsePipeline } from '../../lib/pipeline-md.mjs';
 import { freshnessPart, isAggregator } from '../../lib/shared/likelihood.mjs';
 import { DEFAULT_DAILY } from '../../lib/triage-budget.mjs';
 import { perDayEstimate } from '../../lib/usage-cost.mjs';
-import { prefilter } from '../../scripts/prefilter.mjs';
+import { prefilter, titleLevel } from '../../scripts/prefilter.mjs';
 import { rankQueue } from '../../scripts/rank-queue.mjs';
 import { TODAY, jobUrl, line, makeRoot, pipelineText } from '../helpers/script-harness.mjs';
 
@@ -83,7 +83,9 @@ test("DIF-040 'no remote' at a clause end reads as on-site for a remote-only stu
   assert.equal(jdRule({ text: 'No remote-first culture talk here; fully remote role.', location: 'Remote' }, { locations: ['Remote'] }), null, "'no remote' mid-clause is not on-site");
 });
 
-test('DIF-036 a pending row already in Processed under another URL fails as a duplicate, and level II without new-grad wording fails', () => {
+// QRF-6 (2026-12-15, owner decision): level II without new-grad wording is an unclear title level now. The prefilter
+// writes no FAIL line for it; titleLevel still reads it, and triage sends it to the model with that hint.
+test('DIF-036 a pending row already in Processed under another URL fails as a duplicate, and level II without new-grad wording goes to triage', () => {
   const gh = 'https://boards.greenhouse.io/examplerobotics/jobs/8100001';
   const embed = 'https://example.com/careers?gh_jid=8100001';
   const text = pipelineText({
@@ -97,7 +99,10 @@ test('DIF-036 a pending row already in Processed under another URL fails as a du
   });
   const lines = prefilter({ pipelineText: text, preset: {}, config: {}, cycle: null });
   assert.ok(lines.some((l) => l.includes(embed) && /already applied \(Processed\)/.test(l)), lines.join('\n'));
-  assert.ok(lines.some((l) => l.includes(jobUrl(2)) && /level II without new-grad wording/.test(l)), lines.join('\n'));
+  assert.ok(!lines.some((l) => l.includes(jobUrl(2))), lines.join('\n'));
+  assert.deepEqual(titleLevel('Software Engineer II'), { reason: 'level II without new-grad wording', clear: false });
+  assert.equal(titleLevel('Software Engineer II, New Grad'), null);
+  assert.equal(titleLevel('Software Engineer I/II'), null);
   assert.ok(!lines.some((l) => l.includes(jobUrl(3))), 'new-grad wording keeps level II');
   assert.ok(!lines.some((l) => l.includes(jobUrl(4))), 'a I/II ladder stays open');
 });

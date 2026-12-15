@@ -32,21 +32,23 @@ test('TR-1 fail-audit recheck reopens a free-rule FAIL the current rules pass an
     saveJd(r.data, grad, 'Web Intern. Open to students graduating in 2027.');
     const out = runScript('fail-audit', ['recheck'], r);
     assert.equal(out.code, 0, out.stderr);
-    assert.deepEqual(JSON.parse(out.stdout.trim().split('\n').at(-1)), { rechecked: 4, reopened: 2, kept: 2 });
+    // Follow-up 2026-12-15 (sonnet route): years and the grad window are never clear rules now, so their FAILs reopen to
+    // triage, where the model reads them with a hint; the explicit priced starter kit is a clear scam hit and stays.
+    assert.deepEqual(JSON.parse(out.stdout.trim().split('\n').at(-1)), { rechecked: 5, reopened: 4, kept: 1 });
     const doc = r.read('data/pipeline.md');
     const pending = rowsOf(doc, 'Pending');
-    assert.deepEqual(pending.map((x) => x.url).sort(), [closedNow, scamNow].sort());
+    assert.deepEqual(pending.map((x) => x.url).sort(), [closedNow, scamNow, yearsStill, grad].sort());
     for (const row of pending) {
       assert.ok(!row.notes.has('triage') && !row.notes.has('reason'), 'no verdict, so daily-triage triages it again');
       assert.equal(row.notes.get('audited'), TODAY);
     }
     const skipped = rowsOf(doc, 'Skipped');
-    for (const url of [yearsStill, scamStill]) assert.equal(skipped.find((x) => x.url === url)?.notes.get('audited'), TODAY, `${url} stays in Skipped, audited`);
-    for (const url of [grad, unsaved]) assert.ok(!skipped.find((x) => x.url === url)?.notes.has('audited'), `${url} is not rechecked`);
+    for (const url of [scamStill]) assert.equal(skipped.find((x) => x.url === url)?.notes.get('audited'), TODAY, `${url} stays in Skipped, audited`);
+    for (const url of [unsaved]) assert.ok(!skipped.find((x) => x.url === url)?.notes.has('audited'), `${url} is not rechecked`);
     const log = (await readTsv(r.file('data/triage-audit.tsv'))).rows ?? [];
     const flat = JSON.stringify(log);
     assert.match(flat, /REOPEN/);
-    assert.match(flat, /still fails rule years/);
+    assert.match(flat, /still fails rule scam: scam-payment/);
   } finally {
     r.cleanup();
   }
@@ -240,14 +242,16 @@ test('QR1A-8/9 fail-audit recheck keeps a ghost repost failed and reruns cell-on
     saveJd(r.data, ghost, 'Data Intern. Build dashboards in Python and SQL for our analytics team. Paid hourly.');
     const out = runScript('fail-audit', ['recheck'], r);
     assert.equal(out.code, 0, out.stderr);
-    assert.deepEqual(JSON.parse(out.stdout.trim().split('\n').at(-1)), { rechecked: 6, reopened: 3, kept: 3 });
+    // Follow-up 2026-12-15 (sonnet route): the ghost repost, an agency name and an agency client line are never clear
+    // rules now, so their FAILs reopen to triage (the client line with no saved text too), where the model reads them
+    // with a hint; the remote-only location cell is a clear work-mode hit and stays.
+    assert.deepEqual(JSON.parse(out.stdout.trim().split('\n').at(-1)), { rechecked: 7, reopened: 6, kept: 1 });
     const doc = r.read('data/pipeline.md');
-    assert.deepEqual(rowsOf(doc, 'Pending').map((x) => x.url).sort(), [modeNow, agencyNow, titleNow].sort());
+    assert.deepEqual(rowsOf(doc, 'Pending').map((x) => x.url).sort(), [modeNow, agencyNow, titleNow, ghost, agencyStill, clientText].sort());
     const skipped = rowsOf(doc, 'Skipped');
-    for (const url of [ghost, modeStill, agencyStill]) assert.equal(skipped.find((x) => x.url === url)?.notes.get('audited'), TODAY, `${url} stays in Skipped, audited`);
-    assert.ok(!skipped.find((x) => x.url === clientText)?.notes.has('audited'), 'a text rule with no saved text is not rechecked');
+    for (const url of [modeStill]) assert.equal(skipped.find((x) => x.url === url)?.notes.get('audited'), TODAY, `${url} stays in Skipped, audited`);
     const flat = JSON.stringify((await readTsv(r.file('data/triage-audit.tsv'))).rows ?? []);
-    assert.match(flat, /still fails rule scam: ghost-stale-repost/);
+    assert.doesNotMatch(flat, /still fails rule scam: ghost-stale-repost/);
     assert.match(flat, /still fails rule work-mode/);
   } finally {
     r.cleanup();

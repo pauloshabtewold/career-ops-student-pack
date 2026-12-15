@@ -1,10 +1,10 @@
-// M-003 pre-model rules in scripts/daily-triage.mjs: jd-rules fail a row before any model call, a row without job text
+// M-003 pre-model rules in scripts/daily-triage.mjs: a clear jd rule fails a row before any model call and an unclear one goes to the model as a hint, a row without job text
 // keeps its title-only prompt line, and with T16 off a payment posting still reaches the model and its verdict becomes
 // TRIAGE: FAIL naming rule scam after the call. The runner is injected (fake fetch-jd and claude); no agent starts.
 // Rows carry distinct companies and titles so the company+title dedupe (T13) keeps every row. Fake companies only.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { args, jobUrl, line, makeRunner, makeTriageRoot, sentUrls } from '../helpers/triage-harness.mjs';
+import { args, jobUrl, line, makeRunner, makeTriageRoot, reqs, sentUrls } from '../helpers/triage-harness.mjs';
 import { rowsOf } from '../helpers/script-harness.mjs';
 import { packFarm, soloVerdict } from '../helpers/lever-harness.mjs';
 
@@ -21,10 +21,13 @@ const findRow = (text, section, url) => rowsOf(text, section).find((x) => x.url 
 
 const YEARS_TEXT = 'Software Engineering Intern at Example Robotics. Requirements: 5+ years of professional software development experience. Python and C++.';
 const PAYMENT_TEXT = 'Data Analyst Intern at Sample Labs. Before onboarding, every applicant must pay a $95 equipment fee by wire transfer. Remote role.';
+const CLOSED_TEXT = 'Software Engineering Intern at Example Robotics. This position has been filled.';
 const PLAIN_TEXT = (title) => `${title}. Work with a small team on internal tools. Open to current students. Python preferred.`;
 
 // M-003-S1-osdr
-test('M-003-S1-osdr a row whose job text requires 5 or more years gets a TRIAGE FAIL naming rule years and no model call', () =>
+// Follow-up 2026-12-15 (sonnet route): years is never a clear rule now, so the years row goes to the model with the
+// rule as a hint (outside the posting fence) instead of failing free, and the model's FAIL stands.
+test('M-003-S1-osdr a row whose job text requires 5 or more years goes to the model with a rule years hint, and its FAIL stands', () =>
   withRoot(
     {
       pending: [
@@ -33,14 +36,17 @@ test('M-003-S1-osdr a row whose job text requires 5 or more years gets a TRIAGE 
       ],
     },
     async (r) => {
-      const { runner, calls } = makeRunner(r, { fetch: (url) => (url === jobUrl(1) ? YEARS_TEXT : PLAIN_TEXT('Data Engineering Intern')) });
+      const claude = (_a, opts) => [...sentUrls(opts.input)].map((u) => reqs(u, { prompt: opts.input, verdict: u === jobUrl(1) ? 'FAIL' : 'PASS', reason: u === jobUrl(1) ? 'years: needs 5+ years' : 'fake fit' })).join('\n');
+      const { runner, calls } = makeRunner(r, { claude, fetch: (url) => (url === jobUrl(1) ? YEARS_TEXT : PLAIN_TEXT('Data Engineering Intern')) });
       await dailyTriageRun(r, runner);
       const sent = allSent(calls);
-      assert.equal(sent.has(jobUrl(1)), false, 'the years row goes to no model');
+      assert.equal(sent.has(jobUrl(1)), true, 'the years row goes to the model');
       assert.equal(sent.has(jobUrl(2)), true, 'the clean row still goes to the model');
+      const prompt = calls.claude.map((c) => c.opts.input).join('\n');
+      assert.match(prompt, /A free rule flagged: [^\n]*years/);
       const text = r.read('data/pipeline.md');
       const failed = findRow(text, 'Skipped', jobUrl(1));
-      assert.ok(failed, `the years row is failed:\n${text}`);
+      assert.ok(failed, `the years row is failed by the model:\n${text}`);
       assert.match(failed.notes.get('reason') ?? '', /years/i);
     },
   ));
@@ -57,12 +63,12 @@ test('M-003-S5-osdr a row without job text keeps the title-only prompt line', ()
     async (r) => {
       const fetch = (url) => {
         if (url === jobUrl(1)) throw new Error('fetch failed');
-        return YEARS_TEXT;
+        return CLOSED_TEXT;
       };
       const { runner, calls } = makeRunner(r, { fetch });
       await dailyTriageRun(r, runner);
       const sent = allSent(calls);
-      assert.equal(sent.has(jobUrl(2)), false, 'the jd rules are active in this run: the years row is not sent');
+      assert.equal(sent.has(jobUrl(2)), false, 'the jd rules are active in this run: the closed row is not sent');
       assert.equal(sent.has(jobUrl(1)), true, 'the row with no job text is not dropped by the rules');
       const prompt = calls.claude.map((c) => c.opts.input).join('\n');
       assert.match(prompt, /### https:\/\/example\.com\/jobs\/1\nCompany: Sample Labs\nTitle: Backend Engineering Intern\nLocation: [^\n]*\nPay: pay not listed\n\(posting text unavailable: judge on the title and company only\)\n/);

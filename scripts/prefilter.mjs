@@ -16,20 +16,26 @@ import { INTERN_TITLE, NEWGRAD_TITLE } from '../lib/title-patterns.mjs';
 import { anyDealbreaker, locationMismatch } from '../lib/jd-rules.mjs';
 import { LEAD_TITLE, LEVEL_II_TITLE, LEVEL_III_TITLE, MANAGER_TITLE, STAFF_TITLE, unrankedTitle } from '../lib/shared/job-filters.mjs';
 
+// The title's level words, split by how sure they are. An explicit top-level word (Senior, Sr., Principal, Director,
+// Head of, Staff before an engineering title, VP, Chief) is clear: the row fails here with no model call. Every other
+// level reading (Distinguished, a manager or lead title, a professor or general counsel, a level ladder, a PhD title) is
+// unclear: the row stays for triage, which sends it to the model with the reading as a hint (titleLevel).
 const ABOVE_ENTRY = [
-  [/\b(senior|sr\.?|principal|distinguished|director|head of)\b/i, 'above entry level'],
+  [/\b(senior|sr\.?|principal|director|head of)\b/i, 'above entry level', true],
   // Staff and manager are read in context by the shared seniority rule: Staff Accountant, Staff Nurse, Product Manager
   // Intern and Associate Product Manager are entry roles the presets search for.
-  [STAFF_TITLE, 'above entry level'],
-  [MANAGER_TITLE, 'above entry level'],
+  [STAFF_TITLE, 'above entry level', true],
   // These follow "Associate" in senior titles that the early-career pattern would otherwise accept. Anchored to the start so
   // "Legal Intern, Office of the General Counsel" stays an internship; a reason of their own lets the parity harness tell
   // this pack-only rule apart from the shared one above.
-  [/^\W*(?:(?:associate|assistant|deputy|executive)\s+)?(vice president|vp|chief|professor|general counsel)\b/i, 'senior title'],
+  [/^\W*(?:(?:associate|assistant|deputy|executive)\s+)?(vice president|vp|chief)\b/i, 'senior title', true],
+  [/\bdistinguished\b/i, 'distinguished title', false],
+  [MANAGER_TITLE, 'manager title', false],
+  [/^\W*(?:(?:associate|assistant|deputy|executive)\s+)?(professor|general counsel)\b/i, 'senior title', false],
   // A bare "lead" (Lead Generation Intern) is not a lead role.
-  [LEAD_TITLE, 'lead role'],
+  [LEAD_TITLE, 'lead role', false],
   // The shared level rule: a teacher's grade or a bare numeral (Staff Nurse III) is not a level.
-  [LEVEL_III_TITLE, 'level III+'],
+  [LEVEL_III_TITLE, 'level III+', false],
 ];
 // "Intern II" or "Co-op II" is a second work term, still entry level.
 const STUDENT_TERM = /\b(intern(ship)?|co-?op|extern(ship)?|apprentice(ship)?)\b/i;
@@ -48,6 +54,22 @@ export function jobIds(text) {
   for (const m of s.matchAll(/(?:lever\.co|ashbyhq\.com)\/[\w.-]+\/([0-9a-f]{8}-[0-9a-f-]{27})/gi)) ids.push(`uuid:${m[1].toLowerCase()}`);
   for (const m of s.matchAll(/\/\/([\w-]+)\.wd\d+\.myworkdayjobs\.com\/[^\s|]*?_([A-Za-z]*-?\d+)(?:-\d{1,2})?(?=[/?#\s|]|$)/g)) ids.push(`wd:${m[1].toLowerCase()}:${m[2].toLowerCase()}`);
   return ids;
+}
+
+// The level a title reads above entry, as { reason, clear }, or null. A ladder (I/II) is still open to entry level, and
+// level II with new-grad or student-term wording is entry level too. Triage (daily-triage freeRuleSplit) sends an
+// unclear reading to the model as the hint 'title level'. Mirror: personal local/v2/scripts/prefilter.mjs titleLevel.
+export function titleLevel(title) {
+  const t = String(title ?? '');
+  const ladder = LADDER.test(t);
+  // The shared unrankedTitle blanks level words that name an office, a group or a client population (Principal
+  // Investing, Office of the Director, Senior Living, a Chief of Staff Intern) and, in a student title, the student's
+  // school year (Senior Nursing Student Extern, rising senior), a fundraising program or a team name.
+  const ranked = unrankedTitle(t);
+  for (const [re, reason, clear] of ABOVE_ENTRY) if (re.test(ranked) && !(reason === 'level III+' && ladder)) return { reason, clear };
+  if (!ladder && LEVEL_II_TITLE.test(t) && !NEWGRAD_TITLE.test(t) && !STUDENT_TERM.test(t)) return { reason: 'level II without new-grad wording', clear: false };
+  if (PHD.test(t) && !MS_OK.test(t)) return { reason: 'PhD role', clear: false };
+  return null;
 }
 
 function namesOnlyOutOfCycleTerm(title, cycle) {
@@ -94,18 +116,8 @@ export function prefilter({ pipelineText, applicationsText = '', preset: merged,
     let reason = null;
     if (dupOfApplied) reason = `already applied (${dupOfApplied}) under another URL`;
     else if (dupOfRow) reason = `duplicate of ${dupOfRow} (same job id)`;
-    const ladder = LADDER.test(title);
-    // The shared unrankedTitle blanks level words that name an office, a group or a client population (Principal
-    // Investing, Office of the Director, Senior Living, a Chief of Staff Intern) and, in a student title, the student's
-    // school year (Senior Nursing Student Extern, rising senior), a fundraising program or a team name.
-    const ranked = unrankedTitle(title);
-    for (const [re, why] of ABOVE_ENTRY) {
-      if (reason) break;
-      if (re.test(ranked) && !(why === 'level III+' && ladder)) reason = why;
-    }
-    // Level II without new-grad wording asks for experience; a ladder (I/II) is still open to entry level.
-    if (!reason && !ladder && LEVEL_II_TITLE.test(title) && !NEWGRAD_TITLE.test(title) && !STUDENT_TERM.test(title)) reason = 'level II without new-grad wording';
-    if (!reason && PHD.test(title) && !MS_OK.test(title)) reason = 'PhD role';
+    const level = titleLevel(title);
+    if (!reason && level?.clear) reason = level.reason;
     if (!reason) reason = newGradMismatch(title, config, cycle);
     // effectiveTitleRules leaves out the clearance and citizenship excludes for a student who is a US citizen.
     if (!reason && anyMatch(rules.exclude, title)) reason = 'excluded title';
