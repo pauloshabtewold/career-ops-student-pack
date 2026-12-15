@@ -48,9 +48,11 @@ test('filterRows: duplicates, applied on another board, holds, then rules; every
   ];
   const extra = (r) => (r.text === 'old text' ? { rule: 'closed', reason: 'rule closed' } : null);
   const res = filterRows(rows, { index: idx, profile: { maxSeniority: 'entry' }, extraRules: [extra] });
-  // Row 9 has the same company and title as row 1 on the same board: a second opening, kept.
-  assert.deepEqual(res.kept.map((r) => r.url), ['https://jobs.example.com/1', 'https://jobs.example.com/9']);
-  assert.deepEqual(res.dropped.map((d) => d.rule), ['duplicate', 'duplicate', 'applied', 'seniority', 'language', 'closed']);
+  // Row 9 has the same company and title as row 1 on the same board: a second opening, kept. Rows 6 (a title level) and 7
+  // (a language) hit only unclear rules, so they are kept for the model, which reads them with the hint (follow-up
+  // 2026-12-15); the extra rule's hit is clear by default and still drops row 8.
+  assert.deepEqual(res.kept.map((r) => r.url), ['https://jobs.example.com/1', 'https://jobs.example.com/9', 'https://jobs.example.com/6', 'https://jobs.example.com/7']);
+  assert.deepEqual(res.dropped.map((d) => d.rule), ['duplicate', 'duplicate', 'applied', 'closed']);
   assert.match(res.dropped[2].reason, /already applied \(#1\), possibly on another board/);
   assert.deepEqual(res.held.map((h) => h.rule), ['in-process', 'rejected-recently']);
   assert.match(res.held[1].reason, /held until 2027-01-30/);

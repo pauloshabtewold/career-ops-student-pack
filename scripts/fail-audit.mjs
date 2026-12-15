@@ -5,9 +5,10 @@
 // apply <results>    consumes 'AUDIT: KEEP|WRONG | url | X.X/5 | reason' lines only (any other non-blank line refuses the
 //                    file, exit 2); WRONG rows return to Pending
 // recheck [--n 100]  every other free-rule FAIL (closed, years, degree, never word, work mode, seniority, language, agency,
-//                    citizenship, sponsorship, scam): reruns today's free rules on the row's saved job text, no model
-//                    call. A row no rule fails any more returns to Pending with no verdict, so daily-triage triages it
-//                    again on a fresh fetch; a row a rule still fails stays in Skipped, audited. Title pre-filter
+//                    citizenship, sponsorship, scam): reruns today's clear free rules on the row's saved job text, no
+//                    model call. A row no clear rule fails returns to Pending with no verdict, so daily-triage triages it
+//                    again on a fresh fetch (an unclear hit goes to the model as a hint); a row a clear rule still fails
+//                    stays in Skipped, audited. A FAIL whose rule can never be clear is reopened, saved text or not. Title pre-filter
 //                    drops (other than duplicates and already applied) get the prefilter's own row rule again.
 //                    --weekly runs it only when 7 days have passed since the last weekly run (data/.fail-recheck):
 //                    daily.mjs runs it that way on every daily run, and session-start for a manual-automation student
@@ -23,11 +24,11 @@ import { LockTimeoutError, withLock } from '../lib/dir-lock.mjs';
 import { appendLines, ensureSections, formatRow, getSection, parsePipeline, parseRow, rowNoteEntries, serializePipeline } from '../lib/pipeline-md.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { load as loadJd } from '../lib/jd-store.mjs';
-import { WEAK_ONLY_REASON, isRisky, riskReason, riskRules } from '../lib/posting-risk.mjs';
+import { WEAK_ONLY_REASON, riskReason, riskRules, riskSplit } from '../lib/posting-risk.mjs';
 import { appendTsv } from '../lib/tsv.mjs';
 import { writeAtomic } from '../lib/tsv.mjs';
 import { prefsFromConfig } from '../lib/job-prefs.mjs';
-import { ruleHit } from '../lib/shared/job-filters.mjs';
+import { ruleHits } from '../lib/shared/job-filters.mjs';
 import { loadMerged } from '../lib/presets.mjs';
 import { ruleFailReason, rowHistory } from './daily-triage.mjs';
 import { passNotes, splitMissing } from './apply-triage.mjs';
@@ -128,17 +129,18 @@ export function applyAudit(doc, verdicts, today, { stillFails = () => null } = {
   return { auditRows, returned: back.length };
 }
 
-// The fixed rules a WRONG row must still pass before it returns, with today's config, as the personal judge reruns them:
-// daily-triage's ruleFailReason and then the scam and ghost rules (with the row's repost history) on the row's saved job
-// text (data/jds). Triage runs the scam rules only on a posting no other rule failed, so a row another rule dropped was
-// never checked for them. A row a cell rule dropped before any fetch (work mode, seniority, agency name) has no saved
-// text and needs none: its rule is rerun on the cells, so a fixed rule lets it return. A row another fixed rule failed
-// ('rule <name>') with no saved text cannot be re-checked, so it stays in Skipped: a second look never overrides a fixed
-// rule unseen.
+// The clear rules a WRONG row must still pass before it returns, with today's config, as the personal judge reruns them:
+// daily-triage's ruleFailReason and then the clear scam rules (riskSplit, with the row's repost history) on the row's
+// saved job text (data/jds). An unclear hit never keeps a WRONG row: the second look is the model's or a person's read
+// of exactly what that hit only suspects. Triage runs the scam rules only on a posting no other rule failed, so a row
+// another rule dropped was never checked for them. A row a cell rule dropped before any fetch (work mode, seniority,
+// agency name) has no saved text and needs none: its rule is rerun on the cells, so a fixed rule lets it return. A row
+// another rule that can be clear failed ('rule <name>') with no saved text cannot be re-checked, so it stays in Skipped:
+// a second look never overrides a clear rule unseen. One whose rule can never be clear (UNCLEAR_REASON) returns.
 export function fixedRuleCheck(config, dataDir, today = null) {
   const free = freeRuleCheck(config, dataDir, today);
   return (row, reason) => {
-    if (!loadJd(dataDir, row.url).trim() && !CELL_RULE_REASON.test(reason)) return /^rule\s/i.test(reason) ? `${reason.split(':')[0]} not re-checked: no saved job text` : null;
+    if (!loadJd(dataDir, row.url).trim() && !CELL_RULE_REASON.test(reason)) return /^rule\s/i.test(reason) && !UNCLEAR_REASON.test(reason) ? `${reason.split(':')[0]} not re-checked: no saved job text` : null;
     const rule = free(row);
     return rule ? `still fails ${rule}` : null;
   };
@@ -150,6 +152,12 @@ const RULE_REASON = /^rule\s/i;
 // The rules filterRows runs on a row's cells before any fetch: the work mode the location cell names, the title's level
 // and the company name of an agency. A row they dropped has no saved text, and they need none to run again.
 const CELL_RULE_REASON = /^rule (?:work-mode|seniority|agency: company name)\b/i;
+// A free-rule FAIL reason whose rule is never clear now (lib/jd-rules.mjs jdRuleHits, shared ruleHits, riskSplit): years,
+// degree, an on-site requirement read from the text, a dealbreaker word, seniority, language, grad window, work
+// authorization, agency, and a scam reason without scam-payment. Such a FAIL was written before unclear hits went to
+// the model; recheck reopens it, saved text or not, and judgment keywords in it ("grad", "level", "clearance") do not
+// leave it to the judgment pick. Mirror: personal local/v2/scripts/fail-audit.mjs UNCLEAR_REASON.
+export const UNCLEAR_REASON = /^rule (?:(?:years|degree|work mode|never keyword|seniority|language|grad-window|work-auth|agency)\b|scam: (?!.*\bscam-payment\b))/i;
 // A prefilter drop on the row's own cells (title level, PhD, cycle year or term, excluded title, dealbreaker, location,
 // early-career title). Its duplicate and already-applied drops are about the queue, not the row, and stay out.
 const PREFILTER_REASON = /^Title pre-filter:(?!\s*(?:duplicate|already applied)\b)/i;
@@ -200,7 +208,8 @@ export function ruleVersion(config, dataDir) {
 // (audited= oldest first), so every row is reached in turn even when the version changes every week. Each row checked
 // is marked rules=<version>, and a row is read again only once the version changes. Without a version (an older caller)
 // an audited row is skipped, as before. Title pre-filter drops are taken too: the prefilter's own row rule is rerun on
-// their cells. Mirror: personal local/v2/scripts/fail-audit.mjs recheckPicks.
+// their cells. A FAIL whose rule is never clear (UNCLEAR_REASON) is taken too, saved text or not and judgment keyword or
+// not: triage now sends such a row to the model with a hint. Mirror: personal local/v2/scripts/fail-audit.mjs recheckPicks.
 export function recheckPicks(doc, { n = RECHECK_N, hasText = () => true, version = null, duplicateReason = 'first', requireTriage, ...options } = {}) {
   const isJudgment = reasonPredicate(options);
   const rows = [];
@@ -208,7 +217,8 @@ export function recheckPicks(doc, { n = RECHECK_N, hasText = () => true, version
     const row = parseRow(line);
     if (!row || (version ? row.notes.get('rules') === version : row.notes.has('audited'))) continue;
     const reason = (duplicateReason === 'last' ? row.notes.get('reason') : rowNoteEntries(line).find(([k]) => k === 'reason')?.[1]) ?? '';
-    const ruleRow = RULE_REASON.test(reason) && !MECHANICAL.test(reason) && !isJudgment(reason) && (hasText(row.url) || CELL_RULE_REASON.test(reason));
+    const unclear = UNCLEAR_REASON.test(reason) && !WEAK_ONLY_REASON.test(reason);
+    const ruleRow = unclear || (RULE_REASON.test(reason) && !MECHANICAL.test(reason) && !isJudgment(reason) && (hasText(row.url) || CELL_RULE_REASON.test(reason)));
     if (!ruleRow && !PREFILTER_REASON.test(reason)) continue;
     const read = row.notes.has('rules') ? row.notes.get('audited') ?? '' : null;
     rows.push({ read, date: row.notes.get('triaged') ?? row.notes.get('imported') ?? '', url: row.url });
@@ -244,9 +254,10 @@ export function recheckRules(doc, picks, today, stillFails, version = null) {
   return { auditRows, reopened: back.length, kept: auditRows.length - back.length };
 }
 
-// Today's free rules on a row's saved job text: daily-triage's job-text and profile rules, then the scam and ghost rules
-// with the row's repost history (reposts=, posted=), as daily-triage passes it. A row with no saved text gets the cell
-// rules filterRows ran on it before the fetch. A Title pre-filter drop gets the prefilter's own row rule from
+// Today's clear free rules on a row's saved job text: daily-triage's job-text and profile rules, then the clear scam
+// rules with the row's repost history (reposts=, posted=), as daily-triage passes it. An unclear hit gives null, so the
+// row returns to triage, where the model reads it with the hint. A row with no saved text gets the clear cell rules
+// filterRows ran on it before the fetch. A Title pre-filter drop gets the prefilter's own row rule from
 // prefilterReasons (url -> reason or null, from prefilterRecheck), as the prefilter would label it today.
 export function freeRuleCheck(config, dataDir, today, prefilterReasons = new Map()) {
   const ruleFail = ruleFailReason(config);
@@ -258,13 +269,13 @@ export function freeRuleCheck(config, dataDir, today, prefilterReasons = new Map
     }
     const text = loadJd(dataDir, row.url);
     if (!text.trim()) {
-      const hit = ruleHit({ ...row, text: '' }, profile);
+      const hit = ruleHits({ ...row, text: '' }, profile).find((h) => h.clear);
       return hit ? `rule ${hit.rule}: ${hit.reason}` : null;
     }
     const rule = ruleFail(row, text);
     if (rule) return rule;
     const risks = riskRules({ text, company: row.company, ...rowHistory(row, today) });
-    return isRisky(risks) ? riskReason(risks) : null;
+    return riskSplit(risks, text).clear ? riskReason(risks) : null;
   };
 }
 

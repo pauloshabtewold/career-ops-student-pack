@@ -7,14 +7,16 @@
 // the first failed chunk. One run at a time holds data/.student-triage.lock, so an overlapping run sends nothing.
 // Before any call, free rules run on each row: duplicates by url key are dropped before any fetch (T13), job-text rules (years, degree, closed, location, never keywords) fail rows by name, a posting whose text hash is
 // unchanged gets its cached verdict back (T1), and scam and ghost rules run first when T16 is on (off: they turn the
-// model's verdict into a FAIL after the call). Calls go through lib/headless.mjs, which writes a usage-ledger row.
+// model's verdict into a FAIL after the call). Only a clear rule hit fails a row with no call (an explicit closed notice
+// or fee ask, a location or work-mode cell, pay with stated units below the minimum, a no-sponsorship sentence); any other
+// hit sends the row to the model with the rule's name and reason as a hint outside the posting's fence (freeRuleSplit). Calls go through lib/headless.mjs, which writes a usage-ledger row.
 // With T1 on, Pending rows already triaged by this script are fetched again while today's budget has room, and only a
 // row whose job text changed since its verdict is sent again.
 // Rework phase 2: the shared free filters (lib/shared/job-filters.mjs) run first and log every drop with its reason to
 // data/filter-drops.tsv for the weekly filter report: duplicates and postings already applied to (on any board) fail,
 // companies in process or recently rejected are held out of today's selection, and work mode, seniority, language,
 // graduation window, work authorization (citizenship or clearance the student cannot meet), pay below the minimum,
-// staffing agencies and sponsorship fail by rule. The model then lists each posting's requirements as met, partly or
+// staffing agencies and sponsorship fail by rule when the hit is clear and go to the model as a hint when it is not. The model then lists each posting's requirements as met, partly or
 // missing against the whole bullet bank, citing bullet ids (lib/shared/job-score.mjs), and code writes the fit part of
 // the interview likelihood (lib/shared/likelihood.mjs: coverage, evidence and level) as the score, with a one-line reason
 // ending in the top 3 missing requirements. There is no score floor: the verdict stays PASS and the score only ranks. The
@@ -44,11 +46,11 @@ import { createClock } from '../lib/clock.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { aiSummaryLine } from '../lib/digest.mjs';
 import { HeadlessError, parseClaude, runHeadless } from '../lib/headless.mjs';
-import { jdRule, levelFacts, studentFromConfig } from '../lib/jd-rules.mjs';
+import { jdRuleHits, levelFacts, studentFromConfig } from '../lib/jd-rules.mjs';
 import { save as saveJd } from '../lib/jd-store.mjs';
 import { trimJobText, DEFAULT_WORDS as TRIM_WORDS } from '../lib/jd-trim.mjs';
 import { leverOpts, resolve as resolveLever } from '../lib/levers.mjs';
-import { isRisky, riskReason, riskRules } from '../lib/posting-risk.mjs';
+import { riskReason, riskRules, riskSplit } from '../lib/posting-risk.mjs';
 import { loadCache, record as recordCache, status as cacheStatus } from '../lib/triage-cache.mjs';
 import { urlKey } from '../lib/url-key.mjs';
 import { postingId } from '../lib/shared/url-key.mjs';
@@ -70,7 +72,7 @@ import { awaitsExpansion, isAggregatorUrl } from './merge-post.mjs';
 import { loadBank } from '../lib/bank-store.mjs';
 import { appendDrops, keyOfFromConfig, prefsFromConfig } from '../lib/job-prefs.mjs';
 import { activeBullets, bankFromCv, cvEducation } from '../lib/shared/bullet-bank.mjs';
-import { companyTitleKey, cycleStart, filterRows, inCycle, normName, parsePay, parseTracker, ruleHit, trackerIndex } from '../lib/shared/job-filters.mjs';
+import { companyTitleKey, cycleStart, filterRows, freeRuleHint, inCycle, normName, parsePay, parseTracker, ruleHits, trackerIndex } from '../lib/shared/job-filters.mjs';
 import { PROMPT_VERSION, bankFingerprint, buildScorePrompt, readAnswer, scorePosting } from '../lib/shared/job-score.mjs';
 import * as likelihood from '../lib/shared/likelihood.mjs';
 import { amazonJobId, amazonJobText, amazonSearchUrl } from '../lib/shared/amazon-jobs.mjs';
@@ -487,12 +489,34 @@ export function rowHistory(row, today) {
 // ?gh_src=); apply-triage matches the raw url, so the line names this row's url or the row would never be triaged.
 export const withUrl = (line, url) => String(line).replace(/^(TRIAGE:\s*\w+\s*\|\s*)\S+/, (_, head) => `${head}${url}`);
 
+// The free rules on one posting split by how sure they are (Mirror: personal local/v2/scripts/daily-triage.mjs
+// freeRuleSplit): the job-text rules (jdRuleHits: closed, years, degree, location, never and must-have words) and the
+// shared rules (ruleHits: work mode, seniority, language, grad window, work authorization, pay, agency, sponsorship).
+// fail is the first clear hit, which fails the posting with no model call: { reason (the FAIL reason), rule and
+// dropReason (the drop log's) }; with none, hints holds every unclear hit, which goes to the model with the posting.
+// text '' runs only the rules on the row's own cells.
+export function freeRuleSplit(row, text, { student = {}, profile = null } = {}) {
+  const jd = text ? jdRuleHits({ text, location: row.location }, student) : [];
+  const jdClear = jd.find((h) => h.clear);
+  if (jdClear) return { fail: { reason: `rule ${jdClear.rule}`, rule: `jd-${jdClear.rule}`, dropReason: `rule ${jdClear.rule}` }, hints: [] };
+  const shared = profile ? ruleHits({ ...row, text: text ?? '' }, profile) : [];
+  const sharedClear = shared.find((h) => h.clear);
+  if (sharedClear) return { fail: { reason: `rule ${sharedClear.rule}: ${sharedClear.reason}`, rule: sharedClear.rule, dropReason: sharedClear.reason }, hints: [] };
+  return { fail: null, hints: [...jd, ...shared] };
+}
+
+// The text the triage cache keys a posting on: its job text, plus the free-rule hint it was sent with, so a verdict the
+// model gave without a hint is not reused once a rule flags the posting (and the other way round).
+export const cacheText = (text, hint = '') => (hint ? `${text}\n\n${hint}` : text);
+
 // Free rules on fetched postings: job-text rules, the posting guard, the text-hash cache (T1) and, with T16 on, scam
-// rules. Returns the lines decided without a call, the postings still to send, and risk hits to apply after the call
-// when T16 is off. A recheck row (already triaged) with no text, an unchanged text or a guard flag keeps its verdict and
-// gets no line. A posting the guard flagged is held for a person (a PASS 0.0 line with an `ANOMALY:` reason, which
-// apply-triage sends to Flagged) before any call, so no model call is paid for a row that is held anyway; a row a person
-// released (guardCleared) is sent without the flagged lines.
+// rules. Only a clear hit (freeRuleSplit, riskSplit) fails a posting with no call; an unclear one rides on the posting
+// as `hint` (freeRuleHint) into the model's prompt, and the model's verdict stands. Returns the lines decided without a
+// call, the postings still to send, and clear risk hits to apply after the call when T16 is off. A recheck row (already
+// triaged) with no text, an unchanged text or a guard flag keeps its verdict and gets no line. A posting the guard
+// flagged is held for a person (a PASS 0.0 line with an `ANOMALY:` reason, which apply-triage sends to Flagged) before
+// any call, so no model call is paid for a row that is held anyway; a row a person released (guardCleared) is sent
+// without the flagged lines.
 export function preModel(open, { student, cache, t1On, t16On, recheck = new Set(), today = null, profile = null, bank = null }) {
   const decided = [];
   const send = [];
@@ -501,16 +525,10 @@ export function preModel(open, { student, cache, t1On, t16On, recheck = new Set(
   for (let f of open) {
     const again = recheck.has(f.row.url);
     if (again && !f.text) continue;
-    const rule = f.text ? jdRule({ text: f.text, location: f.row.location }, student) : null;
-    if (rule) {
-      decided.push(ruleLine(f.row.url, `rule ${rule}`));
-      drops.push({ row: f.row, rule: `jd-${rule}`, reason: `rule ${rule}` });
-      continue;
-    }
-    const hit = profile && f.text ? ruleHit({ ...f.row, text: f.text }, profile) : null;
-    if (hit) {
-      decided.push(ruleLine(f.row.url, `rule ${hit.rule}: ${hit.reason}`));
-      drops.push({ row: f.row, ...hit });
+    const free = freeRuleSplit(f.row, f.text ?? '', { student, profile });
+    if (free.fail) {
+      decided.push(ruleLine(f.row.url, free.fail.reason));
+      drops.push({ row: f.row, rule: free.fail.rule, reason: free.fail.dropReason });
       continue;
     }
     if (f.flagged?.length && !guardCleared(f.row)) {
@@ -518,40 +536,38 @@ export function preModel(open, { student, cache, t1On, t16On, recheck = new Set(
       continue;
     }
     if (f.flagged?.length) f = { ...f, text: withoutFlagged(f.text, f.flagged), flagged: [] };
-    const cached = t1On && f.text ? cacheStatus(cache, f.row.url, f.text, bank) : { state: 'new' };
+    const risks = f.text ? riskRules({ text: f.text, company: f.row.company, ...rowHistory(f.row, today) }) : [];
+    const risk = riskSplit(risks, f.text);
+    const hint = freeRuleHint([...free.hints, ...risk.hits]);
+    const cached = t1On && f.text ? cacheStatus(cache, f.row.url, cacheText(f.text, hint), bank) : { state: 'new' };
     if (cached.state === 'unchanged') {
       if (!again) decided.push(releasedVerdict(withUrl(cached.verdict, f.row.url), f.row));
       continue;
     }
-    const risks = f.text ? riskRules({ text: f.text, company: f.row.company, ...rowHistory(f.row, today) }) : [];
-    if (isRisky(risks) && t16On) {
+    if (risk.clear && t16On) {
       decided.push(ruleLine(f.row.url, riskReason(risks)));
       drops.push({ row: f.row, rule: 'scam-or-ghost', reason: riskReason(risks) });
       continue;
     }
-    if (isRisky(risks)) riskAfter.set(f.row.url, risks);
-    send.push(f);
+    if (risk.clear) riskAfter.set(f.row.url, risks);
+    send.push(hint ? { ...f, hint } : f);
   }
   return { decided, send, riskAfter, drops };
 }
 
-// The deterministic job-text rules preModel runs before any model call (jdRule: location, years, degree, keywords;
-// shared ruleHit: work mode, seniority, language, grad window, work authorization, pay, agency, sponsorship), as one
-// check with the given config: the FAIL reason preModel would write for this posting, or null. fail-audit apply runs it
-// before it returns a WRONG row, so a person's or model's second look never overrides a fixed rule.
-// Mirror: personal local/v2/scripts/daily-triage.mjs ruleFailReason.
+// The clear free rules preModel fails a posting on before any model call (freeRuleSplit: the job-text rules and the
+// shared rules), as one check with the given config: the FAIL reason preModel would write for this posting, or null. An
+// unclear hit gives null: triage sends that posting to the model. fail-audit apply runs it before it returns a WRONG row,
+// so a person's or model's second look never overrides a clear rule, and recheck runs it to reopen a row only unclear
+// rules failed. Mirror: personal local/v2/scripts/daily-triage.mjs ruleFailReason.
 export function ruleFailReason(config) {
   const student = studentFromConfig(config ?? {});
   const { profile } = prefsFromConfig(config ?? {});
-  return (row, text) => {
-    const rule = jdRule({ text, location: row.location }, student);
-    if (rule) return `rule ${rule}`;
-    const hit = ruleHit({ ...row, text }, profile);
-    return hit ? `rule ${hit.rule}: ${hit.reason}` : null;
-  };
+  return (row, text) => freeRuleSplit(row, text, { student, profile }).fail?.reason ?? null;
 }
 
-// T16 off: a posting-risk hit turns the model's verdict for that url into a FAIL naming rule scam.
+// T16 off: a clear posting-risk hit (riskSplit) turns the model's verdict for that url into a FAIL naming rule scam; an
+// unclear one went to the model as a hint, and the model's verdict stands.
 export function applyRiskAfter(lines, riskAfter) {
   return lines.map((line) => {
     const m = VERDICT_RE.exec(line);
@@ -660,7 +676,7 @@ async function finishChunk({ expired, open, lines, passed, ignored, guard, apply
   await record(reason ? 'failed' : 'ok');
   if (reason) return { failure: { kind: 'apply', reason }, sent: open.length };
   const byUrl = new Map(lines.map((l) => [VERDICT_RE.exec(l)?.[2], l]));
-  await recordCache(dataDir, open.filter((f) => f.text && byUrl.has(f.row.url)).map((f) => ({ url: f.row.url, text: f.text, verdict: byUrl.get(f.row.url), bank: bank?.fingerprint ?? '' })), today);
+  await recordCache(dataDir, open.filter((f) => f.text && byUrl.has(f.row.url)).map((f) => ({ url: f.row.url, text: cacheText(f.text, f.hint), verdict: byUrl.get(f.row.url), bank: bank?.fingerprint ?? '' })), today);
   return { triaged: lines.length + expired.length, passed, ignored, guard, sent: open.length };
 }
 
@@ -673,7 +689,7 @@ async function triageChunk({ chunk, configured, file, config, root, dataDir, pac
     return reason ? { failure: { kind: 'apply', reason }, sent: 0 } : { triaged: expired.length, passed: 0, ignored: 0, guard, sent: 0 };
   }
   const words = trimWords(levers);
-  const postingsOf = (list) => list.map(({ row, text }) => ({ url: row.url, company: row.company, title: row.title, location: row.location, payListed: Boolean(parsePay(text ?? '')), text: modelText(text, words) }));
+  const postingsOf = (list) => list.map(({ row, text, hint }) => ({ url: row.url, company: row.company, title: row.title, location: row.location, payListed: Boolean(parsePay(text ?? '')), text: modelText(text, words), ...(hint ? { hint } : {}) }));
   const brief = readIf(join(root, 'modes', '_brief.md'));
   const twoStep = resolveLever('T2', levers).on;
   const student = studentFromConfig(config);

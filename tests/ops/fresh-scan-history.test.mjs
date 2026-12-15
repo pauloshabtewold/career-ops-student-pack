@@ -68,9 +68,11 @@ test('daily-triage passes reposts and age to the ghost rule, and 0 when the row 
   assert.deepEqual(rowHistory(plain, TODAY), { repostCount: 0, ageDays: 0 });
   const opts = { student: {}, cache: new Map(), t1On: false, t16On: true, today: TODAY };
   const pre = preModel([{ row: stale, text }, { row: plain, text }], opts);
-  assert.equal(pre.decided.length, 1);
-  assert.match(pre.decided[0], /ghost-stale-repost/);
-  assert.equal(pre.send.length, 1);
+  // Follow-up 2026-12-15 (sonnet route): the ghost hit is unclear, so it rides to the model as a hint.
+  assert.deepEqual(pre.decided, []);
+  assert.equal(pre.send.length, 2);
+  assert.match(pre.send.find((f) => f.row.url === GH(20)).hint, /ghost-stale-repost/);
+  assert.equal(pre.send.find((f) => f.row.url === GH(21)).hint, undefined);
 });
 
 test('LinkedIn cards with an unknown company dedupe on the job id, not the title', () => {

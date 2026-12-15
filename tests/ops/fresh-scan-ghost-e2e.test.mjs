@@ -22,7 +22,7 @@ const fakeFetch = (body) => async (input) => {
 const allowAll = { check: async () => ({ allowed: true, reason: '', crawlDelay: null }) };
 const DAYS = ['2026-06-01', '2026-07-01', '2026-08-01', '2026-09-01', '2026-10-01', '2026-11-01'];
 
-test('a title reposted monthly is recorded each scan and the queued row fails the ghost rule after more than 3 reposts over 60 days', async () => {
+test('a title reposted monthly is recorded each scan and the queued row hits the ghost rule after more than 3 reposts over 60 days', async () => {
   const r = makeRoot();
   r.write('portals.yml', PORTALS);
   r.write('data/pipeline.md', pipelineText());
@@ -46,9 +46,12 @@ test('a title reposted monthly is recorded each scan and the queued row fails th
     assert.equal(steady.notes.get('reposts'), undefined, 'a title never reposted gets no repost note');
     const text = 'Data Intern at Example Robotics. Build dashboards in Python.';
     const pre = preModel([{ row: ghostRow, text }, { row: steady, text }], { student: {}, cache: new Map(), t1On: false, t16On: true, today: DAYS.at(-1) });
-    assert.equal(pre.decided.length, 1);
-    assert.match(pre.decided[0], /ghost-stale-repost/);
-    assert.match(pre.decided[0], /jobs\/100 /);
+    // Follow-up 2026-12-15 (sonnet route): a stale repost is never a clear rule, so the ghost hit goes to the model as a
+    // hint on that row instead of a free FAIL.
+    assert.deepEqual(pre.decided, []);
+    assert.deepEqual(pre.send.map((f) => f.row.url), [GH(100), GH(200)]);
+    assert.match(pre.send[0].hint, /ghost-stale-repost/);
+    assert.equal(pre.send[1].hint, undefined);
   } finally {
     r.cleanup();
   }

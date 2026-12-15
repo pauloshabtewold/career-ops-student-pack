@@ -20,7 +20,9 @@ import { PACK_ROOT, PLUS, TODAY, args, jobUrl, line, makeRunner, makeTriageRoot,
 
 const APPS = (rows) => ['| # | Date | Company | Role | Score | Status | Notes |', '|---|---|---|---|---|---|---|', ...rows].join('\n');
 
-test('P2 free filters: an applied posting fails with its reason, an in-process company is held and not sent, both are logged', async () => {
+// Follow-up 2026-12-15 (sonnet route): a senior title is never a clear rule now, so that row goes to the model with
+// the seniority hint instead of failing free, and it is not logged as a drop.
+test('P2 free filters: an applied posting fails with its reason, an in-process company is held and not sent, both are logged; a senior title goes to the model with a hint', async () => {
   const r = makeTriageRoot({
     config: PLUS,
     pending: [
@@ -35,17 +37,17 @@ test('P2 free filters: an applied posting fails with its reason, an in-process c
     const { runner, calls } = makeRunner(r);
     await dailyTriage({ ...args(r), runner });
     const sent = new Set(calls.claude.flatMap((c) => [...sentUrls(c.opts.input)]));
-    assert.deepEqual([...sent], [jobUrl(3)], 'only the row past every filter reaches the model');
+    assert.deepEqual([...sent].sort(), [jobUrl(3), jobUrl(4)].sort(), 'the rows past every clear filter reach the model');
+    assert.match(calls.claude.map((c) => c.opts.input).join('\n'), /A free rule flagged: seniority: senior title/);
     const pipeline = r.read('data/pipeline.md');
     const skipped = rowsOf(pipeline, 'Skipped');
     const reason = (n) => skipped.find((x) => x.url === jobUrl(n))?.notes.get('reason') ?? '';
     assert.match(reason(1), /applied: already applied \(#1\)/);
-    assert.match(reason(4), /seniority: senior title/);
     assert.equal(rowsOf(pipeline, 'Pending').find((x) => x.url === jobUrl(2)).notes.has('triage'), false, 'the held row stays untriaged');
     const drops = await readDrops(r.data);
-    assert.deepEqual(drops.map((d) => d.rule).sort(), ['applied', 'in-process', 'seniority']);
+    assert.deepEqual(drops.map((d) => d.rule).sort(), ['applied', 'in-process']);
     const report = await weeklyFilterReport({ dataDir: r.data, today: TODAY });
-    assert.match(report.lines[0], /2 posting\(s\) dropped and 1 held by free filters, no model calls/);
+    assert.match(report.lines[0], /1 posting\(s\) dropped and 1 held by free filters, no model calls/);
     const digest = summaryLines({ sunday: true, filterReport: report.lines });
     assert.ok(digest.includes('## Filter report this week'));
   } finally {
