@@ -77,7 +77,8 @@ test('M-002-S10 M-004-S12 a connect under 3 days old holds the company unless th
     ],
   );
   try {
-    assert.deepEqual(rank(r), [jobUrl(2), jobUrl(4), jobUrl(3)]);
+    // PD-003 freshness (0.25): the 3-day-old Aged Co posting (freshness 5) now ranks above the 7-day-old Late Co (4.5).
+    assert.deepEqual(rank(r), [jobUrl(4), jobUrl(2), jobUrl(3)]);
   } finally {
     r.cleanup();
   }
@@ -103,16 +104,17 @@ const picked = (res) => res.picks.map((p) => p.url);
 
 test('M-002-S7 normal: a fresh posting outranks a higher fit that is reposted, and the score is the likelihood', () => {
   const res = rankIn([row(1, 'Alpha Co', '4.4', 'reposts=3'), row(2, 'Beta Co', '4.0', `posted=${shiftDate(TODAY, -1)}`), row(3, 'Gamma Co', '4.2')], {});
-  assert.deepEqual(picked(res), [jobUrl(3), jobUrl(2), jobUrl(1)]);
+  assert.deepEqual(picked(res), [jobUrl(2), jobUrl(3), jobUrl(1)]);
   const byUrl = new Map(res.picks.map((p) => [p.url, p]));
-  // fit 4.0 (weight 0.70) with freshness 5 (posted a day ago, weight 0.10): (0.7 x 4 + 0.1 x 5) / 0.8 = 4.1
-  assert.equal(byUrl.get(jobUrl(2)).likelihood, 4.1);
-  assert.equal(byUrl.get(jobUrl(2)).score, 4.1);
+  // PD-003 weights: fit 0.50, early 0.15 (an "Intern" title scores 5), freshness 0.25; network 0, history unknown.
+  // fit 4.0 with freshness 5 (posted a day ago): (0.5 x 4 + 0.15 x 5 + 0.25 x 5) / 0.9 = 4.4
+  assert.equal(byUrl.get(jobUrl(2)).likelihood, 4.4);
+  assert.equal(byUrl.get(jobUrl(2)).score, 4.4);
   assert.equal(byUrl.get(jobUrl(2)).triage, 4, 'triage stays the 0-5 fit');
-  // No posted date and no reposts: freshness unknown, so the likelihood is the fit.
-  assert.equal(byUrl.get(jobUrl(3)).likelihood, 4.2);
-  // Three reposts (-1.5) and a likely ghost (-1) from an undated 3: freshness 0.5, (0.7 x 4.4 + 0.1 x 0.5) / 0.8 = 3.9
-  assert.equal(byUrl.get(jobUrl(1)).likelihood, 3.9);
+  // No posted date and no reposts: freshness 3, (0.5 x 4.2 + 0.15 x 5 + 0.25 x 3) / 0.9 = 4.0
+  assert.equal(byUrl.get(jobUrl(3)).likelihood, 4);
+  // Three reposts (-1.5) and a likely ghost (-1) from an undated 3: freshness 0.5, (0.5 x 4.4 + 0.15 x 5 + 0.25 x 0.5) / 0.9 = 3.4
+  assert.equal(byUrl.get(jobUrl(1)).likelihood, 3.4);
 });
 
 test('M-002-S7 normal: pay and location only break ties between equal likelihoods', () => {
@@ -125,7 +127,7 @@ test('M-002-S7 normal: pay and location only break ties between equal likelihood
   const higher = [line(jobUrl(5), 'Alpha Co', 'Intern 5', 'Austin, TX', 'triage=3.9'), line(jobUrl(6), 'Beta Co', 'Intern 6', 'Boston, MA', 'triage=4.0')];
   const res = rankIn(higher, config, { jdText: (u) => (u === jobUrl(5) ? 'Pay: $40 per hour.' : '') });
   assert.deepEqual(picked(res), [jobUrl(6), jobUrl(5)], 'pay and location never lift a lower likelihood');
-  assert.deepEqual(res.picks.map((p) => p.score), [4, 3.9]);
+  assert.deepEqual(res.picks.map((p) => p.score), [3.9, 3.8]);
 });
 
 test('M-002-S7 normal: job_prefs.soft reaches the shared ranker', () => {

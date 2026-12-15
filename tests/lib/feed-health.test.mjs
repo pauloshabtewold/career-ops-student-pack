@@ -12,10 +12,14 @@ const SCAN_HEAD = 'url\tfirst_seen\tportal\ttitle\tcompany\tstatus\tlocation\n';
 const ok = (...names) => names.map((name) => ({ name, ok: true, detail: '' }));
 const scanRow = (n, o = {}) => [`https://example.com/jobs/${n}`, o.date ?? TODAY, o.portal ?? 'github:list-a', o.title ?? 'Data Intern', o.company ?? 'Example Robotics', o.status ?? 'added', 'Remote'].join('\t');
 
+// PD-037: a feed counts only rows still in Pending or Flagged, so every scan row here also sits in Pending; and alert
+// mail, a gated feed, ran yesterday, so no "not run in 7 days" line joins the lines under test.
 function setup({ history = null, scan = [] } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'feed-health-'));
-  if (history) writeFileSync(join(dir, 'feed-health.tsv'), HIST_HEAD + history.map(([d, f, n]) => `${d}\t${f}\t${n}\n`).join(''));
+  const alertRan = ['2026-10-26', 'alert-mail', 0];
+  writeFileSync(join(dir, 'feed-health.tsv'), HIST_HEAD + [...(history ?? []), alertRan].map(([d, f, n]) => `${d}\t${f}\t${n}\n`).join(''));
   writeFileSync(join(dir, 'scan-history.tsv'), SCAN_HEAD + scan.map((l) => `${l}\n`).join(''));
+  writeFileSync(join(dir, 'pipeline.md'), `# Pipeline\n\n## Pending\n\n${scan.map((l) => { const [url, , , title, company] = l.split('\t'); return `- [ ] ${url} | ${company} | ${title}\n`; }).join('')}`);
   return { dir, cleanup: () => rmSync(dir, { recursive: true, force: true }), history: () => readFileSync(join(dir, 'feed-health.tsv'), 'utf8') };
 }
 

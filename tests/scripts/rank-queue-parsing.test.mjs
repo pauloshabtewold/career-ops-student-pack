@@ -88,9 +88,11 @@ test('M-003-S6 weights triage 1 and effort 10 give prebuilt +10, greenhouse host
     { weights: { triage: 1, effort: 10 } },
   );
   const byCompany = Object.fromEntries(res.picks.map((p) => [p.company, p.score]));
-  near(byCompany.Acme, 4.5 + 10);
-  near(byCompany.Globex, 4.5 + 8);
-  near(byCompany.Initech, 4.5 + 5);
+  // Likelihood of a triage=4.5 intern row with no posted date: (0.5 x 4.5 + 0.15 x 5 + 0.25 x 3) / 0.9 = 4.2.
+  const base = 4.2;
+  near(byCompany.Acme, base + 10);
+  near(byCompany.Globex, base + 8);
+  near(byCompany.Initech, base + 5);
 });
 
 // M-003-S7

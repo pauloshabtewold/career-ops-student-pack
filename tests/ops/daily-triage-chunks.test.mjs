@@ -114,7 +114,8 @@ test('M-002-S8 a second chunk whose claude call exits 1 keeps the first chunk\'s
     await dailyTriage({ ...args(r), runner });
     const pending = rowsOf(r.read('data/pipeline.md'), 'Pending');
     assert.equal(pending.filter((x) => x.notes.has('triage')).length, 20);
-    for (let i = 21; i <= 25; i++) assert.equal(pending.find((x) => x.url === jobUrl(i)).notes.has('triage'), false, `row ${i} stays untriaged`);
+    // pickOrder sends equal-date rows later file position first, so the failed second chunk is rows 1 to 5.
+    for (let i = 1; i <= 5; i++) assert.equal(pending.find((x) => x.url === jobUrl(i)).notes.has('triage'), false, `row ${i} stays untriaged`);
     const digest = r.read(digestFile(r));
     assert.match(digest, /daily triage stopped at chunk 2 of 2: .*Authentication required.*; 5 rows wait for a later day/);
     assert.doesNotMatch(digest, /second line/);
@@ -170,7 +171,7 @@ test('M-002-S11 the next day the failed chunk\'s rows are sent first', () =>
     const next = makeRunner(r, { claude: passAll });
     await dailyTriage({ ...args(r, { today: '2026-10-28' }), runner: next.runner });
     assert.equal(next.calls.claude.length, 1);
-    assert.deepEqual([...sentUrls(next.calls.claude[0].opts.input)].sort(), [21, 22, 23, 24, 25].map(jobUrl).sort());
+    assert.deepEqual([...sentUrls(next.calls.claude[0].opts.input)].sort(), [1, 2, 3, 4, 5].map(jobUrl).sort());
     assert.equal(triagedCount(r), 25);
   }));
 

@@ -49,6 +49,7 @@ import { COMMON_WORDS } from '../lib/common-words.mjs';
 import { createClock } from '../lib/clock.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { MID, runHeadless } from '../lib/headless.mjs';
+import { resolveAgentPath } from '../lib/agent.mjs';
 import { isOn, leverOpts } from '../lib/levers.mjs';
 import { guidedFooter } from '../lib/next-step.mjs';
 import { readActiveStyles, readLessons, readStyles, recordStyles } from '../lib/outreach-lessons.mjs';
@@ -61,7 +62,7 @@ import { append as appendLedger, ledgerRow, read as readLedger, runSource, zeroR
 import { approvedItem, effectiveLimits, outreachRefusal, withLinkedInPending } from './budget.mjs';
 import { outreachState } from './outreach-state.mjs';
 import { jobIdOf, pickStyle } from '../lib/shared/outreach-plan.mjs';
-import { REFERRAL_ASK_EMAIL_INSTRUCTION, REFERRAL_ASK_INSTRUCTION, REPLY_ASK_PROBLEM, STYLE_IDS, checkEmail, hasFirstMessageAsk, hasReplyAsk, referralAskCheck, referralAskFrame, styleGuidance } from '../lib/shared/outreach-text.mjs';
+import { REFERRAL_ASK_EMAIL_INSTRUCTION, REFERRAL_ASK_INSTRUCTION, REPLY_ASK_PROBLEM, STYLE_IDS, checkEmail, hasFirstMessageAsk, hasReplyAsk, referralAskCheck, referralAskFrame, verifierFlags, styleGuidance } from '../lib/shared/outreach-text.mjs';
 import { companyKey } from '../lib/company-key.mjs';
 
 // T5 (off until its A/B verdict): a code-written base sentence per contact type opens a warm opener's body and the model
@@ -206,7 +207,7 @@ export function draftPrompt({ action, channel = 'linkedin', cv, digest = '', con
     `Task: ${ask}`,
     ...(guidance ? [`Style: ${guidance}`] : []),
     ...fenced([
-      ['CONTACT', data('CONTACT', 'Who the message goes to'), `Contact: ${contact.name} at ${contact.company}`],
+      ['CONTACT', data('CONTACT', 'Who the message goes to'), contactLines(contact).join('\n')],
       ...(replyText ? [['MESSAGE', data('MESSAGE', 'Their message'), replyText]] : []),
       ...(application ? [['APPLICATION', data('APPLICATION', 'The application'), `Application: ${title ? `${title} at ` : ''}${application.company}`]] : []),
       ...postingFence({ action, contact, jobId, postingTitle, data }),
@@ -214,9 +215,39 @@ export function draftPrompt({ action, channel = 'linkedin', cv, digest = '', con
   ].join('\n');
 }
 
-// A referral ask names the open posting it is for: its job id when known, else its title, else the company.
+// The contact block: name and company, then what is known about the person (headline, lane, one profile line), each
+// only when known. These are outside text, so they stay inside the fence.
+const PROFILE_LINE_MAX = 200;
+function contactLines(contact) {
+  const one = (t) => String(t ?? '').replace(/\s+/g, ' ').trim();
+  return [
+    `Contact: ${contact.name} at ${contact.company}`,
+    ...(one(contact.headline) ? [`Headline: ${one(contact.headline)}`] : []),
+    ...(one(contact.kind) ? [`Lane: ${one(contact.kind)}`] : []),
+    ...(one(contact.profile) ? [`Profile: ${one(contact.profile).slice(0, PROFILE_LINE_MAX)}`] : []),
+  ];
+}
+
+// The facts known about the reader, which a sentence about them must stay within (verifierFlags).
+export const contactFacts = (job) => [job.contact?.name, job.contact?.company, job.contact?.headline, job.contact?.profile, job.replyText].filter(Boolean).join('\n');
+
+// Outreach drafting runs on Claude (Sonnet, the MID tier) whenever the claude CLI is available, whatever config.agent
+// says; otherwise on the configured codex agent, said in one line. Drafting sends nothing either way.
+export const CODEX_DRAFTING_LINE = 'outreach drafting on codex: Claude not available';
+export function draftAgent(config = {}, say = () => {}, resolve = resolveAgentPath) {
+  if (resolve('claude')) return 'claude';
+  if ((config.agent ?? 'claude') === 'codex' || resolve('codex')) {
+    say(`outreach-drafts: ${CODEX_DRAFTING_LINE}`);
+    return 'codex';
+  }
+  return 'claude';
+}
+
+// A referral ask names the open posting it is for: its job id when known, else its title, else the company. Any other
+// message names the posting by its title only (a first message never carries a job id).
 function postingFence({ action, contact, jobId, postingTitle, data }) {
-  if (action !== 'referral-ask' || !(jobId || plainTitle(postingTitle))) return [];
+  if (action !== 'referral-ask') return plainTitle(postingTitle) ? [['POSTING', data('POSTING', 'The posting this is about'), `Posting: ${plainTitle(postingTitle)} at ${contact.company}`]] : [];
+  if (!(jobId || plainTitle(postingTitle))) return [];
   const what = [plainTitle(postingTitle) ? `${plainTitle(postingTitle)} at ${contact.company}` : contact.company, jobId ? `job id ${jobId}` : ''].filter(Boolean).join(', ');
   return [['POSTING', data('POSTING', 'The open posting the ask is for'), `Posting: ${what}`]];
 }
@@ -396,7 +427,8 @@ export function rails(final, job, { sources = '' } = {}) {
 export function checkDraft(reply, job, { sources = '' } = {}) {
   const body = modelBody(reply, job);
   const text = assembleDraft(fillPlaceholders(body, job, { skip: BODY_SKIP }), job, { fill: true }).normalize('NFKC');
-  return { text, flags: [...(body ? [] : ['the message has no body']), ...rails(text, job, { sources })] };
+  // A sentence praising or describing the reader that the contact facts do not back holds the draft for review.
+  return { text, flags: [...(body ? [] : ['the message has no body']), ...rails(text, job, { sources }), ...verifierFlags(text, contactFacts(job))] };
 }
 
 // A. What is already true for one job, built by code from the pack's own records and never from model text: an
@@ -1045,7 +1077,7 @@ export async function outreachDrafts({ paths, today, replies = [], deps = {}, sa
   const sorted = mode === 'off' ? [] : sortedOut(replies, t6On);
   if (mode === 'off') say('outreach-drafts: outreach is off; no contact outreach drafted');
   const digest = readDigest(paths.root);
-  const ctx = { cv, digest, sources: sourcesOf(cv, digest, candidate), records: { actionRows, contactRows }, lessons: deps.lessons ?? readLessons(paths.dataDir), roundTag: fenceTag(), agent: config.agent ?? 'claude', dataDir: paths.dataDir, date: today, headless: deps.headless ?? runHeadless, source: deps.source ?? runSource(), t5On, root: paths.root };
+  const ctx = { cv, digest, sources: sourcesOf(cv, digest, candidate), records: { actionRows, contactRows }, lessons: deps.lessons ?? readLessons(paths.dataDir), roundTag: fenceTag(), agent: draftAgent(config, say, deps.resolveAgentPath), dataDir: paths.dataDir, date: today, headless: deps.headless ?? runHeadless, source: deps.source ?? runSource(), t5On, root: paths.root };
   const drafts = [];
   for (const job of jobs) drafts.push(await draftOne(job, ctx));
   const ready = drafts.filter((d) => !d.flags.length);
@@ -1119,7 +1151,7 @@ export async function addFollowupTo({ paths, today, which, email, deps = {}, say
   const cv = readCv(paths.root);
   const digest = readDigest(paths.root);
   job.signature = signatureOf(candidate, cv);
-  const d = await draftOne(job, { cv, digest, sources: sourcesOf(cv, digest, candidate), records, lessons: deps.lessons ?? readLessons(paths.dataDir), roundTag: fenceTag(), agent: config.agent ?? 'claude', dataDir: paths.dataDir, date: today, headless: deps.headless ?? runHeadless, source: deps.source ?? runSource(), root: paths.root });
+  const d = await draftOne(job, { cv, digest, sources: sourcesOf(cv, digest, candidate), records, lessons: deps.lessons ?? readLessons(paths.dataDir), roundTag: fenceTag(), agent: draftAgent(config, say, deps.resolveAgentPath), dataDir: paths.dataDir, date: today, headless: deps.headless ?? runHeadless, source: deps.source ?? runSource(), root: paths.root });
   if (d.flags.length) {
     say(`outreach-drafts: ${f.company} follow-up flagged and kept out of the batch: ${d.flags.join('; ')}`);
     for (const line of guidedFooter({ step: `the ${f.company} follow-up was flagged and kept out of the batch; add a true fact it names to cv.md, then draft it again`, prompt: `follow up with ${f.company} at ${email}`, why: 'a draft that names something your cv.md does not hold is never sent.' })) say(line);

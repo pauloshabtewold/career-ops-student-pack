@@ -1,5 +1,8 @@
 id: software-cs
 name: "Software engineering, computer science"
+# Software resumes lead with the toolset: Skills right after Education.
+resume:
+  skills_second: true
 coverage:
   level: automated
   note: "Automated: the community internship and new-grad lists for software, data, ML and product roles are read daily, plus the company boards below. The Hacker News \"Who is hiring\" thread and Built In ship as disabled seeds until a maintainer checks their robots.txt and that they read without a sign-in."
@@ -322,6 +325,50 @@ seed_employers:
       categories: ["dev-engineering"]
       queries: ["software engineer intern", "new grad software engineer"]
     unverified: true
+  # Big early-career employers (Workday boards, read with an early-career search by lib/ats-boards.mjs and scan.mjs).
+  - name: "Nvidia"
+    careers_url: https://nvidia.wd5.myworkdayjobs.com/NVIDIAExternalCareerSite
+  - name: "Salesforce"
+    careers_url: https://salesforce.wd12.myworkdayjobs.com/External_Career_Site
+  - name: "Intel"
+    careers_url: https://intel.wd1.myworkdayjobs.com/External
+  - name: "Adobe"
+    careers_url: https://adobe.wd5.myworkdayjobs.com/external_experienced
+  - name: "Capital One"
+    careers_url: https://capitalone.wd12.myworkdayjobs.com/Capital_One
+  - name: "Workday"
+    careers_url: https://workday.wd5.myworkdayjobs.com/Workday
+  - name: "Mastercard"
+    careers_url: https://mastercard.wd1.myworkdayjobs.com/CorporateCareers
+  - name: "Boeing"
+    careers_url: https://boeing.wd1.myworkdayjobs.com/EXTERNAL_CAREERS
+  - name: "Dell"
+    careers_url: https://dell.wd1.myworkdayjobs.com/External
+  - name: "HP"
+    careers_url: https://hp.wd5.myworkdayjobs.com/ExternalCareerSite
+  - name: "CrowdStrike"
+    careers_url: https://crowdstrike.wd5.myworkdayjobs.com/crowdstrikecareers
+  - name: "PayPal"
+    careers_url: https://paypal.wd1.myworkdayjobs.com/jobs
+  - name: "Target"
+    careers_url: https://target.wd5.myworkdayjobs.com/targetcareers
+  - name: "Disney"
+    careers_url: https://disney.wd5.myworkdayjobs.com/disneycareer
+  # Big early-career employers on upstream providers: Amazon and Microsoft are detected from their careers_url (the
+  # same entries the other presets carry); Google reads only with its provider config.
+  - name: "Google"
+    careers_url: https://www.google.com/about/careers/applications/jobs/results/
+    provider: google
+    google:
+      location: "United States"
+      queries: ["software engineer intern", "software engineering intern", "new grad software engineer", "university graduate software engineer"]
+  - name: "Amazon"
+    careers_url: https://www.amazon.jobs
+  - name: "Microsoft"
+    careers_url: https://microsoft.eightfold.ai/careers?domain=microsoft.com
+  - name: "IBM"
+    careers_url: https://www.ibm.com/careers
+    provider: ibm
 assessment_domains:
   - "hackerrank.com"
   - "codesignal.com"

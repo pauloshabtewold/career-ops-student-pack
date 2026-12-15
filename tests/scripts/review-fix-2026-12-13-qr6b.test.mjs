@@ -47,7 +47,7 @@ test('QR1B-1 a bonus, stipend, allowance or relocation range set off by a comma 
   assert.deepEqual(postedRange('The base salary range for this role is $90,000 - $110,000 plus equity.'), { min: 90000, max: 110000, unit: 'year', hourly: false });
   assert.deepEqual(postedRange('The hourly rate for this internship is $40 - $50 per hour, with a housing stipend'), { min: 40, max: 50, unit: 'hour', hourly: true });
   assert.equal(salaryAnswer({ target_range: '$120K - $140K' }, field, { posted: postedRange('Base salary: $90,000 - $110,000. Sign-on bonus (paid after 90 days): $10,000 - $20,000') }), '$110,000');
-  assert.equal(salaryAnswer({ target_range: '$120K - $140K' }, field, { posted: postedRange('Base salary: $150,000 - $170,000, plus equity') }), '$150,000');
+  assert.equal(salaryAnswer({ target_range: '$120K - $140K' }, field, { posted: postedRange('Base salary: $150,000 - $170,000, plus equity') }), '$160,000', 'PD-011: above the target the midpoint');
 });
 
 // QR1B-2

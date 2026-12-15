@@ -4,8 +4,10 @@
 // body text and link targets as text (never opening a link), parses the jobs with lib/shared/alert-parsers.mjs and hands the messages that carried jobs to the inbox step
 // (scripts/inbox.mjs, connector backend, --resolve), so the rows are staged, deduped and resolved to the employer's
 // board exactly as connector mail is; an alert job the inbox step could not resolve to an employer posting goes to
-// Flagged (scripts/merge-post.mjs), where the browser queue asks for the employer posting. At most GMAIL_CAP (10)
-// conversations are read per run, the shared read cap, and the read's ledger row carries the step name alert-mail. Messages with no parsed job are left alone, so LinkedIn's other mail never stages a
+// Flagged (scripts/merge-post.mjs), where the daily run's flagged.mjs auto-resolve looks it up once more through
+// lib/employer-lookup.mjs (the portals.yml board for that company first) and moves a hit to Pending; the rest wait for
+// the browser queue. At most GMAIL_ALERT_CAP (25) conversations are read per run, because alert senders send 15-30
+// digests a day, and the read's ledger row carries the step name alert-mail. Messages with no parsed job are left alone, so LinkedIn's other mail never stages a
 // row. The inbox step's seen-ids file keeps a message from being staged twice.
 // While the read gate is closed for Gmail (readGateOpen with the gmail task) the read is skipped with one line and a
 // recorded skip the browser queue lists; the scheduled inbox pass (Gmail connector) still reads alert mail that day.
@@ -19,15 +21,15 @@ import { createClock } from '../lib/clock.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { readGmail, readProbeRecord, recordSkip } from '../lib/read-runner.mjs';
-import { GMAIL_CAP, readGateOpen } from '../lib/shared/read-runner-core.mjs';
+import { GMAIL_ALERT_CAP, readGateOpen } from '../lib/shared/read-runner-core.mjs';
 import { alertSearchQuery, parseAlertEmail } from '../lib/shared/alert-parsers.mjs';
 import { withTempDir } from '../lib/temp-dir.mjs';
 import { runInbox } from './inbox.mjs';
 
 export const DEFAULT_DAYS = 2;
-// The shared read cap (lib/shared/read-runner-core.mjs GMAIL_CAP). A reached cap is reported, because older alert mail
-// past it is not read that day; --cap can only lower it.
-export const DEFAULT_CAP = GMAIL_CAP;
+// The alert read cap (lib/shared/read-runner-core.mjs GMAIL_ALERT_CAP). A reached cap is reported, because older alert
+// mail past it is not read that day; --cap can only lower it.
+export const DEFAULT_CAP = GMAIL_ALERT_CAP;
 
 // One Gmail search for every alert sender, newer than `days` days, without LinkedIn's message and invitation senders.
 export const alertQuery = (days = DEFAULT_DAYS) => alertSearchQuery(days);
@@ -57,7 +59,7 @@ export async function alertMail({ paths, today, days = DEFAULT_DAYS, cap = DEFAU
     await recordSkip(paths, { id: ALERTS_ID, kind: 'read', query, reason: 'scheduled-reads-off', at: new Date().toISOString() });
     return { read: 0, alerts: 0, dropped: 0, jobs: 0, skipped: 'scheduled-reads-off' };
   }
-  const limit = Math.min(cap, GMAIL_CAP);
+  const limit = Math.min(cap, GMAIL_ALERT_CAP);
   const res = await (deps.read ?? readGmail)({ paths, id: ALERTS_ID, step: 'alert-mail', query, cap: limit, today, say });
   if (!res?.ok) {
     say(`alert-mail: skipped: Gmail read ${res?.reason ?? 'failed'}; alert mail is left to the inbox pass today`);

@@ -10,7 +10,7 @@ import { MAX_BODY_BYTES, parseBoard, readBoard, workdayLocation } from '../../li
 import { loadStudentConfig } from '../../lib/config.mjs';
 import { resolvePaths } from '../../lib/paths.mjs';
 import { parsePipeline } from '../../lib/pipeline-md.mjs';
-import { GMAIL_CAP } from '../../lib/shared/read-runner-core.mjs';
+import { GMAIL_ALERT_CAP, GMAIL_CAP } from '../../lib/shared/read-runner-core.mjs';
 import { DEFAULT_CAP, alertMail } from '../../scripts/alert-mail.mjs';
 import { INSTANT_ALERT_STEPS } from '../../scripts/alert-plan.mjs';
 import { SWEEP_FAMILIES, robotsVetted, runSweep, upstreamFamilies } from '../../scripts/ats-sweep.mjs';
@@ -24,9 +24,11 @@ import { TODAY, jobUrl, line, makeRoot, pipelineText } from '../helpers/script-h
 
 const json = (body, status = 200) => ({ ok: status >= 200 && status < 300, status, json: async () => body, text: async () => JSON.stringify(body) });
 
-test('ISS-15 DIF-014 alert mail reads at most the shared Gmail cap and names its step for the ledger', async () => {
+// PD-021: job-alert searches read up to 25 conversations; other Gmail reads keep GMAIL_CAP.
+test('ISS-15 DIF-014 alert mail reads at most the shared job-alert Gmail cap and names its step for the ledger', async () => {
   assert.equal(GMAIL_CAP, 10);
-  assert.equal(DEFAULT_CAP, GMAIL_CAP);
+  assert.equal(GMAIL_ALERT_CAP, 25);
+  assert.equal(DEFAULT_CAP, GMAIL_ALERT_CAP);
   const r = makeRoot();
   try {
     const paths = resolvePaths({ root: r.root, dataDir: r.data });
@@ -35,7 +37,7 @@ test('ISS-15 DIF-014 alert mail reads at most the shared Gmail cap and names its
     const deps = { config: { chrome_in_schedule: 'yes' }, probe: { result: 'pass', tasks: { gmail: { result: 'pass' } } }, read, say: () => {} };
     await alertMail({ paths, today: '2026-12-08', cap: 50, deps });
     await alertMail({ paths, today: '2026-12-08', deps });
-    assert.deepEqual(asked.map((a) => a.cap), [10, 10]);
+    assert.deepEqual(asked.map((a) => a.cap), [25, 25]);
     assert.ok(asked.every((a) => a.step === 'alert-mail' && !('mode' in a)));
   } finally {
     r.cleanup();

@@ -121,11 +121,11 @@ test('review 2: stale close-out skips rows with live after-apply items, uses the
   assert.deepEqual(due.statusChanges.map((c) => c.num), ['3'], 'only the row with nothing live is closed');
   const noLog = afterApply('due', { store: emptyStore(), nowMs: at, tz: TZ, tracker: [{ num: '9', company: 'Hand Co', status: 'Applied', lastDate: '2026-09-01', fromLog: false }] });
   assert.deepEqual(noLog.statusChanges, [], 'a row with no status history is proposed, not changed');
-  assert.match(noLog.lines.join('\n'), /stale: Hand Co looks stale \(Applied \d+ days\); proposed Discarded, not changed: no status history/);
+  assert.match(noLog.lines.join('\n'), /stale: Hand Co looks stale \(Applied \d+ days\); proposed Rejected \(ghosted\), not changed: no status history/);
   const many = Array.from({ length: 5 }, (_, i) => ({ num: String(20 + i), company: `Old ${i}`, status: 'Applied', lastDate: '2026-09-01', fromLog: true }));
   const mass = afterApply('due', { store: emptyStore(), nowMs: at, tz: TZ, tracker: many });
   assert.deepEqual(mass.statusChanges, [], 'more than stale_max_per_run rows at once are all proposals');
-  assert.equal(mass.lines.filter((l) => /proposed Discarded, not changed: 5 rows look stale at once \(limit 3 a run\)/.test(l)).length, 5);
+  assert.equal(mass.lines.filter((l) => /proposed Rejected \(ghosted\), not changed: 5 rows look stale at once \(limit 3 a run\)/.test(l)).length, 5);
 });
 
 test('review 9: a follow-up is drafted once per step, not again every day', () => {
@@ -226,7 +226,8 @@ test('afterApply interview writes a 1-day and 1-hour reminder event and the prep
   const tracker = [{ num: '7', company: 'Northwind Robotics', role: 'SWE Intern', status: 'Interview', lastDate: '2026-12-09' }, { num: '8', company: 'Old Co', role: 'Analyst', status: 'Applied', lastDate: '2026-10-01', fromLog: true }];
   const due = afterApply('due', { store: done.store, nowMs: later, tz: TZ, name: 'Riley', tracker });
   assert.ok(due.drafts.some((d) => /followup-1\.md$/.test(d.name)), due.lines.join('\n'));
-  assert.deepEqual(due.statusChanges, [{ num: '8', status: 'Discarded', note: 'closed as stale: Applied for 79 days (limit 45); prior status Applied' }]);
+  // PD-014: a stale Applied row closes as Rejected with a ghosted note.
+  assert.deepEqual(due.statusChanges, [{ num: '8', status: 'Rejected', note: 'ghosted: no reply 79 days (Applied, limit 45)' }]);
   const rejected = afterApply('due', { store: done.store, nowMs: later, tz: TZ, tracker: [{ ...tracker[0], status: 'Rejected' }] });
   assert.ok(!rejected.drafts.length, 'no follow-up once the process moved on');
 });

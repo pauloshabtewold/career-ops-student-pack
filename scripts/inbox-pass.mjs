@@ -50,16 +50,34 @@ const OVERFLOW_IDS = 200;
 
 // ---- prompt ----
 
-// The tracker's companies ordered by their latest row date, newest first.
-function recentCompanies(applicationsText, limit) {
+// The statuses whose company still writes back, and how far back a row counts (the personal rule).
+const ACTIVE_STATUSES = new Set(['applied', 'responded', 'assessment', 'interview', 'offer']);
+export const ACTIVE_DAYS = 90;
+
+/**
+ * activeCompanies(applicationsText, today, days) -> the companies the inbox pass searches: tracker rows whose status is
+ * Applied, Responded, Assessment, Interview or Offer and whose date is within the last days, newest first, at most
+ * COMPANY_LIMIT. The columns are read from the tracker's header row.
+ */
+export function activeCompanies(applicationsText, today, days = ACTIVE_DAYS) {
+  const from = new Date(Date.parse(`${today}T00:00:00Z`) - days * DAY_MS).toISOString().slice(0, 10);
+  let cols = null;
   const latest = new Map();
-  for (const raw of applicationsText.split('\n')) {
+  for (const raw of String(applicationsText).split('\n')) {
+    if (!raw.trim().startsWith('|')) continue;
     const cells = raw.trim().replace(/^\||\|$/g, '').split('|').map((c) => c.trim());
-    if (!raw.trim().startsWith('|') || !/^\d+$/.test(cells[0]) || !cells[2]) continue;
-    const key = `${cells[1]}|${cells[0].padStart(6, '0')}`;
-    if (key > (latest.get(cells[2]) ?? '')) latest.set(cells[2], key);
+    if (!cols && cells.some((c) => /^status$/i.test(c))) {
+      const at = (name) => cells.findIndex((c) => c.toLowerCase() === name);
+      cols = { date: at('date'), company: at('company'), status: at('status') };
+      continue;
+    }
+    if (!cols || !/^\d+$/.test(cells[0])) continue;
+    const date = cells[cols.date] ?? '';
+    const company = cells[cols.company] ?? '';
+    if (!company || !ACTIVE_STATUSES.has(String(cells[cols.status] ?? '').toLowerCase()) || !(date >= from && date <= today)) continue;
+    if (date > (latest.get(company) ?? '')) latest.set(company, date);
   }
-  return [...latest].sort((a, b) => b[1].localeCompare(a[1])).slice(0, limit).map(([name]) => name);
+  return [...latest].sort((a, b) => b[1].localeCompare(a[1])).slice(0, COMPANY_LIMIT).map(([name]) => name);
 }
 
 const chunks = (list, n) => Array.from({ length: Math.ceil(list.length / n) }, (_, i) => list.slice(i * n, i * n + n));
@@ -264,7 +282,7 @@ export async function inboxPass({ paths, config, agent, agentPath, today, deadli
     epoch,
     check,
     assessmentDomains: inboxDeps.assessmentDomains ?? loadMerged(config?.presets ?? [])?.assessment_domains ?? [],
-    companies: recentCompanies(existsSync(appsFile) ? readFileSync(appsFile, 'utf8') : '', COMPANY_LIMIT),
+    companies: activeCompanies(existsSync(appsFile) ? readFileSync(appsFile, 'utf8') : '', today),
     skipIds: check ? [] : overflowIds(paths.dataDir),
   });
   const timeout = Math.max(1000, Math.min(AGENT_TIMEOUT_MS, deadline - now()));
@@ -355,6 +373,9 @@ async function stageAndApply({ paths, today, answer, runner, now, last, epoch, i
   }
 }
 
+// The line a failed pass prints, so scripts/scheduled.mjs counts it as a failed step (the exit stays 0).
+export const INBOX_FAILED_LINE = 'inbox pass: failed';
+
 // CLI entry. Exit 0 whatever the pass decides, so a scheduler never retries; --check prints the verdict and exits 1 on failure.
 async function main(argv = process.argv.slice(2), deps = {}) {
   const { flags } = parseArgs(argv, { flags: { agent: 'string', 'agent-path': 'string', deadline: 'int', 'log-file': 'string', check: 'boolean' } });
@@ -390,6 +411,7 @@ async function main(argv = process.argv.slice(2), deps = {}) {
     print(result.ok ? `inbox pass check: ok (${agent}, Gmail read tools only)` : `inbox pass check: failed (${result.reason})`);
     return result.ok ? 0 : 1;
   }
+  if (!result.ok) print(`${INBOX_FAILED_LINE} (${result.reason})`);
   return 0;
 }
 

@@ -43,12 +43,14 @@ const FIVE_EACH = ['# Applications', '', '| # | Date | Company | Role | Score | 
 
 test('M-002-S7 history: groups of 5 or more move the likelihood through the history part; under 5 it stays unknown', () => {
   const picks = rankQueue({ doc: parsePipeline(pipelineText({ pending: PENDING })), config: CONFIG, today: TODAY, applicationsText: FIVE_EACH }).picks;
-  // Data analyst replies 5 of 5 against a base rate of 0.5 (history 5); software 0 of 5 (history 0).
+  // Data analyst replies 5 of 5 against a base rate of 0.5 (history 5); software 0 of 5 (history 0). Each row is an
+  // intern title (early 5) with no posted date (freshness 3).
   assert.deepEqual(picks.map((p) => p.url), [jobUrl(2), jobUrl(1), jobUrl(3)]);
   const by = new Map(picks.map((p) => [p.url, p]));
-  assert.equal(by.get(jobUrl(1)).likelihood, 4, '(0.7 x 4.6 + 0.1 x 0) / 0.8 = 4.0');
-  assert.equal(by.get(jobUrl(3)).likelihood, 3.7, '(0.7 x 4.2 + 0.1 x 0) / 0.8 = 3.7');
-  assert.ok(by.get(jobUrl(2)).likelihood > 4.4, 'the answered group lifts the data row above its fit');
+  assert.equal(by.get(jobUrl(1)).likelihood, 3.8, '0.5 x 4.6 + 0.15 x 5 + 0.25 x 3 + 0.1 x 0 = 3.8');
+  assert.equal(by.get(jobUrl(3)).likelihood, 3.6, '0.5 x 4.2 + 0.15 x 5 + 0.25 x 3 + 0.1 x 0 = 3.6');
   const under = rankQueue({ doc: parsePipeline(pipelineText({ pending: PENDING })), config: CONFIG, today: TODAY, applicationsText: APPS }).picks;
-  assert.deepEqual(under.map((p) => p.likelihood), [4.6, 4.4, 4.2], 'a 4-application group leaves history unknown: the likelihood is the fit');
+  const underBy = new Map(under.map((p) => [p.url, p]));
+  assert.ok(by.get(jobUrl(2)).likelihood > underBy.get(jobUrl(2)).likelihood, 'the answered group lifts the data row above its likelihood with history unknown');
+  assert.deepEqual(under.map((p) => p.likelihood), [4.2, 4.1, 4], 'a 4-application group leaves history unknown: the other parts renormalize over 0.9');
 });

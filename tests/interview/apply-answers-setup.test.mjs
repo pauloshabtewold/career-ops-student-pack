@@ -333,8 +333,9 @@ test('M-001-S19 an unmarked location_filter equal to the template key is replace
     const portals = r.read('portals.yml');
     assert.equal(count(portals, /^location_filter:/gm), 1);
     assert.match(portals, /^[ \t]*# student-pack:start\s+location_filter/m);
-    assert.doesNotMatch(portals, /United States|Canada/);
     const doc = yaml.load(portals);
+    // The template's countries are gone from the filter; a seeded Google entry's own location config (PD-012) is not a filter.
+    assert.doesNotMatch(JSON.stringify(doc.location_filter), /United States|Canada/);
     const allow = doc.location_filter?.allow ?? doc.location_filter;
     for (const loc of answers.locations) assert.ok(JSON.stringify(allow).includes(loc), `location ${loc}`);
   } finally {

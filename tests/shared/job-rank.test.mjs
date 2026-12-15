@@ -31,10 +31,11 @@ test('at most 2 per company, in-process companies held, n caps the list, bench k
   assert.deepEqual(held.map((h) => h.why), ['company in process']);
 });
 
-test('role mix: one role type takes at most half of n while another type is eligible', () => {
+// PD-025: the role-type mix cap is opt-in (rank.role_mix); unset, the list is score order.
+test('role mix: with roleMix 0.5 one role type takes at most half of n while another type is eligible; unset it is off', () => {
   const rows = [1, 2, 3, 4, 5].map((n) => r(n, `S${n}`, 5 - n / 10)).concat([r(6, 'D1', 3, { title: 'Data Analyst' }), r(7, 'D2', 2.9, { title: 'Data Analyst' })]);
-  const { picks } = rankJobs(rows, { n: 4 });
-  assert.deepEqual(urls(picks), [1, 2, 6, 7]);
+  assert.deepEqual(urls(rankJobs(rows, { n: 4, roleMix: 0.5 }).picks), [1, 2, 6, 7]);
+  assert.deepEqual(urls(rankJobs(rows, { n: 4 }).picks), [1, 2, 3, 4]);
   assert.equal(roleType('Software Engineering Intern'), 'software-intern');
   assert.equal(roleType('QA Automation Engineer'), 'test-role');
 });

@@ -5,11 +5,11 @@ Counts only. No company rows, no URLs. The counts come from a manual authoritati
 Audit date: 2026-11-16
 Upstream version: 1.40.0
 
-Every named preset was audited in this run. The education, healthcare and trades-operations presets were added after it and show `-` until the next audit. Seeds added after it carry `unverified: true` and ship disabled until that audit checks their robots.txt and sign-in: 2 in software-cs and 4 in nursing, which their rows count in Seeds but not in the audit columns.
+Every named preset was audited in this run. The education, healthcare and trades-operations presets were added after it and show `-` until the next audit. Seeds added after it carry `unverified: true` and ship disabled until that audit checks their robots.txt and sign-in: 2 in software-cs and 4 in nursing, which their rows count in Seeds but not in the audit columns. The 18 big-employer seeds added to software-cs after it are also counted in Seeds and not yet in the audit columns.
 
 | Preset | Seeds | ok | small | empty | error | no-provider | removed |
 |---|---|---|---|---|---|---|---|
-| software-cs | 103 | 99 | 2 | 0 | 0 | 0 | 0 |
+| software-cs | 121 | 99 | 2 | 0 | 0 | 0 | 0 |
 | mis-business-analytics | 72 | 61 | 1 | 0 | 0 | 10 | 0 |
 | finance-economics | 75 | 68 | 2 | 0 | 0 | 5 | 0 |
 | accounting | 97 | 88 | 0 | 0 | 0 | 9 | 0 |

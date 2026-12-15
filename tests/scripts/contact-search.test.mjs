@@ -75,10 +75,12 @@ test('a scheduled due search needs the acknowledgement, logs before the read, an
   const r = makeRoot({ config: `${OPEN}${ACK}` });
   try {
     const urls = [];
+    // PD-016 keeps only headlines naming the searched company as employer, so each page names the company it was read for.
     const readPage = async ({ url }) => {
       assert.match(r.read('data/action-log.tsv'), /linkedin\.contact_search/, 'logged before the read');
       urls.push(url);
-      return { ok: true, output: LIVE };
+      const company = queue.find((q) => url.includes(encodeURIComponent(q.company)))?.company ?? 'Example Robotics';
+      return { ok: true, output: LIVE.replaceAll('Example Robotics', company) };
     };
     const res = await cli(r, ['due'], { probe: PASS, queue, readPage });
     assert.equal(res.code, 0, res.out);

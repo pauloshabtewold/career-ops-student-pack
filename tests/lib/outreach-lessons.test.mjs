@@ -172,7 +172,8 @@ function styledFixture(r, replied = { 'warm-direct': 8, 'short-call': 1, 'long-r
 const stateOf = (r) => JSON.parse(r.read(`data/${STATE_FILE}`));
 
 // M-002-S3
-test('M-002-S3-gprg a styles ledger adds a Styles section before Lessons, saves the active set and adds a styles summary; readLessons stays lessons only', async () => {
+// PD-013: style auto-narrowing is off in the pack, so every style stays active whatever its reply rate.
+test('M-002-S3-gprg a styles ledger adds a Styles section before Lessons, keeps every style active and adds a styles summary; readLessons stays lessons only', async () => {
   const r = makeRoot();
   try {
     const { actionRows, contactRows } = styledFixture(r);
@@ -182,25 +183,25 @@ test('M-002-S3-gprg a styles ledger adds a Styles section before Lessons, saves 
     assert.equal(calls.length, 0, 'no thread: no model call');
     const text = r.read(`data/${LESSONS_FILE}`);
     assert.ok(text.indexOf('## Styles') >= 0 && text.indexOf('## Styles') < text.indexOf('## Lessons'), text);
-    assert.match(text, /^- short-call: 15 reached, 1 replied \(7%\), 0 asked, 0 referred \(0%\); dropped$/m);
+    assert.match(text, /^- short-call: 15 reached, 1 replied \(7%\), 0 asked, 0 referred \(0%\); active$/m);
     assert.match(text, /^- warm-direct: 15 reached, 8 replied \(53%\), 0 asked, 0 referred \(0%\); active$/m);
     assert.equal(readLessons(r.data), '- Keep openers short.', 'no style line reaches the drafting prompt');
-    assert.deepEqual(stateOf(r).styles, { active: ['warm-direct', 'long-rapport', 'common-ground'], decided: SUNDAY, metric: 'reply' });
-    assert.deepEqual(readActiveStyles(r.data), ['warm-direct', 'long-rapport', 'common-ground']);
-    assert.match(res.line, /; styles: active warm-direct, long-rapport, common-ground; dropped short-call by reply rate; 1 in 5 new contacts still try any style$/);
+    assert.deepEqual(stateOf(r).styles, { active: [...STYLE_IDS], decided: SUNDAY, metric: null });
+    assert.deepEqual(readActiveStyles(r.data), [...STYLE_IDS]);
+    assert.match(res.line, /; styles: all 4 in rotation; styles are never narrowed automatically \(contacts per style: warm-direct 15\/30, short-call 15\/30, long-rapport 15\/30, common-ground 15\/30\)$/);
   } finally {
     r.cleanup();
   }
 });
 
 // M-002-S3: before 21 days the summary says narrowing waits and every style stays in rotation.
-test('M-002-S3-gprg before three weeks the styles summary waits and keeps all four styles', async () => {
+test('M-002-S3-gprg before three weeks the styles summary keeps all four styles and counts contacts per style', async () => {
   const r = makeRoot();
   try {
     mkdirSync(join(r.data, 'outreach'), { recursive: true });
     r.write(`data/${STYLES_FILE}`, 'date\tname\tcompany\tstyle\n2026-11-15\tAvery Example\tCo1 Example\tcommon-ground\n');
     const res = await run(r, { headless: fakeHeadless().headless, actionRows: [act('linkedin.message', 'Avery Example', 'Co1 Example', '2026-11-16')] });
-    assert.match(res.line, /; styles: all 4 in rotation; narrowing waits for 15 contacts per style and 21 days \(warm-direct 0\/15, short-call 0\/15, long-rapport 0\/15, common-ground 1\/15; 14 day\(s\) left\)$/);
+    assert.match(res.line, /; styles: all 4 in rotation; styles are never narrowed automatically \(contacts per style: warm-direct 0\/30, short-call 0\/30, long-rapport 0\/30, common-ground 1\/30\)$/);
     assert.deepEqual(stateOf(r).styles.active, [...STYLE_IDS]);
     assert.equal(stateOf(r).styles.metric, null);
   } finally {

@@ -305,7 +305,7 @@ test('ISS-24 a filled field the plan lacks is EXTRA and blocks a clean table; a 
 
 test('ISS-42 apply-loop.md asks an uncovered field in this form\'s one message, not a batch-wide list', () => {
   const md = mode('apply-loop.md');
-  assert.match(md, /no saved key covers is left blank and asked in this form's one message \(below\), never guessed/);
+  assert.match(md, /a field the plan left blank is asked in this form's one message \(below\), never guessed/);
   assert.doesNotMatch(md, /one list of unanswered fields shown with the batch/);
 });
 

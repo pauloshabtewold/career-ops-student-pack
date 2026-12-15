@@ -6,7 +6,8 @@
 // allows today and stays under run_lock_hours (triageChildTimeoutMs in daily-triage.mjs); it also gets that timeout as
 // --deadline so it ends cleanly before the kill.
 // Usage: scheduled.mjs [--root R] [--data-dir D] [--today YYYY-MM-DD] [--log-file F] [--agent claude|codex] [--agent-path PATH] [--claude PATH] [--check] [--fresh]
-// --fresh is the hourly entry: the zero-token fresh-scan.mjs, then autopilot.mjs --hourly, whose reads (replies, contact
+// --fresh is the hourly entry: the zero-token fresh-scan.mjs, then (under scheduled-discovery-plus-triage, when it added
+// rows) daily-triage.mjs --hourly on at most 20 of them, then autopilot.mjs --hourly, whose reads (replies, contact
 // search) go only through the read runner (lib/read-runner.mjs) while readGateOpen holds; nothing scheduled submits or
 // sends. Both entries set CAREER_OPS_SCHEDULED=1 for themselves and their children, so the browser queue refuses to run
 // and the read runner checks the gate itself.
@@ -27,12 +28,15 @@ import { clearDailyRun, lastSuccess, markDailyRun, missedLine, missedSlots, paus
 import { oneLine, stepErrorText } from '../lib/text.mjs';
 import { appendDigestLines } from '../lib/triage-budget.mjs';
 import { defaultRunner } from '../lib/upstream.mjs';
+import { ping } from '../lib/outreach-ping.mjs';
 import { startSweepIfDue } from './ats-sweep.mjs';
 import { AUTOPILOT_STOPPED_LINE, HOURLY_STOPPED_LINE } from './autopilot.mjs';
 import { effectiveLimits } from './budget.mjs';
-import { TRIAGE_STOPPED_LINE, plannedChunks, triageChildTimeoutMs } from './daily-triage.mjs';
+import { HOURLY_LIMIT, TRIAGE_STOPPED_LINE, plannedChunks, triageChildTimeoutMs } from './daily-triage.mjs';
 import { refreshHealth } from './health-line.mjs';
+import { falseDropSample } from './false-drop-sample.mjs';
 import { FRESH_ALL_FAILED_LINE, FRESH_STOPPED_LINE } from './fresh-scan.mjs';
+import { INBOX_FAILED_LINE } from './inbox-pass.mjs';
 import { PAUSE_FILE } from './schedule.mjs';
 
 const CHILD_TIMEOUT_MS = 60 * 60 * 1000;
@@ -135,15 +139,29 @@ async function dailySteps({ root, packRoot, passThrough, agent, agentPath, claud
   }
   const agentFlags = agentFlagsFor({ agent, agentPath, claude });
   // inbox-pass.mjs reads --agent and --agent-path only, so a schedule with just --claude lets it use the configured agent.
-  if (config?.mailbox?.schedule === 'on') child('inbox-pass.mjs', [...(agentPath ? agentFlags : []), '--deadline', String(Date.now() + INBOX_TIMEOUT_MS - INBOX_DEADLINE_MARGIN_MS)], INBOX_TIMEOUT_MS);
+  if (config?.mailbox?.schedule === 'on') child('inbox-pass.mjs', [...(agentPath ? agentFlags : []), '--deadline', String(Date.now() + INBOX_TIMEOUT_MS - INBOX_DEADLINE_MARGIN_MS)], INBOX_TIMEOUT_MS, [INBOX_FAILED_LINE]);
   if (config?.automation === 'scheduled-discovery-plus-triage') {
     // The deadline is when this wrapper's timeout kills the child. daily-triage stops starting chunks it could not finish
     // by then, because a kill mid-call would lose that chunk's ledger row while the agent kept spending.
     const timeout = triageTimeout({ config, dataDir, today });
     child('daily-triage.mjs', [...agentFlags, '--deadline', String(Date.now() + timeout)], timeout, [TRIAGE_STOPPED_LINE]);
+    // Sundays: the false-drop sample (one call at the triage tier on the triage agent). It runs here and not in daily.mjs,
+    // which makes no model call, and in process rather than as a child, so the daily children stay the same on every
+    // day of the week; its rate lines and any warning go into today's digest after daily.mjs wrote it.
+    if (isSunday(day)) {
+      try {
+        const res = await falseDropSample({ root, dataDir, packRoot, config, today: day });
+        for (const line of res.lines) out(line);
+        if (res.status === 'failed') failed.push({ name: 'false-drop-sample', why: res.lines[0] });
+      } catch (err) {
+        out(`scheduled: false-drop-sample stopped (${stepErrorText(err)})`);
+        failed.push({ name: 'false-drop-sample', why: `false-drop-sample stopped (${stepErrorText(err)})` });
+      }
+    }
   }
   if (runsAutopilot(config)) child('autopilot.mjs', [], CHILD_TIMEOUT_MS, [AUTOPILOT_STOPPED_LINE]);
   failedStepLines({ dataDir, today: day, failed, out });
+  await failurePush({ dataDir, config: config ?? early, count: (daily !== true ? 1 : 0) + failed.length, out });
   try {
     // A run whose daily step or every step stopped did nothing the day needed, so it is not a success: run health
     // reports it and the next run lists this day as missed. Any other failed step leaves the run ok, as personal records
@@ -161,6 +179,17 @@ async function dailySteps({ root, packRoot, passThrough, agent, agentPath, claud
     out(`scheduled: health line not updated (${oneLine(err.message)})`);
   }
   return 0;
+}
+
+// One count-only push per run that had a failed step (a daily stop counts as one), only when outreach.ping is push; with
+// no push configured the digest lines above are all the student gets. A push failure is kept in pings.md by ping().
+async function failurePush({ dataDir, config, count, out }) {
+  if (!count || config?.outreach?.ping !== 'push') return;
+  try {
+    await ping({ dataDir, config, kind: 'failure', line: `${count} scheduled step${count === 1 ? '' : 's'} failed`, count });
+  } catch (err) {
+    out(`scheduled: failure push not sent (${oneLine(err.message)})`);
+  }
 }
 
 // One digest line and one run-log line per failed step, in the personal wording ("daily step <name> failed (<why>)"),
@@ -210,6 +239,31 @@ function stoppedDigest({ dataDir, today, why, out }) {
   }
 }
 
+const isSunday = (day) => new Date(`${day}T00:00:00Z`).getUTCDay() === 0;
+
+// The rows the hourly fresh scan added (fresh-scan.mjs prints `fresh-scan: N new row(s)`; it has run the free rules on
+// them already), or 0.
+export const freshAdded = (text) => Number(/^fresh-scan: (\d+) new row/m.exec(String(text ?? ''))?.[1] ?? 0);
+export const HOURLY_TRIAGE_TIMEOUT_MS = 30 * 60 * 1000;
+
+// Hourly triage of the rows the fresh scan just added: at most HOURLY_LIMIT (20), newest first, counted against today's
+// triage_budget.daily (daily-triage.mjs --hourly). Only under automation scheduled-discovery-plus-triage; otherwise one
+// digest line says why it was skipped. daily-triage takes the .student-triage lock with no wait and says so when another
+// triage holds it, and writes its own digest line when today's budget is spent.
+export async function hourlyTriage({ added, root, dataDir, child, out, load = loadStudentConfig, today = null }) {
+  if (!added) return 'none';
+  const config = await load({ root }).catch(() => null);
+  if (config?.automation !== 'scheduled-discovery-plus-triage') {
+    const day = today ?? createClock({ timezone: config?.timezone }).today();
+    const line = `hourly triage skipped: automation is ${config?.automation ?? 'unset'}, not scheduled-discovery-plus-triage; ${added} new row(s) wait for triage`;
+    appendDigestLines({ dataDir, today: day, heading: 'Daily triage', lines: [line] });
+    out(`scheduled: ${line}`);
+    return 'skipped';
+  }
+  child('daily-triage.mjs', ['--hourly', '--limit', String(HOURLY_LIMIT), '--deadline', String(Date.now() + HOURLY_TRIAGE_TIMEOUT_MS)], [TRIAGE_STOPPED_LINE], HOURLY_TRIAGE_TIMEOUT_MS);
+  return 'ran';
+}
+
 // The hourly entry: the fresh-jobs scan, then autopilot.mjs --hourly (the reply watch, which drafts only, and the
 // contact search), both reading only through the read runner when readGateOpen. It exits 0 without work while paused.
 // Each run is recorded in data/student-runs.tsv with kind fresh, which the daily missed-slot check never counts; a
@@ -229,17 +283,20 @@ export async function freshRun({ root, packRoot, passThrough, dataDir = resolveP
   // board failed, or a scan or hourly read that stopped. Both children exit 0 on those, so their output decides; an
   // outage recorded as ok would hide it from run health (FRESH_FAIL_RUN).
   let failed = false;
-  const child = (script, extra, failLines) => {
+  const child = (script, extra, failLines, timeout = CHILD_TIMEOUT_MS) => {
     try {
-      const text = String(runner(process.execPath, [join(packRoot, 'scripts', script), ...extra, ...passThrough], { cwd: root, timeout: CHILD_TIMEOUT_MS }) ?? '');
+      const text = String(runner(process.execPath, [join(packRoot, 'scripts', script), ...extra, ...passThrough], { cwd: root, timeout }) ?? '');
       if (text.trim()) out(text.trimEnd());
       if (text.split('\n').some((l) => failLines.some((f) => l.startsWith(f)))) failed = true;
+      return text;
     } catch (err) {
       failed = true;
       out(`scheduled: ${script} stopped (${stepErrorText(err)})`);
+      return '';
     }
   };
-  child('fresh-scan.mjs', [], [FRESH_ALL_FAILED_LINE, FRESH_STOPPED_LINE]);
+  const scan = child('fresh-scan.mjs', [], [FRESH_ALL_FAILED_LINE, FRESH_STOPPED_LINE]);
+  await hourlyTriage({ added: freshAdded(scan), root, dataDir, child, out });
   child('autopilot.mjs', ['--hourly'], [HOURLY_STOPPED_LINE]);
   try {
     await recordRun(dataDir, { start, end: new Date().toISOString(), kind: 'fresh', status: failed ? 'failed' : 'ok' });

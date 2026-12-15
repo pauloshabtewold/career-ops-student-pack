@@ -24,6 +24,7 @@ import { pipelineState, readSetupState, setupComplete } from './setup-flow.mjs';
 import { recheckLine, weeklyRecheck } from './fail-audit.mjs';
 
 const MAX_LINES = 6;
+export const MANUAL_LINE = 'automation is manual: no daily finding runs; say "turn on scheduled discovery"';
 const OFFLINE_LINE = 'update check skipped (offline)';
 const UNREACHABLE_RE = /could not reach|unreachable|update check (skipped|failed)/i;
 const NETWORK_CODES = new Set(['ETIMEDOUT', 'ENOTFOUND', 'ECONNREFUSED', 'ECONNRESET', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH']);
@@ -128,7 +129,10 @@ export async function sessionStart({ root, packRoot, dataDir = resolvePaths({ ro
   if (problem) tail = ['CONFIG: config/student.yml does not load (the config problem line names it); ask the student to fix that line in the file, then run session-start again. Do not start the interview over it'];
   else if (!config || !config.onboarding.complete) tail = ['INTERVIEW: run student/interview/interview.md before anything else'];
   else {
-    if (config.automation === 'manual') lines.push(...(await manualRecheck({ root, dataDir, config })));
+    if (config.automation === 'manual') {
+      // Manual runs no daily finding at all, so each session says so once; the student may have chosen it on purpose.
+      lines.push(MANUAL_LINE, ...(await manualRecheck({ root, dataDir, config })));
+    }
     const on = t14On ?? isOn('T14', { overrides: readOverrides(root) });
     tail = [`outreach=${config.switches.outreach} handshake=${config.switches.handshake}`, ...guidedLines({ dataDir, root, t14On: on, oneLine: true })];
   }

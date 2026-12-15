@@ -30,17 +30,18 @@ test('legacy-M-003-S13 legacy-M-002-S6 sends at most triage_daily untriaged rows
       flagged: [line(jobUrl(6), 'Example Robotics', 'Data Intern')],
     },
     async (r) => {
-      const out = ['Here is my review.', verdict('PASS', jobUrl(1), '4.2'), verdict('FAIL', jobUrl(2), '1.0', 'wrong field'), verdict('PASS', jobUrl(4), '4.9')].join('\n');
+      // pickOrder sends equal-date rows later file position first: rows 4, 3 and 2.
+      const out = ['Here is my review.', verdict('PASS', jobUrl(4), '4.2'), verdict('FAIL', jobUrl(2), '1.0', 'wrong field'), verdict('PASS', jobUrl(1), '4.9')].join('\n');
       const { runner, calls } = makeRunner(r, { claude: () => out });
       await dailyTriage({ ...args(r), runner });
       assert.equal(calls.claude.length, 1);
-      assert.deepEqual([...sentUrls(calls.claude[0].opts.input)].sort(), [jobUrl(1), jobUrl(2), jobUrl(3)].sort());
+      assert.deepEqual([...sentUrls(calls.claude[0].opts.input)].sort(), [jobUrl(2), jobUrl(3), jobUrl(4)].sort());
       const pipeline = r.read('data/pipeline.md');
       const pend = rowsOf(pipeline, 'Pending');
-      assert.equal(pend.find((x) => x.url === jobUrl(1)).notes.get('triage'), '4.2');
+      assert.equal(pend.find((x) => x.url === jobUrl(4)).notes.get('triage'), '4.2');
       assert.deepEqual(urlsOf(pipeline, 'Skipped'), [jobUrl(2)]);
       assert.equal(pend.find((x) => x.url === jobUrl(3)).notes.has('triage'), false, 'unanswered row stays untriaged');
-      assert.equal(pend.find((x) => x.url === jobUrl(4)).notes.has('triage'), false, 'unsent url verdict is not applied');
+      assert.equal(pend.find((x) => x.url === jobUrl(1)).notes.has('triage'), false, 'unsent url verdict is not applied');
       const digest = r.read(digestFile(r));
       assert.ok(countIs(digest, 'triaged', 2), digest);
       assert.ok(countIs(digest, 'passed', 1), digest);
@@ -205,17 +206,21 @@ test('legacy-M-002-S25 M-002-S2 claude starts from the --claude path in an empty
   }));
 
 // legacy-M-002-S25
-test('legacy-M-002-S25 standard spend tier uses sonnet and a missed fetch falls back to title and company', () =>
-  withRoot({ pending: [line(jobUrl(1), 'Sample Labs', 'Backend Intern', 'Remote', 'src=handshake')] }, async (r) => {
-    const miss = () => {
-      throw new Error('fetch failed');
+test('legacy-M-002-S25 standard spend tier uses sonnet, and a missed fetch gets no model call and is marked fit unknown', () =>
+  withRoot({ pending: [line(jobUrl(1), 'Sample Labs', 'Backend Intern', 'Remote', 'src=handshake'), line(jobUrl(2), 'Example Robotics', 'Data Intern', 'Remote', 'src=handshake')] }, async (r) => {
+    const fetch = (url) => {
+      if (url === jobUrl(1)) throw new Error('fetch failed');
+      return `Posting text for ${url}`;
     };
-    const { runner, calls } = makeRunner(r, { fetch: miss });
+    const { runner, calls } = makeRunner(r, { fetch });
     await dailyTriage({ ...args(r), runner });
+    assert.equal(calls.claude.length, 1);
     const c = calls.claude[0];
     assert.deepEqual(c.args, claudeArgs('sonnet'));
-    assert.match(c.opts.input, /Sample Labs/);
-    assert.match(c.opts.input, /Backend Intern/);
+    assert.match(c.opts.input, /Example Robotics/);
+    assert.doesNotMatch(c.opts.input, /Sample Labs/);
+    const row = rowsOf(r.read('data/pipeline.md'), 'Pending').find((x) => x.url === jobUrl(1));
+    assert.equal(row.notes.get('reason'), 'fit unknown (no job text)');
   }));
 
 // legacy-M-002-S26
@@ -386,14 +391,14 @@ test('M-002-S5 error: neither line holds the row with no cache row; a TRIAGE-onl
     assert.equal(row(2).notes.get('reason'), 'solid data fit');
     assert.equal(row(2).notes.has('missing'), false);
     // coverage (2 x met + 1 x missing) / 3 x 5 = 3.33, evidence 5 (a number, a shipped verb, a current entry), level 5
-    // (the posting states no years, degree or senior title): (0.35 x 3.33 + 0.15 x 5 + 0.2 x 5) / 0.7 = 4.2
-    assert.equal(row(3).notes.get('triage'), '4.2', 'the REQS line decides');
+    // (the posting states no years, degree or senior title): (0.3 x 3.33 + 0.1 x 5 + 0.1 x 5) / 0.5 = 4.0
+    assert.equal(row(3).notes.get('triage'), '4.0', 'the REQS line decides');
     assert.equal(row(3).notes.get('reason'), 'strong Python fit');
     assert.equal(row(3).notes.get('missing'), 'Tableau');
     const cache = await loadCache(r.data);
     assert.equal(cache.has(urlKey(jobUrl(1))), false, 'no cache row for the held posting');
     assert.match(cache.get(urlKey(jobUrl(2))).verdict, /^TRIAGE: PASS \| .* \| 4\.0\/5 \| solid data fit$/);
-    assert.match(cache.get(urlKey(jobUrl(3))).verdict, /\| 4\.2\/5 \| strong Python fit missing: Tableau$/);
+    assert.match(cache.get(urlKey(jobUrl(3))).verdict, /\| 4\.0\/5 \| strong Python fit missing: Tableau$/);
     assert.ok(countIs(r.read(digestFile(r)), 'ignored', 1), r.read(digestFile(r)));
   }));
 

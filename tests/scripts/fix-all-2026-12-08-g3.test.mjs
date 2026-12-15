@@ -26,7 +26,7 @@ test('ISS-26 an undated LinkedIn row gets the aggregator penalty and scores belo
   const agg = freshnessPart({ aggregator: isAggregator('https://www.linkedin.com/jobs/view/4100000001/') });
   assert.equal(agg.known, true, 'an aggregator page alone makes the part known');
   assert.equal(agg.value, 2, 'undated: 3, less 1 for the aggregator');
-  assert.deepEqual(freshnessPart({ aggregator: false }), { value: null, known: false }, 'an undated employer row stays unknown');
+  assert.deepEqual(freshnessPart({ aggregator: false }), { value: 3, known: true }, 'an undated employer row scores the fixed unknown-age value 3 (PD-003)');
   assert.equal(freshnessPart({ ageDays: 2, aggregator: true }).value, freshnessPart({ ageDays: 2 }).value - 1, 'a dated row keeps the same penalty');
 });
 

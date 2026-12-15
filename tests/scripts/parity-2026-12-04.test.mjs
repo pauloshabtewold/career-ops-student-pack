@@ -154,7 +154,12 @@ test('parity: contact-search due searches queued companies with no contact, skip
   try {
     const reads = [];
     const out = [];
-    const readPage = async ({ url }) => (reads.push(url), { ok: true, output: ['Riley Sample • 2nd', 'University Recruiter'].join('\n') });
+    // PD-016 keeps only headlines naming the searched company as employer, so each page names the company it was read for.
+    const readPage = async ({ url }) => {
+      reads.push(url);
+      const company = queue.find((q) => url.includes(encodeURIComponent(q.company)))?.company ?? '';
+      return { ok: true, output: ['Riley Sample • 2nd', `University Recruiter at ${company}`].join('\n') };
+    };
     const code = await contactMain(['due', '--root', r.root, '--data-dir', r.data, '--today', '2026-12-03'], { say: (l) => out.push(l), nowFn: () => new Date(nowMs), probe: PASS, readPage, queue: queue.slice(0, 5) });
     assert.equal(code, 0, out.join('\n'));
     assert.equal(reads.length, 3, 'three people searches an hour');

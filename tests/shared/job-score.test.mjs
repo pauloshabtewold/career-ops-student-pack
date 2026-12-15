@@ -82,10 +82,12 @@ test('M-002-S4 normal: a REQS line becomes the TRIAGE line with the fit score an
   assert.equal(answer.reqs.length, 5);
   const r = scorePosting({ url: URL1, location: 'Remote', text: '' }, answer, opts());
   // coverage: required weigh 2: Python met 2, SQL 0, Go (uncited id) 0; preferred Tableau 0, Spark 0 -> 2/8 of 5 = 1.25.
-  // evidence: the one cited bullet has a number, a used-by result and is current: 2 + 1.5 + 1 + 0.5 = 5.
+  // evidence: the one cited bullet has a used-by result and is current, and "3 teams" is no metric (PD-003 needs a
+  // percent, a dollar amount or a 2+ digit number): 2 + 1 + 0.5 = 3.5.
   const coverage = likelihood.coveragePart(answer.reqs, BANK.map((b) => b.id));
   assert.equal(coverage.value, 1.25);
-  const expected = Math.round(((0.35 * 1.25 + 0.15 * 5) / 0.5) * 10) / 10;
+  const W = likelihood.WEIGHTS;
+  const expected = Math.round(((W.coverage * 1.25 + W.evidence * 3.5) / (W.coverage + W.evidence)) * 10) / 10;
   assert.equal(r.score, expected);
   assert.equal(r.line, `TRIAGE: PASS | ${URL1} | ${expected.toFixed(1)}/5 | strong Python fit missing: SQL / Go / Tableau`);
   assert.deepEqual(r.missing, ['SQL', 'Go', 'Tableau']);
@@ -123,8 +125,8 @@ test('M-002-S5 error: a legacy TRIAGE answer scores exactly its fit and reason w
   assert.deepEqual(plain.tiebreak, { pay: 5, location: 5 }, 'pay and location are tie-break values');
   const level = { ownYears: 0, requiredYears: 2, degree: null, requiredDegree: null, seniorityAbove: false };
   const withLevel = scorePosting({ url: URL1, location: 'Remote', text: '' }, legacy, opts({ level }));
-  // level: 5 - 1.5 x 2 years = 2; (0.35 x 4 + 0.20 x 2) / 0.55 = 3.27.
-  assert.equal(withLevel.score, 3.3);
+  // level: 5 - 1.5 x 2 years = 2; PD-003 weights: (0.30 x 4 + 0.10 x 2) / 0.40 = 3.5.
+  assert.equal(withLevel.score, 3.5);
   assert.doesNotMatch(withLevel.line, /missing:/);
 });
 
@@ -233,10 +235,11 @@ test('M-002 fix 6: a long reason is cut so the three missing requirements stay w
 
 test('M-002 fix 8: a REQS answer on a posting that states no level scores level 5; a legacy answer keeps its fit exact', () => {
   const answer = readAnswer(reqsLine(URL1, { verdict: 'PASS', reqs: [{ text: 'Python', required: true, status: 'met', bullet: 'b0000000001' }, { text: 'Go', required: true, status: 'missing' }], reason: 'fit', pay: null }));
-  // coverage 2.5, evidence 5 (number, built, current), level 5: (0.35 x 2.5 + 0.15 x 5 + 0.2 x 5) / 0.7 = 3.75
-  assert.equal(scorePosting({ url: URL1, text: 'Posting text.' }, answer, opts()).score, 3.8);
-  // with no posting text the level stays unknown: (0.35 x 2.5 + 0.15 x 5) / 0.5 = 3.25
-  assert.equal(scorePosting({ url: URL1, text: '' }, answer, opts()).score, 3.3);
+  // coverage 2.5, evidence 3.5 (built, current; "3 teams" is no metric under PD-003), level 5, PD-003 weights:
+  // (0.30 x 2.5 + 0.10 x 3.5 + 0.10 x 5) / 0.5 = 3.2
+  assert.equal(scorePosting({ url: URL1, text: 'Posting text.' }, answer, opts()).score, 3.2);
+  // with no posting text the level stays unknown: (0.30 x 2.5 + 0.10 x 3.5) / 0.4 = 2.75
+  assert.equal(scorePosting({ url: URL1, text: '' }, answer, opts()).score, 2.8);
   const legacy = readAnswer(`TRIAGE: PASS | ${URL1} | 4.0/5 | solid fit`);
   const l = scorePosting({ url: URL1, text: 'Posting text.' }, legacy, opts());
   assert.equal(l.score, 4);

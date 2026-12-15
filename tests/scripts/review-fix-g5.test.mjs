@@ -61,6 +61,8 @@ test('S-07 setup completes for automation: manual when no schedule job is instal
   const r = makeRoot({ config: 'automation: manual\nonboarding:\n  complete: true\npresets:\n  - software-cs\n' });
   try {
     r.write('cv.md', '# Jordan Testwell\n\njordan.testwell@example.com\n\n## Experience\n- Intern, Example Robotics, 2025\n');
+    // PD-018: manual stays manual only when the interview recorded it; an unanswered default becomes scheduled-discovery.
+    r.write('data/interview-answers.json', JSON.stringify({ automation: 'manual' }));
     const lines = [];
     let scheduleCalls = 0;
     const deps = {

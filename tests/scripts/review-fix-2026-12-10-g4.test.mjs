@@ -59,16 +59,17 @@ test('OU-04 an unconfirmed LinkedIn referral ask (linkedin.pending) carries ask=
 
 // ---- OU-08 ----
 
-test('OU-08 planDay drafts no connect for a 1st-degree search result: the next person gets it and the skip says why', () => {
+test('OU-08 planDay drafts no connect for a 1st-degree search result: under PD-032 that contact gets a same-day opener instead', () => {
   const queue = [{ company: 'Co8 Example', title: 'Software Engineering Intern', url: 'https://boards.greenhouse.io/co8/jobs/4000008' }];
   const firstDegree = { company: 'Co8 Example', name: 'Fay Connected', headline: 'Software Engineer II at Co8 Example', degree: 1, mutual: 9, source: 'known' };
   const second = { company: 'Co8 Example', name: 'Sol Second', headline: 'Software Engineer I at Co8 Example', degree: 2, mutual: 3 };
   const plan = (found) => planDay({ queue, found, records: [], config: { daily_target: 2 }, nowMs: Date.parse('2026-03-10T15:00:00Z'), limits: { connect: 4, message: 10, email: 10 } });
   const both = plan([firstDegree, second]);
-  assert.deepEqual(both.jobs.map((j) => [j.contact.name, j.kind]), [['Sol Second', 'connect']]);
-  assert.ok(both.skipped.some((x) => x.company === 'Co8 Example' && /Fay Connected is already a 1st-degree connection/.test(x.reason)), JSON.stringify(both.skipped));
+  assert.deepEqual(both.jobs.map((j) => [j.contact.name, j.kind]), [['Fay Connected', 'same-day']], 'the 1st-degree contact gets the opener and no connect is drafted');
+  assert.ok(!both.skipped.some((x) => /already a 1st-degree connection/.test(x.reason)), JSON.stringify(both.skipped));
   const only = plan([firstDegree]);
-  assert.deepEqual(only.jobs, [], 'no connect for the only person found, who is already connected');
+  assert.deepEqual(only.jobs.map((j) => [j.contact.name, j.kind]), [['Fay Connected', 'same-day']], 'the only person found, already connected, gets an opener');
+  assert.ok(!only.skipped.some((x) => /already a 1st-degree connection/.test(x.reason)), JSON.stringify(only.skipped));
 });
 
 // ---- OU-03 / OU-11 ----

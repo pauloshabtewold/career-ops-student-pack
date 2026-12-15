@@ -26,15 +26,44 @@ import { lower } from '../lib/outreach-state.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { readPage, readProbeRecord } from '../lib/read-runner.mjs';
 import { readGateOpen } from '../lib/shared/read-runner-core.mjs';
-import { readTsv, writeTsvAtomic } from '../lib/tsv.mjs';
+import { readTsv, writeAtomic, writeTsvAtomic } from '../lib/tsv.mjs';
 import { SOURCES, isEmail } from '../lib/shared/email-address.mjs';
-import { pageFromHtml } from '../lib/shared/linkedin-guard.mjs';
-import { rankContacts } from '../lib/shared/outreach-plan.mjs';
+import { pageFromHtml, splitFrame } from '../lib/shared/linkedin-guard.mjs';
+import { atCompany, companyIdFrom, laneSearch, rankContacts } from '../lib/shared/outreach-plan.mjs';
 import { evaluate } from './budget.mjs';
 import { guardSkip, linkedinGate, observeLinkedIn } from './linkedin-guard.mjs';
 import { FOUND_FILE, FOUND_HEADER, loadQueue } from './outreach-day.mjs';
 
 export const SEARCH_ACTION = 'linkedin.contact_search';
+
+// One lane search per company: university recruiter OR software engineer OR the student's school (outreach.school, when
+// set), at that company; only people whose headline names the company as employer are kept, page 2 is read only when
+// page 1 has nobody in a lane there, and a company gets at most COMPANY_READS_PER_DAY reads a local day
+// (data/contact-search-reads.tsv). Company ids learned from result links are kept in data/linkedin-company-ids.json.
+export const COMPANY_READS_PER_DAY = 2;
+export const READS_FILE = 'contact-search-reads.tsv';
+const READS_HEADER = ['date', 'company', 'page'];
+export const COMPANY_IDS_FILE = 'linkedin-company-ids.json';
+export const NO_SCHOOL_LINE = 'alumni lane skipped: no school set';
+
+const readIds = (dataDir) => {
+  try {
+    return JSON.parse(readFileSync(join(dataDir, COMPANY_IDS_FILE), 'utf8'));
+  } catch {
+    return {};
+  }
+};
+const saveId = (dataDir, company, id) => {
+  const ids = readIds(dataDir);
+  if (ids[lower(company)] !== id) writeAtomic(join(dataDir, COMPANY_IDS_FILE), `${JSON.stringify({ ...ids, [lower(company)]: id }, null, 2)}\n`);
+};
+// The reads a company had on a local day, from data/contact-search-reads.tsv.
+export const readsToday = async (dataDir, company, today) => (await readTsv(join(dataDir, READS_FILE))).rows.filter((r) => r.date === today && lower(r.company) === lower(company)).length;
+const logRead = async (dataDir, company, today, page) => {
+  const file = join(dataDir, READS_FILE);
+  const rows = existsSync(file) ? (await readTsv(file)).rows : [];
+  return writeTsvAtomic(file, READS_HEADER, [...rows, { date: today, company, page: String(page) }]);
+};
 
 export const peopleSearchUrl = (company, words = '') => `https://www.linkedin.com/search/results/people/?keywords=${encodeURIComponent(`${words} ${company}`.trim())}&origin=GLOBAL_SEARCH_HEADER`;
 
@@ -103,7 +132,8 @@ export const sessionSearchLine = (company) => `contact-search: LinkedIn reads in
 async function cmdSearch({ paths, config, flags, now, today, deps, say, viaDue = false }) {
   if (!flags.company) throw new UsageError('search needs --company');
   let text;
-  const url = peopleSearchUrl(flags.company);
+  const school = config.outreach?.school ?? '';
+  if (!String(school).trim()) say(`contact-search: ${NO_SCHOOL_LINE}`);
   if (!flags.file && !viaDue) {
     say(sessionSearchLine(flags.company));
     return 3;
@@ -124,16 +154,50 @@ async function cmdSearch({ paths, config, flags, now, today, deps, say, viaDue =
       say(`contact-search: ${gate.reason}. Use: contact-search.mjs web --company "${flags.company}"`);
       return 3;
     }
+    let people = [];
+    for (let pageNo = 1; pageNo <= COMPANY_READS_PER_DAY; pageNo += 1) {
+      if ((await readsToday(paths.dataDir, flags.company, today)) >= COMPANY_READS_PER_DAY) {
+        say(`contact-search: ${flags.company} already had ${COMPANY_READS_PER_DAY} people-search reads today; next read tomorrow`);
+        return pageNo > 1 ? 0 : 4;
+      }
+      const url = laneSearch(flags.company, { school, companyId: readIds(paths.dataDir)[lower(flags.company)] ?? null, page: pageNo });
+      const res = await readOnePage({ paths, config, url, now, today, deps, say, company: flags.company });
+      if (res.code !== 0) return res.code;
+      await logRead(paths.dataDir, flags.company, today, pageNo);
+      const learned = companyIdFrom(res.text, flags.company);
+      if (learned) saveId(paths.dataDir, flags.company, learned);
+      people = atCompany(parsePeople(res.text, flags.company), flags.company);
+      // Page 2 only when page 1 has nobody in a lane at the company.
+      if (rankContacts(people, { school }).length) break;
+    }
+    say(`contact-search: ${people.length} people read at ${flags.company}`);
+    return 0;
+  }
+  const people = atCompany(parsePeople(text, flags.company), flags.company);
+  const ranked = rankContacts(people, { school });
+  await saveFound(paths.dataDir, people.map((p) => ({ ...p, source: 'linkedin' })), today);
+  if (flags.json) say(JSON.stringify(ranked));
+  else {
+    say(`contact-search: ${people.length} people read at ${flags.company}, ${ranked.length} in the outreach lanes`);
+    ranked.forEach((c, i) => say(`${i + 1}. ${c.name} | ${c.kind} | ${c.headline}${c.mutual ? ` | ${c.mutual} mutual` : ''}`));
+  }
+  return 0;
+}
+
+// One people-search read under the hourly budget: { code: 0, text } or { code } when it was not read.
+async function readOnePage({ paths, config, url, now, today, deps, say, company }) {
+  const flags = { company };
+  {
     const history = await readActionLog(join(paths.dataDir, 'action-log.tsv'));
     const args = { target: 'contact-search', company: flags.company };
     const verdict = evaluate({ action: SEARCH_ACTION, args, history, config, session: 'contact-search', now });
     if (verdict.status === 'wait') {
       say(`contact-search: hourly LinkedIn search limit; earliest ${verdict.earliest}`);
-      return 4;
+      return { code: 4 };
     }
     if (verdict.status !== 'ok') {
       say(`contact-search: ${verdict.reason}`);
-      return 3;
+      return { code: 3 };
     }
     // Logged before the read, so a read that fails still uses its place in the hour.
     await appendAction(join(paths.dataDir, 'action-log.tsv'), { ts: now.toISOString(), date: today, session: 'contact-search', action: SEARCH_ACTION, target: 'contact-search', company: flags.company, approval: '', detail: '' });
@@ -142,26 +206,16 @@ async function cmdSearch({ paths, config, flags, now, today, deps, say, viaDue =
       // Every failed read goes to the guard: a sign-in page pauses LinkedIn jobs, a CAPTCHA stops them for the day.
       await guardSkip({ paths, config, reason: res?.reason, url, now, today, deps });
       say(`contact-search: LinkedIn page not read (skipped: ${res?.reason ?? 'error'}; the browser queue lists it)`);
-      return 7;
+      return { code: 7 };
     }
     const { finishPeople } = await import('../lib/linkedin-read.mjs');
     const done = await finishPeople({ paths, config, output: res.output, company: flags.company, url, now, today, deps });
     if (done.mode !== 'run') {
       say(`contact-search: LinkedIn showed a ${done.state} page; LinkedIn jobs are ${done.mode}`);
-      return 3;
+      return { code: 3 };
     }
-    say(`contact-search: ${done.read} people read at ${flags.company}`);
-    return 0;
+    return { code: 0, text: splitFrame(res.output, url).text };
   }
-  const people = parsePeople(text, flags.company);
-  const ranked = rankContacts(people, { school: config.outreach?.school ?? '' });
-  await saveFound(paths.dataDir, people.map((p) => ({ ...p, source: 'linkedin' })), today);
-  if (flags.json) say(JSON.stringify(ranked));
-  else {
-    say(`contact-search: ${people.length} people read at ${flags.company}, ${ranked.length} in the outreach lanes`);
-    ranked.forEach((c, i) => say(`${i + 1}. ${c.name} | ${c.kind} | ${c.headline}${c.mutual ? ` | ${c.mutual} mutual` : ''}`));
-  }
-  return 0;
 }
 
 // Web-search queries for the same lanes, for when LinkedIn cannot be read.

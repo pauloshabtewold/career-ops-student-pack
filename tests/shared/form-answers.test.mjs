@@ -247,7 +247,8 @@ test('salaryAnswer picks the part of a per-track target for the job track, and a
   assert.equal(salaryAnswer({ target_range: '$85K-100K' }, { type: 'text' }, { intern: true }), '$85K-100K', 'a one-part target is unchanged');
 });
 
-test('salaryAnswer moves the target into the posting range: max when the range is lower, min when it is higher', () => {
+// PD-011: a posted range starting above the target is answered with its midpoint, rounded to the posting's unit.
+test('salaryAnswer moves the target into the posting range: max when the range is lower, the midpoint when it is higher', () => {
   const comp = { target_range: '$45/hr (internship); $130K base (new grad)' };
   const field = { label: 'Desired pay', type: 'text' };
   assert.deepEqual(postedRange('Base pay range: $110,000 - $125,000 per year'), { min: 110000, max: 125000, unit: 'year', hourly: false });
@@ -259,13 +260,13 @@ test('salaryAnswer moves the target into the posting range: max when the range i
   assert.equal(postedRange('Internet allowance: $50 - $100 per month.'), null);
   assert.equal(postedRange('Pay $25 to 30 years experience'), null);
   assert.equal(salaryAnswer(comp, field, { intern: false, posted: postedRange('$110,000 - $125,000') }), '$125,000');
-  assert.equal(salaryAnswer(comp, field, { intern: false, posted: postedRange('$140K\u2013$180K') }), '$140,000');
-  assert.equal(salaryAnswer(comp, { type: 'number' }, { intern: false, posted: postedRange('$140K to $180K') }), '140000');
+  assert.equal(salaryAnswer(comp, field, { intern: false, posted: postedRange('$140K\u2013$180K') }), '$160,000');
+  assert.equal(salaryAnswer(comp, { type: 'number' }, { intern: false, posted: postedRange('$140K to $180K') }), '160000');
   // A range that holds the target, or one in the other unit, keeps the target as written.
   assert.equal(salaryAnswer(comp, field, { intern: false, posted: postedRange('$120,000 to $150,000') }), '$130K base (new grad)');
   assert.equal(salaryAnswer(comp, field, { intern: false, posted: postedRange('$30/hr - $40/hr') }), '$130K base (new grad)');
   assert.equal(salaryAnswer(comp, field, { intern: true, posted: postedRange('$30/hr - $40/hr') }), '$40/hr');
-  assert.equal(salaryAnswer(comp, field, { intern: true, posted: postedRange('$50 - $60 per hour') }), '$50/hr');
+  assert.equal(salaryAnswer(comp, field, { intern: true, posted: postedRange('$50 - $60 per hour') }), '$55/hr');
 });
 
 test('postedRange skips ranges that are not the base pay, and salaryAnswer keeps other currencies and units', () => {

@@ -25,6 +25,9 @@ const SHIPPED_SOURCES = {
 
 // Current ATS board URL shapes: Greenhouse job-boards host, Ashby, Lever.
 const BOARD_URL = /^https:\/\/(job-boards(\.eu)?\.greenhouse\.io|jobs\.ashbyhq\.com|jobs(\.eu)?\.lever\.co)\/[A-Za-z0-9_.-]+\/?$/;
+// PD-012: big early-career employers on Workday boards, and on hosts upstream detects from the URL (amazon.jobs, an
+// Eightfold tenant); a seed that names its provider points at that provider's listing page.
+const BIG_EMPLOYER_URL = /^https:\/\/([a-z0-9-]+\.wd\d+\.myworkdayjobs\.com\/[A-Za-z0-9_-]+|www\.amazon\.jobs|[a-z0-9-]+\.eightfold\.ai\/careers\?domain=[a-z0-9.-]+)$/;
 
 // M-009-S1
 test('M-009-S1 software-cs validates with 50 to 150 seed employers, each with name and careers_url', () => {
@@ -35,7 +38,7 @@ test('M-009-S1 software-cs validates with 50 to 150 seed employers, each with na
   for (const [i, e] of seeds.entries()) {
     assert.ok(e.name && e.careers_url, `seed ${i}`);
     // The unverified hackernews and builtin seeds name their provider and point at a listing page, not an ATS board.
-    assert.match(e.careers_url, UNVERIFIED_PROVIDERS.includes(e.provider) ? /^https:\/\// : BOARD_URL, `seed ${i} ${e.name}`);
+    assert.match(e.careers_url, UNVERIFIED_PROVIDERS.includes(e.provider) || e.provider ? /^https:\/\// : new RegExp(`${BOARD_URL.source}|${BIG_EMPLOYER_URL.source}`), `seed ${i} ${e.name}`);
   }
 });
 

@@ -143,17 +143,21 @@ const linkedinInUse = (config, rows) => Boolean(String(config.outreach?.linkedin
 
 // Flagged rows listed per run: each one is a careers-page lookup or a page read, so a session works a few at a time and
 // the rest wait for the next session (or expire to Skipped after 14 days, scripts/flagged.mjs).
-export const FLAGGED_MAX = 5;
+// Ten, newest first: with five oldest-first the rows most likely still open aged out to Skipped before a session
+// reached them.
+export const FLAGGED_MAX = 10;
 
 // The command names the row by its id (flagged.mjs rowId), never by its URL: that URL came from alert mail or an
 // aggregator and does not go into a command line. The employer URL and the reason go in single quotes.
 const flaggedGate = (id) => `find this posting on the employer's own careers page, or read the page once through the read gate (modes/browser-queue.md, Flagged rows); then node student/scripts/flagged.mjs resolve --id ${id} --employer-url '<employer posting URL>', or node student/scripts/flagged.mjs drop --id ${id} --reason '<why>'`;
 
-// Up to FLAGGED_MAX 'flagged:' items, oldest rows first (the order they sit in the Flagged section).
+// Up to FLAGGED_MAX 'flagged:' items, newest rows first by their flagged= day (a row with no day sorts last).
 export function flaggedItems(dataDir) {
   const file = join(dataDir, 'pipeline.md');
   if (!existsSync(file)) return [];
-  return flaggedRows(parsePipeline(readFileSync(file, 'utf8'))).slice(0, FLAGGED_MAX).map(({ row }) => ({
+  const day = ({ row }) => row.notes.get('flagged') ?? '';
+  const rows = flaggedRows(parsePipeline(readFileSync(file, 'utf8'))).sort((a, b) => day(b).localeCompare(day(a)));
+  return rows.slice(0, FLAGGED_MAX).map(({ row }) => ({
     id: `flagged:${rowId(row)}`,
     kind: 'read',
     target: `flagged: ${row.company} | ${row.title} (${row.notes.get('flag') ?? 'needs-url'}) ${row.url}`,

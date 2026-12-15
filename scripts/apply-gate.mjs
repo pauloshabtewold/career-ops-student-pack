@@ -10,7 +10,14 @@
 // clear, unconditional go-ahead for this application the session reads the form again and runs record --submit --words
 // '<their reply verbatim>' --go; exit 0 is the only "click Submit now".
 //
-//   node student/scripts/apply-gate.mjs record --batch-id B --item N --read read.json [--shot png] [--submit --words W --go]
+//   node student/scripts/apply-gate.mjs record --batch-id B --item N --read read.json [--page P] [--shot png] [--submit --words W --go]
+//
+// A multi-page form is read one page at a time with --page 1, 2, ...: each page read is kept under
+// fill-plans/<batch>/<n>.pages/<P>.json with its URL path; a page without the Submit control prints only where to go
+// next, and the page holding Submit compares and summarizes every page read so far as one form, with one hash over all
+// of them. Recording a page again with different content drops the summary the student was shown, so a go-ahead given
+// before the change is refused (exit 3). A read listing a frame from another site it could not read (unreadFrames) is
+// never clean: that frame may hold required fields, so the session opens its address in its own tab.
 //   node student/scripts/apply-gate.mjs blocked --batch-id B --item N --reason TEXT
 //   node student/scripts/apply-gate.mjs drop --batch-id B --item N --reason TEXT
 //   node student/scripts/apply-gate.mjs finish --batch-id B --item N --reason TEXT
@@ -41,7 +48,7 @@
 // only the student can answer it. Never writes the plan.
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { detailValue, readActionLog } from '../lib/action-log.mjs';
@@ -255,6 +262,31 @@ export function compareRead(plan, read) {
 const HANDOFF_FILLED = 'hand-off, filled by you';
 
 // The fill plan of one batch item, checked against the batch line. Returns { plan, link } or { problem }.
+const pathOfUrl = (u) => { try { return new URL(u).pathname; } catch { return ''; } };
+
+/**
+ * recordPage({ shownFile, read, page }) -> { last: false } for a page without the Submit control, { missing: P } when an
+ * earlier page was never recorded, or { last: true, read } with the fields of pages 1..page in order. A page whose read
+ * differs from the one kept drops the shown summary.
+ */
+export function recordPage({ shownFile, read, page }) {
+  if (!Number.isInteger(page) || page < 1) throw new UsageError('--page takes 1, 2, ...');
+  const dir = shownFile.replace(/\.shown\.json$/, '.pages');
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, `${page}.json`);
+  const text = `${JSON.stringify({ path: pathOfUrl(read.url), fields: read.fields }, null, 2)}\n`;
+  if (!existsSync(file) || readFileSync(file, 'utf8') !== text) rmSync(shownFile, { force: true });
+  writeAtomic(file, text);
+  if (!read.submit) return { last: false };
+  const fields = [];
+  for (let p = 1; p <= page; p += 1) {
+    const f = join(dir, `${p}.json`);
+    if (!existsSync(f)) return { missing: p };
+    fields.push(...JSON.parse(readFileSync(f, 'utf8')).fields);
+  }
+  return { last: true, read: { ...read, fields } };
+}
+
 export function planOf(dataDir, batchId, item) {
   const batch = readBatch(dataDir, batchId);
   if (!batch) return { problem: `batch ${batchId} has no batch file` };
@@ -334,8 +366,26 @@ async function cmdRecord({ paths, flags, deps, say }) {
     say(`apply-gate: the upload ${notPdf.name} in the ${JSON.stringify(notPdf.slot)} file slot is not a PDF and is not the cover letter; every file a form receives is a PDF. Put the resume PDF (node student/scripts/session-fill.mjs resume --batch-id ${shellQuote(bid)} --item ${n} names it) in the resume slot and the letter PDF in the cover letter slot, read again and rerun record`);
     return EXIT.refused;
   }
-  const res = compareRead(plan, read);
   const { batchId, item } = flags;
+  if (Array.isArray(read.unreadFrames) && read.unreadFrames.length) {
+    rmSync(found.shownFile, { force: true });
+    const hosts = [...new Set(read.unreadFrames.map((u) => cell(u?.host ?? 'unknown')))].join(', ');
+    say(`apply-gate: the read lists ${read.unreadFrames.length} frame(s) from another site it could not read (${hosts}); they may hold required fields, so this read is not clean. Open each frame's address in its own tab, fill and read it there, then rerun record`);
+    return EXIT.refused;
+  }
+  if (flags.page !== undefined) {
+    const paged = recordPage({ shownFile: found.shownFile, read, page: flags.page });
+    if (paged.missing) {
+      say(`apply-gate: page ${paged.missing} of item ${item} was never recorded; record every page from --page 1 in order`);
+      return EXIT.refused;
+    }
+    if (!paged.last) {
+      say(`apply-gate: page ${flags.page} of item ${item} saved; it has no Submit control, so go on to the next page, read it and run record --page ${flags.page + 1}; the summary comes with the page holding Submit`);
+      return EXIT.ok;
+    }
+    read = paged.read;
+  }
+  const res = compareRead(plan, read);
   say(`apply-gate: item ${item} of ${batchId}: ${plan.company ?? ''} ${plan.role ?? ''}`.trimEnd());
   say('| Field | Status | Plan | Page |');
   say('|---|---|---|---|');
@@ -455,8 +505,19 @@ export function summaryLines({ plan, read, line = {} }) {
     `- consent boxes ticked: ${listOf(consents)}`,
     `- uploads: ${files.length ? files.map(cell).join(', ') : 'none'}`,
     `- missing requirements: ${missing.length ? missing.map(cell).join(' / ') : 'none listed'}`,
+    ...draftedText(plan),
     'Submit?',
   ];
+}
+
+// Every text drafted for this form in full (the letter, then each why-us and open answer), so the student reads what
+// goes before they say submit.
+function draftedText(plan) {
+  const block = (title, text) => [`- ${title}:`, ...String(text).trim().split('\n').map((l) => `    ${l}`)];
+  const letter = String(plan.letter ?? '').trim();
+  const drafts = (plan.fields ?? []).filter((f) => f.source === 'drafted' && hasValue(f.value));
+  const lines = [...(letter ? block('cover letter', letter) : []), ...drafts.flatMap((f) => block(cell(f.label || f.selector), f.value))];
+  return lines.length ? ['Drafted text:', ...lines] : ['Drafted text: none'];
 }
 
 // The student said submit: the fresh read must be the form they were shown, then budget.mjs logs apply.pending with their
@@ -605,7 +666,7 @@ async function cmdFinish({ paths, flags, deps, say }) {
 }
 
 export const HANDLERS = { record: cmdRecord, blocked: cmdBlocked, drop: cmdDrop, finish: cmdFinish };
-const FLAGS = { 'batch-id': 'string', item: 'int', read: 'string', shot: 'string', submit: 'boolean', words: 'string', go: 'boolean', reason: 'string' };
+const FLAGS = { 'batch-id': 'string', item: 'int', read: 'string', shot: 'string', submit: 'boolean', words: 'string', go: 'boolean', reason: 'string', page: 'int' };
 
 export async function main(argv = process.argv.slice(2), deps = {}) {
   const { command, flags } = parseArgs(argv, { commands: Object.keys(HANDLERS), flags: FLAGS });

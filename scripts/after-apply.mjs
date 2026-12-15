@@ -42,7 +42,7 @@ import { withLock } from '../lib/dir-lock.mjs';
 import { parsePipeline, sectionRows } from '../lib/pipeline-md.mjs';
 import { parseTsv, writeAtomic, writeTsvAtomic } from '../lib/tsv.mjs';
 import { urlKey } from '../lib/url-key.mjs';
-import { afterApply, emptyStore, localParts, markQueued, matchStories, zonedMs } from '../lib/shared/after-apply.mjs';
+import { afterApply, emptyStore, localParts, markQueued, matchStories, parseProposedTime, zonedMs } from '../lib/shared/after-apply.mjs';
 import { calendarEvent, toIcs } from '../lib/shared/calendar-ics.mjs';
 import { queueInterviewerItems } from './outreach-drafts.mjs';
 
@@ -175,7 +175,13 @@ function sentPlan(dataDir, company, role) {
   return plans.at(-1) ?? null;
 }
 
-function prepInputs(paths, config, company, role, today) {
+// The gaps triage noted for a tracker row (its notes' missing=a / b list), for the prep pack.
+export const gapsOf = (notes) => {
+  const m = /\bmissing=([^;|]+)/i.exec(String(notes ?? ''));
+  return m ? m[1].split(/\s+\/\s+|,\s*/).map((g) => g.trim()).filter(Boolean) : [];
+};
+
+function prepInputs(paths, config, company, role, today, row = null) {
   const plan = sentPlan(paths.dataDir, company, role);
   const jdFile = plan?.url ? join(paths.dataDir, 'jds', jdFileName(plan.url)) : null;
   const research = join(paths.dataDir, 'research', `${companyKey(company)}.md`);
@@ -189,6 +195,7 @@ function prepInputs(paths, config, company, role, today) {
     research: researchText ? research : null,
     researchFresh: fetched ? (Date.parse(today) - Date.parse(fetched)) / 86400000 <= maxDays : undefined,
     stories: matchStories(readIf(join(paths.root, 'interview-prep', 'story-bank.md')), jdFile ? readIf(jdFile) : ''),
+    gaps: gapsOf(row?.notes),
   };
 }
 
@@ -223,13 +230,17 @@ export async function runAfterApply(command, input, opts = {}) {
   const tracker = trackerRows(paths.dataDir);
   const row = input.company ? tracker.filter((r) => same(r.company, input.company)).at(-1) : null;
   const filled = { ...input, num: input.num ?? row?.num ?? null, role: input.role ?? row?.role ?? '' };
-  if (command === 'interview') filled.prep = prepInputs(paths, config, filled.company, filled.role, clock.today());
+  if (command === 'interview') filled.prep = prepInputs(paths, config, filled.company, filled.role, clock.today(), row);
   const closings = command === 'due' ? await closingInputs(paths.dataDir, tracker) : [];
   const thanksSent = command === 'due' ? await thanksSentFrom(paths.dataDir) : [];
   const res = afterApply(command, { store: readJson(storeFile, emptyStore()), input: filled, settings: config?.after_apply ?? {}, nowMs, tz, name: firstName(paths.root), busy: Array.isArray(busy) ? busy : [], busyKnown: Array.isArray(busy), tracker, closings, repliesWaiting: opts.repliesWaiting, thanksSent });
   const written = [];
   const notices = [];
   const today = clock.today();
+  // An invite that names an explicit date and time gets a proposal line with the command that books it; the time is
+  // read from the mail, so it is booked only when the student confirms it.
+  const proposed = command === 'invite' && input.text ? parseProposedTime(input.text, tz, { nowMs }) : null;
+  if (proposed && proposed.ms > nowMs) res.lines.push(`proposal: interview ${filled.company} at ${proposed.date} ${proposed.time}; confirm: node scripts/after-apply.mjs interview --company "${String(filled.company).replace(/["$`\\]/g, '')}" --at ${proposed.date}T${proposed.time}`);
   if (res.contacts.length) {
     const added = await upsertInterviewerContacts(paths.dataDir, res.contacts, today);
     res.lines.push(`contacts: ${res.contacts.length} interviewer(s) in data/contacts.tsv (${added} new)`);
@@ -272,6 +283,7 @@ export async function runAfterApply(command, input, opts = {}) {
   for (const l of res.lines) {
     say(l);
     if (/^ask: /.test(l)) notices.push(l.slice(5));
+    else if (/^debrief: /.test(l)) notices.push(l);
   }
   for (const f of written) say(`wrote ${f}`);
   return { ...res, written, notices, queued };

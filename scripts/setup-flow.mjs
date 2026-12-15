@@ -23,7 +23,7 @@ import { loadStudentConfig, writeConfigKey } from '../lib/config.mjs';
 import { isOn, readOverrides } from '../lib/levers.mjs';
 import { SIGN_IN_SITES, guidedFooter, nextStep } from '../lib/next-step.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
-import { matchQuestion, normalize, readProfileAnswers } from '../lib/profile-answers.mjs';
+import { cvAnswers, matchQuestion, normalize, readProfileAnswers } from '../lib/profile-answers.mjs';
 import { bankFromCv } from '../lib/shared/bullet-bank.mjs';
 import { fillCheck } from '../lib/shared/fill-check.mjs';
 import { append, zeroRow } from '../lib/usage-ledger.mjs';
@@ -126,7 +126,50 @@ function skippedInInterview(dataDir) {
   }
 }
 
+// Whether the interview recorded an automation choice (data/interview-answers.json automation). A student who never
+// answered still has the shipped 'manual' default, which runs no daily finding at all.
+function interviewChoseAutomation(dataDir) {
+  try {
+    return Boolean(JSON.parse(readFileSync(join(dataDir, 'interview-answers.json'), 'utf8'))?.automation);
+  } catch {
+    return false;
+  }
+}
+
+// The finding gates a student may leave closed: each keeps one source of new postings off until the student opens it.
+export const FINDING_GATES = Object.freeze([
+  { name: 'Gmail alert reading', closed: (c) => c?.mailbox?.schedule !== 'on', how: 'say "settings" and set mailbox.schedule to on' },
+  { name: 'LinkedIn job search', closed: (c) => !ackGiven(c?.outreach?.linkedin_risk_ack), how: 'read the LinkedIn risk notice and acknowledge it (node student/scripts/linkedin-guard.mjs ack)' },
+]);
+
+/**
+ * findingGatesAsk({ config, root, today, say }) -> whether it asked. One question naming each closed gate and how to open
+ * it, then finding_gates_asked=<today>; nothing when every gate is open or the question was asked before. It never
+ * opens a gate: that stays the student's answer.
+ */
+export function findingGatesAsk({ config, root, today, say }) {
+  const closed = FINDING_GATES.filter((g) => g.closed(config));
+  if (!config || !closed.length || config.finding_gates_asked) return false;
+  say(`setup: ${closed.length} way(s) of finding jobs are off. Open any? ${closed.map((g) => `${g.name}: ${g.how}`).join('; ')}. I ask this once.`);
+  writeConfigKey({ root }, 'finding_gates_asked', today);
+  return true;
+}
+
 // Default steps. Imported on use so session-start, which reads only the state helpers, loads none of them.
+/**
+ * schoolAsk({ config, root, state, today, say }) -> whether it asked. One optional question for the alumni lane of the
+ * LinkedIn contact search, proposing the school cv.md's Education names, then state.school_asked=<today> (setup-state.json),
+ * so a skip is never asked again. Nothing when outreach.school is set or the question was asked before. The answer is
+ * saved with settings.mjs set school; nothing is written here but the asked date.
+ */
+export function schoolAsk({ config, root, state, today, say }) {
+  if (!config || String(config.outreach?.school ?? '').trim() || state.school_asked) return false;
+  const proposed = cvAnswers(root).school ?? '';
+  say(`setup: school for alumni search, optional: say it or skip${proposed ? ` (your resume names ${proposed})` : ''}. Type: node student/scripts/settings.mjs set school "<school>"`);
+  state.school_asked = today;
+  return true;
+}
+
 function defaultDeps({ paths, config }) {
   return {
     buildResume: async ({ cvFile, outDir }) => (await import('./build-resume.mjs')).buildResume({ root: paths.root, cvFile, outDir, config }),
@@ -247,6 +290,13 @@ export async function setupFlow({ paths: given, flags = {}, today, deps = {} }) 
     // Sign-ins are the student's, in their own Chrome: recorded from --signed-in (or skipped), never attempted.
     ['signins', async () => SIGN_IN_SITES.every((s) => settled(state.signins[s]))],
     ['schedule', async () => {
+      // Discovery reads public boards with zero model calls, so a student who never chose gets it instead of nothing;
+      // an explicit interview answer (manual included) is never changed.
+      if (config && config.automation === 'manual' && !interviewChoseAutomation(paths.dataDir)) {
+        writeConfigKey({ root: paths.root }, 'automation', 'scheduled-discovery');
+        config = { ...config, automation: 'scheduled-discovery' };
+        say('setup: automation set to scheduled-discovery (daily job finding, no model calls); say "automation manual" to turn it off');
+      }
       const res = await d.schedule({ root: paths.root });
       if (res?.code !== 0) {
         // A manual student installs no job (interview Part D step 3), so a missing job is the expected end state; without
@@ -257,6 +307,8 @@ export async function setupFlow({ paths: given, flags = {}, today, deps = {} }) 
       }
       const reach = await recordChromeReach(paths.root);
       if (reach) say(reach);
+      findingGatesAsk({ config, root: paths.root, today, say });
+      schoolAsk({ config, root: paths.root, state, today, say });
       return true;
     }],
   ];

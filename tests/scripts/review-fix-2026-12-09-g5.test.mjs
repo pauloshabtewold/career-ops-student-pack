@@ -24,6 +24,8 @@ const REWRITE = 'Cut bugs 30% by building automated testing with pytest';
 const POSTING = 'Platform Intern at Initrode\n\nRequirements:\n- Experience with automated testing\n- Kubernetes and Terraform are a plus';
 const CV = `# Casey Placeholder\n\ncasey.placeholder@example.edu | 415-555-0177\n\n## Experience\n\n### QA Intern, Example Shop | Jun 2025-Aug 2025\n- ${SOURCE}\n- Wrote deploy scripts in Python\n`;
 const TIE = 'I grew up fixing computers at my family shop';
+// PD-052: a why-us answer names a contribution drawn from a resume bullet; this sentence restates the cv.md bullet.
+const CONTRIB = 'I wrote deploy scripts in Python';
 
 test('R-01 the keyword rule asks only for posting words the resume already has, which is what the fact gate passes', () => {
   const prompt = tailorPrompt({ bullets: [{ id: 'b1', entry: 'Example Shop', text: SOURCE }], posting: POSTING });
@@ -57,11 +59,11 @@ test('R-03 an open answer naming tools the posting wants and cv.md lacks is not 
 test('R-03 a why-us claim sentence with a posting tool cv.md lacks is not drafted; company sentences still pass', async () => {
   const fact = 'Kubernetes and Terraform are a plus';
   const why = { id: 'q2', label: 'Why Initrode?', kind: 'why-us', shape: answerShape({ words: 90 }) };
-  const bad = `Your team says ${fact}, and ${TIE.toLowerCase()}. I ran our services on Kubernetes and wrote Terraform modules there. ${filler} ${filler}`;
+  const bad = `Your team says ${fact}, and ${TIE.toLowerCase()}. I ran our services on Kubernetes and wrote Terraform modules there. ${CONTRIB}. ${filler} ${filler}`;
   const res = await draft([{ q: why, a: { text: bad, company_fact: fact, tie: TIE } }]);
   assert.equal(res.answers.has('q2'), false);
   assert.match(res.notes.join('\n'), /fact-gate: "Kubernetes" is not in cv\.md/);
-  const good = `Your team says ${fact}, which is where I want to grow. ${TIE}, so I would bring the same care to Initrode. ${filler} ${filler}`;
+  const good = `Your team says ${fact}, which is where I want to grow. ${TIE}, so I would bring the same care to Initrode. ${CONTRIB}. ${filler} ${filler}`;
   const ok = await draft([{ q: why, a: { text: good, company_fact: fact, tie: TIE } }]);
   assert.ok(ok.answers.has('q2'), ok.notes.join('\n'));
 });
@@ -101,15 +103,15 @@ const WHY = { id: 'q2', label: 'Why Initrode?', kind: 'why-us', shape: answerSha
 test('R-03 a quoted company fact with a number and a tool in a claim sentence is drafted', async () => {
   const fact = 'runs routing software for 40 hospitals on Kubernetes';
   for (const text of [
-    `I am drawn to the way Initrode ${fact}. ${TIE}. I would bring my Python testing work to your team. ${filler} ${filler}`,
-    `Initrode ${fact}, and that matters to me because ${TIE.toLowerCase()}. I would bring my Python testing work to your team. ${filler} ${filler}`,
+    `I am drawn to the way Initrode ${fact}. ${TIE}. I would bring my Python testing work to your team. ${CONTRIB}. ${filler} ${filler}`,
+    `Initrode ${fact}, and that matters to me because ${TIE.toLowerCase()}. I would bring my Python testing work to your team. ${CONTRIB}. ${filler} ${filler}`,
   ]) {
     const res = await draftFor(FACT_POSTING, WHY, { text, company_fact: fact, tie: TIE });
     assert.ok(res.answers.has('q2'), res.notes.join('\n'));
   }
   // No new number or name, so only the gate reading the unquoted fact's text finds "Kubernetes".
   const unquotedFact = 'runs routing software for hospitals on Kubernetes';
-  const unquoted = `I am drawn to the way Initrode ${unquotedFact}. ${TIE}. ${filler} ${filler}`;
+  const unquoted = `I am drawn to the way Initrode ${unquotedFact}. ${TIE}. ${CONTRIB}. ${filler} ${filler}`;
   // The repair prompt lists every problem of the held answer; the notes show only the first.
   let repairPrompt = '';
   const held = await draftAnswers({ cv: CV, ties: [TIE], candidate: { full_name: 'Casey Placeholder' }, headless: async ({ prompt }) => { repairPrompt = prompt; return { text: '' }; } }, { needs: { questions: [WHY] }, draft: { answers: new Map([['q2', { text: unquoted, company_fact: unquotedFact, tie: TIE }]]) }, counter: { calls: 1 }, jobText: FACT_POSTING, row: { company: 'Initrode' }, role: 'Platform Intern', facts: [] });
@@ -121,8 +123,8 @@ test('R-03 a quoted company fact with a number and a tool in a claim sentence is
 test('R-03 a quoted posting fact restated as the candidate\'s own work is not drafted', async () => {
   const posting = `${FACT_POSTING}\n- 3 years running Terraform clusters in production`;
   for (const [fact, text, term] of [
-    ['routing software for 40 hospitals on Kubernetes', `Initrode runs routing software for 40 hospitals on Kubernetes. ${TIE}. Last summer I built routing software for 40 hospitals on Kubernetes. ${filler} ${filler}`, '40'],
-    ['3 years running Terraform clusters in production', `Initrode wants 3 years running Terraform clusters in production. ${TIE}. I spent 3 years running Terraform clusters in production. ${filler} ${filler}`, '3'],
+    ['routing software for 40 hospitals on Kubernetes', `Initrode runs routing software for 40 hospitals on Kubernetes. ${TIE}. Last summer I built routing software for 40 hospitals on Kubernetes. ${CONTRIB}. ${filler} ${filler}`, '40'],
+    ['3 years running Terraform clusters in production', `Initrode wants 3 years running Terraform clusters in production. ${TIE}. I spent 3 years running Terraform clusters in production. ${CONTRIB}. ${filler} ${filler}`, '3'],
   ]) {
     const res = await draftFor(posting, WHY, { text, company_fact: fact, tie: TIE });
     assert.equal(res.answers.has('q2'), false, fact);
@@ -132,7 +134,7 @@ test('R-03 a quoted posting fact restated as the candidate\'s own work is not dr
 
 test('R-03 a why-us answer claiming past work at the target company is not drafted', async () => {
   const fact = 'runs routing software for 40 hospitals on Kubernetes';
-  const text = `Initrode ${fact}. ${TIE}. I interned at Initrode last summer and wrote the routing tests. ${filler} ${filler}`;
+  const text = `Initrode ${fact}. ${TIE}. I interned at Initrode last summer and wrote the routing tests. ${CONTRIB}. ${filler} ${filler}`;
   const res = await draftFor(FACT_POSTING, WHY, { text, company_fact: fact, tie: TIE });
   assert.equal(res.answers.has('q2'), false);
   assert.match(res.notes.join('\n'), /fact-gate: "Initrode" is not in cv\.md/);

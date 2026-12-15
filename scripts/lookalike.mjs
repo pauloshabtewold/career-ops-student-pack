@@ -5,8 +5,9 @@
 // notes) and upstream's data/scan-history.tsv. Companies already in the tracker or in portals.yml are never suggested,
 // and neither is a company data/blacklist.md names (merge-post's matchers: by company name, or by board domain for a
 // domain-scoped row), nor a scan-history row skipped as blacklisted.
-// Writes data/lookalike-suggestions.md and prints the list; nothing is added to portals.yml or the pipeline. The daily
-// run calls it on Sundays. Zero model calls, no network.
+// Writes data/lookalike-suggestions.md and data/lookalike-boards.txt (one 'company<TAB>careers URL' line per suggestion
+// whose postings sit on a board lib/ats-boards.mjs reads; the weekly ATS sweep audits those boards) and prints the list;
+// nothing is added to portals.yml or the pipeline here. main returns the suggestions. The daily run calls it on Sundays. Zero model calls, no network.
 // Usage: lookalike.mjs [--limit N] [--root R] [--data-dir D] [--today YYYY-MM-DD]
 // Exit 0, 2 usage.
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -17,9 +18,28 @@ import { loadStudentConfig } from '../lib/config.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { companyProfiles, likedCompanies, suggestLookalikes, suggestionLines } from '../lib/shared/lookalike.mjs';
 import { trackedCompanies } from './ats-sweep.mjs';
+import { boardOf } from '../lib/ats-boards.mjs';
 import { blacklistDomainMatcher, blacklistMatcher } from './merge-post.mjs';
 
 export const OUT_FILE = 'lookalike-suggestions.md';
+export const BOARDS_FILE = 'lookalike-boards.txt';
+
+const BOARD_HOME = Object.freeze({ greenhouse: (b) => `https://job-boards.greenhouse.io/${b.slug}`, lever: (b) => `https://jobs.lever.co/${b.slug}`, ashby: (b) => `https://jobs.ashbyhq.com/${b.slug}` });
+// A board's careers URL: the board home for the three slug boards, else the posting URL's origin and first path part.
+const careersUrlOf = (url, board) => BOARD_HOME[board.kind]?.(board) ?? (() => {
+  const u = new URL(url);
+  return `${u.origin}/${u.pathname.split('/').filter(Boolean)[0] ?? ''}`;
+})();
+
+// [{ company, careers_url }] for each suggestion with a posting on a supported board.
+export function suggestionBoards(suggestions, records) {
+  const out = [];
+  for (const s of suggestions) {
+    const rec = records.find((r) => r.company.toLowerCase() === s.company.toLowerCase() && boardOf(r.url));
+    if (rec) out.push({ company: s.company, careers_url: careersUrlOf(rec.url, boardOf(rec.url)) });
+  }
+  return out;
+}
 const readIf = (f) => (existsSync(f) ? readFileSync(f, 'utf8') : '');
 
 // Tracker rows: | # | date | company | role | score | status | ...
@@ -57,7 +77,8 @@ export function lookalikes({ dataDir, root, portalsFile = join(root, 'portals.ym
   const blockedDomain = blacklistDomainMatcher(blacklistText);
   const records = [...pipelineRecords(readIf(join(dataDir, 'pipeline.md'))), ...historyRecords(readIf(join(dataDir, 'scan-history.tsv')))].filter((r) => !blocked(r.company) && !blockedDomain(r.url));
   const exclude = [...tracker.map((t) => t.company), ...trackedCompanies(readIf(portalsFile)).map((c) => c.name)];
-  return { liked, suggestions: suggestLookalikes({ liked, profiles: companyProfiles(records), exclude, limit }) };
+  const suggestions = suggestLookalikes({ liked, profiles: companyProfiles(records), exclude, limit });
+  return { liked, suggestions, boards: suggestionBoards(suggestions, records) };
 }
 
 export function report({ today, liked, suggestions }) {
@@ -77,10 +98,11 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
   const res = lookalikes({ dataDir: paths.dataDir, root: paths.root, portalsFile: paths.portalsFile, limit: flags.limit ?? 10 });
   const text = report({ today, ...res });
   writeFileSync(join(paths.dataDir, OUT_FILE), text);
+  writeFileSync(join(paths.dataDir, BOARDS_FILE), res.boards.map((b) => `${b.company.replace(/\t/g, ' ')}\t${b.careers_url}\n`).join(''));
   const say = deps.say ?? ((l) => console.log(l));
   say(`lookalike: ${res.suggestions.length} suggestion(s) from ${res.liked.length} liked compan${res.liked.length === 1 ? 'y' : 'ies'}; data/${OUT_FILE}`);
   for (const l of suggestionLines(res.suggestions)) say(l);
-  return 0;
+  return res.suggestions;
 }
 
 if (isMain(import.meta.url)) await runCli(() => main());

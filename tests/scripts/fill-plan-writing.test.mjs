@@ -1,5 +1,5 @@
-// scripts/fill-plan.mjs phase 3 writing and filling: the one tailoring call also writes the cover letter, the why-us
-// answer and the talk notes the form needs; a failing answer gets the one shared repair call; a why-us with no personal
+// scripts/fill-plan.mjs phase 3 writing and filling: the tailoring call also writes the why-us answer and the talk notes
+// the form needs, and the cover letter has its own call; a failing answer gets the one shared repair call; a why-us with no personal
 // tie and a trap question are never answered; a reworded question waits for one confirmation; the exact package is saved
 // (Firstname_Lastname_resume.pdf, the letter, the answers, the ids line) and is what the plan uploads; the first
 // applications are shown in full; account sites are listed for one sitting. Model, render and ATS steps are fakes
@@ -77,7 +77,9 @@ function stubs({ replies }) {
   const headless = async (opts) => {
     s.calls.push(opts);
     if (opts.step === 'review') return { text: 'VERDICT: CLEAN', usage: null, model: 'sonnet' };
-    const n = s.calls.filter((c) => c.step !== 'review').length;
+    // PD-052: the cover letter has its own writing call; it gets the letter, and replies count the other calls only.
+    if (opts.step === 'cover') return { text: JSON.stringify({ letter: LETTER }), usage: null, model: 'sonnet' };
+    const n = s.calls.filter((c) => c.step !== 'review' && c.step !== 'cover').length;
     return { text: replies[Math.min(n, replies.length) - 1](opts), usage: null, model: 'sonnet' };
   };
   return { calls: s.calls, deps: { headless, buildResume: s.buildResume, atsCheck: s.atsCheck, renderLetter: s.renderLetter } };
@@ -87,16 +89,18 @@ const ctxFor = (r, deps, extra = {}) => ({
   ...deps, root: r.root, dataDir: r.dataDir, today: TODAY, batchId: `${TODAY}-apply-1`, item: 1, answers: { how_did_you_hear: 'LinkedIn' }, candidate: CANDIDATE, cv: CV,
   presets: ['software-cs'], config: { reviewer: 'on' }, ties: [TIE], comp: {}, outDir: join(r.dataDir, 'work', '1'), form: { url: row().url, fields: FIELDS }, ...extra,
 });
-const writes = (calls) => calls.filter((c) => c.step !== 'review');
+const writes = (calls) => calls.filter((c) => c.step !== 'review' && c.step !== 'cover');
+const covers = (calls) => calls.filter((c) => c.step === 'cover');
 
-test('P3-W1 one tailoring call writes the letter, the why-us answer within its limit and the talk notes; the package is what is uploaded', async (t) => {
+test('P3-W1 the tailoring call writes the why-us answer within its limit and the talk notes, the letter call the letter; the package is what is uploaded', async (t) => {
   const r = scratch(t);
   const s = stubs({ replies: [(o) => reply(o.prompt)] });
   const plan = await planRow(row(), ctxFor(r, s.deps));
-  assert.equal(writes(s.calls).length, 1, 'one writing call: the tailoring call');
-  assert.match(writes(s.calls)[0].prompt, /LETTER: .*exactly 3 paragraphs, 180 to 220 words/);
+  assert.equal(writes(s.calls).length, 1, 'one writing call besides the letter: the tailoring call');
+  assert.equal(covers(s.calls).length, 1, 'the letter has its own call');
+  assert.match(covers(s.calls)[0].prompt, /exactly 3 paragraphs, 180 to 220 words/);
   assert.match(writes(s.calls)[0].prompt, /\[q1\] \(why-us, 90 to 100 words\)/);
-  assert.doesNotMatch(writes(s.calls)[0].prompt, /current salary/, 'a trap question never reaches the call');
+  for (const c of [...writes(s.calls), ...covers(s.calls)]) assert.doesNotMatch(c.prompt, /current salary/, 'a trap question never reaches a call');
   assert.equal(plan.inBatch, true, JSON.stringify(plan.flags));
   const why = plan.fields.find((f) => f.label === WHY);
   assert.ok(wordCount(why.value) >= 90 && wordCount(why.value) <= 100, `why-us is ${wordCount(why.value)} words`);
@@ -133,7 +137,7 @@ test('P3-W2 a why-us answer with a company fact not in the posting gets the one 
   assert.match(writes(s.calls)[1].prompt, /problem: answer q1: the company fact is not quoted from the posting/);
   assert.equal(s.calls.filter((c) => c.step === 'review').length, 1);
   assert.equal(plan.fields.find((f) => f.label === WHY).value.includes(FACT), true);
-  assert.equal(plan.writingCalls, 2);
+  assert.equal(plan.writingCalls, 3, 'the tailoring call, its one repair and the letter call');
 });
 
 test('P3-W3 a why-us with no personal tie on file is asked, never drafted; an answer still failing after repair is asked', async (t) => {

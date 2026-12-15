@@ -99,9 +99,10 @@ test('checkLetter: body only, names the company, paragraph count and size', () =
   assert.ok(checkLetter([para(80), para(80), para(80)], letterShape({}), ctx).hard.some((p) => /does not name the company/.test(p)));
 });
 
-test('checkAnswer: a why-us answer needs a posting fact it uses and a stated tie, within its size', () => {
+// PD-052: a why-us answer also names a contribution drawn from a resume bullet.
+test('checkAnswer: a why-us answer needs a posting fact it uses, a bullet-backed contribution and a stated tie, within its size', () => {
   const need = { id: 'q1', label: 'Why Globex?', kind: 'why-us', shape: answerShape({ words: 60 }) };
-  const text = `Globex builds route planning software used by delivery fleets, and I grew up helping at my family's delivery business. I would bring the Flask service work I did for 3 teams to your dispatch tools. ${words(20)}`;
+  const text = `Globex builds route planning software used by delivery fleets, and I grew up helping at my family's delivery business. I built a Flask service that served catalog data to 3 internal teams and would bring that to your dispatch tools. ${words(12)}`;
   const good = checkAnswer({ text, company_fact: 'route planning software used by 200 delivery fleets', tie: TIES[0] }, need, { ...ctx, companyText: POSTING, ties: TIES });
   assert.deepEqual(good.hard, []);
   const made = checkAnswer({ text, company_fact: 'Globex won an award in 2025', tie: 'I love maps' }, need, { ...ctx, companyText: POSTING, ties: TIES });
@@ -146,7 +147,7 @@ test('packageRecord records content ids for a later outcome join', () => {
 test('checkAnswer refuses an empty or one-word company fact, a tie that is not a stated one, and an answer that leaves the tie out', () => {
   const need = { id: 'q1', label: 'Why Globex?', kind: 'why-us', shape: answerShape({ words: 120 }) };
   const actx = { ...ctx, companyText: POSTING, ties: TIES };
-  const text = `${words(50)} route planning software used by delivery fleets, and I grew up helping at my family's delivery business. ${words(40)}`;
+  const text = `${words(50)} route planning software used by delivery fleets, and I grew up helping at my family's delivery business. I built a Flask service that served catalog data to 3 internal teams. ${words(25)}`;
   const dots = checkAnswer({ text, company_fact: '...', tie: '-' }, need, actx);
   assert.ok(dots.hard.some((p) => /company fact/.test(p)), 'punctuation is no company fact');
   assert.ok(dots.hard.some((p) => /personal tie/.test(p)), 'a dash is no tie');

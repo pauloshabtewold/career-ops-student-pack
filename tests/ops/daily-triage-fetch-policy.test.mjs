@@ -21,6 +21,13 @@ const withRoot = async (opts, fn) => {
 const pendingFor = (urls) => urls.map((u, i) => line(u, 'Example Robotics', `Data Intern ${i + 1}`, 'Remote', 'src=handshake'));
 const promptUrls = (input) => [...String(input).matchAll(/^### (\S+)$/gm)].map((m) => m[1]);
 const passAll = (_a, opts) => promptUrls(opts.input).map((u) => verdict('PASS', u, '4.5')).join('\n');
+// A row with no job text gets no model call: the neutral fit marks it fit unknown (PD-025), and rank-queue ranks it below
+// every scored row.
+const assertFitUnknown = (r, url) => {
+  const row = rowsOf(r.read('data/pipeline.md'), 'Pending').find((x) => x.url === url);
+  assert.equal(row.notes.get('triage'), '2.5');
+  assert.equal(row.notes.get('reason'), 'fit unknown (no job text)');
+};
 
 // A robots.txt server for fake hosts: robots maps host -> { status, text }; every request is recorded.
 function fakeRobots(robots) {
@@ -41,7 +48,7 @@ function fakeClock() {
   return { now: () => t, sleep: async (ms) => { slept.push(ms); t += ms; }, slept };
 }
 
-test('a careers-site host whose robots.txt disallows the posting is never fetched and is judged on title and company', () => {
+test('a careers-site host whose robots.txt disallows the posting is never fetched and is marked fit unknown', () => {
   const blocked = 'https://careers.example-corp.test/job/101';
   return withRoot({ pending: pendingFor([blocked]) }, async (r) => {
     const { checker, requested } = fakeRobots({ 'careers.example-corp.test': { text: 'User-agent: *\nDisallow: /job/\n' } });
@@ -49,7 +56,8 @@ test('a careers-site host whose robots.txt disallows the posting is never fetche
     await dailyTriage({ ...args(r), runner, robots: checker });
     assert.deepEqual(requested, ['https://careers.example-corp.test/robots.txt']);
     assert.equal(calls.fetch.length, 0, 'fetch-jd was called for a disallowed url');
-    assert.match(calls.claude[0].opts.input, /posting text unavailable: judge on the title and company only/);
+    assert.equal(calls.claude.length, 0);
+    assertFitUnknown(r, blocked);
   });
 });
 
@@ -60,7 +68,8 @@ test('a careers-site host whose robots.txt cannot be read is not fetched', () =>
     const { runner, calls } = makeRunner(r, { claude: passAll });
     await dailyTriage({ ...args(r), runner, robots: checker });
     assert.equal(calls.fetch.length, 0);
-    assert.equal(calls.claude.length, 1);
+    assert.equal(calls.claude.length, 0);
+    assertFitUnknown(r, url);
   });
 });
 
@@ -75,7 +84,8 @@ test('public ATS board hosts go to fetch-jd without a robots.txt request', () =>
     const { runner, calls } = makeRunner(r, { claude: passAll });
     await dailyTriage({ ...args(r), runner, robots: checker });
     assert.deepEqual(requested, []);
-    assert.deepEqual(calls.fetch.map((c) => c.args[1]), urls);
+    // pickOrder: equal dates go later file position first.
+    assert.deepEqual(calls.fetch.map((c) => c.args[1]), [...urls].reverse());
   });
 });
 
@@ -91,7 +101,8 @@ test('allowed careers-site fetches keep the pack request gap, or the longer Craw
     const { runner, calls } = makeRunner(r, { claude: passAll });
     await dailyTriage({ ...args(r), runner, robots: checker, sleep: clock.sleep, now: clock.now });
     assert.equal(calls.fetch.length, 4);
-    assert.deepEqual(clock.slept, [3000, 1200]);
+    // pickOrder takes later file position first: plain-corp job 2, job 1 (the 1200 ms gap), then slow-corp (Crawl-delay 3 s).
+    assert.deepEqual(clock.slept, [1200, 3000]);
   });
 });
 
@@ -130,7 +141,7 @@ test('a chunk whose postings are all closed applies EXPIRED without an agent cal
   });
 });
 
-test('a non-zero fetch-jd exit other than 3 still falls back to title and company', () => {
+test('a non-zero fetch-jd exit other than 3 is not a closed posting: the row is marked fit unknown', () => {
   const url = 'https://job-boards.greenhouse.io/examplerobotics/jobs/6001';
   return withRoot({ pending: pendingFor([url]) }, async (r) => {
     const { runner, calls } = makeRunner(r, {
@@ -140,7 +151,8 @@ test('a non-zero fetch-jd exit other than 3 still falls back to title and compan
       },
     });
     await dailyTriage({ ...args(r), runner });
-    assert.deepEqual(promptUrls(calls.claude[0].opts.input), [url]);
+    assert.equal(calls.claude.length, 0);
+    assertFitUnknown(r, url);
     assert.equal(rowsOf(r.read('data/pipeline.md'), 'Skipped').length, 0);
   });
 });

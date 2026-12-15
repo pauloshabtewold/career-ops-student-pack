@@ -32,6 +32,7 @@ export const CATALOG = Object.freeze([
   { name: 'max_drops', keys: ['resume.max_drops'], type: 'int', min: 0, max: 6, aliases: ['bullets left out', 'drop bullets', 'leave out'], what: 'most bullets the page fit may leave out' },
   { name: 'resume_links', keys: ['resume.links'], type: 'list', aliases: ['links', 'contact line'], what: 'hosts the contact line should show' },
   { name: 'easy_apply_per_day', keys: ['limits.easy_apply_per_day'], type: 'int', min: 0, safety: down('easy_apply_per_day'), aliases: ['easy apply', 'easy applies a day', 'easy apply a day'], what: 'LinkedIn Easy Apply submissions per day' },
+  { name: 'school', keys: ['outreach.school'], type: 'text', aliases: ['my school', 'university', 'college'], what: 'your school, OR\'d into the LinkedIn contact search for the alumni lane ("none" clears it)' },
   { name: 'contacts_per_company', keys: ['limits.contacts_per_company'], type: 'int', min: 0, safety: down('contacts_per_company'), aliases: ['contacts per company', 'contacts at a company', 'people per company'], what: 'outreach contacts per company' },
 ]);
 

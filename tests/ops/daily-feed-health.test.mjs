@@ -16,13 +16,16 @@ function setup() {
 }
 const run = (up, today) => spawnSync(process.execPath, [join(PACK_ROOT, 'scripts', 'daily.mjs'), '--root', up.root, '--data-dir', join(up.root, 'data'), '--today', today], { cwd: PACK_ROOT, encoding: 'utf8', timeout: 120000 });
 const digest = (s, today) => readFileSync(join(s.data, 'digest', `student-${today}.md`), 'utf8');
+// PD-037: alert mail never runs under the test runner, so the section also names that gated feed as not run in 7 days.
+const GATED = '- alert-mail: not run in 7 days (gate: the Gmail read gate (chrome_in_schedule and a read probe pass))';
+const feedLines = (text) => (text.split('## Feed health\n')[1] ?? '').split('\n\n')[0].split('\n').filter(Boolean);
 
 test('W-027 the digest has a Feed health section and the first run flags nothing', () => {
   const s = setup();
   try {
     const res = run(s.up, '2026-10-27');
     assert.equal(res.status, 0, res.stderr);
-    assert.match(digest(s, '2026-10-27'), /## Feed health\n- no feed flagged\n/);
+    assert.deepEqual(feedLines(digest(s, '2026-10-27')), [GATED], 'no feed flagged but the gated one');
     assert.match(readFileSync(join(s.data, 'feed-health.tsv'), 'utf8'), /2026-10-27\tgithub-lists\t0/);
   } finally {
     s.cleanup();
@@ -35,7 +38,9 @@ test('W-027 a feed that yielded in earlier runs and adds nothing today is flagge
     writeFileSync(join(s.data, 'feed-health.tsv'), 'date\tfeed\trows\n2026-10-25\tgithub-lists\t4\n2026-10-26\tgithub-lists\t2\n');
     const res = run(s.up, '2026-10-27');
     assert.equal(res.status, 0, res.stderr);
-    assert.match(digest(s, '2026-10-27'), /## Feed health\n- github-lists: 0 new rows today, 2 of the last 2 runs had rows; check by hand/);
+    const lines = feedLines(digest(s, '2026-10-27'));
+    assert.equal(lines[0], GATED);
+    assert.match(lines[1], /^- github-lists: 0 new rows today, 2 of the last 2 runs had rows; check by hand/);
   } finally {
     s.cleanup();
   }

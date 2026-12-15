@@ -43,11 +43,11 @@ import { extractPdfLayout, extractPdfText } from '../lib/pdf-text.mjs';
 import { readResume } from '../lib/ats-read.mjs';
 import { formatRow, getSection, parsePipeline, sectionRows, serializePipeline } from '../lib/pipeline-md.mjs';
 import { cleanJobText } from '../lib/posting-guard.mjs';
-import { blank, matchQuestion, readProfileAnswers, valueAt } from '../lib/profile-answers.mjs';
+import { blank, matchQuestion, matchQuestionHit, readProfileAnswers, valueAt } from '../lib/profile-answers.mjs';
 import { runResult } from '../lib/run.mjs';
 import { withTempDir } from '../lib/temp-dir.mjs';
 import { parseLiveness } from './liveness-sweep.mjs';
-import { check as factCheck, claimSentences, claimsName } from '../lib/fact-gate.mjs';
+import { check as factCheck, claimSentences, claimsName, requirementTerms } from '../lib/fact-gate.mjs';
 import { detailValue } from '../lib/action-log.mjs';
 import { clean } from '../lib/clean-text.mjs';
 import { checkAndReview } from '../lib/self-check.mjs';
@@ -57,7 +57,7 @@ import { fillCheck } from '../lib/shared/fill-check.mjs';
 import { SHOW_FULL_FIRST, savePackage } from '../lib/shared/app-package.mjs';
 import { answerShape, checkAnswer, checkLetter, commonPhrases, factProblems, letterShape, packageRecord, parseWritingReply, repeatedPhrases, writingPrompt, writingRepairPrompt, writingSection } from '../lib/shared/application-writing.mjs';
 import { formUrlOf } from '../lib/shared/form-url.mjs';
-import { addMatches, consistencyProblems, isProtectedQuestion, needsAccount, pickOption, postedRange, questionKind, readLimit, resumeFileName, salaryAnswer, sizeLimitBytes } from '../lib/shared/form-answers.mjs';
+import { addMatches, canonicalQuestionKey, consistencyProblems, isProtectedQuestion, needsAccount, pickOption, postedRange, questionKind, readLimit, resumeFileName, salaryAnswer, sizeLimitBytes } from '../lib/shared/form-answers.mjs';
 import { applyRewrites, checkRewrites, dropIds, lengthenedIds, mergeRepair, namedIds, orderAndDrop, orderSkills, parseTailorReply, repairPrompt, restoreBullets, tailorPrompt } from '../lib/shared/resume-tailor.mjs';
 import { pageOverflow } from '../lib/page-overflow.mjs';
 import { JOB_RESERVE_CALLS, UsageCapError, remainingCalls } from '../lib/shared/usage-cap.mjs';
@@ -70,13 +70,26 @@ import { dailyCap, referredContact } from './rank-queue.mjs';
 import { keyOfFromConfig } from '../lib/job-prefs.mjs';
 import { handlingAnswer, readHandling, readRules, ruleAnswer, ruleProblems } from '../lib/shared/answer-rules.mjs';
 import { savedProtectedAnswer } from '../lib/shared/protected-answer.mjs';
-import { DEFAULT_ORDER, EXIT_WAIT, buildResume, discardResume, promoteResume, renderLetter } from './build-resume.mjs';
+import { EXIT_WAIT, buildResume, discardResume, promoteResume, renderLetter, resumeOrder } from './build-resume.mjs';
 import { reflowWraps, sourceContacts, sourceWords, textLayerProblems } from './check-resume.mjs';
 import { ensureBaseLetter, markBaseShown, personalTies, writeCover, writingRules } from './cover.mjs';
 import { createFetchGate, fetchPosting } from './daily-triage.mjs';
 import { buildReviewPrompt, flaggedAnswers, reviewFindings } from './review-app.mjs';
 import { expandShortLink, isShortLink, samePostingRedirect } from '../lib/shared/short-links.mjs';
 import { amazonJobId } from '../lib/shared/amazon-jobs.mjs';
+
+// A cover letter's calls: its own writing call and its own repair call.
+const LETTER_CALLS = 2;
+
+const HANDSHAKE_HOST = /(^|\.)joinhandshake\.com$/i;
+// True for a posting on Handshake (app.joinhandshake.com and its school subdomains).
+export const isHandshakeUrl = (url) => {
+  try {
+    return HANDSHAKE_HOST.test(new URL(url).hostname);
+  } catch {
+    return false;
+  }
+};
 
 export { NO_JOB_TEXT };
 const JD_CHARS = 6000;
@@ -156,7 +169,11 @@ export function resolveFields(form, ctx) {
       if (saved) source = `saved ${saved.key}`;
       else notes.push(`"${f.label}" is a protected question with no exact saved answer; you answer it on this form`);
     } else {
-      value = f.key ? answerFor(f.key, ctx, f) : matchQuestion(ctx.answers, f.label);
+      const hit = f.key ? null : matchQuestionHit(ctx.answers, f.label);
+      value = f.key ? answerFor(f.key, ctx, f) : hit?.value;
+      // A reworded question answered through its canonical key carries that key, so session-fill's savedKeyFits check
+      // applies to any value the session records over it.
+      if (hit?.canonical) source = `saved:${canonicalQuestionKey(f.label)}`;
     }
     if (value === undefined && !guarded && f.label) {
       const rule = ruleAnswer(f, ctx.rules ?? {}, { referral: ctx.referral ?? null, cvNamesCompany: Boolean(ctx.cvNamesCompany), eeo, company: ctx.company ?? '' });
@@ -313,7 +330,7 @@ async function renderAndCheck(ctx, text) {
   mkdirSync(ctx.outDir, { recursive: true });
   const cvFile = join(ctx.outDir, 'cv.md');
   writeFileSync(cvFile, text);
-  const built = await ctx.build({ root: ctx.root, cvFile, outDir: ctx.outDir, order: DEFAULT_ORDER, runner: ctx.deps.runner, config: ctx.deps.config ?? null });
+  const built = await ctx.build({ root: ctx.root, cvFile, outDir: ctx.outDir, order: resumeOrder(ctx.deps.config ?? null, { root: ctx.root }), runner: ctx.deps.runner, config: ctx.deps.config ?? null });
   // A refused browser slot is not a resume fault: nothing was rendered, so there is nothing to repair.
   if (built?.code === EXIT_WAIT) return { wait: true, error: built.error };
   if (!built?.pdf || (built.code ?? 0) !== 0) return { built, problems: [`render: ${built?.error ?? 'PDF render failed'}`], res: {}, overflow: pageOverflow(built?.error) };
@@ -326,8 +343,9 @@ async function renderAndCheck(ctx, text) {
 // The page fit of one job: base is the cv with bank bullets, ranked the writing call's order, drops how many
 // lowest-ranked bullets are left out (0 until a render overflows) and cap resume.max_drops. Every render of the job,
 // first, repair and restore, builds its text here, so the rewrites always land on the same fitted bullets. Skill items
-// the posting names lead their line (reordered only), so an ATS and a recruiter see them first.
-const fitText = (fit, passed) => applyRewrites(orderSkills(orderAndDrop(fitBase(fit), fit.ranked, { drops: fit.drops }), fit.jobText), passed);
+// the posting names lead their line (reordered only), so an ATS and a recruiter see them first. Project entries are
+// ordered by their best-ranked bullet (moveProjects), so the most relevant project leads its section.
+const fitText = (fit, passed) => applyRewrites(orderSkills(orderAndDrop(fitBase(fit), fit.ranked, { drops: fit.drops, moveProjects: true }), fit.jobText), passed);
 
 // The text the fit drops bullets from: from the first drop on, also without what a one-page resume needs least
 // (fitExtras), so that space is freed before a ranked bullet is cut. A resume that fits keeps every project and section.
@@ -676,7 +694,8 @@ async function resumeResult(ctx, row, rendered, first, settings, vocabulary, tai
   if (gapped.wait) return { wait: true, flags: [`resume not rendered: ${gapped.error}`] };
   const { text, out, questions, coursework } = gapped;
   const fill = out.res.fill ?? null;
-  const notes = softChecks(text, row.jobText, settings, { vocabulary });
+  // The posting's requirement terms the cv never names give one 'add to cv.md if true' note.
+  const notes = softChecks(text, row.jobText, settings, { vocabulary, postingTerms: requirementTerms(row.jobText ?? '') });
   if (!fill) notes.push('page fill not measured');
   else if (fill.pages === 1 && fill.fill < FILL_MIN) notes.push(`page fill ${fill.fill.toFixed(2)} (under ${FILL_MIN})`);
   if (coursework) notes.push(`page fill: added Relevant Coursework from your own courses (${coursework.join(', ')})`);
@@ -968,7 +987,8 @@ export async function planRow(row, ctx) {
   // A job needs up to three calls (write, repair, review); it starts only when the day's net still has them.
   const cap = await usageCapStatus({ dataDir, root, date: today });
   if (remainingCalls(cap) < JOB_RESERVE_CALLS) return held(`usage cap: ${remainingCalls(cap)} call(s) left today, a job needs ${JOB_RESERVE_CALLS}`);
-  // The writing call writes only what this form needs (formNeeds), inside the one tailoring call.
+  // The tailoring call writes bullets, answers and talk notes only (formNeeds); the letter gets its own call and its own
+  // repair call (coverFor below), so a resume repair never takes the letter's repair.
   const ties = ctx.ties ?? [];
   const needs = formNeeds(fields, { ties, answers });
   const notes = [...resolved.notes];
@@ -976,7 +996,7 @@ export async function planRow(row, ctx) {
   const base = needs.letter ? (ctx.ensureBaseLetter ?? ensureBaseLetter)({ dataDir, presets: ctx.presets ?? ctx.config?.presets ?? [], cv, today }) : null;
   // The modes/_custom.md Writing Rules (read once per run in planContext) go before every writing prompt, as cover.mjs does.
   const writeRules = ctx.writingRules ?? '';
-  const section = writingSection({ letter: needs.letter, answers: needs.questions, ties, baseLetter: base?.text ?? '', company: row.company, role, avoid: needs.letter ? commonPhrases(previous) : [], matches: needs.matches });
+  const section = writingSection({ letter: null, answers: needs.questions, ties, company: row.company, role, matches: needs.matches });
   const writing = writeRules ? { ...section, extra: [writeRules, ...section.extra] } : section;
   const counter = { calls: 0 };
   const resumeStep = await heldOn(() => resumeFor({ row: { ...row, jobText }, cv, outDir, root, deps: ctx, date: today, dataDir, agent, settings: resumeSettings(ctx.config), writing, counter }));
@@ -987,10 +1007,10 @@ export async function planRow(row, ctx) {
   const facts = cvBullets(resume.text ?? cv).map((b) => b.text);
   let draft = resume.draft?.ok ? resume.draft : null;
   // A resume with no bank bullets made no tailoring call; the answers then get their own writing call (the letter is
-  // written by writeCover's own call).
+  // always written by writeCover's own call).
   const wctx = { ...ctx, agentName: agent, headless: ctx.headless ?? runHeadless, dataDir, date: today, ties, cv };
   if (!draft && needs.questions.length && counter.calls < 2) {
-    const solo = await heldOn(() => tailorCall({ ...wctx, agent, counter }, [writeRules, writingPrompt({ facts, posting: jobText, letter: needs.letter, answers: needs.questions, ties, baseLetter: base?.text ?? '', company: row.company, role, avoid: commonPhrases(previous) })].filter(Boolean).join('\n\n'), 'write', 'M8'));
+    const solo = await heldOn(() => tailorCall({ ...wctx, agent, counter }, [writeRules, writingPrompt({ facts, posting: jobText, letter: null, answers: needs.questions, ties, company: row.company, role })].filter(Boolean).join('\n\n'), 'write', 'M8'));
     if (solo.held) return held(solo.held);
     const parsed = solo.value.error ? null : parseWritingReply(solo.value.text);
     draft = parsed?.ok ? parsed : null;
@@ -1001,7 +1021,7 @@ export async function planRow(row, ctx) {
   notes.push(...answered.value.notes);
   const coverStep = await heldOn(async () =>
     needs.letter
-      ? coverFor({ row, jobText, ctx, agent, writing: { limit: needs.coverField ? readLimit(needs.coverField) : {}, ties, baseLetter: base?.text ?? null, avoid: commonPhrases(previous), draft: draft?.letter ?? null, callsLeft: Math.max(0, 2 - counter.calls), rules: writeRules } })
+      ? coverFor({ row, jobText, ctx, agent, writing: { limit: needs.coverField ? readLimit(needs.coverField) : {}, ties, baseLetter: base?.text ?? null, avoid: commonPhrases(previous), draft: null, callsLeft: LETTER_CALLS, rules: writeRules } })
       : { path: null, flags: [], notes: [] },
   );
   if (coverStep.held) return held(coverStep.held);
@@ -1248,6 +1268,7 @@ export async function fillPlans({ paths, rows, today, limit = Infinity, into = n
   for (const line of ruleProblems(ctxBase.answers)) say(`fill-plan: profile rule skipped: ${line}`);
   const ready = [];
   const flagged = [];
+  const finishYourself = [];
   let used = 0;
   let held = 0;
   let baseShown = false;
@@ -1255,6 +1276,13 @@ export async function fillPlans({ paths, rows, today, limit = Infinity, into = n
   const runDir = join(paths.dataDir, 'fill-plans', `${today}-run-${deps.runId ?? randomUUID().slice(0, 8)}`);
   for (const [i, row] of rows.entries()) {
     if (used >= limit) break;
+    // Handshake applications are never filled by a session: the row goes to finish these yourself with its link, and
+    // takes no fill slot.
+    if (isHandshakeUrl(row.url)) {
+      finishYourself.push({ company: row.company, role: row.role ?? row.title, link: row.url, reason: 'Handshake: apply on Handshake yourself', added: today });
+      say(`fill-plan: ${row.company} | ${row.role ?? row.title}: finish these yourself: Handshake applications are yours to send (${row.url})`);
+      continue;
+    }
     used += 1;
     // The live check right before applying (rework phase 2): a posting that closed since triage frees its slot for the
     // next ranked row. 'unknown' keeps the row, because a failed check is not evidence that a posting closed.
@@ -1317,7 +1345,7 @@ export async function fillPlans({ paths, rows, today, limit = Infinity, into = n
   }
   const missing = missingByUrl(paths.dataDir);
   if (into) return replaceItem(paths.dataDir, into, { ready, flagged, missing, held, say });
-  const ids = writeBatches(paths.dataDir, { date: today, kind: 'apply', flags: flagged, items: ready.map((p) => ({ company: p.company, role: p.role, score: p.score, preview: previewOf(p), link: p.link, ...(missingOf(missing, p.link) ? { missing: missingOf(missing, p.link) } : {}), ...(p.full ? { full: p.full } : {}), ...(p.account ? { account: true } : {}) })) });
+  const ids = writeBatches(paths.dataDir, { date: today, kind: 'apply', flags: flagged, finishYourself, items: ready.map((p) => ({ company: p.company, role: p.role, score: p.score, preview: previewOf(p), link: p.link, ...(missingOf(missing, p.link) ? { missing: missingOf(missing, p.link) } : {}), ...(p.full ? { full: p.full } : {}), ...(p.account ? { account: true } : {}) })) });
   let offset = 0;
   for (const id of ids) {
     updateBatch(paths.dataDir, id, (b) => {

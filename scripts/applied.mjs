@@ -14,6 +14,7 @@
 //   holds only a job-list short link)
 //   node student/scripts/applied.mjs --company C --role R --url U   (the URL keeps a tracked posting from a second row)
 // Exit 0 logged and tracked; 1 a budget log or the tracker row failed (the lines say why); 2 usage.
+import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -23,7 +24,7 @@ import { resolvePaths } from '../lib/paths.mjs';
 import { runResult } from '../lib/run.mjs';
 import { detailValue, readActionLog } from '../lib/action-log.mjs';
 import { markSent } from '../lib/shared/app-package.mjs';
-import { appliedLine, recordApplied } from '../lib/shared/applied-row.mjs';
+import { appliedLine, recordApplied, resumeVariant } from '../lib/shared/applied-row.mjs';
 import { DEFAULT_CYCLE_START, cycleStart } from '../lib/shared/job-filters.mjs';
 import { recruitingCycleStart } from '../lib/presets.mjs';
 import { isShortLink } from '../lib/shared/short-links.mjs';
@@ -109,6 +110,10 @@ const lockedRowDate = (paths) => async (tracker, num, date) => {
 };
 const FLAGS = { 'batch-id': 'string', item: 'int', kind: 'string', company: 'string', role: 'string', url: 'string' };
 
+// The resume variant the submit sent, for the tracker notes (shared resumeVariant): the track, full-time or intern, and
+// the tailored resume's hash (a hash of the package resume file's name when no hash is kept).
+export const variantOf = (plan) => resumeVariant({ track: plan.track ?? '', intern: /\bintern/i.test(`${plan.track ?? ''} ${plan.role ?? ''}`), hash: plan.tailoring?.hash ?? createHash('sha256').update(String(plan.sent?.resume ?? plan.resume ?? '')).digest('hex').slice(0, 12) });
+
 // The children get CAREER_OPS_ROOT so upstream writes to the same data root this pack reads. how names the submit path
 // in the row's note.
 export async function trackApplied({ plan, paths, how, deps = {}, say }) {
@@ -127,7 +132,7 @@ export async function trackApplied({ plan, paths, how, deps = {}, say }) {
     say(`tracker: config not read (${err.message}); using recruiting_cycle_start ${start}`);
   }
   const setRowDate = deps.setRowDate ?? (existsSync(join(paths.root, 'tracker-utils.mjs')) ? lockedRowDate(paths) : undefined);
-  const res = await recordApplied({ dataRoot, plan: { company: plan.company, role: plan.role, url: plan.url }, date, note: `${how}${fit}`, pdf: Boolean(plan.package), run, env, cycleFrom: cycleStart(date, start), setRowDate });
+  const res = await recordApplied({ dataRoot, plan: { company: plan.company, role: plan.role, url: plan.url }, date, note: `${how}${fit}`, pdf: Boolean(plan.package), variant: variantOf(plan), run, env, cycleFrom: cycleStart(date, start), setRowDate });
   say(appliedLine(res, plan));
   return res;
 }

@@ -38,19 +38,21 @@ import { resolveZone } from '../lib/shared/local-day.mjs';
 import { emailNotBefore, jobIdOf, linkedinKind, outreachAhead, pickStyle, rankContacts, splitBudget, spreadTimes, warmTargets } from '../lib/shared/outreach-plan.mjs';
 import { DEFAULT_TEMPLATES, OUTREACH_STYLES, STYLE_IDS, TEMPLATES_FILE, assembleEmail, assembleLinkedIn, checkEmail, checkLinkedIn, contactNameProblem, draftPrompt, messageFeatures, parseDrafts, parseTemplates, referralAskFrame, referralLinkEmail, signature } from '../lib/shared/outreach-text.mjs';
 import { isStopRequest } from '../lib/shared/reply-watch.mjs';
-import { SOURCES } from '../lib/shared/email-address.mjs';
+import { SOURCES, companyDomain } from '../lib/shared/email-address.mjs';
 import { effectiveLimits } from './budget.mjs';
 import { resolveEmail } from './email-address.mjs';
 import { rankQueue } from './rank-queue.mjs';
 import { runSource } from '../lib/usage-ledger.mjs';
 
 export const FOUND_FILE = 'contacts-found.tsv';
-export const FOUND_HEADER = ['found', 'company', 'name', 'headline', 'degree', 'mutual', 'email', 'email_source', 'profile_url', 'timezone', 'source'];
+// domain is the employer's mail domain (companyDomain of its careers URL, or its portals.yml entry), which an address
+// for a found person is resolved on.
+export const FOUND_HEADER = ['found', 'company', 'name', 'headline', 'degree', 'mutual', 'email', 'email_source', 'profile_url', 'timezone', 'source', 'domain'];
 export const FEATURES_FILE = join('outreach', 'features.tsv');
 const FEATURE_HEADER = ['date', 'batch', 'item', 'company', 'target', 'channel', 'kind', 'words', 'chars', 'subject_words', 'question', 'referral_ask', 'job_id'];
 const DAY_MS = 86400000;
 const EMAIL_ACTIVE_DAYS = 14;
-const MODEL_KINDS = new Set(['same-day', 'referral-ask', 'intro']);
+const MODEL_KINDS = new Set(['same-day', 'advice', 'referral-ask', 'intro']);
 // A sentence that restates only some of the student's numbers is fine. Scope words (led, owned, managed) are a claim about
 // the student only in a first-person sentence; "your team leads the platform" is about the reader.
 const IGNORED_FACT_KINDS = new Set(['number-dropped']);
@@ -129,6 +131,73 @@ export function readTemplates(dataDir) {
 }
 
 /**
+ * companyDomains({ portalsFile, queue }) -> Map(lowercased company -> mail domain) from the queue rows' careers or
+ * posting URL (companyDomain: employer-owned hosts only) and portals.yml tracked_companies (domain, else
+ * companyDomain(careers_url)).
+ */
+export function companyDomains({ portalsFile, queue = [] }) {
+  const out = new Map();
+  let portals = {};
+  try {
+    portals = yaml.load(readFileSync(portalsFile, 'utf8')) ?? {};
+  } catch {
+    portals = {};
+  }
+  for (const e of Array.isArray(portals.tracked_companies) ? portals.tracked_companies : []) {
+    const d = String(e?.domain ?? '').trim().toLowerCase() || companyDomain(e?.careers_url);
+    if (e?.name && d && !out.has(lower(e.name))) out.set(lower(e.name), d);
+  }
+  for (const q of queue) {
+    const d = companyDomain(q.careers_url ?? q.url);
+    if (q.company && d) out.set(lower(q.company), d);
+  }
+  return out;
+}
+
+// One CSV line split on commas outside double quotes, with "" read as a quote.
+function csvCells(line) {
+  const cells = [];
+  let cur = '';
+  let quoted = false;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (quoted && ch === '"' && line[i + 1] === '"') {
+      cur += '"';
+      i += 1;
+    } else if (ch === '"') quoted = !quoted;
+    else if (ch === ',' && !quoted) {
+      cells.push(cur);
+      cur = '';
+    } else cur += ch;
+  }
+  cells.push(cur);
+  return cells.map((c) => c.trim());
+}
+
+/**
+ * connectionContacts(csvText, queue) -> contacts-found rows (source known, degree 1) for every connection in a LinkedIn
+ * Connections.csv export whose Company equals a queued company (case-insensitive). The CSV is only read.
+ */
+export function connectionContacts(csvText, queue = []) {
+  const lines = String(csvText ?? '').split(/\r?\n/);
+  const at = lines.findIndex((l) => /^First Name,/i.test(l));
+  if (at < 0) return [];
+  const cols = csvCells(lines[at]).map((c) => c.toLowerCase());
+  const col = (name) => cols.indexOf(name);
+  const companies = new Map(queue.map((q) => [lower(q.company), q.company]));
+  const out = [];
+  for (const l of lines.slice(at + 1)) {
+    const c = csvCells(l);
+    const company = companies.get(lower(c[col('company')]));
+    const name = [c[col('first name')], c[col('last name')]].filter(Boolean).join(' ').trim();
+    if (!company || !name) continue;
+    const position = c[col('position')] ?? '';
+    out.push({ company, name, headline: position ? `${position} at ${company}` : company, degree: '1', mutual: '', email: '', email_source: '', profile_url: c[col('url')] ?? '', timezone: '', source: 'known', domain: '' });
+  }
+  return out;
+}
+
+/**
  * planDay({ queue, found, records, contactRows, actionRows, interviewStore, applied, stops, config, today, nowMs, limits, styles? }) -> { jobs, skipped, ahead }
  * Pure: which contacts get which message today. jobs: [{ company, title, jobId, url, contact, channel, kind, sameDay }].
  * styles ({ assigned: readStyles(), active: readActiveStyles() }) adds the conversation style: a same-day opener to a
@@ -200,12 +269,15 @@ export function planDay({ queue, found, records, contactRows = [], actionRows = 
     // An interviewer found by search is no new contact either, under any spelling of the company (OU-5).
     const people = found.filter((f) => lower(f.company) === lower(r.company) && !byKey.has(keyOf(f.name, f.company)) && !stops.has(keyOf(f.name, f.company)) && !waiting.has(keyOf(f.name, f.company)) && !isInterviewer(interviewers, f.name, f.company));
     const ranked = rankContacts(people.map((f) => ({ ...f, degree: Number(f.degree) || null, mutual: Number(f.mutual) || 0, known: f.source === 'known' })), { school, postingManager: r.manager ?? '' });
-    // A 1st-degree search result is already a connection: linkedin-send refuses a connect to them (no Connect control),
-    // so one drafted here would come back every day. They get no connect, and the skip line names them.
+    // A 1st-degree contact (a search result or a Connections.csv connection) is already a connection: linkedin-send
+    // refuses a connect to them, so the first one gets an opener message instead (same-day for a company applied to
+    // today, else an advice opener), and that replaces the connect at this company; the others are named in a skip line.
     const linkedinLane = (c) => c.kind !== 'university-recruiter' || !c.email;
     const connected = active.has(`${lower(r.company)}|linkedin`) ? [] : ranked.filter((c) => linkedinLane(c) && c.degree === 1);
-    for (const c of connected) skipped.push({ company: r.company, reason: `${c.name} is already a 1st-degree connection, so no connect is drafted` });
-    const li = active.has(`${lower(r.company)}|linkedin`) ? null : ranked.find((c) => linkedinLane(c) && c.degree !== 1);
+    const openTo = connected[0] ?? null;
+    if (openTo) jobs.push({ ...p, contact: openTo, channel: 'linkedin', kind: r.sameDay ? 'same-day' : 'advice', sameDay: r.sameDay });
+    for (const c of connected.slice(1)) skipped.push({ company: r.company, reason: `${c.name} is already a 1st-degree connection; ${openTo.name} gets today's opener at this company` });
+    const li = active.has(`${lower(r.company)}|linkedin`) || openTo ? null : ranked.find((c) => linkedinLane(c) && c.degree !== 1);
     // An address counts when it was sourced, or built from a domain pattern that resolveEmail proved (two samples, MX, bounce watch).
     const usable = (c) => c.email && (SOURCES.includes(c.email_source) || c.email_source === 'pattern');
     const mail = active.has(`${lower(r.company)}|email`) ? null : ranked.find((c) => c.kind === 'university-recruiter' && usable(c));
@@ -365,7 +437,7 @@ export async function outreachDay({ paths, today, flags = {}, deps = {}, say = c
   }
   const actionRows = await readActionLog(join(paths.dataDir, 'action-log.tsv'));
   const { rows: contactRows } = await readTsv(join(paths.dataDir, 'contacts.tsv'));
-  const { rows: found } = await readTsv(join(paths.dataDir, FOUND_FILE));
+  const { rows: searched } = await readTsv(join(paths.dataDir, FOUND_FILE));
   const { values: L } = effectiveLimits(config);
   const isToday = (r) => r.date === today;
   const sentToday = (pred) => actionRows.filter((r) => isToday(r) && pred(r)).length;
@@ -380,9 +452,16 @@ export async function outreachDay({ paths, today, flags = {}, deps = {}, say = c
   // Only recruiters at those companies are resolved, once per name and domain; a dry run never calls the paid finder.
   // Queued companies, plus companies where a referral came in (the referral-link email goes to their recruiter).
   const queued = new Set([...queue.map((q) => lower(q.company)), ...contactRows.filter((c) => c.stage === 'referred').map((c) => lower(c.company))]);
+  // The student's own connections at queued companies (data/Connections.csv, the file rank-queue already reads) join the
+  // found contacts as known, first-degree people.
+  const found = [...searched, ...connectionContacts(readIf(join(paths.dataDir, 'Connections.csv')), queue).filter((c) => !searched.some((f) => lower(f.name) === lower(c.name) && lower(f.company) === lower(c.company)))];
   const resolved = [];
   const seenEmail = new Map();
-  for (const f of found) {
+  // The employer's mail domain per company: the found row's own, else companyDomain of the queued careers URL, else its
+  // portals.yml entry (domain, or companyDomain of careers_url). Follow-ups resolve addresses on the same domain.
+  const domains = companyDomains({ portalsFile: paths.portalsFile, queue });
+  for (const f0 of found) {
+    const f = { ...f0, domain: f0.domain || domains.get(lower(f0.company)) || '' };
     if (!/recruit|talent|university|campus/i.test(f.headline ?? '') || !queued.has(lower(f.company))) {
       resolved.push(/recruit|talent|university|campus/i.test(f.headline ?? '') ? { ...f, email: '', email_source: '' } : f);
       continue;

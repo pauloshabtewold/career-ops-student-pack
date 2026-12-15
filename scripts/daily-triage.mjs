@@ -29,7 +29,8 @@
 // steps (a cheaper model pre-screens every row, the standard tier makes the final score of every PASS and MARGINAL row).
 // No lever lowers the tier of a final score below budget.mjs triage_tier_min (standard).
 // Usage: daily-triage.mjs [--root R] [--data-dir D] [--today YYYY-MM-DD] [--agent claude|codex] [--agent-path PATH]
-//        [--claude PATH] [--log-file F] [--deadline EPOCH_MS]
+//        [--claude PATH] [--log-file F] [--deadline EPOCH_MS] [--hourly [--limit N]]
+//        (--hourly: scheduled.mjs's hourly run; at most 20 rows, counted against today's budget)
 //        daily-triage.mjs --on-request [--root R] [--data-dir D]   (triage the student asks for in a session, under any
 //        automation value and within today's budget; refused unattended)
 //        daily-triage.mjs --first-run [--root R] [--data-dir D]   (the interview's first scoring, the same run against the
@@ -74,7 +75,7 @@ import { loadBank } from '../lib/bank-store.mjs';
 import { appendDrops, keyOfFromConfig, prefsFromConfig } from '../lib/job-prefs.mjs';
 import { activeBullets, bankFromCv, cvEducation } from '../lib/shared/bullet-bank.mjs';
 import { companyTitleKey, cycleStart, filterRows, freeRuleHint, inCycle, normName, parsePay, parseTracker, ruleHits, trackerIndex } from '../lib/shared/job-filters.mjs';
-import { PROMPT_VERSION, bankFingerprint, buildScorePrompt, readAnswer, scorePosting } from '../lib/shared/job-score.mjs';
+import { NEUTRAL_FIT, PROMPT_VERSION, bankFingerprint, buildScorePrompt, readAnswer, scorePosting, trimJobText as trimSections } from '../lib/shared/job-score.mjs';
 import * as likelihood from '../lib/shared/likelihood.mjs';
 import { amazonJobId, amazonJobText, amazonSearchUrl } from '../lib/shared/amazon-jobs.mjs';
 import { titleLevel } from './prefilter.mjs';
@@ -323,12 +324,23 @@ function codexFailure(err) {
   return usage ? `codex failed (${first}); update codex or the pack` : `codex failed (${first}); ${signInHint('codex')}`;
 }
 
-// The first `limit` Pending rows that have a title and no triage= note yet; Infinity selects all of them.
-export function selectUntriagedRows(dataDir, limit) {
-  return sectionRows(parsePipeline(readIf(join(dataDir, 'pipeline.md')) || '# Pipeline\n'), 'Pending')
+const EARLY = /\b(intern|interns|internship|internships|new grad|new graduate|new-grad|entry[- ]level|university|early[- ]career|co-?op|class of 20\d\d)\b/i;
+const rowDate = (row) => row.notes.get('imported') ?? row.notes.get('posted') ?? '';
+// The pick order (mirror: personal local/v2/scripts/daily-triage.mjs pickOrder): rows imported today first, so a backlog
+// larger than the budget never starves the day's own rows; then early-career titles, then github-lists rows, then the
+// rest, each group newest first by imported=/posted= and later file position.
+export function pickOrder(rows, today = null) {
+  const group = (r) => (EARLY.test(r.title) ? 0 : /^github-lists?$/i.test(r.notes.get('src') ?? '') ? 1 : 2);
+  const fresh = (r) => (today && r.notes.get('imported') === today ? 0 : 1);
+  return rows.map((r, i) => ({ r, i })).sort((a, b) => fresh(a.r) - fresh(b.r) || group(a.r) - group(b.r) || rowDate(b.r).localeCompare(rowDate(a.r)) || b.i - a.i).map((x) => x.r);
+}
+
+// The first `limit` Pending rows that have a title and no triage= note yet, in pickOrder; Infinity selects all of them.
+export function selectUntriagedRows(dataDir, limit, today = null) {
+  const rows = sectionRows(parsePipeline(readIf(join(dataDir, 'pipeline.md')) || '# Pipeline\n'), 'Pending')
     .map(({ row }) => row)
-    .filter((row) => !row.notes.has('triage') && row.title)
-    .slice(0, limit);
+    .filter((row) => !row.notes.has('triage') && row.title);
+  return pickOrder(rows, today).slice(0, limit);
 }
 
 // Pending rows this script triaged before (their url key is in the triage cache), up to `limit`: each is fetched again
@@ -357,7 +369,7 @@ function runApplyTriage({ lines, root, dataDir, packRoot, runner }) {
 
 // A schedule installed for one agent keeps passing that agent's path after config changes; only the configured agent
 // runs, and the digest says to reinstall. A legacy claude path only fits when claude is the configured agent.
-function resolveTriageAgent({ config, agent, agentPath, claude, platform }) {
+export function resolveTriageAgent({ config, agent, agentPath, claude, platform }) {
   const configured = config.agent ?? 'claude';
   const changed = Boolean(agent) && agent !== configured;
   const hint = changed ? [`agent changed to ${configured} since the schedule was installed; run node student/scripts/schedule.mjs install again to switch it. I'll reinstall the schedule for you, approve? Type: reinstall my schedule`] : [];
@@ -543,6 +555,12 @@ export function preModel(open, { student, cache, t1On, t16On, recheck = new Set(
       continue;
     }
     if (f.flagged?.length) f = { ...f, text: withoutFlagged(f.text, f.flagged), flagged: [] };
+    // No job text: no model call, so no requirement list is invented for it; the neutral fit marks it fit unknown and
+    // rank-queue ranks it below every scored row.
+    if (!f.text?.trim()) {
+      if (!again) decided.push(`TRIAGE: PASS | ${f.row.url} | ${NEUTRAL_FIT.toFixed(1)} | ${FIT_UNKNOWN_REASON}`);
+      continue;
+    }
     const risks = f.text ? riskRules({ text: f.text, company: f.row.company, ...rowHistory(f.row, today) }) : [];
     const risk = riskSplit(risks, f.text);
     const hint = freeRuleHint([...free.hints, ...risk.hits]);
@@ -631,8 +649,12 @@ export function chunkRows(levers = leverOpts()) {
   return resolveLever('batch_size', levers).on && Number.isInteger(n) && n > 0 ? n : CHUNK_ROWS;
 }
 
-// The job text one posting sends to the model: trimmed to `words` with jd_trim on, else cut at JD_CHARS.
-export const modelText = (text, words = null) => (words && text ? trimJobText(text, { words }) : String(text ?? '').slice(0, JD_CHARS));
+// The job text one posting sends to the model: trimmed to `words` with jd_trim on, else the section-aware trim to
+// JD_CHARS (lib/shared/job-score.mjs trimJobText keeps the requirement sections of a long posting).
+export const modelText = (text, words = null) => (words && text ? trimJobText(text, { words }) : trimSections(String(text ?? ''), JD_CHARS));
+export const FIT_UNKNOWN_REASON = 'fit unknown (no job text)';
+// The most rows one hourly run sends; they count against triage_budget.daily through the same ledger.
+export const HOURLY_LIMIT = 20;
 
 // Words of job text sent per posting with jd_trim on, or null when the lever is off (the text is cut at JD_CHARS only).
 export function trimWords(levers = leverOpts()) {
@@ -798,7 +820,7 @@ async function finalScores({ lines, open, call }) {
 // one scale, and its ledger rows say session. It is refused inside the scheduled run or a headless batch.
 // firstRun is the interview's first scoring (interview/interview.md): the same run as onRequest, against the one-time
 // first-run budget, with ledger rows that say first-run, so the first top 10 is on the scale every later day uses.
-export async function dailyTriage({ root, dataDir, packRoot, today, runner = defaultRunner, agent = null, agentPath = null, claude = null, platform = process.platform, say = () => {}, deadline = null, now = Date.now, robots = createRobotsChecker(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)), onRequest = false, firstRun = false, env = process.env }) {
+export async function dailyTriage({ root, dataDir, packRoot, today, runner = defaultRunner, agent = null, agentPath = null, claude = null, platform = process.platform, say = () => {}, deadline = null, now = Date.now, robots = createRobotsChecker(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)), onRequest = false, firstRun = false, limit = null, env = process.env }) {
   const asked = onRequest || firstRun;
   if (asked && unattended(env)) {
     say(ON_REQUEST_REFUSAL);
@@ -832,7 +854,7 @@ export async function dailyTriage({ root, dataDir, packRoot, today, runner = def
   try {
     const mayFetch = createFetchGate({ robots, sleep, now, gapMs: effectiveLimits(config).values.request_gap_ms });
     const levers = leverOpts(packRoot, root);
-    return await triageToday({ config, configured, file, note, root, dataDir, packRoot, today, runner, platform, deadline, now, mayFetch, levers, source: firstRun ? 'first-run' : onRequest ? 'session' : 'scheduled' });
+    return await triageToday({ config, configured, file, note, root, dataDir, packRoot, today, runner, platform, deadline, now, mayFetch, levers, limit, source: firstRun ? 'first-run' : onRequest ? 'session' : 'scheduled' });
   } finally {
     lock.release();
   }
@@ -845,14 +867,14 @@ export async function dailyTriage({ root, dataDir, packRoot, today, runner = def
 // check=url waits the same way, out of the selection with no verdict, until it carries the posting's own link
 // (waitingUrl counts them).
 export function freeFilters({ config, root, dataDir, today, left, levers }) {
-  const untriaged = selectUntriagedRows(dataDir, Infinity);
+  const untriaged = selectUntriagedRows(dataDir, Infinity, today);
   // A list short link no merge has expanded yet waits for the next merge, so it is not judged on its title alone (FD-1).
   const all = untriaged.filter((row) => !awaitsHandshakeLink(row) && !awaitsExpansion(row));
   const t13 = resolveLever('T13', levers).on ? dedupeRows(all) : { keep: all, dupes: [] };
   const keyOf = keyOfFromConfig(config);
   const exempt = new Set(Object.keys(config.rank?.company_caps ?? {}).map(keyOf));
   const cycleFrom = cycleStart(today, recruitingCycleStart(config));
-  const index = trackerIndex(parseTracker(readIf(join(dataDir, 'applications.md'))), { today, keyOf, urlKeyOf: (u) => urlKey(u) ?? u, exempt, cycleFrom });
+  const index = trackerIndex(parseTracker(readIf(join(dataDir, 'applications.md'))), { today, keyOf, urlKeyOf: (u) => urlKey(u) ?? u, exempt, cycleFrom, holdExempt: config.rank?.hold_exempt ?? [] });
   const { profile } = prefsFromConfig(config);
   const known = knownDuplicates(t13.keep, knownPostings(readIf(join(dataDir, 'pipeline.md')), readIf(join(dataDir, 'applications.md')), { cycleFrom }));
   const res = filterRows(known.rest, { profile, index, keyOf, urlKeyOf: (u) => urlKey(u) ?? u });
@@ -866,9 +888,12 @@ export function freeFilters({ config, root, dataDir, today, left, levers }) {
   return { keep, selected: keep, failLines, drops: [...t13Drops, ...known.dropped, ...res.dropped, ...res.held], heldCount: res.held.length, waitingUrl: untriaged.length - all.length };
 }
 
-async function triageToday({ config, configured, file, note, root, dataDir, packRoot, today, runner, platform, deadline, now, mayFetch, levers, source }) {
+async function triageToday({ config, configured, file, note, root, dataDir, packRoot, today, runner, platform, deadline, now, mayFetch, levers, limit = null, source }) {
   const firstRun = source === 'first-run';
-  const { daily, calibration, left, stop } = budgetGate({ config, dataDir, today, source });
+  const gate = budgetGate({ config, dataDir, today, source });
+  const { daily, calibration, stop } = gate;
+  // An hourly run (--limit) sends at most `limit` rows, still inside today's budget.
+  const left = Number.isInteger(limit) && limit > 0 ? Math.min(gate.left, limit) : gate.left;
   // Rows sent come from the ledger after this run's chunks are written to it.
   const costLine = (rows) => {
     const usage = readTriageUsage(dataDir, today);
@@ -890,7 +915,7 @@ async function triageToday({ config, configured, file, note, root, dataDir, pack
   if (pre.heldCount) note([`daily triage: ${pre.heldCount} row(s) held at companies you are in process with or were recently rejected by`]);
   if (pre.waitingUrl) note([`daily triage: ${pre.waitingUrl} Handshake row(s) noted check=url wait for their own joinhandshake.com/jobs/<id> link; open the search and put the posting's link on the row`]);
   const cache = await loadCache(dataDir);
-  const rechecks = resolveLever('T1', levers).on ? selectRecheckRows(dataDir, cache, left - selected.length) : [];
+  const rechecks = resolveLever('T1', levers).on && limit === null ? selectRecheckRows(dataDir, cache, left - selected.length) : [];
   const rows = [...keep, ...rechecks];
   if (!rows.length) {
     note(['daily triage: triaged 0, passed 0, ignored 0 (no untriaged Pending rows)', costLine(0)]);
@@ -984,7 +1009,7 @@ export async function recheckPosting({ root, dataDir, packRoot, url, model = 'so
 }
 
 async function main() {
-  const { flags } = parseArgs(process.argv.slice(2), { flags: { agent: 'string', 'agent-path': 'string', claude: 'string', 'log-file': 'string', deadline: 'int', recheck: 'string', model: 'string', 'on-request': 'boolean', 'first-run': 'boolean' } });
+  const { flags } = parseArgs(process.argv.slice(2), { flags: { agent: 'string', 'agent-path': 'string', claude: 'string', 'log-file': 'string', deadline: 'int', recheck: 'string', model: 'string', 'on-request': 'boolean', 'first-run': 'boolean', hourly: 'boolean', limit: 'int' } });
   if (flags.agent && !AGENTS.includes(flags.agent)) throw new UsageError(`--agent expects ${AGENTS.join(' or ')}, got "${flags.agent}"`);
   if (flags.model && !flags.recheck) throw new UsageError('--model applies only to --recheck URL; the scheduled triage always runs on sonnet');
   const paths = resolvePaths({ root: flags.root, dataDir: flags.dataDir });
@@ -1006,7 +1031,7 @@ async function main() {
     const today = createClock({ today: flags.today, timezone: config?.timezone }).today();
     // A deadline means scheduled.mjs started this process, so it is never a session request.
     const env = flags.deadline ? { ...process.env, CAREER_OPS_SCHEDULED: '1' } : process.env;
-    await dailyTriage({ root: paths.root, dataDir: paths.dataDir, packRoot: paths.packRoot, today, agent: flags.agent ?? (flags.claude ? 'claude' : null), agentPath: flags.agentPath ?? flags.claude ?? null, deadline: flags.deadline ?? null, onRequest: Boolean(flags.onRequest), firstRun: Boolean(flags.firstRun), env, say });
+    await dailyTriage({ root: paths.root, dataDir: paths.dataDir, packRoot: paths.packRoot, today, agent: flags.agent ?? (flags.claude ? 'claude' : null), agentPath: flags.agentPath ?? flags.claude ?? null, deadline: flags.deadline ?? null, onRequest: Boolean(flags.onRequest), firstRun: Boolean(flags.firstRun), limit: flags.hourly ? Math.min(flags.limit ?? HOURLY_LIMIT, HOURLY_LIMIT) : flags.limit ?? null, env, say });
   } catch (err) {
     if (err instanceof UsageError) throw err;
     say(`${TRIAGE_STOPPED_LINE} (${oneLine(err.message)})`);

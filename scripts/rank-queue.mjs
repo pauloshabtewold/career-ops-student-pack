@@ -32,10 +32,10 @@ import { baseRate, replyRates } from '../lib/reply-rates.mjs';
 import { effectiveLimits } from './budget.mjs';
 import { load as loadJd } from '../lib/jd-store.mjs';
 import { keyOfFromConfig, prefsFromConfig } from '../lib/job-prefs.mjs';
-import { parsePay, parseTracker, trackerIndex } from '../lib/shared/job-filters.mjs';
+import { normName, parsePay, parseTracker, trackerIndex } from '../lib/shared/job-filters.mjs';
 import { dailyCountLine, likelyGhost, rankJobs } from '../lib/shared/job-rank.mjs';
 import { compScore, locationScore } from '../lib/shared/job-score.mjs';
-import { MIN_GROUP, freshnessPart, historyPart, isAggregator, likelihood, networkPart } from '../lib/shared/likelihood.mjs';
+import { MIN_GROUP, earlyPart, freshnessPart, historyPart, isAggregator, likelihood, networkPart } from '../lib/shared/likelihood.mjs';
 import { holdDecision } from '../lib/shared/outreach-plan.mjs';
 
 // Used only when config.rank.weights is empty; a configured map replaces it, so unlisted factors weigh nothing. All but
@@ -336,6 +336,7 @@ function scoreRow({ row, triage, key, age, state, closesIn }, { weights, marquee
   const warm = Boolean(state.warm || connections.get(key));
   const lh = likelihood({
     fit: { value: triage, known: true },
+    early: earlyPart({ title: row.title }),
     freshness: freshnessPart({ ageDays, reposts, ghost: likelyGhost({ reposts, ageDays }), aggregator: isAggregator(row.url) }),
     network: haveContacts ? networkPart(referral ? 'referral' : warm ? 'warm' : 'none') : networkPart(null),
     history: historyPart(historyInput(row, rates, base)),
@@ -345,7 +346,7 @@ function scoreRow({ row, triage, key, age, state, closesIn }, { weights, marquee
   const tiebreak = tiebreakValue({ closesIn, pay: pay.known ? pay.score : null, location: place.known ? place.score : null });
   // track goes into the fill plan, so the submit check passes --track and budget.mjs runs its other-track check.
   return {
-    url: row.url, company: row.company, title: row.title, location: row.location, triage, likelihood: lh.value, score: weights.triage * lh.value, nudge,
+    url: row.url, company: row.company, title: row.title, location: row.location, triage, fitUnknown: /fit unknown/i.test(String(row.notes.get('reason') ?? '')), likelihood: lh.value, score: weights.triage * lh.value, nudge,
     ageDays, reposts, referral, warm,
     anomaly: [...row.notes.values()].some((v) => /\bANOMALY\b/.test(String(v))), whyExtra: why, tiebreak, closesIn, key, applied: appliedBefore.has(key), track: isIntern(row.title) ? 'intern' : 'fulltime', roleType: `${roleFamily(row.title)}-${isIntern(row.title) ? 'intern' : 'fulltime'}`,
   };
@@ -454,13 +455,20 @@ export function rankQueue({ doc, config, today, actionRows = [], contactsText = 
   const closes = sidecarCloses(sidecarText);
   const holdOnConnect = config.rank?.hold_on_pending_connect !== false;
   const rules = blockRules({ config, pending, keyOf, history, submitted: submitCounts(actionRows, keyOf) });
-  // A company the student set an explicit cap for is governed by that cap, not by the in-process hold.
-  const inProcess = trackerIndex(parseTracker(applicationsText), { today, keyOf, exempt: new Set(rules.caps.keys()) }).inProcess;
+  // A company the student set an explicit cap for is governed by that cap, not by the in-process hold. A big employer
+  // (BIG_EMPLOYERS, plus rank.hold_exempt) is held per requisition: only rows with the same company and title.
+  const index = trackerIndex(parseTracker(applicationsText), { today, keyOf, exempt: new Set(rules.caps.keys()), holdExempt: config.rank?.hold_exempt ?? [] });
+  const inProcess = index.inProcess;
+  const reqHeld = (row) => Boolean(row.title && index.heldTitles?.get(`${keyOf(row.company)}|${normName(row.title)}`));
 
   const ctx = { closes, today, keyOf, rules, contacts, holdOnConnect, scoring };
   const scored = [];
   const counts = { held: 0, blocked: 0, closed: 0, untriaged: 0 };
   for (const { row } of pending) {
+    if (row.notes.has('triage') && reqHeld(row)) {
+      counts.held++;
+      continue;
+    }
     const out = rowOutcome(row, ctx);
     if (typeof out === 'string') counts[out]++;
     else scored.push(out);
@@ -476,6 +484,8 @@ export function rankQueue({ doc, config, today, actionRows = [], contactsText = 
     freshBoost: 0,
     ghostPenalty: 0,
     softPrefs: prefsFromConfig(config).soft,
+    // The role mix is opt-in: unset rank.role_mix leaves the picks to the score alone.
+    roleMix: config.rank?.role_mix ?? null,
   });
   // score is the adjusted rank value on the 0-5 triage scale; triage stays the 0-5 fit the fill plan and batch page read.
   const shape = ({ adjusted, nudge, whyExtra, tiebreak, ageDays, reposts, referral, warm, ghost, fresh, tier, rank, roleType, anomaly, ...r }) => ({ ...r, score: Math.round(adjusted * 10) / 10 });

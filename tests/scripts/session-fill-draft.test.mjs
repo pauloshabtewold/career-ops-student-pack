@@ -28,6 +28,8 @@ const planWith = (field) => (dir) => {
 };
 const runner = (texts, calls) => async (opts) => {
   calls.push(opts.step);
+  // PD-033: the fresh-context reviewer reads each session draft; the stub finds nothing.
+  if (opts.step === 'review') return { text: 'VERDICT: CLEAN', usage: null, model: 'sonnet' };
   const text = texts.shift() ?? '';
   return { text: JSON.stringify({ answers: [{ id: 'q1', text, company_fact: FACT, tie: TIE }] }), usage: null, model: 'sonnet' };
 };
@@ -51,7 +53,7 @@ test('M-002-S39 normal: a why-us box is drafted at 100-150 words with no limit a
     assert.ok(n >= 100 && n <= 150, `${n} words`);
     assert.ok(!r.read().unknown.includes(WHY));
     assert.ok(r.read().session.fields.includes(WHY));
-    assert.deepEqual(calls, ['write']);
+    assert.deepEqual(calls, ['write', 'review']);
   } finally {
     r.cleanup();
   }

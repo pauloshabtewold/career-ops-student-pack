@@ -13,7 +13,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { UsageError, parseArgs, runCli, isMain } from '../lib/args.mjs';
-import { CANONICAL_KEYS, ProfileAnswerError, ProfileParseError, blank, learn, matchQuestion, mergeProfileAnswers, needsConfirmation, normalize, patchFor, readProfileAnswers, validateAnswer, valueAt } from '../lib/profile-answers.mjs';
+import { CANONICAL_KEYS, ProfileAnswerError, ProfileParseError, blank, cvAnswers, learn, matchQuestion, mergeProfileAnswers, needsConfirmation, normalize, patchFor, readProfileAnswers, validateAnswer, valueAt } from '../lib/profile-answers.mjs';
 import { readMatches, resolveMatch } from '../lib/shared/form-answers.mjs';
 import { atsOf, learnField } from '../lib/ats-fields.mjs';
 import { isOn } from '../lib/levers.mjs';
@@ -97,9 +97,12 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     if (command === 'show') {
       const answers = readProfileAnswers(paths.root);
       const needs = needsConfirmation(answers);
-      if (flags.json) print(JSON.stringify({ answers, needs_confirmation: needs }));
+      // The Education facts of cv.md, shown as saved keys a form can use (source cv); they are read, never written.
+      const fromCv = cvAnswers(paths.root);
+      if (flags.json) print(JSON.stringify({ answers, cv: fromCv, needs_confirmation: needs }));
       else {
         for (const [key, value] of savedPairs(answers)) print(`${key}: ${value}`);
+        for (const [key, value] of Object.entries(fromCv)) print(`${key}: ${value} (from cv.md, read-only)`);
         print(`needs_confirmation: ${needs.length ? needs.join(', ') : 'none'}`);
       }
       return 0;

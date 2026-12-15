@@ -71,7 +71,8 @@ test('M-006-S9 a policy without source_url fails validation naming the preset an
 
 // M-006-S12
 test('M-006-S12 every seed_employers entry carries name and careers_url, plus only a provider and its config, unverified, max_response_mb or watch_only', () => {
-  const allowed = new Set(['name', 'careers_url', 'provider', 'api', 'phenom', 'ibm', 'apple', 'max_pages', 'sfVariant', 'default_location', 'cat_id', 'builtin', 'unverified', 'max_response_mb', 'watch_only']);
+  // PD-012: the software preset's Google seed carries the google provider's config.
+  const allowed = new Set(['name', 'careers_url', 'provider', 'api', 'phenom', 'ibm', 'apple', 'google', 'max_pages', 'sfVariant', 'default_location', 'cat_id', 'builtin', 'unverified', 'max_response_mb', 'watch_only']);
   for (const id of ids()) {
     const raw = yaml.load(readFileSync(join(dir, `${id}.yml`), 'utf8'));
     (raw.seed_employers ?? []).forEach((e, i) => {

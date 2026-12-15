@@ -141,6 +141,31 @@ export function callReviewer({ agent, agentPath, prompt, premium = false, packRo
   return withTempDir('review-app-claude-', (tmp) => runner(quoteIf(shell, agentPath), args, callOptions({ cwd: tmp, prompt, shell })));
 }
 
+/**
+ * runReview({ cv, posting, resume, cover, answers, drafts, agent, agentPath, config, paths, deps }) -> { verdict, reply,
+ * flagged }. One fresh-context, no-tools review call through lib/headless.mjs, in-process (session-fill draft uses it on
+ * a session's drafted letter and answers). verdict is CLEAN only when the reply says VERDICT: CLEAN and no finding holds
+ * (reviewFindings); anything else is REVISE. flagged lists the labels of the drafts the reviewer flagged. Throws when the
+ * agent cannot be found or the call fails.
+ */
+export async function runReview({ cv, posting, resume = '', cover = '', answers = '', drafts = [], agent, agentPath, config = {}, paths, deps = {} }) {
+  const who = agent ?? config.agent ?? 'claude';
+  const path = agentPath ?? (deps.resolveAgentPath ?? resolveAgentPath)(who);
+  if (!path) throw new Error(`${who} was not found; ${signInHint(who)} after installing it`);
+  const coverSlot = Boolean(String(cover).trim());
+  const premium = config.spend_tier === 'premium';
+  const res = await (deps.headless ?? runHeadless)({
+    agent: who, agentPath: path, prompt: buildReviewPrompt({ cv, posting, resume, cover, answers, drafts, coverSlot }), packRoot: paths.packRoot, dataDir: paths.dataDir,
+    step: 'review', feature: 'H2', model: 'sonnet', effort: premium ? 'high' : 'medium', source: 'session',
+  });
+  const reply = String(res?.text ?? '');
+  if (!reply.trim()) throw new Error(`${who} wrote no answer`);
+  const { held, asked } = reviewFindings(reply, { coverSlot });
+  const verdict = !held.length && !asked.length && /VERDICT:\s*CLEAN/.test(reply) ? 'CLEAN' : 'REVISE';
+  const flagged = flaggedAnswers([...held, ...asked].join('\n')).map((id) => drafts.find((d) => d.id === id)?.label).filter(Boolean);
+  return { verdict, reply, flagged };
+}
+
 async function main() {
   const spec = { commands: ['prompt', 'run'], flags: { cv: 'string', posting: 'string', resume: 'string', cover: 'string', answers: 'string', agent: 'string', 'agent-path': 'string' } };
   const { command, flags } = parseArgs(process.argv.slice(2), spec);

@@ -113,11 +113,13 @@ test('apply now or wait: hold only for a likely referral, three days at most; we
   assert.equal(asked.hold, true);
   assert.equal(asked.until, '2026-12-05');
   assert.equal(holdDecision({ today, askedOn: '2026-11-30' }).hold, false, 'three days have passed');
-  assert.equal(holdDecision({ today, connectOn: '2026-12-02', postedDays: 2 }).hold, true);
-  assert.equal(holdDecision({ today, connectOn: '2026-12-02', postedDays: 7 }).hold, false, 'a week-old posting applies now');
-  assert.match(holdDecision({ today, connectOn: '2026-12-02', postedDays: 8 }).reason, /apply now/);
+  // PD-029: holding for a new connection is off unless holdOnConnect is true.
+  assert.equal(holdDecision({ today, connectOn: '2026-12-02', postedDays: 2 }).hold, false, 'holdOnConnect is off by default');
+  assert.equal(holdDecision({ today, connectOn: '2026-12-02', postedDays: 2, holdOnConnect: true }).hold, true);
+  assert.equal(holdDecision({ today, connectOn: '2026-12-02', postedDays: 7, holdOnConnect: true }).hold, false, 'a week-old posting applies now');
+  assert.match(holdDecision({ today, connectOn: '2026-12-02', postedDays: 8, holdOnConnect: true }).reason, /apply now/);
   assert.equal(holdDecision({ today, connectOn: '2026-12-02', postedDays: 2, holdOnConnect: false }).hold, false);
-  assert.equal(holdDecision({ today, connectOn: '2026-11-29', postedDays: 2 }).hold, false);
+  assert.equal(holdDecision({ today, connectOn: '2026-11-29', postedDays: 2, holdOnConnect: true }).hold, false);
   assert.equal(holdDecision({ today, postedDays: 1 }).hold, false);
 });
 

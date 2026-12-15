@@ -8,7 +8,10 @@
 // The digest's Today section comes from lib/digest.mjs: applied, outreach this week, replies waiting, the rows waiting in
 // the pipeline's Flagged section, missed runs (data/.missed-runs.txt from scheduled.mjs), the day's token estimate, on
 // Sundays the applied rows of the week by source (lib/feed-health.mjs appliedBySource) and, every 50 submitted
-// applications, the skill list. Flagged rows unresolved for 14 days move to Skipped (scripts/flagged.mjs expire), and the
+// applications, the skill list. After the ingest steps, Flagged aggregator, alert and LinkedIn rows get a zero-model
+// employer lookup (flagged.mjs auto-resolve). The github-lists step runs one pass per enabled list plus one, so every
+// list is read each day. On Sundays the notes add the Flagged rows expired that week by source and the look-alike
+// suggestions (count and top 3). Flagged rows unresolved for 14 days move to Skipped (scripts/flagged.mjs expire), and the
 // scan step reads a portals.yml copy without the entries robots.txt denies (lib/ingest.mjs robotsGatePortals).
 // The Pipeline section also counts the rows waiting for triage and names the boards the weekly ATS sweep added to
 // portals.yml since the last digest; the Run health section judges data/student-runs.tsv with the shared
@@ -23,7 +26,7 @@ import { ISO_DATE, createClock } from '../lib/clock.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { LockTimeoutError, acquireLock, releaseLock, withLock } from '../lib/dir-lock.mjs';
 import { appliedBySource, feedHealth } from '../lib/feed-health.mjs';
-import { failedGate, ingestStepNames, ingestSteps, presetFeedPlugins, robotsGatePortals, stepRunners } from '../lib/ingest.mjs';
+import { enabledListCount, failedGate, ingestStepNames, ingestSteps, presetFeedPlugins, robotsGatePortals, stepRunners } from '../lib/ingest.mjs';
 import { parsePipeline, sectionRows, serializePipeline } from '../lib/pipeline-md.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { oneLine, stepErrorText } from '../lib/text.mjs';
@@ -48,7 +51,7 @@ import { DAILY_STOPPED_LINE, MISSED_FILE } from './scheduled.mjs';
 import { readProbeRecord } from '../lib/read-runner.mjs';
 import { readGateOpen } from '../lib/shared/read-runner-core.mjs';
 import { outreachState } from './outreach-state.mjs';
-import { expireRows, flaggedCount } from './flagged.mjs';
+import { expireRows, expiredBySource, flaggedCount, recordExpired } from './flagged.mjs';
 import { recheckLine, weeklyRecheck } from './fail-audit.mjs';
 import { writeAtomic } from '../lib/tsv.mjs';
 
@@ -100,7 +103,7 @@ const MONTHLY_STEPS = ['cycle', 'discover-github-lists', 'audit-portals'];
 // Step names in run order. Monthly and Sunday steps are listed only on the days they run.
 export function plannedSteps({ today, markerText, hasConfig, feeds = [], alerts = false }) {
   if (!hasConfig) return ['config'];
-  return ['snapshot', ...(monthlyDue(today, markerText) ? MONTHLY_STEPS : []), ...ingestStepNames({ sweep: isSunday(today), feeds, alerts }), ...(isSunday(today) ? ['lookalike'] : []), 'verify-pipeline', ...AFTER_STEPS];
+  return ['snapshot', ...(monthlyDue(today, markerText) ? MONTHLY_STEPS : []), ...ingestStepNames({ sweep: isSunday(today), feeds, alerts }), 'flagged-auto-resolve', ...(isSunday(today) ? ['lookalike'] : []), 'verify-pipeline', ...AFTER_STEPS];
 }
 
 // After the ingest: today's after-apply reminders, drafts and stale close-outs, then the anonymous metrics counts (sent
@@ -154,7 +157,8 @@ function runSteps({ root, dataDir, packRoot, today, config, limits, runner, resu
     step('audit-portals', () => upstream('audit-portals.mjs', ['--summary']));
     writeFileSync(markerFile, `${today.slice(0, 7)}\n`);
   }
-  ingestSteps({ root, dataDir, packRoot, today, runner, step, sweep: isSunday(today), feeds: feedsFor(root, config), flag: (line) => flags.push(line), alerts: alertsOn(config, dataDir), portalsGate });
+  ingestSteps({ root, dataDir, packRoot, today, runner, step, sweep: isSunday(today), feeds: feedsFor(root, config), flag: (line) => flags.push(line), alerts: alertsOn(config, dataDir), portalsGate, listPasses: enabledListCount(dataDir) + 1 });
+  step('flagged-auto-resolve', () => pack('flagged.mjs', ['auto-resolve', '--today', today]));
   // Weekly look-alike suggestions (zero model calls); they are suggestions in data/lookalike-suggestions.md only.
   if (isSunday(today)) step('lookalike', () => pack('lookalike.mjs', ['--today', today]));
   // Upstream's tracker health check; a failure (damaged tracker, broken report link) lands in the Failures section.
@@ -340,10 +344,21 @@ async function expireFlagged(dataDir, today, notes) {
       if (out.expired + out.stamped) writeAtomic(file, serializePipeline(doc));
       return out;
     });
+    recordExpired(dataDir, today, res.sources);
     if (res.expired) notes.push(`flagged: ${res.expired} row(s) unresolved for 14 days moved to Skipped ('flagged, not resolved')`);
   } catch (err) {
     notes.push(`flagged rows not expired (${oneLine(err.message)})`);
   }
+}
+
+// The Sunday notes: Flagged rows expired this week by source, and the look-alike suggestions written that day.
+export function sundayNotes(dataDir, today) {
+  const notes = [];
+  const bySrc = [...expiredBySource(dataDir, today)].sort((a, b) => b[1] - a[1]);
+  notes.push(`flagged expired this week by source: ${bySrc.length ? bySrc.map(([src, n]) => `${src} ${n}`).join(', ') : 'none'}`);
+  const names = [...readIf(join(dataDir, 'lookalike-suggestions.md')).matchAll(/^\d+\. ([^:\n]+):/gm)].map((m) => m[1].trim());
+  notes.push(`look-alike companies: ${names.length} suggestion(s)${names.length ? ` (${names.slice(0, 3).join(', ')}); say which to add` : ''}`);
+  return notes;
 }
 
 // The zero-token free-rule recheck (fail-audit.mjs recheck) once a week, under every automation value: a rule fixed
@@ -411,6 +426,13 @@ async function lockedRun({ root, dataDir, packRoot, today, now, config, limits, 
     portalsGate?.cleanup();
   }
   if (config) await expireFlagged(dataDir, today, notes);
+  if (config && isSunday(today)) {
+    try {
+      notes.push(...sundayNotes(dataDir, today));
+    } catch (err) {
+      notes.push(`sunday notes not built (${oneLine(err.message)})`);
+    }
+  }
   if (config) await recheckWeekly({ root, dataDir, config, today, notes });
   const feedLines = healthLines({ dataDir, today, results });
   const { lines: summary, skillMade } = config ? await digestSummary({ root, dataDir, today, nowMs: now().getTime(), config, limits, dueToday, warnings: feedWarnings(feedLines) }) : { lines: [], skillMade: false };
