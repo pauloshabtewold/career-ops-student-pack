@@ -43,6 +43,9 @@ import { summaryLines, waitingCounts } from '../lib/digest.mjs';
 import { ping as outreachPing } from '../lib/outreach-ping.mjs';
 import { acceptCheckLine, weeklySentBy } from '../lib/outreach-state.mjs';
 import { lookAtLines } from './rank-queue.mjs';
+import { readRotation } from './fresh-scan.mjs';
+import { DAILY_TOP } from './liveness-sweep.mjs';
+import { brokenSearches } from '../lib/shared/search-rotation.mjs';
 import { writeHealth } from './health-line.mjs';
 import { skillList } from './skill-list.mjs';
 import { weeklyFilterReport } from './filter-report.mjs';
@@ -106,7 +109,7 @@ const MONTHLY_STEPS = ['cycle', 'discover-github-lists', 'audit-portals'];
 // sweepMark is the text of data/.liveness-sweep (sweepDue); without one the sweep is planned on Sundays.
 export function plannedSteps({ today, markerText, hasConfig, feeds = [], alerts = false, sweepMark = '' }) {
   if (!hasConfig) return ['config'];
-  return ['snapshot', ...(monthlyDue(today, markerText) ? MONTHLY_STEPS : []), ...ingestStepNames({ sweep: sweepDue(sweepMark, today), feeds, alerts }), 'flagged-auto-resolve', ...(isSunday(today) ? ['lookalike'] : []), 'verify-pipeline', ...AFTER_STEPS];
+  return ['snapshot', ...(monthlyDue(today, markerText) ? MONTHLY_STEPS : []), ...ingestStepNames({ sweep: sweepDue(sweepMark, today), feeds, alerts }), 'flagged-auto-resolve', 'liveness-top', ...(isSunday(today) ? ['lookalike'] : []), 'verify-pipeline', ...AFTER_STEPS];
 }
 
 // After the ingest: today's after-apply reminders, drafts and stale close-outs, then the anonymous metrics counts (sent
@@ -162,6 +165,9 @@ function runSteps({ root, dataDir, packRoot, today, config, limits, runner, resu
   }
   ingestSteps({ root, dataDir, packRoot, today, runner, step, sweep: sweepDue(readIf(join(dataDir, LIVENESS_MARK)), today), feeds: feedsFor(root, config), flag: (line) => flags.push(line), alerts: alertsOn(config, dataDir), portalsGate, listPasses: enabledListCount(dataDir) + 1 });
   step('flagged-auto-resolve', () => pack('flagged.mjs', ['auto-resolve', '--today', today]));
+  // The daily top check between weekly sweeps: the best-scored Pending rows through the ATS API only (no browser), so a
+  // posting that closed this week leaves Pending before it reaches an apply batch.
+  step('liveness-top', () => pack('liveness-sweep.mjs', ['--top', String(DAILY_TOP), '--today', today]));
   // Weekly look-alike suggestions (zero model calls); they are suggestions in data/lookalike-suggestions.md only.
   if (isSunday(today)) step('lookalike', () => pack('lookalike.mjs', ['--today', today]));
   // Upstream's tracker health check; a failure (damaged tracker, broken report link) lands in the Failures section.
@@ -176,12 +182,20 @@ function runSteps({ root, dataDir, packRoot, today, config, limits, runner, resu
 
 // A health check that throws becomes one digest line; it never fails the run.
 function healthLines({ dataDir, today, results, alertMailUnread = false }) {
+  let lines;
   try {
-    return feedHealth({ dataDir, today, results, alertMailUnread });
+    lines = feedHealth({ dataDir, today, results, alertMailUnread });
   } catch (err) {
-    return [`- not checked (${oneLine(err.message)})`];
+    lines = [`- not checked (${oneLine(err.message)})`];
   }
+  const broken = linkedinSearchLines(readRotation(dataDir));
+  return broken.length ? [...lines.filter((l) => l !== '- no feed flagged'), ...broken] : lines;
 }
+
+// One feed-health line per LinkedIn saved search whose last loaded pages held no job card (the hourly rotation's
+// zero-card count, lib/shared/search-rotation.mjs brokenSearches): the classic search page may be gone, so the feed is
+// treated as broken rather than quiet.
+export const linkedinSearchLines = (rotation) => brokenSearches(rotation).map((s) => `- linkedin-search: DEAD, "${s.keywords}" loaded ${s.runs} result pages in a row with no job card; LinkedIn may have retired the classic search page, so this feed is treated as broken; open the search in Chrome and check it by hand`);
 
 // data/.digest-mark is "<date>\t<written at>\t<written at on the day before>": when the last digest was written, so the
 // next day's digest can count submits made after it (the autopilot submits after the day's digest).
@@ -234,8 +248,8 @@ async function factOf(fn) {
   }
 }
 
-// Feed-health lines that are warnings in the Today section: a feed with no rows against its usual yield, or EMPTY.
-export const feedWarnings = (lines) => lines.filter((l) => /: (EMPTY,|0 new rows today)/.test(l)).map((l) => `feed ${l.replace(/^- /, '')}`);
+// Feed-health lines that are warnings in the Today section: a feed with no rows against its usual yield, EMPTY, or DEAD.
+export const feedWarnings = (lines) => lines.filter((l) => /: (EMPTY,|DEAD,|0 new rows today)/.test(l)).map((l) => `feed ${l.replace(/^- /, '')}`);
 
 // The code-built summary (lib/digest.mjs). Each read failure becomes that line's 'not counted'; the run never fails on
 // it. Browser steps waiting for a session are appended by the autopilot, which knows whether the read gate was open.

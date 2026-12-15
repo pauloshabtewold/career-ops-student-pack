@@ -5,9 +5,14 @@
 //   list                                  prints the Flagged rows, newest first, each with its row id
 //   auto-resolve                          for each aggregator, alert or LinkedIn row (not a flag=review row) looks the
 //                                         role up at the employer with no model (lib/employer-lookup.mjs) and moves
-//                                         each hit to Pending as resolve does; every row left is named with its reason;
+//                                         each hit to Pending as resolve does; a Pending alert row waiting for its
+//                                         employer posting (needs-url:<key>, check=employer-url) is looked up too and
+//                                         gets the hit as its URL in place; every row left is named with its reason;
 //                                         a row in its last 3 days before expiry that misses is looked up again on a
-//                                         relaxed title (no year, season or level words)
+//                                         relaxed title (no year, season or level words). Pending alert rows go
+//                                         least recently tried first, and each one looked up and missed gets
+//                                         tried=<today>, so the time budget cuts different rows each day
+//   resolve needs-url:<key> --employer-url U   gives that Pending alert row U as its URL in place (fill-plan names the key)
 //   resolve --id ID --employer-url U      moves the row to Pending with U as its URL and orig=<its old URL> in its note;
 //                                         an aggregator, short-link or non-https U is refused and the row stays. A row
 //                                         that expired to Skipped ('flagged, not resolved') can still be resolved. A
@@ -19,7 +24,10 @@
 // in a command line. A URL in place of --id is still accepted when exactly one row has that http(s) URL.
 //   expire                                moves rows flagged more than 14 days ago to Skipped with reason
 //                                         'flagged, not resolved', so a row ends kept in Skipped, not deleted; each
-//                                         expired row's src goes to flagged-expired.tsv for the Sunday digest
+//                                         expired row's src goes to flagged-expired.tsv for the Sunday digest; a
+//                                         Pending alert row waiting for its employer posting more than 14 days (its
+//                                         flagged= day, stamped by merge-post) goes to Skipped with reason
+//                                         'alert, employer posting not found', and resolve still takes it there
 // A row's flagged day is its flagged= note, which merge-post and apply-triage write when they move a row to Flagged; a
 // row without one (flagged by an older version) gets flagged=<today> the first time this runs, so its 14 days start
 // then and never from the day it was imported. Every write runs under the pipeline lock, as scripts/apply-triage.mjs
@@ -47,6 +55,9 @@ import { isAggregatorUrl } from './merge-post.mjs';
 export const EXIT = Object.freeze({ ok: 0, usage: 2, refused: 3 });
 export const EXPIRE_DAYS = 14;
 export const EXPIRED_REASON = 'flagged, not resolved';
+// The reason a Pending job-alert row still waiting for its employer posting (pendingLookupRows) gets when it expires.
+export const ALERT_EXPIRED_REASON = 'alert, employer posting not found';
+const EXPIRED_REASONS = new Set([EXPIRED_REASON, ALERT_EXPIRED_REASON]);
 const DAY_MS = 86400000;
 const ISO = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -80,7 +91,8 @@ const sameUrl = (row, url) => /^https?:\/\//.test(url) && /^https?:\/\//.test(ro
 // Returns { hit } or { refused }.
 function pick(candidates, ref) {
   const byId = ROW_ID.test(ref) ? candidates.filter((x) => rowId(x.row) === ref) : [];
-  const hits = byId.length ? byId : candidates.filter((x) => sameUrl(x.row, ref));
+  const byKey = /^needs-url:\S/.test(ref) ? candidates.filter((x) => x.row.url === ref) : [];
+  const hits = byId.length ? byId : byKey.length ? byKey : candidates.filter((x) => sameUrl(x.row, ref));
   if (hits.length === 1) return { hit: hits[0] };
   if (hits.length > 1) return { refused: `${hits.length} rows match ${ref}; use the row id from flagged.mjs list` };
   return { refused: null };
@@ -106,6 +118,8 @@ const otherKeys = (doc, except) => new Set(doc.blocks.filter((b) => b.kind === '
 // Moves one row: returns { line } of the outcome or { refused }.
 export function resolveRow(doc, url, employerUrl) {
   ensureSections(doc);
+  // A ref naming a Pending alert row still waiting (pendingLookupRows) gets its URL in place, as resolvePendingRow does.
+  if (pick(pendingLookupRows(doc), url).hit) return resolvePendingRow(doc, url, employerUrl);
   const why = employerUrlRefusal(employerUrl);
   if (why) return { refused: `employer URL refused (${why}); the row stays in Flagged` };
   const flagged = getSection(doc, 'Flagged');
@@ -113,16 +127,17 @@ export function resolveRow(doc, url, employerUrl) {
   let block = flagged;
   if (!found.hit && !found.refused) {
     const skipped = getSection(doc, 'Skipped');
-    found = pick(skipped.lines.map((line, index) => ({ index, row: parseFlaggedRow(line) })).filter((x) => x.row && x.row.notes.get('reason') === EXPIRED_REASON), url);
+    found = pick(skipped.lines.map((line, index) => ({ index, row: parseFlaggedRow(line) })).filter((x) => x.row && EXPIRED_REASONS.has(x.row.notes.get('reason'))), url);
     block = skipped;
   }
   if (found.refused) return { refused: found.refused };
   const hit = found.hit;
-  if (!hit) return { refused: `${url} names no Flagged row (or Skipped row with reason '${EXPIRED_REASON}')` };
+  if (!hit) return { refused: `${url} names no Flagged row (or Skipped row with reason '${EXPIRED_REASON}' or '${ALERT_EXPIRED_REASON}')` };
   if (otherKeys(doc, { block, index: hit.index }).has(urlKey(employerUrl))) return { refused: `${employerUrl} is already in the pipeline; drop the flagged row instead` };
   const { row } = hit;
   const guardHeld = row.notes.get('flag') === 'review';
-  for (const key of ['flag', 'flagged', 'reason', 'triage']) row.notes.delete(key);
+  for (const key of ['flag', 'flagged', 'reason', 'triage', 'tried']) row.notes.delete(key);
+  if (row.notes.get('check') === 'employer-url') row.notes.delete('check');
   if (/^https?:\/\//.test(row.url)) row.notes.set('orig', row.url);
   // A flag=review row is one the posting guard held and the student read: guard=cleared keeps any guard flag from
   // holding it again when daily-triage fetches it next, which would loop it back here and expire it to Skipped.
@@ -133,28 +148,72 @@ export function resolveRow(doc, url, employerUrl) {
   return { line: `flagged: ${row.company} | ${row.title} moved to Pending as ${employerUrl}` };
 }
 
+// Pending job-alert rows still waiting for their employer posting: merge-post parks an alert row with no employer
+// posting in Pending under a needs-url:<key> placeholder with check=employer-url, so the daily auto-resolve looks it up
+// too (mirror: personal local/v2/scripts/flagged.mjs pendingLookupRows).
+export const pendingLookupRows = (doc) => (getSection(doc, 'Pending')?.lines ?? [])
+  .map((line, index) => ({ index, row: parseFlaggedRow(line) }))
+  .filter(({ row }) => row && !/^[xX]$/.test(row.checkbox ?? '') && row.notes.get('check') === 'employer-url' && /^needs-url/.test(row.url));
+
+/**
+ * resolvePendingRow(doc, ref, employerUrl) -> { line } or { refused }. Gives one Pending alert row (pendingLookupRows)
+ * its employer posting in place: the URL cell becomes employerUrl, and check= and any triage verdict notes are dropped,
+ * so the next daily triage scores the row on the employer's job text instead of its title. Same refusals as resolveRow.
+ */
+export function resolvePendingRow(doc, ref, employerUrl) {
+  ensureSections(doc);
+  const why = employerUrlRefusal(employerUrl);
+  if (why) return { refused: `employer URL refused (${why}); the row stays in Pending` };
+  const found = pick(pendingLookupRows(doc), ref);
+  if (found.refused) return { refused: found.refused };
+  // Not waiting in Pending: an alert row that expired to Skipped can still be resolved, as resolveRow does.
+  if (!found.hit) return resolveRow(doc, ref, employerUrl);
+  const block = getSection(doc, 'Pending');
+  const { hit } = found;
+  if (otherKeys(doc, { block, index: hit.index }).has(urlKey(employerUrl))) return { refused: `${employerUrl} is already in the pipeline; the alert row stays in Pending` };
+  const { row } = hit;
+  for (const key of ['check', 'triage', 'reason', 'missing', 'flagged', 'tried']) row.notes.delete(key);
+  block.lines[hit.index] = formatRow({ ...row, url: employerUrl });
+  return { line: `pending: ${row.company} | ${row.title} now points at its employer posting ${employerUrl}` };
+}
+
 export function dropRow(doc, url, reason) {
   ensureSections(doc);
-  const found = pick(flaggedRows(doc), url);
-  if (!found.hit) return { refused: found.refused ?? `${url} names no Flagged row` };
+  let found = pick(flaggedRows(doc), url);
+  let from = 'Flagged';
+  // A Pending alert row still waiting for its employer posting can be dropped the same way.
+  if (!found.hit && !found.refused) {
+    found = pick(pendingLookupRows(doc), url);
+    from = 'Pending';
+  }
+  if (!found.hit) return { refused: found.refused ?? `${url} names no Flagged row (or Pending row waiting for its employer posting)` };
   const { hit } = found;
-  getSection(doc, 'Flagged').lines.splice(hit.index, 1);
+  getSection(doc, from).lines.splice(hit.index, 1);
   hit.row.notes.set('reason', String(reason).replace(/[|;\n]/g, ',').trim());
   appendLines(doc, 'Skipped', [formatRow({ ...hit.row, checkbox: null })]);
   return { line: `flagged: ${hit.row.company} | ${hit.row.title} moved to Skipped` };
 }
 
-// Rows flagged more than EXPIRE_DAYS days before today go to Skipped; a row with no day of its own gets today's.
+// Rows flagged more than EXPIRE_DAYS days before today go to Skipped; a row with no day of its own gets today's. The
+// Pending alert rows still waiting for their employer posting (pendingLookupRows) expire the same way from their
+// flagged= day (merge-post stamps it when it parks the row), with reason ALERT_EXPIRED_REASON; resolve still takes them.
 export function expireRows(doc, today) {
   ensureSections(doc);
-  const sec = getSection(doc, 'Flagged');
+  const out = expireSection(doc, 'Flagged', today, EXPIRED_REASON, () => true);
+  const waiting = new Set(pendingLookupRows(doc).map((x) => x.index));
+  const alerts = expireSection(doc, 'Pending', today, ALERT_EXPIRED_REASON, (row, index) => waiting.has(index));
+  return { expired: out.expired + alerts.expired, stamped: out.stamped + alerts.stamped, sources: [...out.sources, ...alerts.sources], alerts: alerts.expired };
+}
+
+function expireSection(doc, name, today, reason, applies) {
+  const sec = getSection(doc, name);
   const expired = [];
   const sources = [];
   let stamped = 0;
   const keep = [];
-  sec.lines.forEach((line) => {
+  sec.lines.forEach((line, index) => {
     const row = parseFlaggedRow(line);
-    if (!row) return keep.push(line);
+    if (!row || !applies(row, index)) return keep.push(line);
     const day = flaggedDay(row);
     if (!day) {
       row.notes.set('flagged', today);
@@ -162,7 +221,7 @@ export function expireRows(doc, today) {
       return keep.push(formatRow(row));
     }
     if (ageDays(day, today) <= EXPIRE_DAYS) return keep.push(line);
-    row.notes.set('reason', EXPIRED_REASON);
+    row.notes.set('reason', reason);
     sources.push(row.notes.get('src') || 'unknown');
     expired.push(formatRow({ ...row, checkbox: null }));
     return undefined;
@@ -236,33 +295,65 @@ export async function autoResolve({ dataDir, portalsFile, fetch: fetchFn = polit
   const file = join(dataDir, 'pipeline.md');
   if (!existsSync(file)) return { moved: 0, left: 0 };
   const portals = existsSync(portalsFile) ? yaml.load(readFileSync(portalsFile, 'utf8'), { schema: yaml.JSON_SCHEMA }) ?? {} : {};
-  const rows = flaggedRows(parsePipeline(readFileSync(file, 'utf8'))).map((x) => x.row).filter(lookupCandidate);
+  const doc = parsePipeline(readFileSync(file, 'utf8'));
+  // Flagged rows, then the Pending alert rows waiting for their employer posting (pendingLookupRows): both get the same
+  // zero-model lookup; a Pending hit gets its URL in place, a miss stays in Pending.
+  const rows = [...flaggedRows(doc).map((x) => ({ row: x.row })).filter((x) => lookupCandidate(x.row)), ...byLastTry(pendingLookupRows(doc)).map((x) => ({ row: x.row, pending: true }))];
   const hits = [];
+  const tried = [];
   let left = 0;
-  for (const row of rows) {
+  for (const { row, pending } of rows) {
     const res = await lookupWithRetry(lookup, row, { portals, fetch: fetchFn, deadline }, today);
-    if (res.url) hits.push({ id: rowId(row), url: res.url, how: res.how });
+    if (res.url) hits.push({ id: pending ? row.url : rowId(row), url: res.url, how: res.how, pending });
     else {
       left++;
-      say(`flagged: ${rowId(row)} (${row.company} | ${row.title}) left in Flagged: ${res.how}`);
+      if (pending && !DEFERRED.test(res.how)) tried.push(row.url);
+      say(`flagged: ${pending ? row.url : rowId(row)} (${row.company} | ${row.title}) left in ${pending ? 'Pending' : 'Flagged'}: ${res.how}`);
     }
   }
-  if (!hits.length) return { moved: 0, left };
+  if (!hits.length && !tried.length) return { moved: 0, left };
   const moved = await withPipeline(dataDir, (doc) => {
     let n = 0;
+    const stamped = markTried(doc, tried, today);
     for (const h of hits) {
-      const res = resolveRow(doc, h.id, h.url);
+      const res = h.pending ? resolvePendingRow(doc, h.id, h.url) : resolveRow(doc, h.id, h.url);
       if (res.refused) {
         left++;
-        say(`flagged: ${h.id} left in Flagged: ${res.refused}`);
+        say(`flagged: ${h.id} left in ${h.pending ? 'Pending' : 'Flagged'}: ${res.refused}`);
       } else {
         n++;
         say(`${res.line} (${h.how})`);
       }
     }
-    return { n, write: n > 0 };
+    return { n, write: n + stamped > 0 };
   });
   return { moved: moved.n, left };
+}
+
+// A lookup the time budget cut before any request was sent (findEmployerPosting) is no try.
+const DEFERRED = /^deferred: time budget reached/;
+/**
+ * byLastTry(rows) -> the Pending alert rows least recently looked up first: no tried= note first, then the oldest
+ * tried= day, file order within a day. The lookups share one time budget, so the rows it cuts change from day to day
+ * instead of the same tail of the list being cut every day.
+ */
+export const byLastTry = (rows) => rows.map((x, i) => ({ x, i, day: ISO.test(x.row.notes.get('tried') ?? '') ? x.row.notes.get('tried') : '' }))
+  .sort((a, b) => a.day.localeCompare(b.day) || a.i - b.i)
+  .map(({ x }) => x);
+
+// tried=<today> on each Pending alert row whose lookup ran and missed (keys: its needs-url placeholder); the count set.
+function markTried(doc, keys, today) {
+  if (!keys.length) return 0;
+  const want = new Set(keys);
+  const sec = getSection(doc, 'Pending');
+  let n = 0;
+  for (const { index, row } of pendingLookupRows(doc)) {
+    if (!want.has(row.url) || row.notes.get('tried') === today) continue;
+    row.notes.set('tried', today);
+    sec.lines[index] = formatRow(row);
+    n++;
+  }
+  return n;
 }
 
 async function withPipeline(dataDir, fn) {
@@ -314,7 +405,8 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     }
   } else if (command === 'resolve' && oneRef && flags.employerUrl) {
     out = await run((doc) => {
-      const res = resolveRow(doc, ref, flags.employerUrl);
+      // A needs-url:<key> placeholder names a Pending alert row waiting for its employer posting (pendingLookupRows).
+      const res = /^needs-url:/.test(ref) ? resolvePendingRow(doc, ref, flags.employerUrl) : resolveRow(doc, ref, flags.employerUrl);
       return res.refused ? { ...res, write: false } : res;
     });
   } else if (command === 'drop' && oneRef && flags.reason?.trim()) {
@@ -326,7 +418,8 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     out = await run((doc) => {
       const res = expireRows(doc, today);
       recordExpired(paths.dataDir, today, res.sources);
-      return { line: `flagged: ${res.expired} row(s) moved to Skipped ('${EXPIRED_REASON}')`, write: res.expired + res.stamped > 0 };
+      const alerts = res.alerts ? `; ${res.alerts} waiting alert row(s) moved to Skipped ('${ALERT_EXPIRED_REASON}')` : '';
+      return { line: `flagged: ${res.expired - res.alerts} row(s) moved to Skipped ('${EXPIRED_REASON}')${alerts}`, write: res.expired + res.stamped > 0 };
     });
   } else {
     throw new UsageError('usage: flagged.mjs list | auto-resolve | resolve --id ID --employer-url U | drop --id ID --reason TEXT | expire');

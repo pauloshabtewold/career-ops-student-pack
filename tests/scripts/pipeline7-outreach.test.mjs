@@ -49,9 +49,10 @@ test('M-013-AC1 the people search for a company is one lane query with the schoo
   const r = makeRoot({ config: `${OPEN}${ACK('State University')}` });
   try {
     const urls = [];
+    // Page 1 fills both searched lanes (a recruiter and an engineer), so no page 2 is read (nextLaneRead).
     const readPage = async ({ url }) => {
       urls.push(url);
-      return { ok: true, output: LIVE('Example Robotics') };
+      return { ok: true, output: [LIVE('Example Robotics'), 'Sam Sample • 2nd', 'Software Engineer at Example Robotics'].join('\n') };
     };
     const res = await cli(r, ['due'], { probe: PASS, queue: [{ company: 'Example Robotics' }], readPage });
     assert.equal(res.code, 0, res.out);

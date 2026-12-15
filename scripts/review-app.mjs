@@ -28,14 +28,15 @@ const MAX_BUFFER = 64 * 1024 * 1024;
 // drafts are the why-us and open answers the writing call drafted for the form ([{ id, label, text }]); when there are
 // any they are reviewed in the same call, as a DRAFT ANSWERS block and an `answer` target.
 // coverSlot false: the form has no cover letter slot, so COVER is empty on purpose and the prompt says so.
-export function buildReviewPrompt({ cv, posting, resume, cover = '', answers = '', drafts = [], coverSlot = true }) {
+// coverOnly: only the cover letter is reviewed (a letter written in the session), so the prompt has no RESUME block.
+export function buildReviewPrompt({ cv, posting, resume, cover = '', answers = '', drafts = [], coverSlot = true, coverOnly = false }) {
   const draftText = drafts.map((d) => `[${d.id}] ${String(d.label ?? '').replace(/\s+/g, ' ').trim().slice(0, 300)}\n${String(d.text ?? '').trim()}`).join('\n\n');
   const parts = { cv, posting: String(posting).slice(0, POSTING_CHARS), resume, cover, answers, ...(drafts.length ? { drafts: draftText } : {}) };
   const nonce = createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 16);
   const clean = (text) => String(text).split(nonce).join('');
   const fence = (name, text) => [`<<<${name} ${nonce}>>>`, clean(text).trim() || '(none)', `<<<END ${name} ${nonce}>>>`, ''];
-  const target = ['resume', ...(coverSlot ? ['cover'] : []), ...(drafts.length ? ['answer'] : [])].join('|');
-  const items = ['resume', ...(coverSlot ? ['cover letter'] : []), ...(drafts.length ? ['DRAFT ANSWERS'] : [])];
+  const target = coverOnly ? 'cover' : ['resume', ...(coverSlot ? ['cover'] : []), ...(drafts.length ? ['answer'] : [])].join('|');
+  const items = coverOnly ? ['cover letter'] : ['resume', ...(coverSlot ? ['cover letter'] : []), ...(drafts.length ? ['DRAFT ANSWERS'] : [])];
   const drafted = items.length > 2 ? `${items.slice(0, -1).join(', ')} and ${items.at(-1)}` : items.join(' and ');
   return [
     'You are a fresh-context reviewer of one job application. You have not seen the conversation that produced it.',
@@ -66,7 +67,7 @@ export function buildReviewPrompt({ cv, posting, resume, cover = '', answers = '
     '',
     ...fence('CV', cv),
     ...fence('POSTING', parts.posting),
-    ...fence('RESUME', resume),
+    ...(coverOnly ? [] : fence('RESUME', resume)),
     ...fence('COVER', cover),
     ...fence('ANSWERS', answers),
     ...(drafts.length ? fence('DRAFT ANSWERS', draftText) : []),
@@ -142,13 +143,13 @@ export function callReviewer({ agent, agentPath, prompt, premium = false, packRo
 }
 
 /**
- * runReview({ cv, posting, resume, cover, answers, drafts, agent, agentPath, config, paths, deps }) -> { verdict, reply,
- * flagged }. One fresh-context, no-tools review call through lib/headless.mjs, in-process (session-fill draft uses it on
- * a session's drafted letter and answers). verdict is CLEAN only when the reply says VERDICT: CLEAN and no finding holds
+ * runReview({ cv, posting, resume, cover, answers, drafts, coverOnly, agent, agentPath, config, paths, deps }) -> { verdict,
+ * reply, flagged }. One fresh-context, no-tools review call through lib/headless.mjs, in-process (session-fill draft uses
+ * it on a session's drafted answers, session-fill letter with coverOnly on a letter written in the session). verdict is CLEAN only when the reply says VERDICT: CLEAN and no finding holds
  * (reviewFindings); anything else is REVISE. flagged lists the labels of the drafts the reviewer flagged. Throws when the
  * agent cannot be found or the call fails.
  */
-export async function runReview({ cv, posting, resume = '', cover = '', answers = '', drafts = [], agent, agentPath, config = {}, paths, deps = {} }) {
+export async function runReview({ cv, posting, resume = '', cover = '', answers = '', drafts = [], coverOnly = false, agent, agentPath, config = {}, paths, deps = {} }) {
   const who = agent ?? config.agent ?? 'claude';
   const path = agentPath ?? (deps.resolveAgentPath ?? resolveAgentPath)(who);
   // An injected runner (tests, a caller with its own agent) needs no installed binary.
@@ -156,7 +157,7 @@ export async function runReview({ cv, posting, resume = '', cover = '', answers 
   const coverSlot = Boolean(String(cover).trim());
   const premium = config.spend_tier === 'premium';
   const res = await (deps.headless ?? runHeadless)({
-    agent: who, agentPath: path, prompt: buildReviewPrompt({ cv, posting, resume, cover, answers, drafts, coverSlot }), packRoot: paths.packRoot, dataDir: paths.dataDir,
+    agent: who, agentPath: path, prompt: buildReviewPrompt({ cv, posting, resume, cover, answers, drafts, coverSlot, coverOnly }), packRoot: paths.packRoot, dataDir: paths.dataDir,
     step: 'review', feature: 'H2', model: 'sonnet', effort: premium ? 'high' : 'medium', source: 'session',
   });
   const reply = String(res?.text ?? '');

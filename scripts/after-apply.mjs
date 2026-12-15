@@ -244,6 +244,7 @@ async function prepInputs(paths, config, company, role, today, row = null) {
   const stub = join(paths.dataDir, 'prep', researchStubName(company));
   const filledStub = existsSync(stub) && researchStubFilled(readIf(stub)) ? stub : null;
   const gaps = gapsOf(row?.notes);
+  const requirements = postingRequirements(postingText, missing.length ? missing : gaps, 5, { cv: readIf(join(paths.root, 'cv.md')) });
   return {
     resume: plan?.resume ?? null,
     cover: plan?.cover ?? null,
@@ -251,10 +252,11 @@ async function prepInputs(paths, config, company, role, today, row = null) {
     postingUrl: url,
     research: note?.file ?? intel ?? filledStub,
     researchFresh: note ? note.fresh : undefined,
-    // With no saved posting the stories are matched against the role title and the gaps triage noted.
-    stories: matchStories(readIf(join(paths.root, 'interview-prep', 'story-bank.md')), postingText || [role, ...gaps].join(' ')),
+    // With no saved posting the stories are matched against the role title and the gaps triage noted; the posting's
+    // required skills weigh double (shared matchStories).
+    stories: matchStories(readIf(join(paths.root, 'interview-prep', 'story-bank.md')), postingText || [role, ...gaps].join(' '), 3, { requirements: requirements.map((r) => r.text) }),
     gaps,
-    requirements: postingRequirements(postingText, missing.length ? missing : gaps, 5, { cv: readIf(join(paths.root, 'cv.md')) }),
+    requirements,
   };
 }
 

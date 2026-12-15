@@ -62,6 +62,7 @@ import { writeAtomic } from '../lib/tsv.mjs';
 import { YES_NO_KEYS, attestsFact, commitsTo, firstWordOf, isProtectedQuestion, pickOption, yesNoOption } from '../lib/shared/form-answers.mjs';
 import { FIELDS_DIR, authorizationYesNo, formFieldsFile } from '../lib/ats-fields.mjs';
 import { formUrlOf, otherPostingForm } from '../lib/shared/form-url.mjs';
+import { readAddress } from '../lib/shared/page-read-form.mjs';
 import { submitApprovalRefusal } from '../lib/shared/submit-words.mjs';
 
 export const EXIT = Object.freeze({ ok: 0, usage: 2, refused: 3, wait: 4, needsUser: 5 });
@@ -352,6 +353,14 @@ async function cmdRecord({ paths, flags, deps, say }) {
   } catch (err) {
     throw new UsageError(`the read file ${flags.read} is not readable JSON (${err.message})`);
   }
+  // The read script returns the page's host and path itself; the address checked below is built from those, and a url
+  // the session added must name the same page.
+  const address = readAddress(read);
+  if (address.problem) {
+    say(`apply-gate: ${address.problem}`);
+    return EXIT.refused;
+  }
+  read = { ...read, url: address.url };
   if (!hostOf(read.url)) {
     say('apply-gate: the read file has no tab url; take it from the tab list');
     return EXIT.refused;

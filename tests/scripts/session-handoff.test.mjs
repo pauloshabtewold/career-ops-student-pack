@@ -21,6 +21,7 @@ const coverDeps = {
   renderLetter: fakeLetterPdf,
   usageCapStatus: async () => ({ calls: 0, stop: false, cap: { callsPerDay: 10 } }),
   ensureBaseLetter: () => ({ text: 'base' }),
+  runReview: async () => ({ verdict: 'CLEAN', reply: 'VERDICT: CLEAN', flagged: [] }),
   writeCover: async (opts) => {
     mkdirSync(join(opts.dataDir, 'covers'), { recursive: true });
     writeFileSync(join(opts.dataDir, 'covers', 'c.txt'), 'Dear team,\n\nA letter.\n\nJordan Testwell');

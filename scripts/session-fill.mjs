@@ -534,8 +534,12 @@ function listRules({ paths, say }) {
   return EXIT.ok;
 }
 
-// A letter needs its writing call and one repair call.
+// A letter needs its writing call and one repair call, then the fresh-context review of the letter.
 const LETTER_CALLS = 2;
+const LETTER_REVIEW_CALLS = 1;
+// cv.md with the student's personal ties appended, so the reviewer reads a tie the letter used as stated (fill-plan's
+// review does the same).
+const withTies = (cv, ties = []) => (ties.length ? `${cv.trimEnd()}\n\n## Personal ties (stated by the student in config/profile.yml)\n${ties.map((t) => `- ${t}`).join('\n')}\n` : cv);
 
 // Holds an item: the label stays in plan.unknown with the reason as a note, nothing is attached, exit 4.
 function hold({ file, plan, item, label, what, reason, say }) {
@@ -550,7 +554,9 @@ function hold({ file, plan, item, label, what, reason, say }) {
  * cover slot (a file upload, required or optional, or a cover text box) holds none, through cover.mjs writeCover with
  * the arguments fill-plan passes, so the same fact gate and repair apply. A file slot gets First_Last_cover_letter.pdf
  * in the item's package folder, rendered from the letter text (build-resume.mjs renderLetter); a text box gets the text.
- * A letter whose PDF cannot be rendered is held, never uploaded as text. The letter text is never printed.
+ * Before it enters the plan the letter goes through review-app runReview (fresh context, no tools, Sonnet), as at
+ * prepare; a REVISE verdict or a failed review call holds the slot. A letter whose PDF cannot be rendered is held, never
+ * uploaded as text. The letter text is never printed.
  */
 export async function letterItem({ paths, batchId, item, today, deps = {}, now = () => new Date().toISOString(), say }) {
   const got = loadItem(paths, batchId, item);
@@ -574,16 +580,17 @@ export async function letterItem({ paths, batchId, item, today, deps = {}, now =
   const posting = cleanJobText(loadJd(paths.dataDir, plan.url)).trim();
   if (!posting) return held('no posting text for the letter');
   const left = remainingCalls(await (deps.usageCapStatus ?? usageCapStatus)({ dataDir: paths.dataDir, root: paths.root, date: today }));
-  if (left < LETTER_CALLS) return held(`usage cap: ${left} call(s) left today`);
+  if (left < LETTER_CALLS + LETTER_REVIEW_CALLS) return held(`usage cap: ${left} call(s) left today`);
   const config = (await loadStudentConfig({ root: paths.root })) ?? {};
   const profile = readProfileDoc(paths);
   const cv = readCv(paths);
   const presets = config.presets ?? [];
   const textBox = slot.slot !== 'cover';
+  const ties = personalTies(paths.root, cv);
   const res = await (deps.writeCover ?? writeCover)({
     cv, posting, answers: readProfileAnswers(paths.root) ?? {}, company: plan.company, role: plan.role, presets, signature: profile.candidate?.full_name ?? '', dataDir: paths.dataDir, date: today,
     agent: config.agent ?? 'claude', headless: deps.headless ?? runHeadless, baseLetter: (deps.ensureBaseLetter ?? ensureBaseLetter)({ dataDir: paths.dataDir, presets, cv, today }).text,
-    ties: personalTies(paths.root, cv), avoid: commonPhrases(previousLetters(paths.dataDir, null)), limit: textBox ? readLimit(slot) : {}, callsLeft: LETTER_CALLS,
+    ties, avoid: commonPhrases(previousLetters(paths.dataDir, null)), limit: textBox ? readLimit(slot) : {}, callsLeft: LETTER_CALLS,
     url: plan.url ?? plan.link ?? '', rules: writingRules(paths.root),
   });
   const path = typeof res === 'string' ? res : res?.path ?? null;
@@ -592,6 +599,14 @@ export async function letterItem({ paths, batchId, item, today, deps = {}, now =
   const letter = readFileSync(path, 'utf8').trim();
   const max = readLimit(slot).chars;
   if (textBox && max && letter.length > max) return held(`letter longer than the box limit of ${max} characters`);
+  // The fresh-context reviewer reads the letter before it enters the plan, as at prepare: any finding holds the slot.
+  let rev;
+  try {
+    rev = await (deps.runReview ?? runReview)({ cv: withTies(cv, ties), posting: posting.slice(0, 6000), cover: letter, coverOnly: true, config, paths, deps: { headless: deps.headless } });
+  } catch (err) {
+    return held(`the fresh-context review failed (${flat(err.message, 200)})`);
+  }
+  if (rev?.verdict !== 'CLEAN') return held('the fresh-context review returned REVISE for the letter; write it yourself or run session-fill letter again');
   backupOnce(file);
   let next;
   if (textBox) {

@@ -258,6 +258,8 @@ const CLOSED_RE = /^CLOSED_POSTING\b\s*([\s\S]*)$/;
 // amazon.jobs has no reader in fetch-jd and no JSON-LD, so its posting text comes from the site's search.json instead.
 export async function fetchPosting({ root, row, runner, mayFetch, amazon = amazonJobText }) {
   const none = { text: '', removed: { ...EMPTY_REMOVED }, flagged: [] };
+  // A job-alert row waiting for its employer posting (needs-url:<key>, merge-post alertKey) has no page to fetch.
+  if (!/^https?:\/\//i.test(row.url)) return none;
   const amazonId = amazonJobId(row.url);
   if (!(await mayFetch(amazonId ? amazonSearchUrl(amazonId) : row.url))) return none;
   if (amazonId) {

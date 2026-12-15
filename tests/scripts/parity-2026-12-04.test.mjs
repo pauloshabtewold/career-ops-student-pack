@@ -158,7 +158,8 @@ test('parity: contact-search due searches queued companies with no contact, skip
     const readPage = async ({ url }) => {
       reads.push(url);
       const company = queue.find((q) => url.includes(encodeURIComponent(q.company)))?.company ?? '';
-      return { ok: true, output: ['Riley Sample • 2nd', `University Recruiter at ${company}`].join('\n') };
+      // A recruiter and an engineer: both searched lanes are filled on page 1, so each company takes one read.
+      return { ok: true, output: ['Riley Sample • 2nd', `University Recruiter at ${company}`, 'Sam Sample • 2nd', `Software Engineer at ${company}`].join('\n') };
     };
     const code = await contactMain(['due', '--root', r.root, '--data-dir', r.data, '--today', '2026-12-03'], { say: (l) => out.push(l), nowFn: () => new Date(nowMs), probe: PASS, readPage, queue: queue.slice(0, 5) });
     assert.equal(code, 0, out.join('\n'));

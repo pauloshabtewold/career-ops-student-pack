@@ -42,7 +42,7 @@ import { DEFAULT_TEMPLATES, OUTREACH_STYLES, STYLE_IDS, TEMPLATES_FILE, assemble
 import { isStopRequest } from '../lib/shared/reply-watch.mjs';
 import { ONE_SAMPLE_NOTE, SOURCES, companyDomain, websiteDomain } from '../lib/shared/email-address.mjs';
 import { effectiveLimits } from './budget.mjs';
-import { harvestSamples, resolveEmail } from './email-address.mjs';
+import { harvestRoleInboxes, harvestSamples, readRoleInboxes, resolveEmail } from './email-address.mjs';
 import { checkFlags, draftAgent, unsupportedFlag, verifierAgent, verifyClaims } from './outreach-drafts.mjs';
 import { rankQueue } from './rank-queue.mjs';
 import { cacheKey } from './research-cache.mjs';
@@ -52,6 +52,10 @@ export const FOUND_FILE = 'contacts-found.tsv';
 // The lanes an intro email may go to: a university recruiter first (rankContacts order), then a technical recruiter or
 // talent acquisition partner. Their addresses pass the same rules (sourced, or a proven pattern on a domain with MX).
 export const INTRO_EMAIL_LANES = new Set(['university-recruiter', 'recruiter']);
+// The contact name of a recruiting role inbox taken as an intro target (planDay roleInboxes); its email is greeted
+// "Hi there" (greetName), and its batch line says it is a shared inbox.
+export const ROLE_INBOX_NAME = 'Recruiting Team';
+const greetName = (contact) => (contact?.roleInbox ? '' : first(contact?.name));
 // domain is the employer's mail domain (companyDomain of its careers URL, or its portals.yml entry), which an address
 // for a found person is resolved on.
 // school is set on a person the alumni search found (the school searched), so contactKind files them in the alumni lane;
@@ -187,6 +191,16 @@ export async function harvestCompanyText({ paths, queue = [], domains, jdText, p
     done.add(lower(q.company));
     added += await harvestSamples({ paths, text: pageText(q.company), source: 'company-page', domain, today });
   }
+  // The recruiting role inboxes the same texts print on the company's domain (email-address.mjs harvestRoleInboxes).
+  const seen = new Set();
+  for (const q of queue) {
+    const domain = domains.get(lower(q.company));
+    if (!domain) continue;
+    if (q.url) await harvestRoleInboxes({ paths, company: q.company, text: jdText(q), source: 'posting', url: q.url, domain, today });
+    if (seen.has(lower(q.company))) continue;
+    seen.add(lower(q.company));
+    await harvestRoleInboxes({ paths, company: q.company, text: pageText(q.company), source: 'company-page', domain, today });
+  }
   return added;
 }
 
@@ -254,13 +268,15 @@ export function connectionContacts(csvText, queue = []) {
 }
 
 /**
- * planDay({ queue, found, records, contactRows, actionRows, interviewStore, applied, stops, config, today, nowMs, limits, styles? }) -> { jobs, skipped, ahead }
+ * planDay({ queue, found, records, contactRows, actionRows, interviewStore, applied, stops, config, today, nowMs, limits, styles?, roleInboxes? }) -> { jobs, skipped, ahead }
+ * roleInboxes (readRoleInboxes: lowercase company -> { email, source }) gives the recruiter lane's intro email a target
+ * when no recruiter's own address is known: the company's recruiting role inbox, marked roleInbox (greeted as a team).
  * Pure: which contacts get which message today. jobs: [{ company, title, jobId, url, contact, channel, kind, sameDay }].
  * styles ({ assigned: readStyles(), active: readActiveStyles() }) adds the conversation style: a same-day opener to a
  * contact never messaged draws one (style and newStyle), a referral ask keeps the stored one and waits for that style's
  * referral bar. Without styles no job carries a style.
  */
-export function planDay({ queue, found, records, contactRows = [], actionRows = [], interviewStore = null, applied = new Map(), stops = new Set(), waiting = new Set(), config = {}, nowMs, limits, styles = null }) {
+export function planDay({ queue, found, records, contactRows = [], actionRows = [], interviewStore = null, applied = new Map(), stops = new Set(), waiting = new Set(), config = {}, nowMs, limits, styles = null, roleInboxes = new Map() }) {
   const appsPerDay = Number(config.daily_target) || 10;
   const school = config.outreach?.school || '';
   const warmFrom = config.outreach?.warm_from ?? 11;
@@ -339,7 +355,12 @@ export function planDay({ queue, found, records, contactRows = [], actionRows = 
     // An address counts when it was sourced, or built from a domain pattern that resolveEmail proved (two samples, or one clear name-shaped sample marked
     // ONE_SAMPLE_NOTE; MX, bounce watch).
     const usable = (c) => c.email && (SOURCES.includes(c.email_source) || c.email_source === 'pattern');
-    const mail = active.has(`${lower(r.company)}|email`) ? null : ranked.find((c) => INTRO_EMAIL_LANES.has(c.kind) && usable(c));
+    const personMail = active.has(`${lower(r.company)}|email`) ? null : ranked.find((c) => INTRO_EMAIL_LANES.has(c.kind) && usable(c));
+    // No recruiter's own address: the company's sourced recruiting role inbox (campus@, recruiting@ ...) takes the intro,
+    // unless that inbox was written to before or asked to stop.
+    const inbox = personMail || active.has(`${lower(r.company)}|email`) ? null : roleInboxes.get(lower(r.company));
+    const inboxKey = keyOf(ROLE_INBOX_NAME, r.company);
+    const mail = personMail ?? (inbox && !byKey.has(inboxKey) && !stops.has(inboxKey) && !waiting.has(inboxKey) ? { name: ROLE_INBOX_NAME, company: r.company, headline: `${r.company} recruiting team (shared inbox)`, email: inbox.email, email_source: inbox.source, kind: 'university-recruiter', roleInbox: true } : null);
     if (!mail && !active.has(`${lower(r.company)}|email`)) for (const c of ranked.filter((x) => INTRO_EMAIL_LANES.has(x.kind) && x.email_skip)) skipped.push({ company: r.company, reason: `no email for ${c.name}: ${c.email_skip}` });
     if (li) jobs.push({ ...p, contact: li, channel: 'linkedin', kind: 'connect', sameDay: r.sameDay });
     if (mail) jobs.push({ ...p, contact: mail, channel: 'email', kind: 'intro', sameDay: r.sameDay });
@@ -424,7 +445,7 @@ export function draftProblems(job, draft, { sources, sign, mutuals = [] }) {
 const linkedInText = (job, body) => (job.kind === 'referral-ask' ? referralAskFrame : assembleLinkedIn)({ first: first(job.contact.name), body });
 
 // The final text of a draft as the batch item carries it.
-const finalText = (j, d, ctx) => (j.channel === 'email' ? assembleEmail({ first: first(j.contact.name), body: d.body, sign: ctx.sign }) : linkedInText(j, d.body));
+const finalText = (j, d, ctx) => (j.channel === 'email' ? assembleEmail({ first: greetName(j.contact), body: d.body, sign: ctx.sign }) : linkedInText(j, d.body));
 
 // The claim gate (outreach-drafts.mjs verifyClaims, the verifier outreach-drafts runs) on a draft that passed the rails:
 // { hold } when the check failed or did not answer, { flags } with the unsupported claims (empty when none). Without
@@ -502,8 +523,8 @@ function itemOf(j, { sign, studentName, notBefore }) {
     return { ...base, role: `${j.contact.name} (referral-link, email to ${j.contact.email})`, preview: m.text, message: m.text, to: j.contact.email, subject: m.subject, not_after: notAfterOf(notBefore) };
   }
   if (j.channel === 'email') {
-    const text = assembleEmail({ first: first(j.contact.name), body: j.draft.body, sign });
-    return { ...base, role: `${j.contact.name} (${j.kind}, email to ${j.contact.email}${j.contact.email_note ? `; ${j.contact.email_note}` : ''})`, preview: text, message: text, to: j.contact.email, subject: j.draft.subject, not_after: notAfterOf(notBefore) };
+    const text = assembleEmail({ first: greetName(j.contact), body: j.draft.body, sign });
+    return { ...base, role: `${j.contact.name} (${j.kind}, email to ${j.contact.email}${j.contact.roleInbox ? '; shared recruiting inbox' : ''}${j.contact.email_note ? `; ${j.contact.email_note}` : ''})`, preview: text, message: text, to: j.contact.email, subject: j.draft.subject, not_after: notAfterOf(notBefore) };
   }
   const text = linkedInText(j, j.draft.body);
   return { ...base, role: `${j.contact.name} (${j.kind})`, preview: text, message: text };
@@ -564,7 +585,7 @@ export async function outreachDay({ paths, today, flags = {}, deps = {}, say = c
   const styles = deps.styles ?? { assigned: readStyles(paths.dataDir), active: readActiveStyles(paths.dataDir) };
   // The alumni lane uses outreach.school, else the school cv.md's Education names (read here, never saved).
   const school = String(config.outreach?.school ?? '').trim() || schoolFromCv(readIf(join(paths.root, 'cv.md')));
-  const plan = planDay({ queue, found: resolved, records, contactRows, actionRows, interviewStore: readInterviewStore(paths.dataDir), applied: appliedPostings(paths.dataDir, actionRows), stops: await stoppedKeys(paths.dataDir), waiting: waitingKeys(paths.dataDir), config: { ...config, outreach: { ...(config.outreach ?? {}), school } }, nowMs, limits, styles });
+  const plan = planDay({ queue, found: resolved, records, contactRows, actionRows, interviewStore: readInterviewStore(paths.dataDir), applied: appliedPostings(paths.dataDir, actionRows), stops: await stoppedKeys(paths.dataDir), waiting: waitingKeys(paths.dataDir), config: { ...config, outreach: { ...(config.outreach ?? {}), school } }, nowMs, limits, styles, roleInboxes: deps.roleInboxes ?? (await readRoleInboxes(paths.dataDir)) });
   for (const s of plan.skipped) say(`outreach-day: ${s.company}: ${s.reason}`);
   const { cv, digest, candidate, facts } = studentFacts(paths);
   const studentName = String(candidate.full_name ?? '').trim() || (/^#\s+([^:\n]+)/m.exec(cv)?.[1].trim() ?? '');

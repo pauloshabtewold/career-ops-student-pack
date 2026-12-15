@@ -1,8 +1,10 @@
 id: software-cs
 name: "Software engineering, computer science"
-# Software resumes lead with the toolset: Skills right after Education.
+# Software resumes lead with the toolset: Skills right after Education. github_link: when config/profile.yml names a
+# GitHub URL, the resume check expects a GitHub link on the contact line too.
 resume:
   skills_second: true
+  github_link: true
 coverage:
   level: automated
   note: "Automated: the community internship and new-grad lists for software, data, ML and product roles are read daily, plus the company boards below. The Hacker News \"Who is hiring\" thread and Built In ship as disabled seeds until a maintainer checks their robots.txt and that they read without a sign-in."

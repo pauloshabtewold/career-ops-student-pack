@@ -39,7 +39,7 @@ import { appendTsv, readTsv } from '../lib/tsv.mjs';
 import { domainOf, patternOf } from '../lib/shared/email-address.mjs';
 import { emailNotBefore, jobIdOf, proposeTimes } from '../lib/shared/outreach-plan.mjs';
 import { assembleEmail, assembleLinkedIn, contactNameProblem, draftPrompt, parseDrafts, signature, toneOf } from '../lib/shared/outreach-text.mjs';
-import { bouncedAddress, handoffKit, interviewSource, linkedinNotification, newMessages, prepBrief, reactionTo, replyEvent } from '../lib/shared/reply-watch.mjs';
+import { bouncedAddress, handoffKit, interviewSource, linkedinAccepted, linkedinNotification, newMessages, prepBrief, reactionTo, replyEvent } from '../lib/shared/reply-watch.mjs';
 import { evaluate } from './budget.mjs';
 import { BOUNCES_FILE, harvestSamples, splitName } from './email-address.mjs';
 import { guardSkip, linkedinGate } from './linkedin-guard.mjs';
@@ -214,6 +214,12 @@ export async function poll({ paths, config, today, now, input, messages: given =
       notes.push(`bounce from ${addr || 'an unknown address'}: not used again`);
       continue;
     }
+    // LinkedIn's "accepted your invitation" email records the accept the way the accepted-invitations page read does.
+    const accepted = linkedinAccepted(m);
+    if (accepted) {
+      if (!dryRun && (await recordAccepted(paths, [accepted], today))) notes.push(`${accepted.name} accepted your LinkedIn invitation (notification email)`);
+      continue;
+    }
     const who = matchContact(m, { actionRows, found });
     if (!who) continue;
     if (who.ambiguous) {
@@ -379,9 +385,28 @@ const SENT_WINDOW_DAYS = 30;
 // The Gmail search for outreach replies: conversations from an address an outreach email went to in the last 30 days,
 // and delivery-failure mail, from the last 3 days. '' when no outreach email went out, so nothing is read.
 export function replyQuery(actionRows, nowMs) {
-  const since = nowMs - SENT_WINDOW_DAYS * 86400000;
-  const addrs = [...new Set(actionRows.filter((r) => r.action === 'gmail.send' && detailValue(r.detail, 'followup') !== '1' && (r.ms ?? Date.parse(r.ts)) >= since).map((r) => String(detailValue(r.detail, 'email') ?? '').toLowerCase()).filter((a) => /^[^\s@()"]+@[^\s@()"]+\.[a-z]{2,}$/i.test(a)))];
+  const addrs = outreachAddresses(actionRows, nowMs);
   return addrs.length ? `newer_than:3d from:(${[...addrs, 'mailer-daemon', 'postmaster'].join(' OR ')})` : '';
+}
+
+// The addresses an outreach email (a follow-up aside) went to in the last SENT_WINDOW_DAYS days, lowercase, once each.
+export function outreachAddresses(actionRows, nowMs) {
+  const since = nowMs - SENT_WINDOW_DAYS * 86400000;
+  return [...new Set(actionRows.filter((r) => r.action === 'gmail.send' && detailValue(r.detail, 'followup') !== '1' && (r.ms ?? Date.parse(r.ts)) >= since).map((r) => String(detailValue(r.detail, 'email') ?? '').toLowerCase()).filter((a) => /^[^\s@()"]+@[^\s@()"]+\.[a-z]{2,}$/i.test(a)))];
+}
+
+/**
+ * inboxReplies(messages, actionRows, now) -> the daily inbox pass's messages ({ id, from, subject, snippet, excerpt,
+ * date }) that are the poll's to read, as poll messages: mail from an address an outreach email went to
+ * (outreachAddresses), and LinkedIn's new-message and invitation-accepted notification emails (linkedinNotification,
+ * linkedinAccepted). The text is the excerpt the pass copied from the body, else the snippet. Reading them here lets
+ * replies get drafts and accepts move to the opener every day without the Chrome read; nothing is sent.
+ */
+export function inboxReplies(messages, actionRows, now = new Date()) {
+  const addrs = new Set(outreachAddresses(actionRows, now.getTime()));
+  const asMail = (m) => ({ from: String(m?.from ?? ''), subject: String(m?.subject ?? ''), text: String(m?.excerpt || m?.snippet || '') });
+  const picked = (messages ?? []).filter((m) => m?.id && (linkedinNotification(asMail(m)) || linkedinAccepted(asMail(m)) || addrs.has(emailIn(m.from))));
+  return replyMessages(picked.map((m) => ({ id: m.id, date: m.date, ...asMail(m), text: asMail(m).text || String(m.subject ?? '') })), now);
 }
 
 // readGmail messages as poll messages: the Gmail message id is the key, so the same message has the same key on every

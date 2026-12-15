@@ -17,6 +17,8 @@
 //   after the prepare): FILE is that resume (plan.resume); its package manifest names the posting, the newest apply
 //   batch item with that link gets a fresh plan and package under the same batch and item number, and no other job is
 //   ranked, prepared or added to a batch.
+//   --unattended (the autopilot) also runs the stale sweep after the run: up to STALE_SWEEP_MAX items of recent apply
+//   batches whose package resume is older than cv.md are prepared again the same way.
 // Exit 0 for a finished run (flags are printed); 4 when the browser slot refused a resume render (the run stops there
 // and writes no batch, so a scheduled caller retries later); 2 usage.
 import { randomUUID } from 'node:crypto';
@@ -31,6 +33,7 @@ import { loadOrSync } from '../lib/bank-store.mjs';
 import { listBatches, readBatch, writeBatches, updateBatch } from '../lib/batch-file.mjs';
 import { createClock } from '../lib/clock.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
+import { loadMerged } from '../lib/presets.mjs';
 import { withLock } from '../lib/dir-lock.mjs';
 import { HeadlessError, runHeadless, usageCapStatus } from '../lib/headless.mjs';
 import { jdFileName, load as loadJd, save as saveJd } from '../lib/jd-store.mjs';
@@ -40,7 +43,7 @@ import { defaultRunner } from '../lib/upstream.mjs';
 import { isOn, readOverrides } from '../lib/levers.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { extractPdfLayout, extractPdfText } from '../lib/pdf-text.mjs';
-import { readResume } from '../lib/ats-read.mjs';
+import { readResume, staleness } from '../lib/ats-read.mjs';
 import { formatRow, getSection, parsePipeline, sectionRows, serializePipeline } from '../lib/pipeline-md.mjs';
 import { cleanJobText } from '../lib/posting-guard.mjs';
 import { blank, matchQuestion, matchQuestionHit, readProfileAnswers, valueAt } from '../lib/profile-answers.mjs';
@@ -325,7 +328,20 @@ export async function atsCheck({ pdf, html }) {
 // The resume settings (config resume.*) with the shipped defaults for a config that predates them.
 // max_drops caps the page fit: the most lowest-ranked bullets it may leave out when the resume overflows one page.
 const RESUME_DEFAULTS = Object.freeze({ wording: 'technical', verb_repeat_max: 2, gpa_min: 3.0, max_drops: 6, links: ['linkedin'] });
-const resumeSettings = (config) => ({ ...RESUME_DEFAULTS, ...(config?.resume ?? {}) });
+// The primary preset's resume.github_link (software-cs) adds github to the contact-line links the resume check expects,
+// only when config/profile.yml names a GitHub URL, so the note never asks for a link the student does not have.
+export function resumeSettings(config, { candidate = null, root } = {}) {
+  const settings = { ...RESUME_DEFAULTS, ...(config?.resume ?? {}) };
+  const links = Array.isArray(settings.links) ? settings.links : [];
+  if (!/github\.com\//i.test(String(candidate?.github ?? '')) || links.some((l) => /github/i.test(String(l)))) return settings;
+  let githubLink = false;
+  try {
+    githubLink = Boolean(config?.presets?.length) && loadMerged(config.presets, { root })?.resume?.github_link === true;
+  } catch {
+    githubLink = false;
+  }
+  return githubLink ? { ...settings, links: [...links, 'github'] } : settings;
+}
 
 // A job that cannot finish is held, never sent with the untailored cv: it keeps its Pending row for the next run.
 class HeldError extends Error {
@@ -1059,7 +1075,7 @@ export async function planRow(row, ctx) {
   const section = writingSection({ letter: null, answers: needs.questions, ties, company: row.company, role, matches: needs.matches });
   const writing = writeRules ? { ...section, extra: [writeRules, ...section.extra] } : section;
   const counter = { calls: 0 };
-  const resumeStep = await heldOn(() => resumeFor({ row: { ...row, jobText }, cv, outDir, root, deps: ctx, date: today, dataDir, agent, settings: resumeSettings(ctx.config), writing, counter }));
+  const resumeStep = await heldOn(() => resumeFor({ row: { ...row, jobText }, cv, outDir, root, deps: ctx, date: today, dataDir, agent, settings: resumeSettings(ctx.config, { candidate: ctx.candidate, root }), writing, counter }));
   if (resumeStep.held) return held(resumeStep.held);
   const resume = resumeStep.value;
   // A refused browser slot stops the run before any model call for the letter.
@@ -1362,6 +1378,12 @@ export async function fillPlans({ paths, rows, today, limit = Infinity, into = n
   const runDir = join(paths.dataDir, 'fill-plans', `${today}-run-${deps.runId ?? randomUUID().slice(0, 8)}`);
   for (const [i, row] of rows.entries()) {
     if (used >= limit) break;
+    // A job-alert row still waiting for its employer posting (needs-url:<key>, merge-post alertKey) has nothing to apply
+    // through: it takes no slot, and the daily flagged.mjs auto-resolve keeps looking it up.
+    if (!/^https?:\/\//i.test(String(row.url ?? ''))) {
+      say(`fill-plan: ${row.company} | ${row.role ?? row.title}: kept out: needs a link: a job-alert row with no employer posting yet; find the posting on the employer's careers page and run node student/scripts/flagged.mjs resolve ${row.url} --employer-url '<employer posting URL>'`);
+      continue;
+    }
     // Handshake applications are never filled by a session: the row goes to finish these yourself with its link, and
     // takes no fill slot. Its tailored package (resume and letter, with every check a planned job gets) is still built,
     // up to limit packages a run, and its files go on the entry, so the student uploads tailored files on Handshake; a
@@ -1554,6 +1576,116 @@ function replaceItem(dataDir, { batchId, item }, { ready, flagged, missing, held
   return { code: 0, ids: [batchId], ready: 1, flagged: 0, held, unknown: next.unknown ?? [], replaced: file };
 }
 
+// The stale sweep at the end of an unattended prepare: package resumes older than cv.md (an answer to the batch page's
+// keyword questions, or any other cv.md edit since) are prepared again in place, so a session never meets a stale
+// package at upload. At most STALE_SWEEP_MAX items a run, from apply batches of the last STALE_SWEEP_DAYS days, newest
+// first; each goes through the --again path (againTarget, then fillPlans into the item), so the usage-cap reserve and
+// every check of a normal prepare apply.
+export const STALE_SWEEP_MAX = 3;
+export const STALE_SWEEP_DAYS = 14;
+// A rebuild that leaves the old plan (held, flagged) is tried again at most once a day, and after this many failures not
+// again until cv.md changes: the batch item records them as staleTried { cv: cv.md mtime, day, fails }.
+export const STALE_SWEEP_TRIES = 2;
+
+const cvStamp = (cvFile) => Math.round(statSync(cvFile).mtimeMs);
+
+/**
+ * staleHold({ plan, planFile, item, cv, today }) -> why the sweep leaves a stale item alone, or null. A session wrote to
+ * its plan (plan.session: answers, drafts, a letter or an upload the student reviewed), or the Submit gate kept a record
+ * of its form (<plan>.shown.json or <plan>.pages): a rebuild would replace that plan and lose the work. A rebuild that
+ * failed already today, or STALE_SWEEP_TRIES times for this cv.md, is not paid for again.
+ */
+export function staleHold({ plan, planFile, item, cv, today }) {
+  if (plan?.session) return 'a session has worked on its plan; prepare it again yourself with --again if you want the new resume';
+  const base = String(planFile ?? '').replace(/\.json$/, '');
+  if (base && (existsSync(`${base}.shown.json`) || existsSync(`${base}.pages`))) return 'the Submit gate has a record of its form; prepare it again yourself with --again if you want the new resume';
+  const tried = item?.staleTried;
+  if (tried && tried.cv === cv) {
+    if ((tried.fails ?? 0) >= STALE_SWEEP_TRIES) return `its rebuild failed ${tried.fails} times since cv.md last changed; fix what it named and run --again`;
+    if (tried.day === today) return 'its rebuild already failed today';
+  }
+  return null;
+}
+
+/**
+ * stalePackages(dataDir, cvFile, { today, max, days }) -> [{ file, batchId, item }]: the apply batch items still waiting
+ * for their fill or submit (itemState null) whose package resume (plan.resume, with its manifest.json) is older than
+ * cvFile, newest batch first, one per posting link (the newest item, the one --again rebuilds), at most max.
+ */
+export function stalePackages(dataDir, cvFile, { today, max = STALE_SWEEP_MAX, days = STALE_SWEEP_DAYS, onHold = () => {} } = {}) {
+  const out = [];
+  if (!cvFile || !existsSync(cvFile) || max <= 0) return out;
+  const cv = cvStamp(cvFile);
+  const since = today ? new Date(Date.parse(`${today}T00:00:00Z`) - days * 86400000).toISOString().slice(0, 10) : '';
+  const seen = new Set();
+  for (const id of listBatches(dataDir).reverse()) {
+    const batch = readBatch(dataDir, id);
+    if (batch?.kind !== 'apply' || String(batch.date ?? id.slice(0, 10)) < since) continue;
+    for (const [k, it] of (batch.items ?? []).entries()) {
+      const key = it.link ? urlKey(it.link) : null;
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      let plan = null;
+      try {
+        plan = it.plan && existsSync(it.plan) ? JSON.parse(readFileSync(it.plan, 'utf8')) : null;
+      } catch {
+        plan = null;
+      }
+      const pdf = plan?.resume;
+      if (!pdf || !existsSync(pdf) || !existsSync(join(dirname(pdf), 'manifest.json'))) continue;
+      if (itemState(dataDir, batch, id, k + 1)) continue;
+      if (!staleness(pdf, { cv: cvFile, code: [] }).newer.length) continue;
+      const hold = staleHold({ plan, planFile: it.plan, item: it, cv, today });
+      if (hold) {
+        onHold({ batchId: id, item: k + 1, why: hold });
+        continue;
+      }
+      out.push({ file: pdf, batchId: id, item: k + 1 });
+      if (out.length >= max) return out;
+    }
+  }
+  return out;
+}
+
+/**
+ * sweepStale({ paths, today, deps, say, max, prepare }) -> { swept, rebuilt, code }: prepares each stalePackages item
+ * again through the --again path (prepare, fillPlans unless a test injects one), unattended. A browser-slot wait stops the sweep (code EXIT_WAIT); an item --again refuses is skipped
+ * with its reason.
+ */
+export async function sweepStale({ paths, today, deps = {}, say = console.log, max = STALE_SWEEP_MAX, prepare = fillPlans }) {
+  const cvFile = join(paths.root, 'cv.md');
+  const targets = stalePackages(paths.dataDir, cvFile, { today, max, onHold: (h) => say(`fill-plan: stale sweep: ${h.batchId} item ${h.item} skipped: ${h.why}`) });
+  let rebuilt = 0;
+  for (const t of targets) {
+    let into;
+    try {
+      into = againTarget(paths.dataDir, t.file);
+    } catch (err) {
+      if (!(err instanceof UsageError)) throw err;
+      say(`fill-plan: stale sweep: ${t.batchId} item ${t.item} skipped: ${err.message}`);
+      continue;
+    }
+    say(`fill-plan: stale sweep: ${into.batchId} item ${into.item} has a resume older than cv.md; preparing it again`);
+    const res = await prepare({ paths, rows: [into.row], today, limit: 1, into, deps, say });
+    if (res.code === EXIT_WAIT) return { swept: targets.length, rebuilt, code: EXIT_WAIT };
+    if (res.replaced) rebuilt += 1;
+    else recordStaleFail(paths.dataDir, into, cvFile, today);
+  }
+  return { swept: targets.length, rebuilt, code: 0 };
+}
+
+// A failed sweep rebuild on the batch item (staleTried), so staleHold holds it the rest of the day and after
+// STALE_SWEEP_TRIES failures for the same cv.md.
+function recordStaleFail(dataDir, { batchId, item }, cvFile, today) {
+  if (!existsSync(cvFile)) return;
+  const cv = cvStamp(cvFile);
+  updateBatch(dataDir, batchId, (b) => ({ ...b, items: b.items.map((it, k) => {
+    if (k + 1 !== item) return it;
+    const fails = it.staleTried?.cv === cv ? (it.staleTried.fails ?? 0) + 1 : 1;
+    return { ...it, staleTried: { cv, day: today, fails } };
+  }) }));
+}
+
 async function main() {
   return runMain(process.argv.slice(2));
 }
@@ -1576,7 +1708,11 @@ export async function runMain(argv, deps = {}) {
   const n = again ? 1 : flags.n ?? dailyCap(config);
   const rows = again ? [again.row] : flags.rows ? JSON.parse(readFileSync(flags.rows, 'utf8')) : defaultRows(paths, n);
   const { say, ...over } = deps;
-  return (await fillPlans({ paths, rows, today, limit: n, say, ...(again ? { into: again } : {}), deps: { fieldsFor, fetchJob, unattended: Boolean(flags.unattended), isLive: defaultIsLive(paths), closeRow: defaultCloseRow(paths, today), ...over } })).code;
+  const runDeps = { fieldsFor, fetchJob, unattended: Boolean(flags.unattended), isLive: defaultIsLive(paths), closeRow: defaultCloseRow(paths, today), ...over };
+  const res = await fillPlans({ paths, rows, today, limit: n, say, ...(again ? { into: again } : {}), deps: runDeps });
+  // An unattended prepare (the autopilot) then rebuilds the stale packages of earlier batches (sweepStale).
+  if (res.code !== 0 || again || !flags.unattended) return res.code;
+  return (await sweepStale({ paths, today, deps: runDeps, say })).code;
 }
 
 if (isMain(import.meta.url)) await runCli(main);

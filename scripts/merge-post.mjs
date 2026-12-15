@@ -7,11 +7,13 @@
 // 3. skips staged rows whose company+title was applied to in applications.md in the current recruiting cycle, or sits
 //    on another employer board in Pending or earlier in the staging file; rows already in Pending are never removed. A
 //    Handshake search placeholder in Pending (check=url) names no posting, so it blocks nothing: the employer posting of
-//    the same company and title takes its line (counted as replaced)
+//    the same company and title takes its line (counted as replaced), as it does a job-alert row waiting in Pending (step 5)
 // 4. skips Workday reposts of a requisition already known
-// 5. moves needs-url and aggregator-host rows to Flagged, job-alert rows included: the pack's Pending parser reads only
-//    http rows and nothing downstream honours a check=employer-url note, so the browser queue's flagged items, where
-//    the student finds the employer posting (scripts/flagged.mjs resolve refuses aggregator links), are the safe route
+// 5. moves needs-url and aggregator-host rows to Flagged, except job-alert rows (src=linkedin-, indeed-, glassdoor- or
+//    handshake-alert) with no employer posting: those go to Pending under a needs-url:<key> placeholder (alertKey) with
+//    check=employer-url, as in the personal merge, so triage scores them (fit unknown, no model call), the daily
+//    flagged.mjs auto-resolve keeps looking them up, fill-plan keeps them out until they have a link, and a missed lookup
+//    is no longer lost to the 14-day Flagged expiry
 // 6. stores a short link (lib/shared/short-links.mjs, go.vansh.nyc) as the employer posting it points to, with the
 //    short link kept as orig=; a short link that cannot be expanded, or points at an aggregator, stays as it is with
 //    check=url (and tried=<day> when a request was sent). Staged rows and the github-lists plugin's rows (which the
@@ -24,6 +26,7 @@
 // --expand-budget-ms lowers the short-link expansion budget (EXPAND_BUDGET_MS) for a caller with a shorter kill timeout.
 // --cycle-start overrides config recruiting_cycle_start (unset, the primary preset's rollover month), which is read even with --today: the daily run, first-run and the
 // inbox pass pass only --today, and a cycle start they ignored would drop a title the student's setting reopens.
+import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { UsageError, parseArgs, runCli, isMain } from '../lib/args.mjs';
@@ -156,6 +159,27 @@ function parseLoose(line) {
 const isPlaceholder = (url) => url.startsWith('needs-url');
 const needsEmployer = (row) => isPlaceholder(row.url) || isAggregator(hostOf(row.url));
 
+// Job-alert sources whose rows wait in Pending for their employer posting instead of going to Flagged.
+const ALERT_SRC = /^(?:linkedin|indeed|glassdoor|handshake)-alerts?$/i;
+/**
+ * alertKey(src, row) -> the needs-url:<src>-<id> placeholder that stands for a job-alert row's URL in Pending (mirror:
+ * personal local/v2/lib/alert-key.mjs). Triage and the row tools key on the first cell, so it is unique per job: the
+ * alert's job id (extid=) when it has one, else a readable slug plus a hash of src, company, title and location, which
+ * stays the same across re-imports.
+ */
+export function alertKey(src, { company, title, location, notes }) {
+  const ext = String(notes?.get?.('extid') ?? '');
+  if (/^[\w-]+$/.test(ext) && !PLACEHOLDER_EXTID.test(ext)) return `needs-url:${src}-${ext}`;
+  const slug = `${compact(company)}-${compact(title)}`.slice(0, 40).replace(/-+$/, '');
+  const h = createHash('sha1').update([src, company, title, location].map((v) => String(v ?? '').trim().toLowerCase()).join('|')).digest('hex').slice(0, 8);
+  return `needs-url:${src}-${slug}-${h}`;
+}
+// A job-alert row with no employer posting yet (a needs-url placeholder or an aggregator page), which goes to Pending
+// with check=employer-url; an aggregator URL is kept as url= at the end of the note (postingId reads it).
+const alertWaits = (row) => ALERT_SRC.test(row.notes.get('src') ?? '') && needsEmployer(row);
+// A Pending row already parked that way: it stays in Pending.
+const waitingInPending = (row) => /^needs-url:/.test(row.url) && row.notes.get('check') === 'employer-url';
+
 function parseStaging(text) {
   const rows = [];
   for (const raw of text.split('\n')) {
@@ -180,7 +204,7 @@ function reviewPending(doc, sidecar, known, stats, changes, today, expansions = 
     const joined = joinSidecar(row, sidecar, stats);
     const expanded = expandPending(row, expansions, stats, tried, today, robots);
     const changed = joined || expanded;
-    if (needsEmployer(row)) {
+    if (needsEmployer(row) && !waitingInPending(row)) {
       row.checkbox = null;
       row.notes.set('flag', 'needs-url');
       if (today && !row.notes.has('flagged')) row.notes.set('flagged', today);
@@ -383,9 +407,11 @@ export function plan({ doc, stagingText, applicationsText, blacklistText, sideca
   // row appears.
   const pendingLines = getSection(doc, 'Pending').lines;
   const placeholders = new Map();
+  // A job-alert row waiting in Pending for its employer posting (needs-url:<key>, check=employer-url) is replaced the
+  // same way, and loses its title-only triage verdict so the employer's job text is scored.
   pendingLines.forEach((line, i) => {
     const row = parseRow(line);
-    if (row && awaitsHandshakeLink(row)) placeholders.set(ctKey(row.company, row.title), i);
+    if (row && (awaitsHandshakeLink(row) || waitingInPending(row))) placeholders.set(ctKey(row.company, row.title), i);
   });
 
   const added = [];
@@ -403,16 +429,25 @@ export function plan({ doc, stagingText, applicationsText, blacklistText, sideca
     if (at !== undefined) {
       placeholders.delete(ctKey(row.company, row.title));
       const held = parseRow(pendingLines[at]);
+      const alertRow = waitingInPending(held);
       held.url = row.url;
       held.notes.delete('check');
+      if (alertRow) for (const k of ['triage', 'reason', 'missing', 'url', 'flagged', 'tried']) held.notes.delete(k);
       for (const [k, v] of row.notes) if (!held.notes.has(k)) held.notes.set(k, v);
       pendingLines[at] = formatRow(held);
       stats.replaced++;
       history.push(row);
-      changes.push(`replace the Handshake search for ${row.company} | ${row.title} with ${row.url}`);
+      changes.push(`replace the ${alertRow ? 'job-alert row' : 'Handshake search'} for ${row.company} | ${row.title} with ${row.url}`);
       continue;
     }
-    if (needsEmployer(row)) {
+    if (alertWaits(row)) {
+      const src = String(row.notes.get('src')).toLowerCase().replace(/-alerts$/, '-alert');
+      const board = isPlaceholder(row.url) ? [] : [['url', row.url]];
+      // flagged=<today> starts the 14 days scripts/flagged.mjs expire gives a waiting alert row before it goes to Skipped.
+      const day = today && !row.notes.has('flagged') ? [['flagged', today]] : [];
+      added.push(formatRow({ ...row, url: alertKey(src, row), notes: new Map([...[...row.notes].filter(([k]) => k !== 'url'), ['check', 'employer-url'], ...day, ...board]) }));
+      stats.added++;
+    } else if (needsEmployer(row)) {
       const flaggedRow = { ...row, checkbox: null, notes: new Map([['flag', 'needs-url'], ...row.notes, ...(today && !row.notes.has('flagged') ? [['flagged', today]] : [])]) };
       flagged.push(formatRow(flaggedRow));
       stats.flagged++;

@@ -18,10 +18,14 @@ import { UsageError, isMain, parseArgs, runCli } from '../lib/args.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { appendTsv, readTsv } from '../lib/tsv.mjs';
-import { ONE_SAMPLE_NOTE, SOURCES, chooseAddress, companyDomain, domainOf, employerMailDomain, finderSamples, finderVerify, isEmail, mxCheck, patternOf, patternWatch, samplesFromText, websiteDomain } from '../lib/shared/email-address.mjs';
+import { ONE_SAMPLE_NOTE, SOURCES, chooseAddress, companyDomain, domainOf, employerMailDomain, finderSamples, finderVerify, isEmail, mxCheck, patternOf, patternWatch, roleInboxesFromText, samplesFromText, websiteDomain } from '../lib/shared/email-address.mjs';
 
 export const SAMPLES_FILE = join('outreach', 'email-samples.tsv');
 export const BOUNCES_FILE = join('outreach', 'bounces.tsv');
+// Recruiting role inboxes (campus@, recruiting@ ...) found on a company's own pages or in its mail, one row per company
+// and address (harvestRoleInboxes); the recruiter lane's intro target when no recruiter's own address is known.
+export const ROLE_INBOX_FILE = join('outreach', 'role-inboxes.tsv');
+const ROLE_INBOX_HEADER = ['added', 'company', 'email', 'source', 'url'];
 const SAMPLE_HEADER = ['email', 'first', 'last', 'source', 'url', 'added'];
 
 export const splitName = (name) => {
@@ -132,10 +136,42 @@ export async function harvestInbox({ paths, messages = [], companies = [], today
     const from = String(m?.from ?? '');
     const sender = SENDER.exec(from)?.[0]?.toLowerCase() ?? '';
     const domain = sender ? companyDomain(`https://${domainOf(sender)}`) : null;
-    if (!domain || domain !== domainOf(sender) || !companies.some((c) => websiteDomain(`https://${domain}`, c) === domain)) continue;
-    added += await harvestSamples({ paths, text: `${from}\n${m?.text ?? m?.snippet ?? ''}`, source: 'inbox', domain, today, own });
+    const company = domain && domain === domainOf(sender) ? companies.find((c) => websiteDomain(`https://${domain}`, c) === domain) : null;
+    if (!company) continue;
+    const text = `${from}\n${m?.text ?? m?.excerpt ?? m?.snippet ?? ''}`;
+    added += await harvestSamples({ paths, text, source: 'inbox', domain, today, own });
+    // The company's recruiting inbox (the sender, or one its mail names) is kept as its role inbox.
+    await harvestRoleInboxes({ paths, company, text, source: 'inbox', domain, today });
   }
   return added;
+}
+
+/**
+ * harvestRoleInboxes({ paths, company, text, source, url, domain, today }) -> rows added. The recruiting role inboxes
+ * (shared roleInboxesFromText: campus@, recruiting@, university-recruiting@ ...) that text from the company's own posting,
+ * page or mail prints on its domain go to outreach/role-inboxes.tsv once per company and address, with their source.
+ */
+export async function harvestRoleInboxes({ paths, company, text, source, url = '', domain = '', today }) {
+  if (!company || !domain || !SOURCES.includes(source)) return 0;
+  const found = roleInboxesFromText(text, { domain });
+  if (!found.length) return 0;
+  const file = join(paths.dataDir, ROLE_INBOX_FILE);
+  const { rows } = await readTsv(file);
+  const known = new Set(rows.map((r) => `${String(r.company).toLowerCase()}|${String(r.email).toLowerCase()}`));
+  const fresh = found.filter((email) => !known.has(`${String(company).toLowerCase()}|${email}`)).map((email) => ({ added: today ?? new Date().toISOString().slice(0, 10), company, email, source, url }));
+  if (fresh.length) await appendTsv(file, ROLE_INBOX_HEADER, fresh);
+  return fresh.length;
+}
+
+/** readRoleInboxes(dataDir) -> Map lowercase company -> { email, source }, the first inbox kept for each company. */
+export async function readRoleInboxes(dataDir) {
+  const { rows } = await readTsv(join(dataDir, ROLE_INBOX_FILE));
+  const out = new Map();
+  for (const r of rows) {
+    const k = String(r.company ?? '').trim().toLowerCase();
+    if (k && isEmail(r.email) && !out.has(k)) out.set(k, { email: String(r.email).toLowerCase(), source: r.source || 'company-page' });
+  }
+  return out;
 }
 
 /**

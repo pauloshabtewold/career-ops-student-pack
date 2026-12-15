@@ -9,7 +9,7 @@ import { basename, join } from 'node:path';
 import { MAX_BODY_BYTES, parseBoard, readBoard, workdayLocation } from '../../lib/ats-boards.mjs';
 import { loadStudentConfig } from '../../lib/config.mjs';
 import { resolvePaths } from '../../lib/paths.mjs';
-import { parsePipeline } from '../../lib/pipeline-md.mjs';
+import { parsePipeline, parseRow } from '../../lib/pipeline-md.mjs';
 import { GMAIL_ALERT_CAP, GMAIL_CAP } from '../../lib/shared/read-runner-core.mjs';
 import { DEFAULT_CAP, alertMail } from '../../scripts/alert-mail.mjs';
 import { INSTANT_ALERT_STEPS } from '../../scripts/alert-plan.mjs';
@@ -44,7 +44,10 @@ test('ISS-15 DIF-014 alert mail reads at most the shared job-alert Gmail cap and
   }
 });
 
-test('DIF-013 (kept) an alert job with no employer URL or with an aggregator URL is flagged, never left unreadable in Pending', () => {
+// DIF-013, reversed in round 6 (pipeline rating, job alert mail): a job-alert row with no employer posting waits in
+// Pending under a needs-url:<key> placeholder with check=employer-url, as in the personal merge; other needs-url rows
+// still go to Flagged.
+test('DIF-013 (round 6) an alert job with no employer URL or with an aggregator URL waits in Pending for its employer posting; other needs-url rows are flagged', () => {
   const doc = parsePipeline(pipelineText({}));
   const staging = [
     '- [ ] needs-url | Northwind Robotics | Software Engineer, New Grad | Pittsburgh, PA | note: src=linkedin-alert; extid=4100000001; imported=2026-12-08',
@@ -54,12 +57,15 @@ test('DIF-013 (kept) an alert job with no employer URL or with an aggregator URL
   const res = mergePlan({ doc, stagingText: staging, applicationsText: '', blacklistText: '', sidecar: { lookup: () => null }, today: '2026-12-08' });
   const pending = doc.blocks.find((b) => b.name === 'Pending').lines.filter((l) => l.startsWith('- ['));
   const flagged = doc.blocks.find((b) => b.name === 'Flagged').lines.filter((l) => l.trim());
-  assert.equal(pending.length, 0, pending.join('\n'));
-  assert.equal(flagged.length, 3, flagged.join('\n'));
-  assert.ok(flagged.every((l) => /flag=needs-url/.test(l) && /flagged=2026-12-08/.test(l)));
-  assert.equal(res.stats.flagged, 3);
-  // Every flagged row stays readable by the flagged tools (parseRow needs an http first field or the needs-url stand-in).
-  assert.ok(flagged.some((l) => /Northwind Robotics/.test(l)) && flagged.some((l) => /Harbor Point Health/.test(l)));
+  assert.equal(pending.length, 2, pending.join('\n'));
+  assert.ok(pending.every((l) => /^- \[ \] needs-url:\S+ \| /.test(l) && /check=employer-url/.test(l)), pending.join('\n'));
+  assert.ok(pending.some((l) => l.startsWith('- [ ] needs-url:linkedin-alert-4100000001 | Northwind Robotics')));
+  assert.ok(pending.some((l) => /Harbor Point Health/.test(l) && /url=https:\/\/www\.indeed\.com\/viewjob\?jk=9f8e7d6c5b4a3f2e/.test(l)), 'the aggregator page is kept in the note');
+  assert.equal(flagged.length, 1, flagged.join('\n'));
+  assert.ok(/Globex/.test(flagged[0]) && /flag=needs-url/.test(flagged[0]) && /flagged=2026-12-08/.test(flagged[0]));
+  assert.equal(res.stats.flagged, 1);
+  // Every waiting row stays readable by the Pending tools: parseRow reads the needs-url:<key> placeholder.
+  assert.ok(pending.every((l) => parseRow(l)?.company));
 });
 
 test('ISS-17 a reason line naming a status word and a link is not read as a verdict', () => {

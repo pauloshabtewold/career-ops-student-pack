@@ -30,7 +30,7 @@ import { readGateOpen } from '../lib/shared/read-runner-core.mjs';
 import { readTsv, writeAtomic, writeTsvAtomic } from '../lib/tsv.mjs';
 import { SOURCES, isEmail } from '../lib/shared/email-address.mjs';
 import { pageFromHtml, splitFrame } from '../lib/shared/linkedin-guard.mjs';
-import { alumniSearch, laneSearch, peopleAt, rankContacts, schoolFromCv } from '../lib/shared/outreach-plan.mjs';
+import { alumniSearch, laneSearch, nextLaneRead, peopleAt, rankContacts, schoolFromCv } from '../lib/shared/outreach-plan.mjs';
 import { evaluate } from './budget.mjs';
 import { guardSkip, linkedinGate, observeLinkedIn } from './linkedin-guard.mjs';
 import { FOUND_FILE, FOUND_HEADER, loadQueue, stoppedKeys } from './outreach-day.mjs';
@@ -40,8 +40,9 @@ export const SEARCH_ACTION = 'linkedin.contact_search';
 
 // One lane search per company: university recruiter OR software engineer OR the student's school (outreach.school, else
 // the school cv.md's Education names), at that company; people are kept by peopleAt (under the company facet a headline
-// naming another employer or a former tag is dropped; without it the headline must name the company), page 2 is read only when
-// page 1 has nobody in a lane there, and a company gets at most COMPANY_READS_PER_DAY reads a local day
+// naming another employer or a former tag is dropped; without it the headline must name the company). When a plain read
+// learns the company id the next read is the faceted page 1; otherwise page 2 is read while the recruiter or the engineer
+// lane is still empty (nextLaneRead). A company gets at most COMPANY_READS_PER_DAY reads a local day
 // (data/contact-search-reads.tsv). Company ids learned from result links are kept in data/linkedin-company-ids.json.
 export const COMPANY_READS_PER_DAY = 2;
 export const READS_FILE = 'contact-search-reads.tsv';
@@ -189,23 +190,26 @@ async function cmdSearch({ paths, config, flags, now, today, deps, say, viaDue =
       return 3;
     }
     let people = [];
-    let page = 0;
-    let faceted = null;
+    let page = 1;
+    let companyId = readIds(paths.dataDir)[lower(flags.company)] ?? null;
     for (let read = 1; read <= COMPANY_READS_PER_DAY; read += 1) {
       if ((await readsToday(paths.dataDir, flags.company, today)) >= COMPANY_READS_PER_DAY) {
         say(`contact-search: ${flags.company} already had ${COMPANY_READS_PER_DAY} people-search reads today; next read tomorrow`);
         return read > 1 ? 0 : 4;
       }
-      const companyId = readIds(paths.dataDir)[lower(flags.company)] ?? null;
-      page += 1;
-      faceted = Boolean(companyId);
+      const faceted = Boolean(companyId);
       const url = laneSearch(flags.company, { school, companyId, page });
       const res = await readOnePage({ paths, config, url, now, today, deps, say, company: flags.company, faceted });
       if (res.code !== 0) return res.code;
       await logRead(paths.dataDir, flags.company, today, page);
-      people = peopleAt(parsePeople(res.text, flags.company), flags.company, url);
-      // Page 2 only when page 1 has nobody in a lane at the company.
-      if (rankContacts(people, { school }).length) break;
+      const seen = new Set(people.map((p) => lower(p.name)));
+      people = [...people, ...peopleAt(parsePeople(res.text, flags.company), flags.company, url).filter((p) => !seen.has(lower(p.name)))];
+      // A company id learned from this page makes the next read the faceted page 1; otherwise page 2 is read while the
+      // recruiter lane or the engineer lane is still empty (lib/shared/outreach-plan.mjs nextLaneRead).
+      companyId = readIds(paths.dataDir)[lower(flags.company)] ?? null;
+      const next = nextLaneRead({ companyId, faceted, page, ranked: rankContacts(people, { school }) });
+      if (!next) break;
+      page = next.page;
     }
     say(`contact-search: ${people.length} people read at ${flags.company}`);
     return 0;

@@ -3,7 +3,8 @@
 // Only EXPIRED results change the pipeline (moved to Skipped); 'uncertain' is never treated as closed and never recorded
 // as checked, so it is asked again next week. --skip-days N leaves out URLs this sweep checked in the last N days
 // (data/liveness-checked.tsv), the same rule as the personal sweep.
-// Usage: liveness-sweep.mjs [--root R] [--data-dir D] [--skip-days N] [--limit N] [--today YYYY-MM-DD] [--dry-run]
+// --top N runs the daily top check instead (dailyTop): the N best-scored Pending rows through the ATS API only.
+// Usage: liveness-sweep.mjs [--root R] [--data-dir D] [--skip-days N] [--limit N] [--top N] [--today YYYY-MM-DD] [--dry-run]
 // Prints one summary line last. Exit 0, 1 when the pipeline lock is held, 2 usage.
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -86,15 +87,81 @@ export async function sweep({ root, dataDir, config, limit, dryRun, today = '', 
   return { checked: rows.length, expired: expired.length, uncertain, counts };
 }
 
+
+// ---- Daily top check. A posting a new grad wants often closes within days, so besides the weekly sweep the daily run
+// asks the ATS API alone (upstream liveness-api.mjs checkLivenessViaApi, no browser and no headless page) about the
+// DAILY_TOP best-scored Pending rows, so a closed posting drops out before it reaches an apply batch. Only an expired
+// answer moves a row; a host with no API, or no answer, leaves the row as it is.
+export const DAILY_TOP = 25;
+// One child for all URLs, run from the career-ops root, where liveness-api.mjs lives; it prints one { url, result } line
+// per URL ('expired', 'active' or null).
+export const API_LIVENESS = "const { checkLivenessViaApi } = await import(new URL('liveness-api.mjs', 'file://' + process.cwd() + '/').href); for (const url of process.argv.slice(1)) { let r = null; try { r = await checkLivenessViaApi(url); } catch {} console.log(JSON.stringify({ url, result: r?.result ?? null })); }";
+const AGGREGATOR_HOST = /(^|\.)(linkedin|indeed|glassdoor|ziprecruiter|monster|simplify|jobright|zapply)\.(com|jobs|ai)$/i;
+
+// True for a URL that parses and is not on an aggregator host; a malformed URL (https://[x) is not eligible.
+const employerHost = (url) => {
+  try {
+    return !AGGREGATOR_HOST.test(new URL(url).hostname);
+  } catch {
+    return false;
+  }
+};
+
+// The top Pending rows by triage score (higher first; a tie keeps file order) with an employer web URL: a LinkedIn or
+// other aggregator page has no ATS API answer.
+export function topRows(doc, top = DAILY_TOP) {
+  return sectionRows(doc, 'Pending')
+    .map(({ row }) => row)
+    .filter((row) => Number.isFinite(Number(row.notes.get('triage'))) && /^https?:\/\//i.test(row.url) && employerHost(row.url))
+    .map((row, i) => ({ row, i }))
+    .sort((a, b) => Number(b.row.notes.get('triage')) - Number(a.row.notes.get('triage')) || a.i - b.i)
+    .slice(0, top)
+    .map((x) => x.row);
+}
+
+// The API child's lines as [{ url, result }]; a line that is not that JSON is skipped.
+export function parseApiLines(stdout) {
+  const out = [];
+  for (const line of String(stdout ?? '').split('\n')) {
+    try {
+      const v = JSON.parse(line);
+      if (v && typeof v.url === 'string') out.push({ url: v.url, result: v.result ?? null });
+    } catch {
+      // Not a result line.
+    }
+  }
+  return out;
+}
+
+export const defaultApiRunner = (root, urls) => runResult(process.execPath, ['--input-type=module', '-e', API_LIVENESS, ...urls], { cwd: root, timeout: 5 * 60 * 1000 });
+
+export async function dailyTop({ root, dataDir, today = '', top = DAILY_TOP, dryRun = false, api = defaultApiRunner }) {
+  const pipelineFile = join(dataDir, 'pipeline.md');
+  if (!existsSync(pipelineFile)) return { checked: 0, expired: 0, unknown: 0, counts: null };
+  const rows = topRows(parsePipeline(readFileSync(pipelineFile, 'utf8')), top);
+  const results = rows.length ? parseApiLines(api(root, rows.map((r) => r.url)).stdout) : [];
+  const expired = results.filter((r) => r.result === 'expired').map((r) => r.url);
+  const verdicts = new Map(expired.map((url) => [url, { verdict: 'EXPIRED', score: '0.0', reason: `liveness daily check ${today}: posting closed (ATS API)` }]));
+  const counts = expired.length ? await applyTriageFile({ pipelineFile, verdicts, dryRun }) : null;
+  return { checked: rows.length, expired: expired.length, unknown: rows.length - results.filter((r) => r.result).length, counts };
+}
+
 // The JSON result first (callers parse it), then one summary line last.
-export async function main(argv = process.argv.slice(2), { say = console.log, runner } = {}) {
-  const { flags } = parseArgs(argv, { flags: { limit: 'int', 'skip-days': 'int' } });
+export async function main(argv = process.argv.slice(2), { say = console.log, runner, api } = {}) {
+  const { flags } = parseArgs(argv, { flags: { limit: 'int', 'skip-days': 'int', top: 'int' } });
   if (flags.skipDays !== undefined && flags.skipDays < 0) throw new UsageError('--skip-days expects 0 or more');
+  if (flags.top !== undefined && !(flags.top > 0)) throw new UsageError('--top expects 1 or more');
   const paths = resolvePaths({ root: flags.root, dataDir: flags.dataDir });
   const config = await loadStudentConfig({ root: paths.root });
   if (!config) throw new Error('config/student.yml is missing: start the personalization interview first');
   const today = flags.today ?? createClock({ timezone: config.timezone }).today();
   try {
+    if (flags.top !== undefined) {
+      const res = await dailyTop({ root: paths.root, dataDir: paths.dataDir, today, top: flags.top, dryRun: flags.dryRun, ...(api ? { api } : {}) });
+      say(JSON.stringify(res));
+      say(`liveness daily check: top ${res.checked} Pending rows asked through the ATS API, ${res.expired} expired moved to Skipped, ${res.unknown} with no API answer left in Pending${flags.dryRun ? ' (dry run)' : ''}`);
+      return 0;
+    }
     const res = await sweep({ root: paths.root, dataDir: paths.dataDir, config, limit: flags.limit, dryRun: flags.dryRun, today, skipDays: flags.skipDays ?? 0, ...(runner ? { runner } : {}) });
     say(JSON.stringify(res));
     say(`liveness sweep: ${res.checked} checked, ${res.expired} expired moved to Skipped, ${res.uncertain} uncertain left in Pending${flags.dryRun ? ' (dry run)' : ''}`);

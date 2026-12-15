@@ -325,10 +325,12 @@ export function trackFamily(title) {
 }
 
 // Tracker rows as reply-rate input: status, the furthest stage the status ledger (data/status-log.tsv) knows, role
-// family and track (trackFamily), and the src= and resume= tokens of the Notes column.
+// family and track (trackFamily), the tracker Date (date, read by the maturity window) and the src= and resume= tokens of
+// the Notes column.
 export function trackerApps(applicationsText, statusLogText = '') {
   const reached = reachedStates(statusLogText);
-  return [...String(applicationsText ?? '').matchAll(/^\|\s*(\d+)\s*\|[^|]*\|[^|]*\|([^|]*)\|[^|]*\|([^|]*)\|[^|]*\|[^|]*\|([^|]*)\|/gm)].map(([, num, title, status, notes]) => [title, status.trim(), notes, furthestStage(status, reached.get(num))]).map((m) => ({
+  return [...String(applicationsText ?? '').matchAll(/^\|\s*(\d+)\s*\|([^|]*)\|[^|]*\|([^|]*)\|[^|]*\|([^|]*)\|[^|]*\|[^|]*\|([^|]*)\|/gm)].map(([, num, date, title, status, notes]) => [title, status.trim(), notes, furthestStage(status, reached.get(num)), date.trim()]).map((m) => ({
+    date: m[4],
     family: roleFamily(m[0]),
     track: trackFamily(m[0]),
     status: m[1],
@@ -370,14 +372,16 @@ function scoreRow({ row, triage, key, age, state, closesIn }, { weights, marquee
   const reposts = Number(row.notes.get('reposts')) || 0;
   const referral = Boolean(state.referred);
   const warm = Boolean(state.warm);
+  // The saved job text is read once: a new-grad role posted under a plain title says so in its text.
+  const text = jdText(row.url);
   const lh = likelihood({
     fit: triage === null ? { value: null, known: false } : { value: triage, known: true },
-    early: earlyPart({ title: row.title }),
+    early: earlyPart({ title: row.title, text }),
     freshness: freshnessPart({ ageDays, reposts, ghost: likelyGhost({ reposts, ageDays }), aggregator: isAggregator(row.url) }),
     network: haveContacts ? networkPart(referral ? 'referral' : warm ? 'warm' : 'none') : networkPart(null),
     history: historyPart(historyInput(row, rates, base)),
   });
-  const pay = payTarget ? compScore({ listedHourly: listedHourly(jdText(row.url)), targetHourly: payTarget }) : { known: false };
+  const pay = payTarget ? compScore({ listedHourly: listedHourly(text), targetHourly: payTarget }) : { known: false };
   const place = locationScore({ location: row.location, locations });
   const tiebreak = tiebreakValue({ closesIn, pay: pay.known ? pay.score : null, location: place.known ? place.score : null });
   // track goes into the fill plan, so the submit check passes --track and budget.mjs runs its other-track check.
@@ -434,7 +438,7 @@ export function normalizeWeights(given = {}) {
 // Scoring inputs shared by every row: weights, hosts, marquee names, metro tests, connections, history, reply rates and the
 // tie-break inputs (pay target, locations, saved job text). haveContacts is false when neither contacts.tsv nor
 // Connections.csv has any text, so the network part is unknown rather than 'none'.
-function scoringContext({ config, keyOf, connectionsText, applicationsText, statusLogText = '', contactsText = '', jdText = () => '' }) {
+function scoringContext({ config, keyOf, connectionsText, applicationsText, statusLogText = '', contactsText = '', jdText = () => '', today }) {
   const given = config.rank?.weights ?? {};
   const apps = trackerApps(applicationsText, statusLogText);
   return {
@@ -445,8 +449,9 @@ function scoringContext({ config, keyOf, connectionsText, applicationsText, stat
     connections: connectionCounts(connectionsText, keyOf),
     appliedBefore: new Set([...applicationsText.matchAll(/^\|\s*\d+\s*\|[^|]*\|\s*([^|]+?)\s*\|/gm)].map((m) => keyOf(m[1]))),
     // The history part reads the stage-weighted rate: an answer that reached an interview counts more than a reply.
-    rates: replyRates(apps, { byStage: true }),
-    base: baseRate(apps, { byStage: true }),
+    // An unanswered application younger than MATURITY_DAYS is not counted yet (lib/reply-rates.mjs mature).
+    rates: replyRates(apps, { byStage: true, today }),
+    base: baseRate(apps, { byStage: true, today }),
     haveContacts: Boolean(String(contactsText).trim() || String(connectionsText).trim()),
     payTarget: Number(config.job_prefs?.target_hourly) > 0 ? Number(config.job_prefs.target_hourly) : null,
     locations: config.locations ?? [],
@@ -482,7 +487,7 @@ function rowOutcome(row, { closes, today, keyOf, rules, contacts, holdOnConnect,
 // submit_per_day ceiling.
 export const dailyCap = (config = {}) => Math.min(Number.isInteger(config.daily_target) ? config.daily_target : 10, effectiveLimits(config).values.submit_per_day);
 
-// jdText(url) returns the saved job text of a posting ('' when none), for the pay tie-break.
+// jdText(url) returns the saved job text of a posting ('' when none), for the early-career part and the pay tie-break.
 // reapply: the after-apply store's reapply cooldowns ([{ company, role, until }], lib/shared/after-apply.mjs reapplyHolds),
 // held like a recent rejection.
 // untriaged true ranks the Pending rows no triage scored too (the zero-model ranking the digest shows while model triage
@@ -494,7 +499,7 @@ export function rankQueue({ doc, config, today, actionRows = [], contactsText = 
   const history = appliedHistory(applicationsText, keyOf);
   const { state: contacts, missing: contactsMissing } = contactState(contactsText, keyOf, { format: config.rank?.contacts_format, today });
   // A contacts file whose header lacks a needed column gives no contact state, so it counts as no contacts data.
-  const scoring = scoringContext({ config, keyOf, connectionsText, applicationsText, statusLogText, contactsText: contactsMissing.length ? '' : contactsText, jdText });
+  const scoring = scoringContext({ config, keyOf, connectionsText, applicationsText, statusLogText, contactsText: contactsMissing.length ? '' : contactsText, jdText, today });
   const closes = sidecarCloses(sidecarText);
   const holdOnConnect = config.rank?.hold_on_pending_connect !== false;
   const rules = blockRules({ config, pending, keyOf, history, submitted: submitCounts(actionRows, keyOf) });

@@ -42,7 +42,7 @@ import { HANDSHAKE_SEARCH_URL, handshakeIdsIn, resolveMessageLinks } from '../li
 import { classifyMail, compact, squash } from '../lib/mail-classify.mjs';
 import { runHeadless } from '../lib/headless.mjs';
 import { isOn, readOverrides } from '../lib/levers.mjs';
-import { companyInText, decideOutcome, domainMatches, phraseClass, plainReply, relayHint, relaySender } from '../lib/outcome-rules.mjs';
+import { companyDomains, companyInText, decideOutcome, domainMatches, phraseClass, plainReply, relayHint, relaySender } from '../lib/outcome-rules.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { politeFetch } from '../lib/robots.mjs';
 import { runResult } from '../lib/run.mjs';
@@ -142,15 +142,18 @@ export function normalize(backend, payload) {
   }));
 }
 
-// Tracked companies of applications.md, [{ name, rows }]; reply-watch reads the same list to leave a tracked company's
-// interview invite to this step (OU-6).
+// Tracked companies of applications.md, [{ name, rows, domains }]; reply-watch reads the same list to leave a tracked
+// company's interview invite to this step (OU-6). domains are the employer domains the rows' URLs name
+// (lib/outcome-rules.mjs companyDomains: never an ATS, job board or relay), so mail from a brand domain matches the
+// company in classifyMail and domainMatches without the name having to equal the domain.
 export function trackerCompanies(text) {
   const byName = new Map();
   for (const raw of text.split('\n')) {
     const cells = raw.trim().replace(/^\||\|$/g, '').split('|').map((c) => c.trim());
     if (raw.trim().startsWith('|') && /^\d+$/.test(cells[0]) && cells[2]) {
-      const entry = byName.get(cells[2]) ?? { name: cells[2], rows: [] };
+      const entry = byName.get(cells[2]) ?? { name: cells[2], rows: [], domains: [] };
       entry.rows.push({ num: cells[0], role: cells[3] ?? '', status: cells[5] ?? '', notes: cells[8] ?? '' });
+      for (const d of companyDomains(raw)) if (!entry.domains.includes(d)) entry.domains.push(d);
       byName.set(cells[2], entry);
     }
   }
@@ -528,7 +531,7 @@ function keep(out, { company, role = '', num = '', status, reason, mail }) {
 async function applyOutcome({ m, c }, company, env) {
   const { companies, flags, runner, paths, out } = env;
   const entry = companies.find((x) => x.name === company);
-  const decision = await decideOutcome({ id: m.id, from: m.from, subject: m.subject, snippet: m.snippet, date: m.date }, company, { t7On: env.t7On, classify: env.classify });
+  const decision = await decideOutcome({ id: m.id, from: m.from, subject: m.subject, snippet: m.snippet, date: m.date }, entry ?? company, { t7On: env.t7On, classify: env.classify });
   const picked = outcomeRow(entry?.rows ?? [], m);
   const looks = decision.status ?? decision.proposal;
   const kept = (reason) => keep(out, { company, role: picked.row?.role, num: picked.ambiguous ? '' : picked.row?.num, status: looks, reason, mail: m.id });

@@ -21,7 +21,7 @@
 import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { isMain, parseArgs, runCli } from '../lib/args.mjs';
+import { UsageError, isMain, parseArgs, runCli } from '../lib/args.mjs';
 import { detailValue, readActionLog } from '../lib/action-log.mjs';
 import { EMPTY_READ_TRIES, FIELDS_DIR, atsOf, formFieldsFile, formGaveUp } from '../lib/ats-fields.mjs';
 import { blockedItems, listBatches, readBatch, unsubmittedItems, writeBatches } from '../lib/batch-file.mjs';
@@ -37,6 +37,7 @@ import { stepErrorText } from '../lib/text.mjs';
 import { urlKey } from '../lib/url-key.mjs';
 import { appendDigestLines } from '../lib/triage-budget.mjs';
 import { readTsv, writeAtomic } from '../lib/tsv.mjs';
+import { importDue, main as importConnections } from './connections-import.mjs';
 import { FINISH_REPLY, KEPT_OUT_OFFER, NO_JOB_TEXT, NO_SUBMIT_REASONS, finishGuide, keptOutCount, keptOutReason } from '../lib/kept-out.mjs';
 import { append as appendLedger, zeroRow } from '../lib/usage-ledger.mjs';
 import { CEILINGS, itemSpent } from './budget.mjs';
@@ -162,6 +163,24 @@ const readJsonFile = (file, fallback) => {
     return fallback;
   }
 };
+
+/**
+ * connectionsStep({ paths, today, config, deps }) -> digest lines of the connections import: none when no newer
+ * data/Connections.csv was saved (importDue), the import's summary otherwise, and one problem line for an export with no
+ * connections header (its import state keeps the step quiet until a newer file is saved). deps.importConnections
+ * replaces the in-process import.
+ */
+export async function connectionsStep({ paths, today, config, deps = {} }) {
+  if (!importDue(paths.dataDir)) return [];
+  const said = [];
+  try {
+    await (deps.importConnections ?? importConnections)(['--root', paths.root, '--data-dir', paths.dataDir, '--today', today], { config, say: (l) => said.push(l) });
+  } catch (err) {
+    if (err instanceof UsageError) return [`problem: data/Connections.csv is not a LinkedIn connections export; save a new export to import it (${String(err.message).slice(0, 160)})`];
+    throw err;
+  }
+  return [lastLine(said.join('\n')).replace(/^connections-import: /, '') || 'done'];
+}
 
 // Adds postings to data/forms-to-read.json (one entry per url) for the browser queue's forms to read.
 export function queueFormReads(dataDir, rows) {
@@ -456,6 +475,9 @@ export async function autopilot({ paths, today, deps = {} }) {
   });
   if (rows.length) await step('read forms', () => readForms({ paths, today, rows: rows.slice(0, cap), gateOpen: readGateOpen(config, record, 'form'), deps }));
   await step('prepare applications', () => prepareApplications({ paths, today, child, rows, cap }));
+  // A LinkedIn connections export saved since the last import adds its first-degree connections at the companies in play
+  // as known contacts before outreach-day picks contacts (connections-import.mjs; the CSV is only read, nothing is sent).
+  await step('connections import', () => connectionsStep({ paths, today, config, deps }));
   // Phase 4: new contacts, same-day messages, referral asks by job id and recruiter emails first; warm openers, replies
   // and follow-ups stay with outreach-drafts. Both write batches only; nothing is sent before the student approves.
   await step('outreach day', async () => {

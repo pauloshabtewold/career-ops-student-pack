@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Apply - Example Robotics</title>
+<!-- Synthetic Workday-style form: button dropdowns (aria-haspopup=listbox) whose options appear only after a click, in a
+     popup list at the end of the body, as Workday renders them. One names its list with aria-controls, the other does
+     not. A click and key recorder shows what the fill touched. No real person's or company's data. -->
+</head>
+<body>
+<form id="application-form">
+  <div data-automation-id="formField-source">
+    <label id="src_label">How Did You Hear About Us?*</label>
+    <button type="button" id="source" data-automation-id="source--source" aria-haspopup="listbox" aria-labelledby="src_label" data-options="Job Board|Career Fair|Referral">Select One</button>
+  </div>
+  <div data-automation-id="formField-country">
+    <label id="country_label">Country*</label>
+    <button type="button" id="country" aria-haspopup="listbox" aria-controls="country_list" aria-labelledby="country_label" data-options="Canada|United States of America">Select One</button>
+  </div>
+  <div data-automation-id="formField-degree">
+    <label id="degree_label">Degree</label>
+    <button type="button" id="degree" aria-haspopup="listbox" aria-labelledby="degree_label" data-options="Bachelor's Degree|Master's Degree">Select One</button>
+  </div>
+  <button type="submit" id="submit_app">Submit application</button>
+</form>
+<script>
+  window.__clicks = [];
+  window.__escapes = 0;
+  window.__submitted = false;
+  document.addEventListener('click', (e) => { window.__clicks.push(e.target.id || e.target.textContent.trim()); }, true);
+  document.getElementById('application-form').addEventListener('submit', (e) => { e.preventDefault(); window.__submitted = true; });
+  const close = () => { for (const l of document.querySelectorAll('[role=listbox]')) l.remove(); };
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { window.__escapes += 1; close(); } });
+  for (const btn of document.querySelectorAll('button[aria-haspopup=listbox]')) {
+    btn.addEventListener('click', () => {
+      close();
+      // The list renders a moment after the click, as Workday's does.
+      setTimeout(() => {
+        const list = document.createElement('ul');
+        list.setAttribute('role', 'listbox');
+        if (btn.getAttribute('aria-controls')) list.id = btn.getAttribute('aria-controls');
+        for (const text of btn.dataset.options.split('|')) {
+          const li = document.createElement('li');
+          li.setAttribute('role', 'option');
+          li.id = btn.id + '_' + text.replace(/\W+/g, '_');
+          li.textContent = text;
+          li.addEventListener('click', () => { btn.textContent = text; close(); });
+          list.appendChild(li);
+        }
+        document.body.appendChild(list);
+      }, 150);
+    });
+  }
+</script>
+</body>
+</html>

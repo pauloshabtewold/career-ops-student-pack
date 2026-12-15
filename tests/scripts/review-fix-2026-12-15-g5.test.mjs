@@ -105,7 +105,7 @@ test('FD-2 an unreachable robots.txt marks nothing: the rows wait for the next m
 
 // ---- FD-3 / FD-D1 ----
 
-test('FD-3 a needs-url alert job repeated by a later alert is not added to Flagged again; the employer posting still queues', async () => {
+test('FD-3 a needs-url alert job repeated by a later alert is not added again; the employer posting still queues', async () => {
   const r = makeRoot();
   try {
     const alertRow = (day) => line('needs-url', 'Meta', 'Software Engineer Intern', 'Menlo Park, CA', `src=linkedin-alert; extid=4001; imported=${day}`);
@@ -114,8 +114,9 @@ test('FD-3 a needs-url alert job repeated by a later alert is not added to Flagg
     r.write('data/pipeline.staging.md', `${alertRow('2026-12-11')}\n`);
     const res = await mergePost({ dataDir: r.data, today: '2026-12-11' });
     assert.equal(res.stats.dupCT, 1);
-    const flagged = sectionText(r.read('data/pipeline.md'), 'Flagged');
-    assert.equal(flagged.split('\n').filter((l) => l.startsWith('- needs-url')).length, 1, flagged);
+    // Round 6: the alert row waits in Pending under its needs-url:<key> placeholder, no longer in Flagged.
+    const waiting = sectionText(r.read('data/pipeline.md'), 'Pending');
+    assert.equal(waiting.split('\n').filter((l) => l.startsWith('- [ ] needs-url:')).length, 1, waiting);
     r.write('data/pipeline.staging.md', `${line('https://www.metacareers.com/jobs/77', 'Meta', 'Software Engineer Intern', 'Menlo Park, CA', 'src=bigtech-feed')}\n`);
     await mergePost({ dataDir: r.data, today: '2026-12-12' });
     assert.deepEqual(rowsOf(r.read('data/pipeline.md'), 'Pending').map((x) => x.url), ['https://www.metacareers.com/jobs/77'], 'a Flagged twin never knocks out an employer row');
