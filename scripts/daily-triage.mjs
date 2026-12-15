@@ -53,7 +53,7 @@ import { loadCache, record as recordCache, status as cacheStatus } from '../lib/
 import { urlKey } from '../lib/url-key.mjs';
 import { postingId } from '../lib/shared/url-key.mjs';
 import { LockTimeoutError, acquireLock } from '../lib/dir-lock.mjs';
-import { SECTION_ORDER, parsePipeline, sectionRows } from '../lib/pipeline-md.mjs';
+import { SECTION_ORDER, parsePipeline, rowNoteEntries, sectionRows } from '../lib/pipeline-md.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { recruitingCycleStart } from '../lib/presets.mjs';
 import { createRobotsChecker } from '../lib/robots.mjs';
@@ -77,6 +77,10 @@ import { amazonJobId, amazonJobText, amazonSearchUrl } from '../lib/shared/amazo
 
 const FETCH_TIMEOUT_MS = 30 * 1000;
 const JD_CHARS = 6000;
+// The free rules, the hash cache and the saved copy read the whole posting text, up to fetch-jd's own 20,000-character
+// cap: a closed notice, a payment ask or a years line past JD_CHARS costs nothing to read. Only the model input is cut
+// to JD_CHARS (postingsOf), as in personal.
+const RULE_CHARS = 20000;
 
 const readIf = (file) => (existsSync(file) ? readFileSync(file, 'utf8') : '');
 
@@ -243,7 +247,7 @@ const CLOSED_RE = /^CLOSED_POSTING\b\s*([\s\S]*)$/;
 
 // A refused or failed fetch gives empty text and the posting is judged on title and company alone; a closed posting
 // carries `closed` (its evidence) instead. The text goes through the posting guard (lib/posting-guard.mjs) first and is
-// then cut to JD_CHARS to bound the prompt, so a hidden or disguised line past the cut still counts as a flag.
+// then cut to RULE_CHARS, so a hidden or disguised line past the cut still counts as a flag; the prompt cuts it again.
 // amazon.jobs has no reader in fetch-jd and no JSON-LD, so its posting text comes from the site's search.json instead.
 export async function fetchPosting({ root, row, runner, mayFetch, amazon = amazonJobText }) {
   const none = { text: '', removed: { ...EMPTY_REMOVED }, flagged: [] };
@@ -253,12 +257,12 @@ export async function fetchPosting({ root, row, runner, mayFetch, amazon = amazo
     const raw = await amazon(row.url);
     if (!raw) return none;
     const { text, removed, flagged } = guardPosting(raw);
-    return { text: text.slice(0, JD_CHARS), removed, flagged };
+    return { text: text.slice(0, RULE_CHARS), removed, flagged };
   }
   try {
     const raw = runner(process.execPath, [join(root, 'fetch-jd.mjs'), row.url], { cwd: root, timeout: FETCH_TIMEOUT_MS });
     const { text, removed, flagged } = guardPosting(String(raw));
-    return { text: text.slice(0, JD_CHARS), removed, flagged };
+    return { text: text.slice(0, RULE_CHARS), removed, flagged };
   } catch (err) {
     const closed = err?.status === CLOSED_EXIT ? CLOSED_RE.exec(String(err.stdout ?? '').trim()) : null;
     return closed ? { ...none, closed: closed[1] } : none;
@@ -426,9 +430,14 @@ const boardOf = (url) => (isAggregatorUrl(url) ? '' : siteOf(url));
 const samePosting = (a, b) => (urlKey(a) ?? a) === (urlKey(b) ?? b) || (postingId(a) !== null && postingId(a) === postingId(b));
 export const isTwinOf = (twin, url) => twin !== url && (samePosting(twin, url) || (Boolean(boardOf(twin)) && Boolean(siteOf(url)) && boardOf(twin) !== siteOf(url)));
 
+// A Skipped row failed as a duplicate is the copy, not the original: counted, it would fail the original once a fixed
+// rule reopened it (fail-audit recheck), as a duplicate of its own copy, and both would be lost.
+const DUPLICATE_REASON = /^(?:(?:rule\s+)?duplicate\b|Title pre-filter:\s*duplicate\b)/i;
+
 // company+title -> urls of every posting known outside the untriaged batch: triaged Pending, Flagged, Skipped and
 // Processed rows, and every tracker row of the current recruiting cycle (its number when it has no URL). An expired,
-// closed or 404 pipeline row is left out, so a live repost of its title under a new URL is scored. A tracker row dated
+// closed or 404 pipeline row is left out, so a live repost of its title under a new URL is scored, and so is a row
+// failed as a duplicate. A tracker row dated
 // before cycleFrom is left out too: its title reopens in a new cycle, and its own URL is still caught by merge-post and
 // the shared applied-URL rule.
 export function knownPostings(pipelineText, applicationsText = '', { cycleFrom = '' } = {}) {
@@ -438,7 +447,7 @@ export function knownPostings(pipelineText, applicationsText = '', { cycleFrom =
   for (const name of SECTION_ORDER) {
     for (const { line, row } of sectionRows(doc, name)) {
       if (name === 'Pending' && !row.notes.has('triage')) continue;
-      if (DEAD_RE.test(line)) continue;
+      if (DEAD_RE.test(line) || DUPLICATE_REASON.test(rowNoteEntries(line).find(([k]) => k === 'reason')?.[1] ?? '')) continue;
       add(knownKey(row.company, row.title), row.url);
     }
   }
@@ -599,6 +608,9 @@ export function chunkRows(levers = leverOpts()) {
   return resolveLever('batch_size', levers).on && Number.isInteger(n) && n > 0 ? n : CHUNK_ROWS;
 }
 
+// The job text one posting sends to the model: trimmed to `words` with jd_trim on, else cut at JD_CHARS.
+export const modelText = (text, words = null) => (words && text ? trimJobText(text, { words }) : String(text ?? '').slice(0, JD_CHARS));
+
 // Words of job text sent per posting with jd_trim on, or null when the lever is off (the text is cut at JD_CHARS only).
 export function trimWords(levers = leverOpts()) {
   const r = resolveLever('jd_trim', levers);
@@ -661,7 +673,7 @@ async function triageChunk({ chunk, configured, file, config, root, dataDir, pac
     return reason ? { failure: { kind: 'apply', reason }, sent: 0 } : { triaged: expired.length, passed: 0, ignored: 0, guard, sent: 0 };
   }
   const words = trimWords(levers);
-  const postingsOf = (list) => list.map(({ row, text }) => ({ url: row.url, company: row.company, title: row.title, location: row.location, payListed: Boolean(parsePay(text ?? '')), text: words && text ? trimJobText(text, { words }) : text }));
+  const postingsOf = (list) => list.map(({ row, text }) => ({ url: row.url, company: row.company, title: row.title, location: row.location, payListed: Boolean(parsePay(text ?? '')), text: modelText(text, words) }));
   const brief = readIf(join(root, 'modes', '_brief.md'));
   const twoStep = resolveLever('T2', levers).on;
   const student = studentFromConfig(config);
@@ -933,7 +945,7 @@ export async function recheckPosting({ root, dataDir, packRoot, url, model = 'so
   const prefs = prefsFromConfig(config);
   const bank = triageBank(root, dataDir, prefs.score, levelKey(config, prefs));
   const student = studentFromConfig(config);
-  const prompt = buildPrompt({ brief: readIf(join(root, 'modes', '_brief.md')), bullets: bank.records, education: bank.education, postings: [{ url: row.url, company: row.company, title: row.title, location: row.location, text: fetched.text }] });
+  const prompt = buildPrompt({ brief: readIf(join(root, 'modes', '_brief.md')), bullets: bank.records, education: bank.education, postings: [{ url: row.url, company: row.company, title: row.title, location: row.location, text: modelText(fetched.text) }] });
   const opus = model === 'opus';
   const res = await runHeadless({ agent: configured, agentPath: file, prompt, runner, platform, packRoot, dataDir, date: today, rows: 1, step: 'triage-recheck', feature: 'M1', model, effort: opus ? 'high' : 'medium', allowTop: opus, source: 'session', tempPrefix: `daily-triage-recheck-${configured}-` });
   const text = triageLinesFromReply(res.text, { open: [fetched], bank: bank.records, bankIds: bank.ids, level: (f) => levelFacts({ text: f.text ?? '', title: f.row.title }, student), scorePrefs: prefs.score });

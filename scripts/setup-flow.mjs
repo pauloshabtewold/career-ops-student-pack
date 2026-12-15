@@ -17,7 +17,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { shownPath, staleness } from '../lib/ats-read.mjs';
 import { isMain, parseArgs, runCli } from '../lib/args.mjs';
-import { listBatches, readBatch, unsubmittedItems } from '../lib/batch-file.mjs';
+import { listBatches, openFinishYourself, readBatch, unsubmittedItems } from '../lib/batch-file.mjs';
 import { createClock } from '../lib/clock.mjs';
 import { loadStudentConfig, writeConfigKey } from '../lib/config.mjs';
 import { isOn, readOverrides } from '../lib/levers.mjs';
@@ -96,7 +96,9 @@ export function pipelineState(dataDir, { answers = null } = {}) {
   }
   return {
     batchesWaiting: waiting.length, jobsWaiting: toFill.length, messagesWaiting: waiting.reduce((n, b) => n + b.items.length, 0), unknownQuestions: unknown.size, questions: [...unknown.values()],
-    finishYourself: batches.reduce((n, b) => n + (b.finishYourself?.length ?? 0), 0),
+    // Only the entries not yet submitted or dropped, one per job (r8 AP-4): a job the student finished and said
+    // "submitted" about, or dropped, stops counting.
+    finishYourself: openFinishYourself(batches, rows).length,
   };
 }
 

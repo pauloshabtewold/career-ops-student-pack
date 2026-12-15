@@ -4,7 +4,11 @@
 // batch.approve, which every outreach send checks before it acts. An application batch needs no approval: each form is
 // filled in a session, and the student's own "submit" after its summary is the one gate (apply-gate.mjs), so approve
 // refuses an apply batch with one line and logs nothing.
-// Usage: batch.mjs list | show <id> | approve <outreach-id> "<words>" | status [<id>]   [--root R] [--data-dir D] [--today D]
+// withdraw takes one outreach item back before it is sent ("don't send this one"): budget.mjs log outreach.withdrawn,
+// which every send path reads, so linkedin-send.mjs and mail-send.mjs never offer it again. An application item is
+// given up with apply-gate.mjs drop instead.
+// Usage: batch.mjs list | show <id> | approve <outreach-id> "<words>" | withdraw <outreach-id> <item> | status [<id>]
+//        [--root R] [--data-dir D] [--today D]
 // status without an id shows every batch.
 // Exit codes follow the pack convention: 0 ok, 2 usage (including no such batch), 3 refused, 4 wait and 5 needs the user
 // (a reply the grammar cannot read, so the student is asked again); budget.mjs 3, 4 and 5 pass through unchanged.
@@ -91,6 +95,30 @@ async function cmdApprove({ paths, positionals, say, today, runner }) {
   return 0;
 }
 
+// Takes one outreach item back before it goes out, approved or not, through budget.mjs log outreach.withdrawn (r8 AI-3).
+// Refused for an application batch (apply-gate.mjs drop gives an application up), and by budget.mjs for an item already
+// sent or with a send click not yet confirmed.
+export function cmdWithdraw({ paths, positionals, say, runner = runResult }) {
+  const [id, n] = positionals;
+  const item = Number(n);
+  if (!id || !Number.isInteger(item) || item < 1) throw new UsageError('usage: batch.mjs withdraw <id> <item>');
+  const batch = mustRead(paths.dataDir, id);
+  if (batch.kind === 'apply') {
+    say(`batch: ${id} is an application batch: give an application up with node student/scripts/apply-gate.mjs drop --batch-id ${id} --item ${item} --reason '<why>'; nothing was logged`);
+    return REFUSED;
+  }
+  const entry = batch.items[item - 1];
+  if (!entry) throw new UsageError(`no item ${item} in batch ${id}`);
+  const args = [join(paths.packRoot, 'scripts', 'budget.mjs'), 'log', 'outreach.withdrawn', '--batch-id', id, '--item', String(item), '--target', String(entry.target ?? entry.link ?? ''), '--company', String(entry.company ?? ''), '--root', paths.root, '--data-dir', paths.dataDir];
+  const res = runner(process.execPath, args, { cwd: paths.root });
+  if (res.code !== 0) {
+    say(`batch: item ${item} of ${id} was not withdrawn: ${(res.stdout || res.stderr || '').trim().split('\n')[0]}`);
+    return PASS_THROUGH.has(res.code) ? res.code : 1;
+  }
+  say(`batch: item ${item} of ${id} (${entry.company ?? '?'}) is withdrawn: it is never sent; linkedin-send.mjs and mail-send.mjs pass over it`);
+  return 0;
+}
+
 // One batch's items with their send state (submitted for applications, sent for outreach), then its finish-these-yourself
 // jobs with their direct links and reasons. An apply.pending, gmail.pending or linkedin.pending row with no send row is a
 // click the page never confirmed: the application, email or LinkedIn send may or may not have gone out. An application
@@ -105,12 +133,13 @@ function sayBatchStatus(batch, id, rows, say, dataDir) {
   const pending = itemsWith((r) => ['apply.pending', 'gmail.pending', 'linkedin.pending'].includes(r.action) && !released.has(r));
   const blocked = itemsWith((r) => r.action === 'apply.blocked');
   const dropped = itemsWith((r) => r.action === 'apply.dropped');
+  const withdrawn = itemsWith((r) => r.action === 'outreach.withdrawn');
   const apply = batch.kind === 'apply';
   const done = apply ? 'submitted' : 'sent';
   const approved = new Set(batch.approved?.items ?? []);
   const finishReason = new Map((batch.finishYourself ?? []).map((f) => [f.link, f.reason]));
   const waiting = (n) => {
-    if (!apply) return approved.has(n) ? 'approved, waiting' : batch.approved ? 'not approved' : 'waiting for approval';
+    if (!apply) return withdrawn.has(n) ? 'withdrawn (not sent)' : approved.has(n) ? 'approved, waiting' : batch.approved ? 'not approved' : 'waiting for approval';
     if (dropped.has(n)) return blocked.has(n) ? 'blocked, then dropped (not applying)' : 'dropped (not applying)';
     if (blocked.has(n)) return 'blocked, user clicks or comes back';
     return existsSync(join(dataDir, 'fill-plans', id, `${n}.shown.json`)) ? 'filled, waiting for submit' : 'to fill in a session';
@@ -145,7 +174,7 @@ async function cmdStatus({ paths, positionals, say }) {
 }
 
 export async function main(argv = process.argv.slice(2), deps = {}) {
-  const { command, positionals, flags } = parseArgs(argv, { commands: ['list', 'show', 'approve', 'status'] });
+  const { command, positionals, flags } = parseArgs(argv, { commands: ['list', 'show', 'approve', 'withdraw', 'status'] });
   // Nothing approves unattended: the scheduled run (scheduled.mjs sets CAREER_OPS_SCHEDULED=1) never records an approval.
   if (command === 'approve' && (deps.env ?? process.env).CAREER_OPS_SCHEDULED === '1') {
     (deps.say ?? ((l) => console.log(l)))(`batch: refused: batch.mjs approve never runs inside a scheduled run (CAREER_OPS_SCHEDULED=1); approvals and sends happen in your own session (batch ${positionals[0] ?? '?'}); nothing was approved`);
@@ -169,6 +198,7 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     say(renderBatch(mustRead(paths.dataDir, positionals[0])));
     return 0;
   }
+  if (command === 'withdraw') return cmdWithdraw(env);
   return command === 'approve' ? cmdApprove(env) : cmdStatus(env);
 }
 

@@ -52,7 +52,7 @@ import { MID, runHeadless } from '../lib/headless.mjs';
 import { isOn, leverOpts } from '../lib/levers.mjs';
 import { guidedFooter } from '../lib/next-step.mjs';
 import { readActiveStyles, readLessons, readStyles, recordStyles } from '../lib/outreach-lessons.mjs';
-import { closedStage, contactRecords, interviewerSet, isAppFollowup, lower, readInterviewStore } from '../lib/outreach-state.mjs';
+import { closedStage, contactRecords, interviewerSet, isInterviewer, isAppFollowup, lower, readInterviewStore } from '../lib/outreach-state.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { SECTION_ORDER, formatNotes, parsePipeline, sectionRows } from '../lib/pipeline-md.mjs';
 import { archiveMessage } from '../lib/thread-archive.mjs';
@@ -173,7 +173,7 @@ const DRAFT_RULES = `${DRAFT_STYLE_RULES}\n${DRAFT_FRAME_RULES}`;
 
 const ASK = {
   connect: ({ noteChars }) => `A LinkedIn connection note. The whole note, with "Hi <first name>, " in front, must stay under ${noteChars} characters, so write one or two short sentences: a specific, friendly reason to connect. No referral or job ask.`,
-  'warm-opener': 'A warm first LinkedIn message now that they accepted the connection: show real interest in them and their work, share one real thing about the student, and ask one easy question. Keep it under 250 characters. No referral or job ask.',
+  'warm-opener': 'A warm first LinkedIn message now that the student and the reader are connected: show real interest in them and their work, share one real thing about the student, and ask one easy question. Keep it under 250 characters. No referral or job ask.',
   'follow-up': 'A friendly, light follow-up to an earlier message that got no answer: a short nudge, one easy question, no pressure and no referral ask.',
   reply: 'A reply to their message below. Answer what they asked using only resume facts (when the resume does not hold the answer, say so honestly or leave it out), keep it warm, and keep the conversation going.',
   // The shared referral ask (lib/shared/outreach-text.mjs), the same task outreach-day gives.
@@ -408,6 +408,8 @@ export function checkDraft(reply, job, { sources = '' } = {}) {
 const HISTORY = {
   'linkedin.connect': (r) => `the student sent the reader a LinkedIn connection request${Number(detailValue(r.detail, 'note')) > 0 ? ' with a note' : ''}`,
   'linkedin.accept': () => 'the reader accepted the student\'s LinkedIn connection request',
+  // Logged when a connection request was closed because the two were already connected: no request was sent or accepted.
+  'linkedin.connected': () => 'the reader was already a LinkedIn connection of the student (no connection request was sent)',
   'linkedin.message': () => 'the student sent the reader a LinkedIn message',
   'linkedin.nudge': () => 'the student sent the reader a LinkedIn follow-up message',
   // the mail send path logs an email reply as linkedin.reply too (one reply event for both channels), so no channel.
@@ -1022,7 +1024,7 @@ export async function outreachDrafts({ paths, today, replies = [], deps = {}, sa
   // Interviewers are reached only through their after-apply items (draftItems), never as a cold due contact: type
   // interviewer on a contact row, or named on an interview in the after-apply store (QR1B-8, outreach-state interviewerSet).
   const interviewers = interviewerSet({ contactRows, store: readInterviewStore(paths.dataDir) });
-  const due = (state.due ?? []).filter((d) => !interviewers.has(`${lower(d.name)}|${companyKey(d.company)}`)).map((d) => ({ ...d, role: d.role ?? roles.get(`${lower(d.name)}|${lower(d.company)}`) }));
+  const due = (state.due ?? []).filter((d) => !isInterviewer(interviewers, d.name, d.company)).map((d) => ({ ...d, role: d.role ?? roles.get(`${lower(d.name)}|${lower(d.company)}`) }));
   // A round drafts only what budget.mjs would still let go out today (planRound), replies first; the rest stays due.
   const answer = replies.filter((rep) => !sortedOut(replies, t6On).some((x) => x.name === rep.name && x.company === rep.company && x.text === rep.text));
   // A contact already waiting takes no room in the round: its draft is not made again.

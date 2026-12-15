@@ -146,9 +146,13 @@ const CHECKABLE = [
 // linkedin.skipped and linkedin.closed are logged by scripts/linkedin-send.mjs pending when the profile page refused an
 // item: skipped keeps it out of linkedin-send next for the rest of that day, so the items behind it go; closed ends it
 // for good (a connection request to someone already a 1st-degree connection), so it counts as used like a send (AI-2).
-const OBSERVED = ['apply.form_ok', 'linkedin.accept', 'linkedin.reply', 'linkedin.declined', 'apply.track-confirm', 'apply.policy', 'batch.approve', 'apply.pending', 'apply.blocked', 'apply.dropped', 'gmail.pending', 'linkedin.pending', 'linkedin.skipped', 'linkedin.closed'];
+// linkedin.connected is logged with that close: the person is a connection already, so outreach-state reads it like an
+// accept, but no request was sent or accepted (QR1B-2).
+const OBSERVED = ['apply.form_ok', 'linkedin.accept', 'linkedin.connected', 'linkedin.reply', 'linkedin.declined', 'apply.track-confirm', 'apply.policy', 'batch.approve', 'apply.pending', 'apply.blocked', 'apply.dropped', 'gmail.pending', 'linkedin.pending', 'linkedin.skipped', 'linkedin.closed', 'outreach.withdrawn'];
 const PENDING = ['apply.pending', 'gmail.pending', 'linkedin.pending'];
-const CLOSED = ['linkedin.closed'];
+// outreach.withdrawn (batch.mjs withdraw) takes an approved outreach item back before it is sent, so it counts as used
+// too: linkedin-send, mail-send and the browser queue pass over it (r8 AI-3).
+const CLOSED = ['linkedin.closed', 'outreach.withdrawn'];
 // Send kinds. The outreach ones need a logged, unused approved batch item; a follow-up is checked as apply.followup and
 // as its channel (gmail.send with --followup) with the same batch item, and both checks run before either is logged.
 // The apply ones need the student's reply, judged a go (--go), on the pending row instead (no batch approval).
@@ -805,7 +809,7 @@ async function cmdWarning({ positionals, write, mkRow }) {
 
 async function cmdDueWithdrawals({ clock, history, flags }) {
   const cutoff = clock.now().getTime() - CEILINGS.invite_withdraw_days.value * DAY_MS;
-  const closed = new Set(history.filter((r) => r.action === 'linkedin.accept' || r.action === 'linkedin.withdraw').map((r) => r.target));
+  const closed = new Set(history.filter((r) => r.action === 'linkedin.accept' || r.action === 'linkedin.connected' || r.action === 'linkedin.withdraw').map((r) => r.target));
   const due = history.filter((r) => r.action === 'linkedin.connect' && r.ms < cutoff && !closed.has(r.target));
   if (flags.json) console.log(JSON.stringify(due.map((r) => ({ target: r.target, company: r.company, ts: r.ts }))));
   else if (!due.length) console.log('no withdrawals due');
@@ -919,6 +923,7 @@ async function cmdCheckLog(env) {
   if (command === 'log' && action === 'apply.pending') return logPending(env);
   if (command === 'log' && action === 'apply.blocked') return logBlocked(env);
   if (command === 'log' && action === 'apply.dropped') return logDropped(env);
+  if (command === 'log' && action === 'outreach.withdrawn') return logWithdrawn(env);
   if (command === 'log' && action === 'gmail.pending') return logGmailPending(env);
   if (command === 'log' && action === 'linkedin.pending') return logLinkedInPending(env);
   // A LinkedIn send logged after its linkedin.pending row: the click already happened under the full check, so only the
@@ -1130,6 +1135,35 @@ async function logDropped({ flags, file, mkRow }) {
     if (!existsSync(file) || statSync(file).size === 0) writeFileSync(file, `${LOG_HEADER.join('\t')}\n`);
     appendFileSync(file, `${LOG_HEADER.map((h) => escapeCell(row[h])).join('\t')}\n`);
     console.log(`logged apply.dropped ${flags.batchId}: item ${flags.item}`);
+    return 0;
+  });
+}
+
+// outreach.withdrawn, logged by batch.mjs withdraw when the student takes an outreach item back before it goes out
+// ("don't send this one"): the item needs no send row, no send click still in flight (a pending row: that message may
+// have gone out, so it is checked first) and no earlier withdrawal. Approved or not, approvedItem never offers it again.
+async function logWithdrawn({ flags, file, mkRow }) {
+  if (!flags.batchId || !Number.isInteger(flags.item)) throw new UsageError('outreach.withdrawn needs --batch-id and --item of the outreach item');
+  if (flags.dryRun) {
+    console.log('logged outreach.withdrawn (dry run)');
+    return 0;
+  }
+  mkdirSync(dirname(file), { recursive: true });
+  return withLock(file, async () => {
+    const rows = await readActionLog(file);
+    const key = `${flags.batchId}#${flags.item}`;
+    const mine = rows.filter((r) => itemKey(r) === key);
+    const refuse = (why) => {
+      console.log(`refused: item ${flags.item} of batch ${flags.batchId} ${why}`);
+      return EXIT.refused;
+    };
+    if (mine.some((r) => SEND_KINDS.includes(r.action))) return refuse('is already sent; nothing to withdraw');
+    if (mine.some((r) => PENDING.includes(r.action))) return refuse('has a send click that was never confirmed; check whether it went out first');
+    if (mine.some((r) => r.action === 'outreach.withdrawn')) return refuse('is already withdrawn');
+    const row = mkRow('outreach.withdrawn', { target: flags.target ?? '', company: flags.company ?? '', detail: [`batch=${flags.batchId}`, `item=${flags.item}`].join(';'), approval: '' });
+    if (!existsSync(file) || statSync(file).size === 0) writeFileSync(file, `${LOG_HEADER.join('\t')}\n`);
+    appendFileSync(file, `${LOG_HEADER.map((h) => escapeCell(row[h])).join('\t')}\n`);
+    console.log(`logged outreach.withdrawn ${flags.batchId}: item ${flags.item}`);
     return 0;
   });
 }

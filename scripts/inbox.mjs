@@ -6,8 +6,11 @@
 // (lib/handshake-links.mjs resolveTracked). A failed lookup leaves the link as it was. deps.trackFetch replaces fetch.
 // Usage: inbox.mjs --backend connector --input F | paste --file F | gmail-plugin
 //                  [--root R] [--data-dir D] [--today YYYY-MM-DD] [--dry-run] [--propose-only] [--resolve] [--classify-outcomes]
-//                  [--since EPOCH_SECONDS]
-// Mail older than inbox_lookback_days is skipped, unless --since (the inbox pass's search start) reaches further back.
+//                  [--since EPOCH_SECONDS] | --window
+// A session read ("check my inbox", no --since) reads back to the last inbox pass or session read, at most SESSION_DAYS
+// days (inbox_lookback_days on the first read); --window prints that start as a Gmail after: term for the mode's searches. The inbox pass passes --since (its
+// own search start), and mail older than inbox_lookback_days or --since, whichever reaches further, is skipped. Mail
+// skipped as too old is counted on a line of its own, never dropped silently (OU-3).
 // --resolve looks each alert job up on the employer's own public board (Greenhouse, Lever or Ashby), so the row can
 // reach Pending with the employer's URL; it reads robots.txt first and makes at most RESOLVE_LOOKUPS requests per run.
 // Status changes go only through upstream set-status.mjs, always with --row: a bare tracker number is refused (exit 3)
@@ -19,7 +22,7 @@
 // company's domain, the mail names the row's role exactly, the row is at Applied, no outcome mail from the company is in
 // the same read, and the agent classifier answers `reply` (OD-09). Without --classify-outcomes no agent runs, so a reply
 // stays a proposal.
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { UsageError, parseArgs, runCli, isMain } from '../lib/args.mjs';
 import { createClock } from '../lib/clock.mjs';
@@ -42,6 +45,24 @@ const BACKENDS = ['connector', 'paste', 'gmail-plugin'];
 const ALERT_TEXT_CHARS = 60000;
 const ALERT_ANCHORS = 200;
 const DAY_MS = 86400000;
+const HOUR_MS = 3600000;
+// A session read reaches back this far at most, like the inbox pass's STUCK_DAYS, so a student without the scheduled
+// pass who checks mail every few days still reads every invite, OA and alert since the last read (OU-3).
+const SESSION_DAYS = 7;
+// The inbox pass's marker (scripts/inbox-pass.mjs writes it) and the session read's own, each an epoch in ms.
+const LAST_PASS_FILE = '.student-inbox-last-pass';
+const LAST_READ_FILE = '.student-inbox-last-read';
+const markMs = (dataDir, file) => {
+  const n = Number(existsSync(join(dataDir, file)) ? readFileSync(join(dataDir, file), 'utf8').trim() : NaN);
+  return Number.isFinite(n) ? n : null;
+};
+
+// Where a session read starts, the inbox pass's rule: an hour before the later of the last pass and the last session
+// read, never more than SESSION_DAYS back; lookbackDays (inbox_lookback_days) back when neither has run yet.
+export function sessionWindowStart(dataDir, nowMs, lookbackDays) {
+  const marks = [markMs(dataDir, LAST_PASS_FILE), markMs(dataDir, LAST_READ_FILE)].filter((n) => n !== null);
+  return marks.length ? Math.max(Math.max(...marks) - HOUR_MS, nowMs - SESSION_DAYS * DAY_MS) : nowMs - lookbackDays * DAY_MS;
+}
 // A run looks up at most this many alert jobs and stops looking after the deadline, so one busy inbox cannot hold the
 // scheduled run; jobs past either limit stay needs-url rows.
 const RESOLVE_LOOKUPS = 30;
@@ -95,7 +116,9 @@ export function normalize(backend, payload) {
   }));
 }
 
-function trackerCompanies(text) {
+// Tracked companies of applications.md, [{ name, rows }]; reply-watch reads the same list to leave a tracked company's
+// interview invite to this step (OU-6).
+export function trackerCompanies(text) {
   const byName = new Map();
   for (const raw of text.split('\n')) {
     const cells = raw.trim().replace(/^\||\|$/g, '').split('|').map((c) => c.trim());
@@ -220,7 +243,10 @@ async function applyReply({ m, c }, env) {
   }
 }
 
-// One lookup per company and title per run; a miss, the lookup cap or the deadline all answer null.
+// One lookup per company, title and place per run; a miss, the lookup cap or the deadline all answer null. The place is
+// in the key because the answer depends on it (a guessed board's posting must fit the job's city): one alert often lists
+// one title in several cities, and a key without the place gave the second city the first city's posting (merge-post then
+// dropped it as a duplicate url) or the first city's decline.
 function createLookup({ flags, deps, limits }) {
   if (!flags.resolve) return () => null;
   const find = deps.findAtEmployer ?? findAtEmployer;
@@ -228,7 +254,7 @@ function createLookup({ flags, deps, limits }) {
   const deadline = (deps.now?.() ?? Date.now()) + RESOLVE_DEADLINE_MS;
   const answers = new Map();
   return async (job) => {
-    const key = `${compact(job.company)}|${compact(job.title)}`;
+    const key = `${compact(job.company)}|${compact(job.title)}|${compact(job.location)}`;
     if (!answers.has(key)) {
       const lookable = answers.size < RESOLVE_LOOKUPS && (deps.now?.() ?? Date.now()) < deadline;
       answers.set(key, lookable ? ((await find({ company: job.company, title: job.title, location: job.location }, { fetch, ...(deps.sleep ? { sleep: deps.sleep } : {}), deadline })).url ?? null) : null);
@@ -531,7 +557,7 @@ function persist({ paths, flags, out, fresh, seenFile }) {
 
 // Returns the exit code and the counts the scheduled inbox pass puts in its digest line.
 export async function runInbox(argv, deps = {}) {
-  const { flags } = parseArgs(argv, { flags: { backend: 'string', input: 'string', file: 'string', 'propose-only': 'boolean', resolve: 'boolean', 'classify-outcomes': 'boolean', since: 'int' } });
+  const { flags } = parseArgs(argv, { flags: { backend: 'string', input: 'string', file: 'string', 'propose-only': 'boolean', resolve: 'boolean', 'classify-outcomes': 'boolean', since: 'int', window: 'boolean' } });
   const print = deps.out ?? ((l) => console.log(l));
   const runner = deps.runner ?? defaultRunner;
   const paths = resolvePaths({ root: flags.root, dataDir: flags.dataDir });
@@ -545,13 +571,20 @@ export async function runInbox(argv, deps = {}) {
     return { code: 0, counts: null };
   }
 
-  const messages = loadMessages(backend, flags);
   const limits = effectiveLimits(config ?? {}).values;
   const clock = createClock({ today: flags.today, timezone: config?.timezone });
+  const session = !Number.isInteger(flags.since);
+  if (flags.window) {
+    const start = sessionWindowStart(paths.dataDir, clock.now().getTime(), limits.inbox_lookback_days);
+    print(`inbox window: after:${Math.floor(start / 1000)} (since ${new Date(start).toISOString().slice(0, 16).replace('T', ' ')} UTC)`);
+    return { code: 0, counts: null };
+  }
+  const messages = loadMessages(backend, flags);
   // --since (epoch seconds) is the inbox pass's search start: a pass after days with the computer off searches back to its
-  // last pass, so the mail it hands over may be older than the lookback and is still read (SC-1).
+  // last pass, so the mail it hands over may be older than the lookback and is still read (SC-1). A session read starts
+  // at sessionWindowStart, the same reach back to the last read (OU-3).
   const lookback = clock.now().getTime() - limits.inbox_lookback_days * DAY_MS;
-  const cutoff = Number.isInteger(flags.since) ? Math.min(lookback, flags.since * 1000) : lookback;
+  const cutoff = session ? sessionWindowStart(paths.dataDir, clock.now().getTime(), limits.inbox_lookback_days) : Math.min(lookback, flags.since * 1000);
   const seenFile = join(paths.dataDir, '.student-inbox-seen');
   const seen = new Set(existsSync(seenFile) ? readFileSync(seenFile, 'utf8').split('\n').map((l) => l.trim()).filter(Boolean) : []);
   const assessmentDomains = deps.assessmentDomains ?? loadMerged(config?.presets ?? [])?.assessment_domains ?? [];
@@ -560,8 +593,13 @@ export async function runInbox(argv, deps = {}) {
   const ctx = { assessmentDomains, companies };
 
   const fresh = [];
+  let older = 0;
   for (const m of messages) {
-    if (!m.id || seen.has(m.id) || !m.date || Date.parse(m.date) < cutoff) continue;
+    if (!m.id || seen.has(m.id) || !m.date) continue;
+    if (Date.parse(m.date) < cutoff) {
+      older++;
+      continue;
+    }
     seen.add(m.id);
     fresh.push(m);
   }
@@ -593,6 +631,12 @@ export async function runInbox(argv, deps = {}) {
   for (const n of out.notices.slice(0, limits.notifications_per_run)) print(`notice: ${n}`);
 
   if (!flags.dryRun) persist({ paths, flags, out, fresh, seenFile });
+  // A session read that handled everything moves its own window to the newest mail it read (never past now): mail the
+  // search had not returned yet, or dated before a pinned --today, stays inside the next window. A failed status update
+  // keeps the window, so the next read reaches this mail again.
+  const newest = Math.min(clock.now().getTime(), Math.max(...fresh.map((m) => Date.parse(m.date)).filter(Number.isFinite)));
+  if (session && backend === 'connector' && fresh.length && !flags.dryRun && !flags.proposeOnly && !out.failedIds.size && newest > (markMs(paths.dataDir, LAST_READ_FILE) ?? -Infinity)) writeFileSync(join(paths.dataDir, LAST_READ_FILE), `${newest}\n`);
+  if (older) print(`inbox: ${older} message(s) dated before ${new Date(cutoff).toISOString().slice(0, 10)} skipped as older than the read window; read them yourself if they matter`);
   print(`inbox: ${fresh.length} read, ${out.proposed.length} proposal(s), ${out.applied.length} set`);
   // unstaged: alert-site mail that gave no job and stays unseen for alert-mail; the inbox pass skips it on a cap day.
   return { code: 0, counts: { messages: fresh.length, ...counts, applied: out.applied.length, proposed: out.proposed.length, suspicious: out.suspicious.length, failed: out.failedIds.size }, unstaged: [...out.unstagedAlerts] };
