@@ -165,13 +165,14 @@ async function cmdPending(ctx) {
   const onPage = profileProblem(q.kind, page, q.item.target);
   if (onPage) {
     // A connection request to someone already a 1st-degree connection is closed for good, and the person is recorded as
-    // connected (a linkedin.accept row, as reply-watch records an accept), so the next round drafts the warm opener
-    // instead of the same connection request again (OU-1). Any other refusal skips the item for the rest of today.
+    // connected (a linkedin.connected row, which outreach-state reads like an accept), so the next round drafts the warm
+    // opener instead of the same connection request again (OU-1). It is no linkedin.accept row: no request was sent, so
+    // the drafter's known facts and the pilot report must not claim one was accepted (QR1B-2). Any other refusal skips the item for the rest of today.
     if (alreadyConnected(q.kind, page, q.item.target)) {
       const closed = budget(ctx, ['log', 'linkedin.closed', ...idArgs(q)]);
       if (closed.code !== 0) return refuse(`${q.item.target} is already a 1st-degree connection, but the close was not recorded (budget.mjs: ${closed.out}), so next names this item again`);
-      const accept = budget(ctx, ['log', 'linkedin.accept', '--target', q.item.target, '--company', q.item.company]);
-      return refuse(`${q.item.target} is already a 1st-degree connection, so this connection request is closed and next moves on${accept.code === 0 ? '; recorded as connected, so the next round drafts a warm opener' : `; recording them as connected failed (budget.mjs: ${accept.out}), so log it by hand: node student/scripts/budget.mjs log linkedin.accept --target "${q.item.target}" --company "${q.item.company}"`}`);
+      const accept = budget(ctx, ['log', 'linkedin.connected', '--target', q.item.target, '--company', q.item.company]);
+      return refuse(`${q.item.target} is already a 1st-degree connection, so this connection request is closed and next moves on${accept.code === 0 ? '; recorded as connected, so the next round drafts a warm opener' : `; recording them as connected failed (budget.mjs: ${accept.out}), so log it by hand: node student/scripts/budget.mjs log linkedin.connected --target "${q.item.target}" --company "${q.item.company}"`}`);
     }
     return skip(onPage);
   }

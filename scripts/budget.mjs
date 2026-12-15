@@ -146,7 +146,9 @@ const CHECKABLE = [
 // linkedin.skipped and linkedin.closed are logged by scripts/linkedin-send.mjs pending when the profile page refused an
 // item: skipped keeps it out of linkedin-send next for the rest of that day, so the items behind it go; closed ends it
 // for good (a connection request to someone already a 1st-degree connection), so it counts as used like a send (AI-2).
-const OBSERVED = ['apply.form_ok', 'linkedin.accept', 'linkedin.reply', 'linkedin.declined', 'apply.track-confirm', 'apply.policy', 'batch.approve', 'apply.pending', 'apply.blocked', 'apply.dropped', 'gmail.pending', 'linkedin.pending', 'linkedin.skipped', 'linkedin.closed', 'outreach.withdrawn'];
+// linkedin.connected is logged with that close: the person is a connection already, so outreach-state reads it like an
+// accept, but no request was sent or accepted (QR1B-2).
+const OBSERVED = ['apply.form_ok', 'linkedin.accept', 'linkedin.connected', 'linkedin.reply', 'linkedin.declined', 'apply.track-confirm', 'apply.policy', 'batch.approve', 'apply.pending', 'apply.blocked', 'apply.dropped', 'gmail.pending', 'linkedin.pending', 'linkedin.skipped', 'linkedin.closed', 'outreach.withdrawn'];
 const PENDING = ['apply.pending', 'gmail.pending', 'linkedin.pending'];
 // outreach.withdrawn (batch.mjs withdraw) takes an approved outreach item back before it is sent, so it counts as used
 // too: linkedin-send, mail-send and the browser queue pass over it (r8 AI-3).
@@ -807,7 +809,7 @@ async function cmdWarning({ positionals, write, mkRow }) {
 
 async function cmdDueWithdrawals({ clock, history, flags }) {
   const cutoff = clock.now().getTime() - CEILINGS.invite_withdraw_days.value * DAY_MS;
-  const closed = new Set(history.filter((r) => r.action === 'linkedin.accept' || r.action === 'linkedin.withdraw').map((r) => r.target));
+  const closed = new Set(history.filter((r) => r.action === 'linkedin.accept' || r.action === 'linkedin.connected' || r.action === 'linkedin.withdraw').map((r) => r.target));
   const due = history.filter((r) => r.action === 'linkedin.connect' && r.ms < cutoff && !closed.has(r.target));
   if (flags.json) console.log(JSON.stringify(due.map((r) => ({ target: r.target, company: r.company, ts: r.ts }))));
   else if (!due.length) console.log('no withdrawals due');
