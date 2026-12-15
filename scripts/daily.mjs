@@ -2,8 +2,14 @@
 // Zero-token unattended run. It never opens a browser, never calls a language model and never sends anything:
 // upstream is reached only through its command-line scripts (lib/upstream.mjs runner) and the pack steps are
 // local file work. A failed step lands in the digest and the run still exits 0, so a scheduler never retries it.
-// Usage: daily.mjs [--root R] [--data-dir D] [--today YYYY-MM-DD] [--log-file F] [--via-scheduled] [--dry-run]
-// --dry-run prints the planned steps and writes nothing. --via-scheduled is passed only by scheduled.mjs.
+// Usage: daily.mjs [--root R] [--data-dir D] [--today YYYY-MM-DD] [--log-file F] [--via-scheduled] [--record-run] [--dry-run]
+// --dry-run prints the planned steps and writes nothing. --via-scheduled is passed only by scheduled.mjs. --record-run
+// (the session start of a manual student) records the run in data/student-runs.tsv as kind session-daily.
+// The weekly ATS sweep (scripts/ats-sweep.mjs startSweepIfDue) is started from here too when due, detached, so a student
+// with no hourly schedule still sweeps. The look-alike suggestions run once 7 days have passed since the last ones
+// (data/.lookalike-week), so a Sunday the computer was off is caught up on the next run. A run that finished pings the
+// optional heartbeat URL in HEALTHCHECK_URL (the environment, else .env beside the data folder; never committed): a
+// monitoring service that stops hearing it alerts the student that the computer is off or the schedule stopped.
 // Files: data/.student-daily.lock (run lock), data/.snapshots/<date>/, data/digest/student-<date>.md, data/run-log.md
 // The digest's Today section comes from lib/digest.mjs: applied, outreach this week, replies waiting, the rows waiting in
 // the pipeline's Flagged section, missed runs (data/.missed-runs.txt from scheduled.mjs), the day's token estimate, on
@@ -48,7 +54,7 @@ import { DAILY_TOP } from './liveness-sweep.mjs';
 import { brokenSearches } from '../lib/shared/search-rotation.mjs';
 import { writeHealth } from './health-line.mjs';
 import { skillList } from './skill-list.mjs';
-import { weeklyFilterReport } from './filter-report.mjs';
+import { picksReport, weeklyFilterReport } from './filter-report.mjs';
 import { perDayEstimate } from '../lib/usage-cost.mjs';
 import { append as appendLedger, read as readLedger, zeroRow } from '../lib/usage-ledger.mjs';
 import { DAILY_STOPPED_LINE, MISSED_FILE } from './scheduled.mjs';
@@ -59,6 +65,9 @@ import { expireRows, expiredBySource, flaggedCount, recordExpired } from './flag
 import { recheckLine, weeklyRecheck } from './fail-audit.mjs';
 import { writeAtomic } from '../lib/tsv.mjs';
 import { outcomeReportLines } from './outcome-report.mjs';
+import { startSweepIfDue } from './ats-sweep.mjs';
+import { recordRun } from '../lib/run-ledger.mjs';
+import { parseEnv } from 'node:util';
 
 const HOUR_MS = 3600000;
 const DAY_MS = 24 * HOUR_MS;
@@ -107,10 +116,14 @@ const MONTHLY_STEPS = ['cycle', 'discover-github-lists', 'audit-portals'];
 
 // Step names in run order. Monthly and Sunday steps are listed only on the days they run.
 // sweepMark is the text of data/.liveness-sweep (sweepDue); without one the sweep is planned on Sundays.
-export function plannedSteps({ today, markerText, hasConfig, feeds = [], alerts = false, sweepMark = '' }) {
+export function plannedSteps({ today, markerText, hasConfig, feeds = [], alerts = false, sweepMark = '', lookalikeMark = '' }) {
   if (!hasConfig) return ['config'];
-  return ['snapshot', ...(monthlyDue(today, markerText) ? MONTHLY_STEPS : []), ...ingestStepNames({ sweep: sweepDue(sweepMark, today), feeds, alerts }), 'flagged-auto-resolve', 'liveness-top', ...(isSunday(today) ? ['lookalike'] : []), 'verify-pipeline', ...AFTER_STEPS];
+  return ['snapshot', ...(monthlyDue(today, markerText) ? MONTHLY_STEPS : []), ...ingestStepNames({ sweep: sweepDue(sweepMark, today), feeds, alerts }), 'flagged-auto-resolve', 'liveness-top', ...(sweepDue(lookalikeMark, today) ? ['lookalike'] : []), 'verify-pipeline', ...AFTER_STEPS];
 }
+
+// The date of the last look-alike suggestions that finished. Due on a Sunday, then 7 days after the last (sweepDue), so a
+// missed Sunday is caught up on the next run.
+export const LOOKALIKE_MARK = '.lookalike-week';
 
 // After the ingest: today's after-apply reminders, drafts and stale close-outs, then the anonymous metrics counts (sent
 // only when the switch is on and a Worker URL is set; scripts/metrics.mjs).
@@ -168,8 +181,15 @@ function runSteps({ root, dataDir, packRoot, today, config, limits, runner, resu
   // The daily top check between weekly sweeps: the best-scored Pending rows through the ATS API only (no browser), so a
   // posting that closed this week leaves Pending before it reaches an apply batch.
   step('liveness-top', () => pack('liveness-sweep.mjs', ['--top', String(DAILY_TOP), '--today', today]));
-  // Weekly look-alike suggestions (zero model calls); they are suggestions in data/lookalike-suggestions.md only.
-  if (isSunday(today)) step('lookalike', () => pack('lookalike.mjs', ['--today', today]));
+  // Weekly look-alike suggestions (zero model calls); they are suggestions in data/lookalike-suggestions.md only. Marked
+  // only after a run that finished, so a failed one runs again the next day.
+  if (sweepDue(readIf(join(dataDir, LOOKALIKE_MARK)), today)) {
+    step('lookalike', () => {
+      const out = pack('lookalike.mjs', ['--today', today]);
+      writeFileSync(join(dataDir, LOOKALIKE_MARK), `${today}\n`);
+      return out;
+    });
+  }
   // Upstream's tracker health check; a failure (damaged tracker, broken report link) lands in the Failures section.
   step('verify-pipeline', () => upstream('verify-pipeline.mjs'));
   step('after-apply', () => {
@@ -275,7 +295,7 @@ async function digestSummary({ root, dataDir, today, nowMs, config, limits, dueT
       skillList: skill.lines,
       flagged: await factOf(() => flaggedCount(readIf(join(dataDir, 'pipeline.md')))),
       appliedBySource: isSunday(today) ? appliedBySource({ dataDir, today }) : null,
-      filterReport: isSunday(today) ? (await weeklyFilterReport({ dataDir, today })).lines : null,
+      filterReport: isSunday(today) ? [...(await weeklyFilterReport({ dataDir, today })).lines, ...(await picksReport({ dataDir, today })).lines] : null,
       ...waitingCounts(listBatches(dataDir).map((id) => readBatch(dataDir, id)), actions.error ? [] : actions),
     }) };
   } catch (err) {
@@ -376,7 +396,7 @@ async function dryRunReport({ root, dataDir, today }) {
   } catch (err) {
     configError = oneLine(err.message);
   }
-  const steps = plannedSteps({ today, markerText: readIf(join(dataDir, '.student-monthly')), hasConfig, feeds, alerts, sweepMark: readIf(join(dataDir, LIVENESS_MARK)) });
+  const steps = plannedSteps({ today, markerText: readIf(join(dataDir, '.student-monthly')), hasConfig, feeds, alerts, sweepMark: readIf(join(dataDir, LIVENESS_MARK)), lookalikeMark: readIf(join(dataDir, LOOKALIKE_MARK)) });
   console.log(`student-daily dry run: ${steps.length} step(s) would run: ${steps.join(', ')}`);
   if (configError) console.log(`student-daily dry run: config/student.yml is unreadable (${configError}); a real run would stop at the config step`);
   return 0;
@@ -456,6 +476,45 @@ export async function sendDuePing({ dataDir, root = null, config, count, fetchFn
   }
 }
 
+// The weekly ATS sweep when due (startSweepIfDue: 7 days since the last start, no live sweep), detached, so it runs for
+// hours without holding this run; the hourly entry starts it too. A failure to start is one note, never the run.
+export function startWeeklySweep({ root, packRoot, dataDir, config, notes, sweep = startSweepIfDue, nowMs = Date.now() }) {
+  try {
+    const pid = sweep({ root, packRoot, dataDir, nowMs });
+    if (pid) notes.push(`weekly ATS sweep started (pid ${pid}); ${config.ats_sweep?.auto_add === false ? 'proposals land in data/board-proposals.md' : 'boards that pass the audit go into portals.yml (sweep_companies block), the rest land in data/board-proposals.md'}`);
+    return pid ?? null;
+  } catch (err) {
+    notes.push(`weekly ATS sweep not started (${oneLine(err.message)})`);
+    return null;
+  }
+}
+
+// The run-health heartbeat: one GET to the https URL in HEALTHCHECK_URL (the environment, else the .env file beside the
+// data folder, which a scheduled job reads since it has no shell profile) after a run that finished. A monitoring
+// service (a healthchecks-style dead-man check) alerts the student when it stops hearing it, so a computer that is off
+// is caught away from it. No URL set: nothing is sent. The request carries nothing but the URL; a failure is one note.
+export const HEARTBEAT_ENV = 'HEALTHCHECK_URL';
+export const HEARTBEAT_TIMEOUT_MS = 10000;
+export async function heartbeat({ root, dataDir, env = process.env, envFile = join(root ?? dirname(dataDir), '.env'), fetchFn = globalThis.fetch }) {
+  let url = env[HEARTBEAT_ENV] ?? '';
+  if (!url) {
+    try {
+      url = existsSync(envFile) ? (parseEnv(readFileSync(envFile, 'utf8'))[HEARTBEAT_ENV] ?? '') : '';
+    } catch {
+      url = '';
+    }
+  }
+  url = String(url).trim();
+  if (!url) return { sent: false, reason: 'not set' };
+  if (!/^https:\/\/\S+$/.test(url)) return { sent: false, reason: `${HEARTBEAT_ENV} is not an https URL` };
+  try {
+    const res = await fetchFn(url, { method: 'GET', signal: AbortSignal.timeout(HEARTBEAT_TIMEOUT_MS) });
+    return res?.ok ? { sent: true } : { sent: false, reason: `HTTP ${res?.status ?? '?'}` };
+  } catch (err) {
+    return { sent: false, reason: oneLine(err?.message ?? String(err)) };
+  }
+}
+
 // Outreach replies waiting for an answer, for the after-apply due-today block; null when they cannot be read.
 async function repliesWaitingCount(dataDir, nowMs) {
   try {
@@ -466,7 +525,7 @@ async function repliesWaitingCount(dataDir, nowMs) {
 }
 
 // The steps, the digest and the zero-token ledger rows of one locked run; returns how many steps failed and ran.
-async function lockedRun({ root, dataDir, packRoot, today, now, config, limits, runner, notes, fetchFn, pingFetch = globalThis.fetch, env = process.env }) {
+async function lockedRun({ root, dataDir, packRoot, today, now, config, limits, runner, notes, fetchFn, pingFetch = globalThis.fetch, env = process.env, sweep = startSweepIfDue }) {
   const results = [];
   const flags = [];
   const dueToday = [];
@@ -477,6 +536,7 @@ async function lockedRun({ root, dataDir, packRoot, today, now, config, limits, 
   } finally {
     portalsGate?.cleanup();
   }
+  if (config) startWeeklySweep({ root, packRoot, dataDir, config, notes, sweep, nowMs: now().getTime() });
   if (config) await expireFlagged(dataDir, today, notes);
   if (config && isSunday(today)) {
     try {
@@ -501,7 +561,7 @@ async function lockedRun({ root, dataDir, packRoot, today, now, config, limits, 
 
 // Always returns 0, so a scheduler never retries; a failed step is a line in the digest.
 // fetchFn: fetch-shaped, for the scan step's robots.txt gate only; pingFetch and env: the due ping's fetch and environment.
-export async function dailyRun({ root, dataDir, packRoot, today, now, logFile, runner = defaultRunner, dryRun = false, viaScheduled = false, fetchFn = globalThis.fetch, pingFetch = globalThis.fetch, env = process.env }) {
+export async function dailyRun({ root, dataDir, packRoot, today, now, logFile, runner = defaultRunner, dryRun = false, viaScheduled = false, recordRunKind = null, fetchFn = globalThis.fetch, pingFetch = globalThis.fetch, env = process.env, sweep = startSweepIfDue }) {
   const say = (line) => {
     console.log(line);
     if (logFile) appendFileSync(logFile, `${line}\n`);
@@ -525,16 +585,25 @@ export async function dailyRun({ root, dataDir, packRoot, today, now, logFile, r
   const notes = !viaScheduled && config?.automation === 'scheduled-discovery-plus-triage'
     ? ["this run did not triage: triage runs only when the schedule starts scheduled.mjs; if update.mjs says the schedule is from an older pack, I'll reinstall the schedule (node student/scripts/schedule.mjs install), approve? Type: reinstall my schedule"]
     : [];
+  const started = stamp();
+  const record = async (status, detail = '') => {
+    if (!recordRunKind) return;
+    await recordRun(dataDir, { start: started, end: stamp(), kind: recordRunKind, status, detail }).catch((err) => say(`student-daily: run not recorded (${oneLine(err.message)})`));
+  };
   try {
     log(`START ${stamp()} student-daily ${today}`);
-    const { failedCount, ran } = await lockedRun({ root, dataDir, packRoot, today, now, config, limits, runner, notes, fetchFn, pingFetch, env });
+    const { failedCount, ran } = await lockedRun({ root, dataDir, packRoot, today, now, config, limits, runner, notes, fetchFn, pingFetch, env, sweep });
     log(`END ${stamp()} student-daily ok=${ran - failedCount} failed=${failedCount}`);
     say(`student-daily: ${ran - failedCount} step(s) ok, ${failedCount} failed; digest at data/digest/student-${today}.md`);
+    await record('ok', failedCount ? `failed=${failedCount}` : '');
+    const beat = await heartbeat({ root, dataDir, env, fetchFn: pingFetch });
+    if (!beat.sent && beat.reason !== 'not set') log(`heartbeat ${stamp()} not sent (${beat.reason})`);
     // The health line reads the digest just written; a failure to build it never fails the run.
     say(await writeHealth({ root, dataDir, date: today }).catch((err) => `health ${today}: not built (${oneLine(err.message)})`));
   } catch (err) {
     log(`END ${stamp()} student-daily error=${oneLine(err.message)}`);
     say(`${DAILY_STOPPED_LINE} early (${oneLine(err.message)})`);
+    await record('failed', oneLine(err.message));
   } finally {
     lock.release();
   }
@@ -542,7 +611,7 @@ export async function dailyRun({ root, dataDir, packRoot, today, now, logFile, r
 }
 
 async function main() {
-  const { flags } = parseArgs(process.argv.slice(2), { flags: { 'log-file': 'string', 'via-scheduled': 'boolean' } });
+  const { flags } = parseArgs(process.argv.slice(2), { flags: { 'log-file': 'string', 'via-scheduled': 'boolean', 'record-run': 'boolean' } });
   let paths = null;
   try {
     paths = resolvePaths({ root: flags.root, dataDir: flags.dataDir });
@@ -553,7 +622,7 @@ async function main() {
       timezone = '';
     }
     const clock = createClock({ today: flags.today, timezone });
-    return await dailyRun({ root: paths.root, dataDir: paths.dataDir, packRoot: paths.packRoot, today: clock.today(), now: clock.now, logFile: flags.logFile, dryRun: flags.dryRun, viaScheduled: flags.viaScheduled });
+    return await dailyRun({ root: paths.root, dataDir: paths.dataDir, packRoot: paths.packRoot, today: clock.today(), now: clock.now, logFile: flags.logFile, dryRun: flags.dryRun, viaScheduled: flags.viaScheduled, recordRunKind: flags.recordRun ? 'session-daily' : null });
   } catch (err) {
     // The scheduler must see exit 0 even when a step or the setup fails, so unexpected errors are logged and swallowed.
     // Usage errors are the caller's mistake and still exit 2 through runCli.

@@ -60,6 +60,20 @@ node student/scripts/schedule.mjs verify
 
 Logs go to the logs folder under data.
 
+### Run health: a heartbeat URL (optional)
+
+A computer that is off or asleep runs nothing, and nothing on it can tell you so. A monitoring service can: create a check at a heartbeat service (for example healthchecks.io) that expects one ping a day, then put its https URL in `.env` in the career-ops folder:
+
+```
+HEALTHCHECK_URL=https://hc-ping.com/<your-check-id>
+```
+
+Each daily run that finishes sends one GET to that URL (10 second limit, https only). When no ping arrives in the window you set there, the service alerts you. The URL is read from the environment first, then from `.env`; `.env` is gitignored, so the URL never goes into a committed file. Leave it unset and no request is made.
+
+### Without a schedule
+
+With no schedule installed, the first session of a day starts the same zero-model discovery steps in the background when no daily run has finished in the last 20 hours (`session-start.mjs`; its log is `data/logs/session-daily.log`). It never installs a schedule and never runs triage or another model call. The weekly ATS sweep and the weekly look-alike suggestions start from that run too when a week has passed, so a missed Sunday is caught up.
+
 ## What the daily run does
 
 `node student/scripts/daily.mjs` is the unattended run. It makes no model calls, opens no browser and sends nothing. It takes a run lock in the file .student-daily.lock in the data folder; if another run holds it for under 12 hours, it writes an ABORT line to run-log.md in the data folder and stops.

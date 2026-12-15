@@ -14,12 +14,12 @@ import { createClock } from '../lib/clock.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { companyKey } from '../lib/company-key.mjs';
 import { readStyles } from '../lib/outreach-lessons.mjs';
-import { INVITE_RELEASE_DAYS, contactRecords, followupsDue, lastChannel, lower, nextAction, oneActivePerCompany, releaseDaysOf, staleInvites, weeklySentBy, withPendingSends } from '../lib/outreach-state.mjs';
+import { INVITE_RELEASE_DAYS, contactRecords, followupsDue, sourcedFollowupAddress, lastChannel, lower, nextAction, oneActivePerCompany, releaseDaysOf, staleInvites, weeklySentBy, withPendingSends } from '../lib/outreach-state.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { parsePipeline, sectionRows } from '../lib/pipeline-md.mjs';
 import { archiveMessage } from '../lib/thread-archive.mjs';
 // A cycle (outreach-drafts reads outreachState); each side reads the other only inside functions.
-import { followupAddress } from './outreach-drafts.mjs';
+import { followupAddress, sourcedAddressInputs } from './outreach-drafts.mjs';
 import { parseTsv } from '../lib/tsv.mjs';
 import { OUTREACH_STYLES } from '../lib/shared/outreach-text.mjs';
 import { parseTracker } from '../lib/shared/job-filters.mjs';
@@ -70,7 +70,7 @@ export const addressPrompt = (company) => `follow up with ${company} at <email>`
 
 // One line per application follow-up due: the address it goes to, or "needs an address" with the words that give one.
 export function followupLine(f) {
-  return f.email ? `application follow-up\t${f.company}\t${f.target}\tto ${f.email}` : `needs an address\t${f.company}\t${f.target}\tsay "${addressPrompt(f.company)}"`;
+  return f.email ? `application follow-up${f.late ? ' (late)' : ''}\t${f.company}\t${f.target}\tto ${f.email}` : `needs an address\t${f.company}\t${f.target}\tsay "${addressPrompt(f.company)}"`;
 }
 
 async function main() {
@@ -89,7 +89,8 @@ async function main() {
     return 0;
   }
   const records = { actionRows: await readActionLog(join(paths.dataDir, 'action-log.tsv')), contactRows: parseTsv(readIf(join(paths.dataDir, 'contacts.tsv'))).rows, nowMs };
-  const followups = st.followups.map((f) => ({ ...f, email: followupAddress(f, records) }));
+  const sourced = await sourcedAddressInputs(paths.dataDir);
+  const followups = st.followups.map((f) => ({ ...f, email: followupAddress(f, records) || sourcedFollowupAddress(f, sourced) }));
   if (command === 'followups') {
     if (flags.json) console.log(JSON.stringify(followups));
     else if (!followups.length) console.log('outreach: no application follow-up due');

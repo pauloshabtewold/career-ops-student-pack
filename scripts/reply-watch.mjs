@@ -41,7 +41,7 @@ import { emailNotBefore, jobIdOf, proposeTimes } from '../lib/shared/outreach-pl
 import { assembleEmail, assembleLinkedIn, contactNameProblem, draftPrompt, parseDrafts, signature, toneOf } from '../lib/shared/outreach-text.mjs';
 import { bouncedAddress, handoffKit, interviewSource, linkedinAccepted, linkedinNotification, newMessages, prepBrief, reactionTo, replyEvent } from '../lib/shared/reply-watch.mjs';
 import { evaluate } from './budget.mjs';
-import { BOUNCES_FILE, harvestSamples, splitName } from './email-address.mjs';
+import { BOUNCES_FILE, harvestInbox, harvestSamples, ownAddresses, splitName } from './email-address.mjs';
 import { guardSkip, linkedinGate } from './linkedin-guard.mjs';
 import { FOUND_FILE, appliedPostings, draftProblems, notAfterOf, readTemplates, recordStop, studentFacts } from './outreach-day.mjs';
 import { draftAgent, unsupportedFlag, verifierAgent, verifyClaims } from './outreach-drafts.mjs';
@@ -174,6 +174,11 @@ export async function poll({ paths, config, today, now, input, messages: given =
     if (!existsSync(input)) throw new UsageError(`no such file ${input}`);
     messages = JSON.parse(readFileSync(input, 'utf8'));
     if (!Array.isArray(messages)) throw new UsageError('--input must hold a JSON list of messages');
+  }
+  // The session start reads this mark: replies were checked, so it does not ask again for REPLY_CHECK_HOURS.
+  if (!dryRun) {
+    mkdirSync(paths.dataDir, { recursive: true });
+    writeFileSync(join(paths.dataDir, REPLY_POLL_MARK), `${(now instanceof Date ? now : new Date()).getTime()}\n`);
   }
   const seen = readSeen(paths.dataDir);
   const fresh = newMessages(messages, seen);
@@ -423,6 +428,23 @@ export function replyMessages(messages, now = new Date()) {
 
 // Replies and bounces by email, read through readGmail, then the same poll (one drafting call per new reply from an
 // outreach contact; drafts go into a batch, nothing is sent here).
+// The reply mail this read already holds goes through the inbox harvester too (scripts/email-address.mjs harvestInbox:
+// address pattern samples and recruiting role inboxes from mail on a company's own domain), so address learning does not
+// wait for the inbox pass. The companies are the tracker's and those an outreach email went to. No network call; a
+// failed harvest is one line and the poll goes on.
+export const REPLY_POLL_MARK = '.reply-watch-last-poll';
+export async function harvestReplies({ paths, config, messages, actionRows = [], today, say = () => {} }) {
+  try {
+    const apps = join(paths.dataDir, 'applications.md');
+    const tracked = existsSync(apps) ? trackerCompanies(readFileSync(apps, 'utf8')).map((c) => c.name) : [];
+    const companies = [...new Set([...tracked, ...actionRows.filter((r) => r.action === 'gmail.send' && r.company).map((r) => r.company)])];
+    return await harvestInbox({ paths, messages: messages.filter((m) => m.channel !== 'linkedin'), companies, today, own: ownAddresses(paths, config ?? {}) });
+  } catch (err) {
+    say(`reply-watch: address harvest skipped (${String(err?.message ?? err).split('\n')[0]})`);
+    return 0;
+  }
+}
+
 async function cmdGmail({ paths, config, now, today, deps, say }) {
   const actionRows = await readActionLog(join(paths.dataDir, 'action-log.tsv'));
   const query = replyQuery(actionRows, now.getTime());
@@ -441,6 +463,7 @@ async function cmdGmail({ paths, config, now, today, deps, say }) {
   }
   const messages = replyMessages(res.messages ?? [], now);
   say(`reply-watch: ${messages.length} Gmail message(s) read`);
+  await harvestReplies({ paths, config, messages, actionRows, today, say });
   // One ledger row per Gmail read (no model call here; drafting calls write their own rows).
   await appendLedger(paths.dataDir, zeroRow({ date: today, step: 'gmail-read', feature: 'M7', rows: messages.length }));
   await poll({ paths, config, today, now, messages, deps, say });

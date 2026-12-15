@@ -247,9 +247,11 @@ test('a salary question takes the comp part for the row track: hourly for an int
     assert.equal(salary(await planRow(intern, { ...ctx, comp, form: { url: intern.url, fields } })), '$30/hr (internship)');
     const full = { ...row(3.6, 1021), role: 'Software Engineer, New Grad', track: 'fulltime' };
     assert.equal(salary(await planRow(full, { ...ctx, comp, form: { url: full.url, fields } })), '$90K base (new grad)');
-    const unknown = { ...row(3.6, 1022), track: undefined };
+    const unknown = { ...row(3.6, 1022), role: 'Software Engineer', track: undefined };
     const plan = await planRow(unknown, { ...ctx, comp, form: { url: unknown.url, fields } });
-    assert.equal(salary(plan), undefined, 'no track: asked, not filled');
+    assert.equal(salary(plan), undefined, 'no track and a title naming none: asked, not filled');
+    const titled = { ...row(3.6, 1023), track: undefined };
+    assert.equal(salary(await planRow(titled, { ...ctx, comp, form: { url: titled.url, fields } })), '$30/hr (internship)', 'no track: the intern title picks the hourly part');
   }));
 
 // M-004: a batch item carries the top 3 missing requirements from its pipeline row's missing= note, the batch page shows

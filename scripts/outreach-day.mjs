@@ -383,15 +383,16 @@ export function planDay({ queue, found, records, contactRows = [], actionRows = 
     jobs.push({ company: ref.company, title: app.title, url: app.url, jobId, contact: recruiter, referrer: ref.name, channel: 'email', kind: 'referral-link', sameDay: false });
   }
 
-  // One first message per company per day on each channel: one new person on LinkedIn (a connect or a same-day opener)
-  // and one by email (a recruiter intro) at a company, and none on a channel where someone new there was already
-  // contacted today.
+  // One first message per company per day on each channel: one new person on LinkedIn (a connect) and one by email (a
+  // recruiter intro) at a company, and none on a channel where someone new there was already contacted today. A same-day
+  // opener goes to a contact who already accepted, so it is no first message to the company (budget.mjs treats an
+  // accepted contact as not new, as the personal planner does) and never waits behind a connect.
   const today = createClock({ timezone: config.timezone }).localTime(new Date(nowMs)).date;
   const opener = (a) => ['linkedin.connect', 'linkedin.message'].includes(a.action) || (a.action === 'gmail.send' && !/(?:^|;)followup=1/.test(a.detail ?? ''));
   const dayOf = (a) => String(a.date ?? a.ts ?? '').slice(0, 10);
   const channelOf = (a) => (a.action === 'gmail.send' ? 'email' : 'linkedin');
   const newToday = new Set(actionRows.filter((a) => opener(a) && dayOf(a) === today && !actionRows.some((b) => opener(b) && lower(b.target) === lower(a.target) && lower(b.company) === lower(a.company) && dayOf(b) < today)).map((a) => `${lower(a.company)}|${channelOf(a)}`));
-  const firstKinds = new Set(['connect', 'same-day', 'intro']);
+  const firstKinds = new Set(['connect', 'intro']);
   for (const j of jobs.filter((x) => firstKinds.has(x.kind))) {
     const k = `${lower(j.company)}|${j.channel}`;
     if (!newToday.has(k)) {
@@ -433,7 +434,9 @@ export function draftProblems(job, draft, { sources, sign, mutuals = [] }) {
   // Sentence by sentence, so a capital at the start of a sentence is not read as a name.
   const source = `${sources}\n${known}`;
   const sentences = `${draft.subject ?? ''}\n${draft.body}`.split(/(?<=[.!?])\s+|\n+/).map((x) => x.trim()).filter(Boolean);
-  const kept = (x) => (p) => !IGNORED_FACT_KINDS.has(p.kind) && (p.kind !== 'scope-added' || FIRST_PERSON.test(x));
+  // A scope or result word counts only in a sentence about the student (first person): "your team shipped" says nothing
+  // about them, and holding it as an added fact kept good drafts out of the batch (the personal filter).
+  const kept = (x) => (p) => !IGNORED_FACT_KINDS.has(p.kind) && ((p.kind !== 'scope-added' && p.kind !== 'outcome-added') || FIRST_PERSON.test(x));
   const facts = [...new Set(sentences.flatMap((x) => checkBullet(source, x).problems.map(asAdded).filter(kept(x))).map(problemText))];
   const shape = job.channel === 'email'
     ? checkEmail({ kind: job.kind, subject: draft.subject, body: draft.body, signature: sign, first: true, jobId: job.jobId, role: job.title, company: job.company, mutuals })

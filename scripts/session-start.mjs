@@ -10,8 +10,14 @@
 // run-health problem the ledger shows (a failing inbox check, a failed daily run); on such a day an "up to date" update
 // line gives way to them. When nothing watches LinkedIn between sessions (manual automation, or chrome_in_schedule not
 // yes) and outreach waits on a reply or an accept, the first line says to run the reply and accept reads first.
+// A manual student has no schedule to find jobs, so when no daily run has finished in SESSION_DAILY_HOURS the session
+// starts the zero-model daily run (scripts/daily.mjs, which never calls a model, opens a browser or sends anything) as a
+// detached process and says so in one line; it installs no schedule. Outreach emails still waiting for a reply get one
+// line asking the agent to read those replies with its Gmail connector (read only) and hand them to reply-watch poll,
+// which only drafts.
 // Usage: session-start.mjs [--root R]
-import { existsSync, readFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { readActionLog } from '../lib/action-log.mjs';
 import { refreshOverride } from '../lib/agents-override.mjs';
@@ -32,11 +38,14 @@ import { runUpdate } from '../update.mjs';
 import { pipelineState, readSetupState, setupComplete } from './setup-flow.mjs';
 import { recheckLine, weeklyRecheck } from './fail-audit.mjs';
 import { runAfterApply } from './after-apply.mjs';
-import { readRuns } from '../lib/run-ledger.mjs';
+import { lastSuccess, readRuns } from '../lib/run-ledger.mjs';
 import { assessRuns } from '../lib/shared/run-health-core.mjs';
+import { REPLY_POLL_MARK, replyQuery } from './reply-watch.mjs';
 
 const MAX_LINES = 6;
-export const MANUAL_LINE = 'automation is manual: no daily finding runs; say "turn on scheduled discovery"';
+// Manual has no schedule, but the session itself starts the zero-model finding run (sessionDiscovery), so the line says
+// that rather than that nothing finds jobs.
+export const MANUAL_LINE = 'automation is manual: no schedule, so finding runs at session start (at most once a day); say "turn on scheduled discovery" for a daily schedule';
 const OFFLINE_LINE = 'update check skipped (offline)';
 const UNREACHABLE_RE = /could not reach|unreachable|update check (skipped|failed)/i;
 const NETWORK_CODES = new Set(['ETIMEDOUT', 'ENOTFOUND', 'ECONNREFUSED', 'ECONNRESET', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH']);
@@ -170,7 +179,52 @@ export function inboxNudge({ dataDir, config, nowMs = Date.now() }) {
 }
 const unwatched = (config) => config.automation === 'manual' || config.chrome_in_schedule !== 'yes';
 
-export async function sessionStart({ root, packRoot, dataDir = resolvePaths({ root }).dataDir, update = runUpdate, refresh = refreshOverride, verify = verifyAndRestore, t14On, due, nowMs = Date.now() }) {
+// The zero-model daily run for a manual student. Due when neither a scheduled daily run (ledger kind daily) nor a
+// session-started one (kind session-daily, which daily.mjs --record-run writes) finished in SESSION_DAILY_HOURS, and no
+// session started one in SESSION_DAILY_RETRY_HOURS (data/.session-daily-start, so a run still going or one that failed is
+// not started again at every session). A root without the upstream scanner (a test root) has nothing to run.
+export const SESSION_DAILY_HOURS = 20;
+export const SESSION_DAILY_RETRY_HOURS = 2;
+export const SESSION_DAILY_MARK = '.session-daily-start';
+export const SESSION_DAILY_KIND = 'session-daily';
+export const sessionDailyLine = (pid) => `finding: no daily run in ${SESSION_DAILY_HOURS} h, so today's zero-model finding run started in the background (pid ${pid}; no model call, nothing sent); its digest lands in data/digest/ and new rows in data/pipeline.md`;
+export async function sessionDiscovery({ root, packRoot, dataDir, nowMs = Date.now(), spawnFn = spawn }) {
+  if (!existsSync(join(root, 'scan.mjs'))) return null;
+  const rows = await readRuns(dataDir).catch(() => []);
+  const ms = (v) => Date.parse(String(v ?? ''));
+  const last = Math.max(-Infinity, ...['daily', SESSION_DAILY_KIND].map((k) => ms(lastSuccess(rows, k))).filter(Number.isFinite));
+  if (nowMs - last < SESSION_DAILY_HOURS * 3600000) return null;
+  const mark = join(dataDir, SESSION_DAILY_MARK);
+  const started = Number(existsSync(mark) ? readFileSync(mark, 'utf8').trim() : NaN);
+  if (Number.isFinite(started) && nowMs - started < SESSION_DAILY_RETRY_HOURS * 3600000) return null;
+  mkdirSync(join(dataDir, 'logs'), { recursive: true });
+  const fd = openSync(join(dataDir, 'logs', 'session-daily.log'), 'a');
+  try {
+    const child = spawnFn(process.execPath, [join(packRoot, 'scripts', 'daily.mjs'), '--root', root, '--data-dir', dataDir, '--record-run'], { cwd: root, detached: true, stdio: ['ignore', fd, fd], windowsHide: true });
+    child.unref?.();
+    writeFileSync(mark, `${nowMs}\n`);
+    return child.pid ?? 0;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+// Outreach replies by email for a manual student: with no scheduled reply watch, replies to the outreach emails of the
+// last 30 days are read once per session by the agent's Gmail connector, read only, and handed to reply-watch poll (it
+// drafts answers into a batch; nothing is sent). Not repeated within REPLY_CHECK_HOURS of the last poll
+// (data/.reply-watch-last-poll, which reply-watch poll writes).
+export const REPLY_CHECK_HOURS = 4;
+export const replyCheckLine = (query) => `replies: outreach emails wait for an answer; read them first with the Gmail connector (read only) using the search ${query}, save the messages as a JSON list of { id, from, subject, text, date } and run node student/scripts/reply-watch.mjs poll --input <file> (it drafts replies into a batch for your OK; nothing is sent)`;
+export async function replyCheck({ dataDir, config, nowMs = Date.now() }) {
+  if (!config || config.automation !== 'manual' || !['connector', 'paste'].includes(config.mailbox?.backend ?? 'connector')) return null;
+  const mark = join(dataDir, REPLY_POLL_MARK);
+  const last = Number(existsSync(mark) ? readFileSync(mark, 'utf8').trim() : NaN);
+  if (Number.isFinite(last) && nowMs - last < REPLY_CHECK_HOURS * 3600000) return null;
+  const query = replyQuery(await readActionLog(join(dataDir, 'action-log.tsv')), nowMs);
+  return query ? replyCheckLine(query) : null;
+}
+
+export async function sessionStart({ root, packRoot, dataDir = resolvePaths({ root }).dataDir, update = runUpdate, refresh = refreshOverride, verify = verifyAndRestore, t14On, due, nowMs = Date.now(), discover = null }) {
   const lines = [];
   try {
     lines.push(...collapseOffline((await update({ root, packRoot, safetyOnly: true })).lines).filter((l) => !ROUTINE_RE.test(l)));
@@ -206,8 +260,23 @@ export async function sessionStart({ root, packRoot, dataDir = resolvePaths({ ro
   else if (!config || !config.onboarding.complete) tail = ['INTERVIEW: run student/interview/interview.md before anything else'];
   else {
     if (config.automation === 'manual') {
-      // Manual runs no daily finding at all, so each session says so once; the student may have chosen it on purpose.
-      lines.push(MANUAL_LINE, ...(await manualRecheck({ root, dataDir, config })));
+      // Manual runs no scheduled finding, so each session says so once; the student may have chosen it on purpose. The
+      // session then starts the zero-model daily run itself when none finished in SESSION_DAILY_HOURS. Only the CLI passes
+      // discover (sessionDiscovery), so a caller that builds the lines starts no background process.
+      let found = null;
+      try {
+        const pid = discover && await discover({ root, packRoot: packRoot ?? resolvePaths({ root }).packRoot, dataDir, nowMs });
+        if (pid !== null && pid !== undefined) found = sessionDailyLine(pid);
+      } catch (err) {
+        found = `finding: today's zero-model finding run not started (${oneLine(err.message)})`;
+      }
+      lines.push(MANUAL_LINE, ...(found ? [found] : []), ...(await manualRecheck({ root, dataDir, config })));
+      try {
+        const replies = await replyCheck({ dataDir, config, nowMs });
+        if (replies) lines.splice(lines.indexOf(MANUAL_LINE), 0, replies);
+      } catch (err) {
+        lines.push(`reply check not run (${oneLine(err.message)})`);
+      }
       const dueLines = await manualDue({ root, dataDir, config, ...(due ? { due } : {}) });
       // On a day with something due, an "up to date" update line says nothing the student acts on: it gives way.
       if (dueLines.length) for (let i = lines.length - 1; i >= 0; i--) if (UP_TO_DATE.test(lines[i])) lines.splice(i, 1);
@@ -248,7 +317,7 @@ export async function sessionStart({ root, packRoot, dataDir = resolvePaths({ ro
 async function main() {
   const { flags } = parseArgs(process.argv.slice(2), { flags: {} });
   const paths = resolvePaths({ root: flags.root });
-  for (const l of await sessionStart({ root: paths.root, packRoot: paths.packRoot })) console.log(l);
+  for (const l of await sessionStart({ root: paths.root, packRoot: paths.packRoot, discover: sessionDiscovery })) console.log(l);
   return 0;
 }
 

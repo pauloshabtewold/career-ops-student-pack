@@ -111,7 +111,9 @@ test('parity: scheduled.mjs --fresh runs the hourly job after the fresh scan', a
   const r = makeRoot();
   try {
     await freshRun({ root: r.root, packRoot: PACK_ROOT, passThrough: [], dataDir: r.data, runner: (cmd, args) => (calls.push(args[0]), ''), out: () => {}, sweep: () => null });
-    assert.deepEqual(calls.map((c) => c.split(/[\\/]/).pop()), ['fresh-scan.mjs', 'autopilot.mjs']);
+    // The hourly feeds (scheduled.mjs hourlyFeeds: the big-tech feed every 3 hours, then the merge and the title rules)
+    // come after the hourly job.
+    assert.deepEqual(calls.map((c) => c.split(/[\\/]/).pop()), ['fresh-scan.mjs', 'autopilot.mjs', 'bigtech-feed.mjs', 'merge-post.mjs', 'prefilter.mjs']);
   } finally {
     r.cleanup();
   }
@@ -177,7 +179,7 @@ test('parity: contact-search due searches queued companies with no contact, skip
   }
 });
 
-test('parity: a 05:00 daily run does not search contacts; the first hourly run inside the LinkedIn window does, up to three times a day', async () => {
+test('parity: a 05:00 daily run does not search contacts; every hourly run inside the LinkedIn window does while companies are due', async () => {
   const config = `chrome_in_schedule: "yes"\n${ACK_LINE}`;
   const at = (hhmm, day = '2026-12-03') => () => zonedInstant(day, 'America/Chicago', ...hhmm.split(':').map(Number));
   const r = makeRoot({ config });
@@ -202,11 +204,11 @@ test('parity: a 05:00 daily run does not search contacts; the first hourly run i
     assert.ok(ix('reply-watch.mjs', 'linkedin') < ix('contact-search.mjs', 'due'), 'after the reply watch');
     await hour('09:00');
     await hour('21:59');
-    assert.equal(searches(), 3, 'up to CONTACT_SEARCH_RUNS_PER_DAY (3) runs a day');
+    assert.equal(searches(), 3, 'every hourly run inside the window while companies are due');
     await hour('21:30');
-    assert.equal(searches(), 3, 'no fourth run that day');
+    assert.equal(searches(), 4, 'a fourth run the same day (round 7: no three-a-day cap)');
     await hour('08:30', '2026-12-04');
-    assert.equal(searches(), 4, 'again the next day');
+    assert.equal(searches(), 5, 'again the next day');
   } finally {
     r.cleanup();
   }

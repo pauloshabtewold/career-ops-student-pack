@@ -54,7 +54,7 @@ import { resolveAgentPath } from '../lib/agent.mjs';
 import { isOn, leverOpts } from '../lib/levers.mjs';
 import { guidedFooter } from '../lib/next-step.mjs';
 import { readActiveStyles, readLessons, readStyles, recordStyles } from '../lib/outreach-lessons.mjs';
-import { closedStage, contactRecords, interviewerSet, inviteAccepted, isInterviewer, isAppFollowup, lower, readInterviewStore, releaseDaysOf } from '../lib/outreach-state.mjs';
+import { closedStage, contactRecords, interviewerSet, sourcedFollowupAddress, inviteAccepted, isInterviewer, isAppFollowup, lower, readInterviewStore, releaseDaysOf } from '../lib/outreach-state.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { SECTION_ORDER, formatNotes, parsePipeline, sectionRows } from '../lib/pipeline-md.mjs';
 import { archiveMessage } from '../lib/thread-archive.mjs';
@@ -832,6 +832,14 @@ export function followupAddress(f, { actionRows = [], contactRows = [], nowMs = 
   return pick?.email ?? '';
 }
 
+// The sourced recruiter rows (contacts-found.tsv) and saved role inboxes a follow-up with no address falls back to
+// (lib/outreach-state.mjs sourcedFollowupAddress), read only when some follow-up needs them.
+export async function sourcedAddressInputs(dataDir) {
+  const { rows: found } = await readTsv(join(dataDir, 'contacts-found.tsv'));
+  const { readRoleInboxes } = await import('./email-address.mjs');
+  return { found, roleInboxes: await readRoleInboxes(dataDir) };
+}
+
 // The lines for follow-ups that have no address yet.
 function needsAddressLines(needs) {
   if (!needs.length) return [];
@@ -906,7 +914,7 @@ export function withStyle(job, styles, t5On = false) {
 // Batch item for one ready draft.
 const itemOf = (d) => ({
   company: d.contact.company,
-  role: `${d.contact.name} (${d.action}${d.channel === 'email' ? `, email to ${d.to || 'address needed'}` : ''})`,
+  role: `${d.contact.name} (${d.action}${d.application?.late ? ', late' : ''}${d.channel === 'email' ? `, email to ${d.to || 'address needed'}` : ''})`,
   score: null,
   preview: d.action === 'connect' && !d.text ? '(connection request, no note)' : d.text,
   link: '',
@@ -1118,7 +1126,8 @@ export async function outreachDrafts({ paths, today, replies = [], deps = {}, sa
   const { rows: contactRows } = await readTsv(join(paths.dataDir, 'contacts.tsv'));
   const titles = jobTitles(paths.dataDir);
   const linkedinDone = linkedinFollowupsDone(paths.dataDir, actionRows);
-  const resolved0 = (state.followups ?? []).filter((f) => !linkedinDone.has(`${lower(f.company)}|${lower(f.target)}`)).map((f) => ({ ...f, title: f.title || titles.get(lower(f.target)) || '', email: f.email || followupAddress(f, { actionRows, contactRows, nowMs }) }));
+  const sourced = await sourcedAddressInputs(paths.dataDir);
+  const resolved0 = (state.followups ?? []).filter((f) => !linkedinDone.has(`${lower(f.company)}|${lower(f.target)}`)).map((f) => ({ ...f, title: f.title || titles.get(lower(f.target)) || '', email: f.email || followupAddress(f, { actionRows, contactRows, nowMs }) || sourcedFollowupAddress(f, sourced) }));
   // A follow-up with no address goes as a LinkedIn message to an accepted contact at the company (followupContact);
   // only one with neither stays under needs an address. That LinkedIn message goes to a person, so it is drafted only
   // while the outreach switch is on, like every other LinkedIn draft; at off or drafts the follow-up stays under needs an

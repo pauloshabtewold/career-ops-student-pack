@@ -314,31 +314,45 @@ const minutesOf = (hhmm) => {
   return h * 60 + m;
 };
 
-// Hourly runs a day that search contacts. Each run reads at most linkedin_contact_search_per_hour pages (2 per company),
-// so three runs an hour or more apart search about three times the companies one run did, under the same ceilings.
-export const CONTACT_SEARCH_RUNS_PER_DAY = 3;
+// Hourly runs a day that search contacts: every hourly run inside the LinkedIn window (08:00 to 22:00, 14 runs) while
+// companies are still due. Each run reads at most linkedin_contact_search_per_hour pages and 2 per company a day
+// (contact-search.mjs, budget.mjs), so the read caps bound it, not the run count.
+export const CONTACT_SEARCH_RUNS_PER_DAY = 15;
+// When a search found no company due, the next CONTACT_SEARCH_IDLE_HOURS skip it (data/.contact-search-idle holds the
+// time), so an hour with nothing due starts no read; a company that becomes due later is searched after that.
+export const CONTACT_SEARCH_IDLE_FILE = '.contact-search-idle';
+export const CONTACT_SEARCH_IDLE_HOURS = 3;
+const NOTHING_DUE = /^no company to search\b/m;
+const ALUMNI_READ = /^\d+ of \d+ alumni searches read/m;
 // The runs recorded for a local date in the day file ("YYYY-MM-DD N"; a bare date from an older version is one run).
 export function contactSearchRuns(text, date) {
   const [day, n] = String(text ?? '').trim().split(/\s+/);
   return day === date ? Math.max(1, Number(n) || 1) : 0;
 }
 
-// Whether this hourly run searches contacts: fewer than CONTACT_SEARCH_RUNS_PER_DAY runs today and inside budget.mjs's
-// LinkedIn window (local time).
-export function contactSearchDue({ dataDir, local }) {
+// Whether this hourly run searches contacts: inside budget.mjs's LinkedIn window (local time), fewer than
+// CONTACT_SEARCH_RUNS_PER_DAY runs today, and no search in the last CONTACT_SEARCH_IDLE_HOURS that found nothing due.
+export function contactSearchDue({ dataDir, local, nowMs = Date.now() }) {
   const file = join(dataDir, CONTACT_SEARCH_DAY_FILE);
   if (existsSync(file) && contactSearchRuns(readFileSync(file, 'utf8'), local.date) >= CONTACT_SEARCH_RUNS_PER_DAY) return { due: false, reason: `already ran ${CONTACT_SEARCH_RUNS_PER_DAY} times today` };
   const mins = local.hour * 60 + local.minute;
   if (mins < minutesOf(CEILINGS.window_start.value) || mins >= minutesOf(CEILINGS.window_end.value)) return { due: false, reason: `outside the LinkedIn window of ${CEILINGS.window_start.value} to ${CEILINGS.window_end.value}` };
+  const idle = join(dataDir, CONTACT_SEARCH_IDLE_FILE);
+  const idleAt = Number(existsSync(idle) ? readFileSync(idle, 'utf8').trim() : NaN);
+  if (Number.isFinite(idleAt) && nowMs - idleAt < CONTACT_SEARCH_IDLE_HOURS * 3600000 && nowMs >= idleAt) return { due: false, reason: `no company was due at the last search, less than ${CONTACT_SEARCH_IDLE_HOURS} h ago` };
   return { due: true };
 }
 
-// The run is counted before the child runs, so a search that fails or waits at the hourly limit uses one of the day's runs.
-function contactSearchStep({ child, dataDir, local, env }) {
+// The run is counted before the child runs, so a search that fails or waits at the hourly limit uses one of the day's
+// runs. A run that found no company due and read no alumni page marks the idle time.
+function contactSearchStep({ child, dataDir, local, env, nowMs = Date.now() }) {
   const file = join(dataDir, CONTACT_SEARCH_DAY_FILE);
   const runs = existsSync(file) ? contactSearchRuns(readFileSync(file, 'utf8'), local.date) : 0;
   writeFileSync(file, `${local.date} ${runs + 1}\n`);
-  return childLines(child, 'contact-search.mjs', ['due'], 'contact-search', env).slice(-1);
+  const lines = childLines(child, 'contact-search.mjs', ['due'], 'contact-search', env);
+  const text = lines.join('\n');
+  if (NOTHING_DUE.test(text) && !ALUMNI_READ.test(text)) writeFileSync(join(dataDir, CONTACT_SEARCH_IDLE_FILE), `${nowMs}\n`);
+  return lines.slice(-1);
 }
 
 // Applications that wait to be filled in the student's session (finish-yourself items are the student's own).
@@ -378,7 +392,7 @@ export async function hourly({ paths, today, deps = {} }) {
   const query = replyQuery(await readActionLog(join(paths.dataDir, 'action-log.tsv')), Number(nowMs));
   const clock = createClock({ timezone: config.timezone, ...(deps.nowFn ? { nowFn: deps.nowFn } : {}) });
   const local = clock.localTime(clock.now());
-  const contactsDue = ack && contactSearchDue({ dataDir: paths.dataDir, local }).due;
+  const contactsDue = ack && contactSearchDue({ dataDir: paths.dataDir, local, nowMs: Number(nowMs) }).due;
   // Every read this run would make, each with the gate task it needs and the skipped-reads entry it leaves.
   const reads = [
     ...(query ? [{ id: 'replies-gmail', kind: 'replies', query, task: 'gmail' }] : []),
@@ -412,7 +426,7 @@ export async function hourly({ paths, today, deps = {} }) {
       const has = (id) => runnable.some((r) => r.id === id);
       if (has('replies-gmail')) await step('reply watch', () => childLines(child, 'reply-watch.mjs', ['gmail'], 'reply-watch', env));
       if (has('linkedin-messages')) await step('reply watch', () => childLines(child, 'reply-watch.mjs', ['linkedin'], 'reply-watch', env));
-      if (has(CONTACTS_ID)) await step('contact search', () => contactSearchStep({ child, dataDir: paths.dataDir, local, env }));
+      if (has(CONTACTS_ID)) await step('contact search', () => contactSearchStep({ child, dataDir: paths.dataDir, local, env, nowMs: Number(nowMs) }));
     }
   }
   const toFill = await fillWaitingCount(paths.dataDir).catch(() => 0);

@@ -278,7 +278,8 @@ test('postedRange skips ranges that are not the base pay, and salaryAnswer keeps
   assert.deepEqual(postedRange('Hourly rate: $35 - $45'), { min: 35, max: 45, unit: 'hour', hourly: true });
   const field = { label: 'Desired pay', type: 'text' };
   assert.equal(salaryAnswer({ target_range: '€60K', currency: 'EUR' }, field, { posted: postedRange('Base pay $100,000 - $120,000') }), '€60K');
-  assert.equal(salaryAnswer({ minimum: '$40/hr' }, { label: 'Desired pay', type: 'number' }, { posted: postedRange('Base pay $100,000 - $120,000') }), '40');
+  // A unitless number box on an annual posting would read an hourly 40 as $40 a year: it is asked (r7 review S1).
+  assert.equal(salaryAnswer({ minimum: '$40/hr' }, { label: 'Desired pay', type: 'number' }, { posted: postedRange('Base pay $100,000 - $120,000') }), null);
 });
 
 test('postedRange keeps a base range whose sentence also names equity, a bonus, a stipend or relocation', () => {
@@ -338,4 +339,24 @@ test('salaryAnswer converts an annual target for an hourly posting and clamps an
   // The earlier rules hold: under the target -> posted max, above it -> midpoint.
   assert.equal(salaryAnswer(comp, generic, { posted: postedRange('Base salary $80,000 - $100,000') }), '$100,000');
   assert.equal(salaryAnswer(comp, generic, { posted: postedRange('Base salary $140,000 - $180,000') }), '$160,000');
+});
+
+test('salaryAnswer: an hourly target answers a bare "salary" question, since "salary" alone names no unit', () => {
+  const posted = { min: 30, max: 40, unit: 'hour', hourly: true };
+  const comp = { target_range: '$45/hr' };
+  assert.equal(salaryAnswer(comp, { type: 'text', label: 'Desired salary' }, { posted }), '$40/hr');
+  assert.equal(salaryAnswer(comp, { type: 'text', label: 'Salary expectations' }, { posted }), '$40/hr');
+  assert.equal(salaryAnswer(comp, { type: 'text', label: 'Desired compensation' }, { posted }), '$40/hr');
+  assert.equal(salaryAnswer(comp, { type: 'text', label: 'Desired annual salary' }, { posted }), null, 'a question that names the year is still asked');
+});
+
+test('r7 salaryAnswer: an hourly target never fills a unitless salary number field or option list', () => {
+  const comp = { target_range: '$45/hr' };
+  const annual = { min: 80000, max: 100000, unit: 'year', hourly: false };
+  assert.equal(salaryAnswer(comp, { type: 'number', label: 'Desired salary' }), null, 'a "salary" number box is asked');
+  assert.equal(salaryAnswer(comp, { type: 'number', label: 'Desired salary' }, { posted: annual }), null);
+  assert.equal(salaryAnswer(comp, { label: 'Expected salary', options: ['$40 - $50', '$50 - $60'] }), null);
+  assert.equal(salaryAnswer(comp, { type: 'number', label: 'Desired pay' }, { posted: annual }), null, 'an annual posting is asked too');
+  assert.equal(salaryAnswer(comp, { type: 'number', label: 'Desired hourly pay' }), '45');
+  assert.equal(salaryAnswer(comp, { type: 'text', label: 'Desired salary' }), '$45/hr', 'a text answer keeps its unit');
 });

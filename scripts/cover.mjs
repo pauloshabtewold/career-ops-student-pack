@@ -211,7 +211,7 @@ export const letterFact = (fact, company) => {
 function letterProblems(paragraphs, shape, ctx) {
   const drafts = (paragraphs ?? []).map((p) => fillPlaceholders(clean(stripInvisible(p)), ctx));
   const res = checkLetter(drafts.map((d) => d.text), shape, ctx);
-  const gate = res.text ? factCheck(withoutLetterFact(res.text, ctx.companyFact), ctx.gateSources) : [];
+  const gate = res.text ? factCheck(withoutLetterFact(res.text, ctx.companyFact), { ...ctx.gateSources, companyFact: ctx.companyFact }) : [];
   const unfilled = [...new Set(drafts.flatMap((d) => d.unfilled))];
   const hard = [...(unfilled.length ? [`letter: unfilled placeholder ${unfilled.join(', ')}`] : []), ...(gate.length ? [`cover letter named facts absent from cv.md: ${gate.join(', ')}`] : []), ...res.hard];
   const companyOnly = Boolean(paragraphs?.length) && !unfilled.length && !res.hard.length && onlyCompany(gate, ctx.company);

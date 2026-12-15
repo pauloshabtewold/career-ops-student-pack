@@ -854,7 +854,7 @@ async function finalScores({ lines, open, call }) {
 // one scale, and its ledger rows say session. It is refused inside the scheduled run or a headless batch.
 // firstRun is the interview's first scoring (interview/interview.md): the same run as onRequest, against the one-time
 // first-run budget, with ledger rows that say first-run, so the first top 10 is on the scale every later day uses.
-export async function dailyTriage({ root, dataDir, packRoot, today, runner = defaultRunner, agent = null, agentPath = null, claude = null, platform = process.platform, say = () => {}, deadline = null, now = Date.now, robots = createRobotsChecker(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)), onRequest = false, firstRun = false, limit = null, env = process.env }) {
+export async function dailyTriage({ root, dataDir, packRoot, today, runner = defaultRunner, agent = null, agentPath = null, claude = null, platform = process.platform, say = () => {}, deadline = null, now = Date.now, robots = createRobotsChecker(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)), onRequest = false, firstRun = false, limit = null, env = process.env, feedback = null }) {
   const asked = onRequest || firstRun;
   if (asked && unattended(env)) {
     say(ON_REQUEST_REFUSAL);
@@ -885,13 +885,23 @@ export async function dailyTriage({ root, dataDir, packRoot, today, runner = def
     note(['daily triage: another triage is running; skipped']);
     return { ran: false };
   }
+  let result;
   try {
     const mayFetch = createFetchGate({ robots, sleep, now, gapMs: effectiveLimits(config).values.request_gap_ms });
     const levers = leverOpts(packRoot, root);
-    return await triageToday({ config, configured, file, note, root, dataDir, packRoot, today, runner, platform, deadline, now, mayFetch, levers, limit, source: firstRun ? 'first-run' : onRequest ? 'session' : 'scheduled' });
+    result = await triageToday({ config, configured, file, note, root, dataDir, packRoot, today, runner, platform, deadline, now, mayFetch, levers, limit, source: firstRun ? 'first-run' : onRequest ? 'session' : 'scheduled' });
   } finally {
     lock.release();
   }
+  // A student whose automation runs no scheduled triage gets the weekly false-drop sample and fail-audit re-judge here,
+  // after a triage they asked for, when each is due (scripts/weekly-feedback.mjs); the scheduled run does both otherwise.
+  // The steps write their own digest lines, so they are only printed here.
+  if (onRequest && result?.ran && config?.automation !== 'scheduled-discovery-plus-triage') {
+    const run = feedback ?? (await import('./weekly-feedback.mjs')).weeklyFeedback;
+    const fb = await run({ root, dataDir, packRoot, config, today, agentPath: agentPath ?? claude ?? null });
+    for (const l of fb.lines) say(l);
+  }
+  return result;
 }
 
 // The free filters before any fetch: T13's url duplicates, then the shared filters with the tracker (company and title

@@ -56,11 +56,11 @@ test('R3-1 finishPeople (the browser-queue ingest) keeps the company id a result
   }
 });
 
-test('R3-1 the hourly contact search runs up to three times a local day inside the LinkedIn window', () => {
+test('R3-1 the hourly contact search runs on every hourly run inside the LinkedIn window, at most CONTACT_SEARCH_RUNS_PER_DAY a local day', () => {
   const r = makeRoot();
   try {
     const local = { date: '2026-12-03', hour: 12, minute: 0 };
-    assert.equal(CONTACT_SEARCH_RUNS_PER_DAY, 3);
+    assert.equal(CONTACT_SEARCH_RUNS_PER_DAY, 15, 'every hourly run of the 08:00-22:00 window (round 7: was 3)');
     assert.equal(contactSearchDue({ dataDir: r.data, local }).due, true, 'no run yet');
     writeFileSync(join(r.data, CONTACT_SEARCH_DAY_FILE), '2026-12-03\n');
     assert.equal(contactSearchRuns('2026-12-03\n', '2026-12-03'), 1, 'a bare date from the older file is one run');
@@ -68,6 +68,8 @@ test('R3-1 the hourly contact search runs up to three times a local day inside t
     writeFileSync(join(r.data, CONTACT_SEARCH_DAY_FILE), '2026-12-03 2\n');
     assert.equal(contactSearchDue({ dataDir: r.data, local }).due, true);
     writeFileSync(join(r.data, CONTACT_SEARCH_DAY_FILE), '2026-12-03 3\n');
+    assert.equal(contactSearchDue({ dataDir: r.data, local }).due, true, 'a fourth run the same day (round 7)');
+    writeFileSync(join(r.data, CONTACT_SEARCH_DAY_FILE), '2026-12-03 15\n');
     assert.equal(contactSearchDue({ dataDir: r.data, local }).due, false);
     assert.equal(contactSearchDue({ dataDir: r.data, local: { ...local, date: '2026-12-04' } }).due, true, 'a new day starts over');
   } finally {

@@ -31,7 +31,7 @@
 // type read from the invite and the cached research note (scripts/research-cache.mjs) for the company.
 // Exit 0 ok, 2 usage.
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import * as yaml from 'js-yaml';
 import { UsageError, parseArgs, runCli, isMain } from '../lib/args.mjs';
@@ -47,7 +47,7 @@ import { withLock } from '../lib/dir-lock.mjs';
 import { parsePipeline, sectionRows } from '../lib/pipeline-md.mjs';
 import { parseTsv, writeAtomic, writeTsvAtomic } from '../lib/tsv.mjs';
 import { urlKey } from '../lib/url-key.mjs';
-import { afterApply, emptyStore, localParts, markQueued, matchStories, postingRefOf, postingRequirements, researchStubFilled, researchStubName, verdictMissing, zonedMs } from '../lib/shared/after-apply.mjs';
+import { afterApply, busyState, emptyStore, localParts, markQueued, matchStories, postingRefOf, postingRequirements, postingSkills, researchStubFilled, researchStubName, verdictMissing, zonedMs } from '../lib/shared/after-apply.mjs';
 import { proposalLines, readProposals, PROPOSALS_FILE } from '../lib/shared/inbox-proposals.mjs';
 import { BIG_EMPLOYERS } from '../lib/shared/job-filters.mjs';
 import { loadCache } from '../lib/triage-cache.mjs';
@@ -257,6 +257,8 @@ async function prepInputs(paths, config, company, role, today, row = null) {
     stories: matchStories(readIf(join(paths.root, 'interview-prep', 'story-bank.md')), postingText || [role, ...gaps].join(' '), 3, { requirements: requirements.map((r) => r.text) }),
     gaps,
     requirements,
+    // The languages and topics the posting names, for the prep pack's coding-practice block (shared postingSkills).
+    skills: postingSkills(postingText),
   };
 }
 
@@ -388,7 +390,8 @@ export async function runAfterApply(command, input, opts = {}) {
     return runAfterApply('interview', { ...input, id: undefined, company: p.company, role: p.role || input.role, at: p.at, minutes: input.minutes ?? p.minutes }, { ...opts, config, nowMs });
   }
   const busyFile = opts.busyFile ?? join(paths.dataDir, 'calendar', 'busy.json');
-  const busy = readJson(busyFile, null);
+  // Checked against the calendar only while the saved busy list is under a day old (shared busyState).
+  const busy = busyState(readJson(busyFile, null), { fileMs: existsSync(busyFile) ? statSync(busyFile).mtimeMs : NaN, nowMs });
   const tracker = trackerRows(paths.dataDir);
   const row = input.company ? tracker.filter((r) => same(r.company, input.company)).at(-1) : null;
   const filled = { ...input, num: input.num ?? row?.num ?? null, role: input.role ?? row?.role ?? '' };
@@ -402,7 +405,7 @@ export async function runAfterApply(command, input, opts = {}) {
   const closings = command === 'due' ? await closingInputs(paths.dataDir, tracker) : [];
   const thanksSent = command === 'due' ? await thanksSentFrom(paths.dataDir) : [];
   const checkinCovered = command === 'due' ? await submittedCompanies(paths.dataDir) : [];
-  const res = afterApply(command, { store: readJson(storeFile, emptyStore()), input: filled, settings: config?.after_apply ?? {}, nowMs, tz, name: firstName(paths.root), busy: Array.isArray(busy) ? busy : [], busyKnown: Array.isArray(busy), tracker, closings, repliesWaiting: opts.repliesWaiting, thanksSent, checkinCovered, bigEmployers: BIG_EMPLOYERS });
+  const res = afterApply(command, { store: readJson(storeFile, emptyStore()), input: filled, settings: config?.after_apply ?? {}, nowMs, tz, name: firstName(paths.root), busy: busy.busy, busyKnown: busy.known, tracker, closings, repliesWaiting: opts.repliesWaiting, thanksSent, checkinCovered, bigEmployers: BIG_EMPLOYERS });
   const written = [];
   const notices = [];
   if (seeded) res.lines.push(seeded);

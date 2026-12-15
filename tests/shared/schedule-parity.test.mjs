@@ -62,8 +62,10 @@ test('schedule parity: hourly pack names equal the hourly entry children and the
   try {
     const children = [];
     let sweeps = 0;
+    // The read gate open for Gmail (a pass probe with its gmail task), so the hourly job-alert read is in the real list.
+    r.write('data/read-probe.json', JSON.stringify({ result: 'pass', tasks: { gmail: { result: 'pass' } } }));
     await freshRun({ root: r.root, packRoot: PACK_ROOT, passThrough: [], dataDir: r.data, runner: (cmd, args) => (children.push(basename(String(args[0]))), ''), out: () => {}, sweep: () => (sweeps++, null) });
-    assert.deepEqual(children, ['fresh-scan.mjs', 'autopilot.mjs']);
+    assert.deepEqual(children, ['fresh-scan.mjs', 'autopilot.mjs', 'alert-mail.mjs', 'bigtech-feed.mjs', 'merge-post.mjs', 'prefilter.mjs']);
     // autopilot.mjs --hourly is the wrapper of the hourly job; its steps are the names its lines start with when every
     // condition holds (the read gate open with a passing preflight, the LinkedIn acknowledgement given, inside the
     // LinkedIn window).

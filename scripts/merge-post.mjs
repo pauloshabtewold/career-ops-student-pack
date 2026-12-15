@@ -197,12 +197,22 @@ function parseStaging(text) {
 function reviewPending(doc, sidecar, known, stats, changes, today, expansions = new Map(), tried = new Set(), robots = new Set()) {
   const pending = getSection(doc, 'Pending');
   const flagged = [];
+  const existing = pendingKeys(pending.lines, sidecar, known);
   pending.lines = pending.lines.flatMap((line) => {
     const row = parseLoose(line);
     if (!row || row.checkbox === null) return [line];
+    const fresh = freshListRow(row, sidecar);
     // Both run: every github-lists row has a sidecar entry, so a short-circuit left its short link unexpanded.
     const joined = joinSidecar(row, sidecar, stats);
     const expanded = expandPending(row, expansions, stats, tried, today, robots);
+    // The github-lists plugin appends straight to Pending, so its rows never pass skipReason. On the merge that first
+    // joins one, a row repeating a Pending or tracker row by normalized posting key (url key, posting id, Workday
+    // requisition, applied company+title or a twin on another board) is dropped instead of kept as a second row.
+    if (fresh && listRepeat(row, known, existing)) {
+      stats.listDup++;
+      changes.push(`list-dup ${row.url}`);
+      return [];
+    }
     const changed = joined || expanded;
     if (needsEmployer(row) && !waitingInPending(row)) {
       row.checkbox = null;
@@ -232,6 +242,40 @@ function reviewPending(doc, sidecar, known, stats, changes, today, expansions = 
     }
   }
   return flagged;
+}
+
+// A Pending row the github-lists plugin added since the last merge: its sidecar entry is a github: source and the row
+// has no src= yet (joinSidecar writes it on the first merge).
+const freshListRow = (row, sidecar) => !row.notes.has('src') && /^github:/.test(sidecar.lookup(row.url)?.src ?? '');
+
+// The posting keys of the Pending rows that are not fresh list rows, plus the posting ids of the tracker URLs.
+function pendingKeys(lines, sidecar, known) {
+  const keys = { urls: new Set(), ids: new Set([...known.urls].map((k) => postingId(k)).filter(Boolean)), ct: new Map(), req: new Set() };
+  for (const line of lines) {
+    const row = parseLoose(line);
+    if (!row || row.checkbox === null || freshListRow(row, sidecar)) continue;
+    const key = isPlaceholder(row.url) ? null : urlKey(row.url);
+    if (key) keys.urls.add(key);
+    const id = key ? postingId(row.url) : null;
+    if (id) keys.ids.add(id);
+    const ct = ctKey(row.company, row.title);
+    keys.ct.set(ct, [...(keys.ct.get(ct) ?? []), row]);
+    const req = workdayReq(row.url);
+    if (req) keys.req.add(req);
+  }
+  return keys;
+}
+
+function listRepeat(row, known, existing) {
+  const key = isPlaceholder(row.url) ? null : urlKey(row.url);
+  const id = key ? postingId(row.url) : null;
+  if (key && (known.urls.has(key) || existing.urls.has(key))) return true;
+  if (id && (known.ids.has(id) || existing.ids.has(id))) return true;
+  if (known.applied.has(companyTitleKey(row.company, row.title))) return true;
+  const ct = ctKey(row.company, row.title);
+  if (repeatsTwin(row, [...(known.ct.get(ct) ?? []), ...(existing.ct.get(ct) ?? [])])) return true;
+  const req = workdayReq(row.url);
+  return Boolean(req) && (known.req.has(req) || existing.req.has(req));
 }
 
 function joinSidecar(row, sidecar, stats) {
@@ -387,14 +431,16 @@ export async function expandStaged(stagingText, fetchFn, opts = {}, pipelineText
 }
 
 export function plan({ doc, stagingText, applicationsText, blacklistText, sidecar, expansions = new Map(), tried = new Set(), robots = new Set(), today = '', cycleStart = DEFAULT_CYCLE_START }) {
-  const stats = { staged: 0, dupUrl: 0, dupCT: 0, workdayRepost: 0, blacklisted: 0, malformed: 0, joined: 0, flagged: 0, added: 0, replaced: 0, expanded: 0 };
+  const stats = { staged: 0, dupUrl: 0, dupCT: 0, workdayRepost: 0, blacklisted: 0, malformed: 0, joined: 0, flagged: 0, added: 0, replaced: 0, expanded: 0, listDup: 0 };
   const apps = applicationsKeys(applicationsText, cycleFromDay(today, cycleStart));
   const blacklisted = blacklistMatcher(blacklistText);
   const blacklistedUrls = new Set([...blacklistText.matchAll(/https?:\/\/[^\s|)\]>]+/g)].map((m) => urlKey(m[0])).filter(Boolean));
-  const known = { urls: new Set(apps.urls), applied: apps.applied, ct: new Map(), req: new Set(), blacklistedUrls };
+  const known = { urls: new Set(apps.urls), ids: new Set(), applied: apps.applied, ct: new Map(), req: new Set(), blacklistedUrls };
   known.remember = (row) => {
     const key = isPlaceholder(row.url) ? null : urlKey(row.url);
     if (key) known.urls.add(key);
+    const id = key ? postingId(row.url) : null;
+    if (id) known.ids.add(id);
     const ct = ctKey(row.company, row.title);
     known.ct.set(ct, [...(known.ct.get(ct) ?? []), row]);
     const req = workdayReq(row.url);

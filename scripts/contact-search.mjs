@@ -46,6 +46,10 @@ export const SEARCH_ACTION = 'linkedin.contact_search';
 // (data/contact-search-reads.tsv). Company ids learned from result links are kept in data/linkedin-company-ids.json.
 export const COMPANY_READS_PER_DAY = 2;
 export const READS_FILE = 'contact-search-reads.tsv';
+// The scheduled search (`due`) stops for the day at DUE_READS_PER_DAY people-search reads, counting every
+// contact-search-reads.tsv row of the local day (session reads included): the hourly limit and the per-company limit
+// alone bound each hour and each company, not the day.
+export const DUE_READS_PER_DAY = 12;
 const READS_HEADER = ['date', 'company', 'page'];
 export const COMPANY_IDS_FILE = 'linkedin-company-ids.json';
 export const NO_SCHOOL_LINE = 'alumni lane skipped: no school set';
@@ -77,6 +81,9 @@ export const saveCompanyId = (dataDir, company, id) => {
   if (ids[lower(company)] !== id) writeAtomic(join(dataDir, COMPANY_IDS_FILE), `${JSON.stringify({ ...ids, [lower(company)]: id }, null, 2)}\n`);
 };
 // The reads a company had on a local day, from data/contact-search-reads.tsv.
+export const allReadsToday = async (dataDir, today) => (await readTsv(join(dataDir, READS_FILE))).rows.filter((r) => r.date === today).length;
+const dueDayFull = async (dataDir, today) => (await allReadsToday(dataDir, today)) >= DUE_READS_PER_DAY;
+const DAY_FULL_LINE = `contact-search: ${DUE_READS_PER_DAY} people-search reads today, the daily ceiling for scheduled searches; the rest wait for tomorrow`;
 export const readsToday = async (dataDir, company, today) => (await readTsv(join(dataDir, READS_FILE))).rows.filter((r) => r.date === today && lower(r.company) === lower(company)).length;
 const logRead = async (dataDir, company, today, page) => {
   const file = join(dataDir, READS_FILE);
@@ -164,15 +171,29 @@ export async function saveFound(dataDir, people, today) {
 // The search a session asks for goes through the browser queue, which spends the budget before the page opens.
 export const sessionSearchLine = (company) => `contact-search: LinkedIn reads in a session go through the browser queue: node student/scripts/browser-queue.mjs begin contacts:${company}, then done with the captured page`;
 
+// A session search starts its browser-queue item itself (browser-queue.mjs begin contacts:<company>): the queue's own
+// gates (the risk acknowledgement, the guard, the window, the budget, spent before the page opens) decide, and on a
+// pass it prints the page url, the single-use token and the capture step for the session to work. A refusal is printed
+// with the item it was for. Imported on use, since browser-queue.mjs imports this file.
+async function beginSessionSearch({ paths, company, today, now, deps, say }) {
+  const bq = await import('./browser-queue.mjs');
+  const said = [];
+  const code = await bq.main(['begin', `contacts:${company}`, '--root', paths.root, '--data-dir', paths.dataDir, ...(today ? ['--today', today] : [])], { ...(deps.queue ? { queue: deps.queue } : {}), now, out: (l) => said.push(l), env: deps.env ?? process.env });
+  if (code === 0) {
+    say(`contact-search: started the browser-queue item contacts:${company}; open the url, run the capture, then node student/scripts/browser-queue.mjs done contacts:${company} --token <token> --page <file>`);
+    for (const l of said) say(l);
+  } else {
+    say(`contact-search: browser-queue.mjs begin contacts:${company} refused: ${said.join(' / ') || `exit ${code}`}`);
+  }
+  return code;
+}
+
 async function cmdSearch({ paths, config, flags, now, today, deps, say, viaDue = false }) {
   if (!flags.company) throw new UsageError('search needs --company');
   let text;
   const school = outreachSchool(config, paths.root);
   if (!String(school).trim()) say(`contact-search: ${NO_SCHOOL_LINE}`);
-  if (!flags.file && !viaDue) {
-    say(sessionSearchLine(flags.company));
-    return 3;
-  }
+  if (!flags.file && !viaDue) return beginSessionSearch({ paths, company: flags.company, today, now, deps, say });
   if (flags.file) {
     if (!existsSync(flags.file)) throw new UsageError(`no such file ${flags.file}`);
     const html = readFileSync(flags.file, 'utf8');
@@ -193,6 +214,10 @@ async function cmdSearch({ paths, config, flags, now, today, deps, say, viaDue =
     let page = 1;
     let companyId = readIds(paths.dataDir)[lower(flags.company)] ?? null;
     for (let read = 1; read <= COMPANY_READS_PER_DAY; read += 1) {
+      if (viaDue && (await dueDayFull(paths.dataDir, today))) {
+        say(DAY_FULL_LINE);
+        return read > 1 ? 0 : 4;
+      }
       if ((await readsToday(paths.dataDir, flags.company, today)) >= COMPANY_READS_PER_DAY) {
         say(`contact-search: ${flags.company} already had ${COMPANY_READS_PER_DAY} people-search reads today; next read tomorrow`);
         return read > 1 ? 0 : 4;
@@ -381,6 +406,10 @@ async function cmdDue({ paths, config, flags, now, today, deps, say }) {
     say('contact-search: skipped: scheduled reads off; the browser queue lists the due contact searches (run my browser queue)');
     return 0;
   }
+  if (await dueDayFull(paths.dataDir, today)) {
+    say(DAY_FULL_LINE);
+    return 0;
+  }
   const actionRows = await readActionLog(join(paths.dataDir, 'action-log.tsv'));
   const { rows: found } = await readTsv(join(paths.dataDir, FOUND_FILE));
   const { rows: contactRows } = await readTsv(join(paths.dataDir, 'contacts.tsv'));
@@ -412,6 +441,10 @@ async function alumniPass({ paths, config, queue, found, now, today, deps, say }
   const due = alumniDueCompanies({ queue, found, readRows: (await readTsv(join(paths.dataDir, READS_FILE))).rows, school, today });
   let read = 0;
   for (const company of due) {
+    if (await dueDayFull(paths.dataDir, today)) {
+      say(DAY_FULL_LINE);
+      return 0;
+    }
     const code = await alumniRead({ paths, config, school, now, today, deps, say, company });
     if (code === 0) {
       read++;

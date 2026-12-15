@@ -49,12 +49,13 @@ import { cleanJobText } from '../lib/posting-guard.mjs';
 import { blank, matchQuestion, matchQuestionHit, readProfileAnswers, valueAt } from '../lib/profile-answers.mjs';
 import { runResult } from '../lib/run.mjs';
 import { withTempDir } from '../lib/temp-dir.mjs';
+import { INTERN_TITLE, NEWGRAD_TITLE } from '../lib/title-patterns.mjs';
 import { parseLiveness } from './liveness-sweep.mjs';
 import { check as factCheck, claimSentences, claimsName, postingTermGroups } from '../lib/fact-gate.mjs';
 import { detailValue } from '../lib/action-log.mjs';
 import { COMMON_WORDS } from '../lib/common-words.mjs';
 import { clean } from '../lib/clean-text.mjs';
-import { checkAndReview } from '../lib/self-check.mjs';
+import { check as letterSelfCheck, checkAndReview } from '../lib/self-check.mjs';
 import { activeBullets, cvBullets, cvVocabulary, insertBankBullets } from '../lib/shared/bullet-bank.mjs';
 import { keywordReport, pageFill, requiredCarrier, shortWrapLines, softChecks, FILL_MIN } from '../lib/shared/resume-checks.mjs';
 import { fillCheck } from '../lib/shared/fill-check.mjs';
@@ -832,10 +833,13 @@ async function coverFor({ row, jobText, ctx, agent, writing = null }) {
 // the unanswered short questions the call may
 // match to a saved answer worded differently. EEO, demographic, health, accommodation and sensitive questions never reach
 // the call: questionKind makes them traps, and a protected saved question is never offered as a match target.
-export function formNeeds(fields, { answers = {} } = {}) {
+export function formNeeds(fields, { answers = {}, jobText = '' } = {}) {
   const coverField = fields.find((f) => !f.slot && f.value === undefined && (f.key === COVER_TEXT_KEY || questionKind(f) === 'cover'));
   const coverSlot = fields.some((f) => f.slot === 'cover');
-  const letter = coverField || coverSlot ? letterShape(coverField ? readLimit(coverField) : {}) : null;
+  // With no form read yet but the job text in hand, the letter is still written and checked before the session, in the
+  // default shape and never required; the session puts it in whatever cover slot the form turns out to have.
+  const unread = !fields.length && Boolean(String(jobText ?? '').trim());
+  const letter = coverField || coverSlot ? letterShape(coverField ? readLimit(coverField) : {}) : unread ? letterShape({}) : null;
   const questions = [];
   const traps = [];
   const unmatched = [];
@@ -1000,6 +1004,18 @@ export async function sessionDraft(plan, ctx) {
  * and no submit gives { ..., finish: reason, inBatch: false } with no resume, letter or uploads.
  */
 /**
+ * internOf(track, role) -> true for an internship, false for a full-time job, undefined when neither is known. The plan's
+ * track decides; a plan with no track falls back to the role title (an intern or co-op title, or a new-grad or full-time
+ * one), so a per-track salary target still answers. A title naming neither leaves it unknown, and the question is asked.
+ */
+export function internOf(track, role) {
+  if (track) return /intern/i.test(track);
+  const title = String(role ?? '');
+  if (INTERN_TITLE.test(title)) return true;
+  return NEWGRAD_TITLE.test(title) || /\bfull[\s-]?time\b/i.test(title) ? false : undefined;
+}
+
+/**
  * planFieldsFromRead({ paths, plan, read }) -> { fields, unknown, blocked, notes, uploads } for a plan built before its
  * form was read (it carries no fields): the read's fields mapped and answered by code the way planRow does (saved
  * answers, rules, handling, salary), with the package resume and letter as uploads. Without them session-fill letter
@@ -1014,7 +1030,7 @@ export async function planFieldsFromRead({ paths, plan, read }) {
   const answers = readProfileAnswers(paths.root) ?? {};
   const form = mapForm(read.fields ?? [], { url: plan.url, dataDir: paths.dataDir, learnedOn: isOn('T3', { overrides: readOverrides(paths.root) }) });
   const rules = { rules: readRules(answers), handling: readHandling(answers), referral: referralFor(paths.dataDir, plan.company, config), cvNamesCompany: namesCompany(cv, plan.company), company: plan.company ?? '' };
-  const resolved = resolveFields({ url: plan.url, fields: form.fields }, { answers, candidate: profile.candidate ?? {}, comp: { ...(profile.compensation ?? {}), ...(config.compensation ?? {}) }, intern: plan.track ? /intern/i.test(plan.track) : undefined, posted: postedRange(loadJd(paths.dataDir, plan.url)), ...rules });
+  const resolved = resolveFields({ url: plan.url, fields: form.fields }, { answers, candidate: profile.candidate ?? {}, comp: { ...(profile.compensation ?? {}), ...(config.compensation ?? {}) }, intern: internOf(plan.track, plan.role), posted: postedRange(loadJd(paths.dataDir, plan.url)), ...rules });
   const onDisk = (p) => (typeof p === 'string' && p && existsSync(p) ? p : null);
   const uploads = resolved.fields.filter((f) => f.slot && f.selector).map((f) => ({ selector: f.selector, path: f.slot === 'resume' ? onDisk(plan.resume) : onDisk(plan.cover) })).filter((u) => u.path);
   return { fields: resolved.fields, unknown: resolved.unknown, blocked: resolved.blocked, notes: resolved.notes, uploads };
@@ -1038,7 +1054,7 @@ export async function planRow(row, ctx) {
   // the form route, never the posting link alone.
   const tab = { url: formUrlOf(ctx.form?.url ?? row.url) };
   const rules = { rules: readRules(answers), handling: readHandling(answers), referral: referralFor(dataDir, row.company, ctx.config), cvNamesCompany: namesCompany(cv, row.company), company: row.company ?? '' };
-  const resolved = resolveFields({ url: row.url, fields: form.fields }, { answers, candidate, comp: ctx.comp ?? {}, intern: row.track ? /intern/i.test(row.track) : undefined, posted: postedRange(cleaned), ...rules });
+  const resolved = resolveFields({ url: row.url, fields: form.fields }, { answers, candidate, comp: ctx.comp ?? {}, intern: internOf(row.track, role), posted: postedRange(cleaned), ...rules });
   const { blocked } = resolved;
   let { fields, unknown } = resolved;
   const outDir = ctx.outDir ?? join(dataDir, 'fill-plans', ctx.batchId ? `${ctx.batchId}-work` : `${today}-work`, String(ctx.item ?? 1));
@@ -1066,7 +1082,7 @@ export async function planRow(row, ctx) {
   // The tailoring call writes bullets, answers and talk notes only (formNeeds); the letter gets its own call and its own
   // repair call (coverFor below), so a resume repair never takes the letter's repair.
   const ties = ctx.ties ?? [];
-  const needs = formNeeds(fields, { ties, answers });
+  const needs = formNeeds(fields, { ties, answers, jobText });
   const notes = [...resolved.notes];
   const previous = previousLetters(dataDir, null);
   const base = needs.letter ? (ctx.ensureBaseLetter ?? ensureBaseLetter)({ dataDir, presets: ctx.presets ?? ctx.config?.presets ?? [], cv, today }) : null;
@@ -1105,8 +1121,14 @@ export async function planRow(row, ctx) {
   // A letter that fails for an optional cover slot leaves the slot empty with a note; only a required slot flags the job.
   if (cover.flags.length && !needs.coverRequired) notes.push(`cover letter left out (the cover slot is optional): ${cover.flags[0]}`);
   else flags.push(...cover.flags);
+  // A letter written before any form was read has no slot yet: one the self-check would flag (company or role unnamed,
+  // unmatched brackets) is left out with a note rather than holding the job.
+  const unreadLetter = Boolean(needs.letter) && !needs.coverField && !fields.some((f) => f.slot === 'cover');
+  const letterFault = unreadLetter && cover.path ? letterSelfCheck({ company: row.company, role, cover: cover.path }).flags[0] : null;
+  if (letterFault) notes.push(`cover letter left out (no form read yet): ${letterFault}`);
+  const coverPath = letterFault ? null : cover.path;
   notes.push(...(cover.notes ?? []));
-  let letterText = cover.path ? readFileSync(cover.path, 'utf8').trim() : '';
+  let letterText = coverPath ? readFileSync(coverPath, 'utf8').trim() : '';
   if (letterText) {
     const repeated = repeatedPhrases(letterText, previous);
     if (repeated.length) notes.push(`letter repeats earlier letters: "${repeated.slice(0, 3).join('", "')}"`);
@@ -1156,7 +1178,7 @@ export async function planRow(row, ctx) {
   // The review and the self-check read the tailored resume, the one that is uploaded.
   const checkStep = await heldOn(() =>
     checkAndReview(
-      { company: row.company, role, fields: fields.filter((f) => !f.slot && f.key !== SENSITIVE_KEY), cover: cover.path, resumeText: resume.text, jobText },
+      { company: row.company, role, fields: fields.filter((f) => !f.slot && f.key !== SENSITIVE_KEY), cover: coverPath, resumeText: resume.text, jobText },
       { reviewerOn: true, t8On: isOn('T8', { overrides }), review: reviewWith(ctx, { cv, agent, dataDir, date: today }) },
     ),
   );
@@ -1164,8 +1186,8 @@ export async function planRow(row, ctx) {
   const check = checkStep.value;
   // The uploaded letter is the fixed one the self-check reports, and a cover text box, the package and the ids carry the
   // same text.
-  if (cover.path && check.plan.letter && check.plan.letter !== readFileSync(cover.path, 'utf8')) writeFileSync(cover.path, check.plan.letter);
-  if (cover.path && check.plan.letter && check.plan.letter.trim() !== letterText) {
+  if (coverPath && check.plan.letter && check.plan.letter !== readFileSync(coverPath, 'utf8')) writeFileSync(coverPath, check.plan.letter);
+  if (coverPath && check.plan.letter && check.plan.letter.trim() !== letterText) {
     letterText = check.plan.letter.trim();
     check.plan.fields = check.plan.fields.map((f) => (f.drafted === 'cover' ? { ...f, value: letterText } : f));
     for (const d of drafted) if (needs.coverField && d.label === needs.coverField.label) d.text = letterText;
@@ -1183,8 +1205,8 @@ export async function planRow(row, ctx) {
   // The final letter text (after the self-check fix) is rendered to the PDF the cover upload gets; a refused browser
   // slot waits like a resume render, and a failed render keeps the job out rather than upload a plain-text letter.
   let letterPdf = null;
-  if (cover.path && fields.some((f) => f.slot === 'cover')) {
-    const built = await (ctx.renderLetter ?? renderLetter)({ root, letter: cover.path, pdf: cover.path.replace(/\.txt$/i, '') + '.pdf', runner: ctx.runner, config: ctx.config ?? null });
+  if (coverPath && fields.some((f) => f.slot === 'cover')) {
+    const built = await (ctx.renderLetter ?? renderLetter)({ root, letter: coverPath, pdf: coverPath.replace(/\.txt$/i, '') + '.pdf', runner: ctx.runner, config: ctx.config ?? null });
     if (built?.code === EXIT_WAIT) return { batchId: ctx.batchId ?? null, item: ctx.item ?? null, url: row.url, link: row.url, tab, company: row.company, role, wait: true, flags: [...flags, `cover letter PDF not rendered: ${built.error}`], unknown, blocked, selfCheck: { ok: false, fixed: [], flags: [] }, inBatch: false };
     if (built?.code === 0 && built.pdf && existsSync(built.pdf)) letterPdf = built.pdf;
     else flags.push(`cover letter PDF not rendered: ${built?.error ?? 'render failed'}`);

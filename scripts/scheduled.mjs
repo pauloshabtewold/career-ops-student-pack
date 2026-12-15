@@ -29,7 +29,9 @@ import { resolvePaths } from '../lib/paths.mjs';
 import { clearDailyRun, dayDone, lastSuccess, markDailyRun, missedLine, missedSlots, pausedDates, readRuns, recordRun } from '../lib/run-ledger.mjs';
 import { oneLine, stepErrorText } from '../lib/text.mjs';
 import { appendDigestLines } from '../lib/triage-budget.mjs';
-import { sweepDue } from '../lib/ingest.mjs';
+import { prefilterTriage, stepRunners, sweepDue } from '../lib/ingest.mjs';
+import { readProbeRecord } from '../lib/read-runner.mjs';
+import { readGateOpen } from '../lib/shared/read-runner-core.mjs';
 import { defaultRunner } from '../lib/upstream.mjs';
 import { ping, pushSetUp } from '../lib/outreach-ping.mjs';
 import { startSweepIfDue } from './ats-sweep.mjs';
@@ -39,6 +41,7 @@ import { HOURLY_LIMIT, TRIAGE_STOPPED_LINE, plannedChunks, triageChildTimeoutMs 
 import { refreshHealth } from './health-line.mjs';
 import { falseDropSample } from './false-drop-sample.mjs';
 import { weeklyJudge } from './fail-audit.mjs';
+import { FAIL_AUDIT_MARK } from './weekly-feedback.mjs';
 import { FRESH_ALL_FAILED_LINE, FRESH_STOPPED_LINE } from './fresh-scan.mjs';
 import { INBOX_FAILED_LINE } from './inbox-pass.mjs';
 import { PAUSE_FILE } from './schedule.mjs';
@@ -311,8 +314,8 @@ function stoppedDigest({ dataDir, today, why, out }) {
 }
 
 const isSunday = (day) => new Date(`${day}T00:00:00Z`).getUTCDay() === 0;
-// The date of the last scheduled fail-audit judge that finished (data/.fail-audit-judge).
-export const FAIL_AUDIT_MARK = '.fail-audit-judge';
+// The date of the last fail-audit judge that finished (data/.fail-audit-judge), shared with weekly-feedback.mjs.
+export { FAIL_AUDIT_MARK };
 
 // The rows the hourly fresh scan added (fresh-scan.mjs prints `fresh-scan: N new row(s)`; it has run the free rules on
 // them already), or 0.
@@ -345,6 +348,52 @@ export async function hourlyTriage({ added, root, dataDir, child, out, load = lo
 }
 // The day the hourly "triage skipped" digest line was last written.
 export const SKIP_LINE_MARKER = '.hourly-triage-skipped';
+
+// Feeds the hourly entry reads more often than the daily run: the job-alert mail (only while mailbox.schedule is on and
+// the Gmail read gate is open, one day back; the Gmail-id seen file keeps a message from being staged twice) and the
+// Apple and AMD big-tech feed (zero model calls), each at most once every HOURLY_FEED_HOURS by its own time in
+// data/.hourly-feeds.json, written before the read so a failing source is not asked again every hour. When either ran,
+// merge-post moves the staged rows into Pending and the free title rules run on them, as in the daily run.
+export const HOURLY_FEED_HOURS = 3;
+export const HOURLY_FEEDS_FILE = '.hourly-feeds.json';
+// A few minutes of slack, so an hourly run that starts a little early is not pushed to the next hour.
+const FEED_SLACK_MS = 10 * 60000;
+export function hourlyFeedsDue({ dataDir, config, nowMs = Date.now(), gmailOpen = null }) {
+  let marks = {};
+  try {
+    marks = JSON.parse(readFileSync(join(dataDir, HOURLY_FEEDS_FILE), 'utf8')) ?? {};
+  } catch {
+    marks = {};
+  }
+  const due = (k) => !(nowMs - Date.parse(marks[k] ?? '') < HOURLY_FEED_HOURS * 3600000 - FEED_SLACK_MS);
+  const gmail = gmailOpen ?? readGateOpen(config, readProbeRecord({ dataDir }), 'gmail');
+  return { alertMail: Boolean(config) && config.mailbox?.schedule === 'on' && gmail && due('alertMail'), bigtech: Boolean(config) && due('bigtech'), marks };
+}
+export function hourlyFeeds({ root, packRoot, dataDir, config, runner = defaultRunner, out = () => {}, nowMs = Date.now(), gmailOpen = null }) {
+  const due = hourlyFeedsDue({ dataDir, config, nowMs, gmailOpen });
+  if (!due.alertMail && !due.bigtech) return [];
+  const at = new Date(nowMs).toISOString();
+  writeFileSync(join(dataDir, HOURLY_FEEDS_FILE), `${JSON.stringify({ ...due.marks, ...(due.alertMail ? { alertMail: at } : {}), ...(due.bigtech ? { bigtech: at } : {}) })}\n`);
+  const today = createClock({ timezone: config?.timezone }).localTime(new Date(nowMs)).date;
+  const { pack } = stepRunners({ root, dataDir, packRoot, runner });
+  const ran = [];
+  const step = (name, fn) => {
+    try {
+      const text = String(fn() ?? '');
+      out(`scheduled: hourly ${name}: ${oneLine(text.trim().split('\n').at(-1) ?? '') || 'done'}`);
+      ran.push(name);
+    } catch (err) {
+      out(`scheduled: hourly ${name} stopped (${stepErrorText(err)})`);
+    }
+  };
+  if (due.alertMail) step('alert-mail', () => pack('alert-mail.mjs', ['--today', today, '--days', '1']));
+  if (due.bigtech) step('bigtech-feed', () => pack('bigtech-feed.mjs', ['--today', today]));
+  if (ran.length) {
+    step('merge-post', () => pack('merge-post.mjs', ['--today', today]));
+    step('prefilter', () => prefilterTriage(pack));
+  }
+  return ran;
+}
 
 // The hourly entry: the fresh-jobs scan, then autopilot.mjs --hourly (the reply watch, which drafts only, and the
 // contact search), both reading only through the read runner when readGateOpen. It exits 0 without work while paused.
@@ -386,6 +435,11 @@ export async function freshRun({ root, packRoot, passThrough, agent, agentPath, 
     out(`scheduled: hourly run not recorded (${stepErrorText(err)})`);
   }
   const config = await loadStudentConfig({ root }).catch(() => null);
+  try {
+    hourlyFeeds({ root, packRoot, dataDir, config, runner, out });
+  } catch (err) {
+    out(`scheduled: hourly feeds not run (${stepErrorText(err)})`);
+  }
   try {
     await dailyGap({ dataDir, root, config, out });
   } catch (err) {
