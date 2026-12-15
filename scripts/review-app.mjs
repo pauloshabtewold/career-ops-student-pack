@@ -151,7 +151,8 @@ export function callReviewer({ agent, agentPath, prompt, premium = false, packRo
 export async function runReview({ cv, posting, resume = '', cover = '', answers = '', drafts = [], agent, agentPath, config = {}, paths, deps = {} }) {
   const who = agent ?? config.agent ?? 'claude';
   const path = agentPath ?? (deps.resolveAgentPath ?? resolveAgentPath)(who);
-  if (!path) throw new Error(`${who} was not found; ${signInHint(who)} after installing it`);
+  // An injected runner (tests, a caller with its own agent) needs no installed binary.
+  if (!path && !deps.headless) throw new Error(`${who} was not found; ${signInHint(who)} after installing it`);
   const coverSlot = Boolean(String(cover).trim());
   const premium = config.spend_tier === 'premium';
   const res = await (deps.headless ?? runHeadless)({
