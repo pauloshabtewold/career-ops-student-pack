@@ -74,17 +74,24 @@ const boardOf = (url) => {
 // posting id is one posting under two URL spellings ('/uuid' and '/uuid/apply'). A row with no employer board of its
 // own repeats a twin that has one. Two rows with no board are one job only when their posting ids match, or, when either
 // has none, their locations do: alerts list one title in several cities, and a later alert repeating the same job id
-// is the same job (FD-3). Two unexpanded short links are never one job: each hides its own posting, and a list names
+// is the same job (FD-3). Ids are compared only when both rows come from the same aggregator (the src= alert kind, or
+// the URL's site): a LinkedIn id and an Indeed id of one job never match, so they are unknown and the location decides
+// (QR2-9). Two unexpanded short links are never one job: each hides its own posting, and a list names
 // one title once per city or requisition (a robots.txt refusal keeps every link on that host short). twins are rows.
 const PLACEHOLDER_EXTID = /^(none|null|n-?a|unknown|undefined|-+)?$/i;
 const boardlessId = (row) => {
   const ext = String(row.notes?.get('extid') ?? '');
   return postingId(row.url) ?? postingId(row.notes?.get('url') ?? '') ?? (PLACEHOLDER_EXTID.test(ext) ? null : `extid:${ext.toLowerCase()}`);
 };
+const twinSource = (row) => {
+  const src = String(row.notes?.get('src') ?? '').toLowerCase().replace(/-alerts?$/, '');
+  if (src) return src;
+  return /^https?:\/\//i.test(row.url) ? (hostOf(row.url).replace(/^www\./, '').split('.').at(-2) ?? '') : '';
+};
 const sameBoardless = (a, b) => {
   if (isShortLink(a.url) && isShortLink(b.url)) return false;
   const [x, y] = [boardlessId(a), boardlessId(b)];
-  return x && y ? x === y : compact(a.location) === compact(b.location);
+  return x && y && twinSource(a) === twinSource(b) ? x === y : compact(a.location) === compact(b.location);
 };
 const repeatsTwin = (row, twins) => {
   const board = boardOf(row.url);
