@@ -114,7 +114,8 @@ test('OU-1 a connection request closed as already connected records the person a
     assert.match(pend.text, /recorded as connected/);
     const log = await readLog(p);
     assert.ok(log.some((r) => r.action === 'linkedin.closed' && r.target === A));
-    assert.ok(log.some((r) => r.action === 'linkedin.accept' && r.target === A && r.company === ACME), 'the person is recorded as connected');
+    assert.ok(log.some((r) => r.action === 'linkedin.connected' && r.target === A && r.company === ACME), 'the person is recorded as connected');
+    assert.ok(!log.some((r) => r.action === 'linkedin.accept'), 'no request was sent, so none is logged as accepted (QR1B-2)');
     const state = await outreachState(p.dataDir, Date.parse(`${DAY}T20:00:00Z`));
     assert.deepEqual(state.due.filter((d) => d.name === A).map((d) => d.action), ['warm-opener'], JSON.stringify(state.due));
   } finally {
