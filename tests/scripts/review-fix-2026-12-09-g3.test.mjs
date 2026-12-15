@@ -5,7 +5,7 @@
 // and hosts, temp roots and a fixture upstream; no network.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { prefilter } from '../../scripts/prefilter.mjs';
+import { prefilter, titleLevel } from '../../scripts/prefilter.mjs';
 import { isEligible } from '../../plugins/github-lists/_eligibility.mjs';
 import { firstRunSplit } from '../../plugins/github-lists/index.mjs';
 import { seniorityAbove } from '../../lib/shared/job-filters.mjs';
@@ -28,8 +28,18 @@ test('T-30 the prefilter keeps entry titles that name staff, manager or lead in 
   for (const t of ENTRY) assert.doesNotMatch(prefilterLines(t).join('\n'), /above entry level|lead role/, t);
 });
 
-test('T-30 the prefilter still drops senior, staff-engineer, manager and lead titles', () => {
-  for (const t of SENIOR) assert.match(prefilterLines(t).join('\n'), /Title pre-filter: (above entry level|lead role|level III\+) /, t);
+// QRF-6 (2026-12-15, owner decision): the prefilter still drops the clear top-level titles (senior, staff engineer,
+// director); a manager, lead or level III title is unclear now: no FAIL line, and titleLevel reads it for the triage hint.
+const CLEAR_SENIOR = new Set(['Senior Software Engineer', 'Staff Software Engineer', 'Director of Finance']);
+test('T-30 the prefilter still drops senior, staff-engineer and director titles; manager, lead and level titles go to triage', () => {
+  for (const t of SENIOR) {
+    if (CLEAR_SENIOR.has(t)) assert.match(prefilterLines(t).join('\n'), /Title pre-filter: above entry level /, t);
+    else {
+      assert.deepEqual(prefilterLines(t), [], t);
+      assert.match(titleLevel(t)?.reason ?? '', /^(manager title|lead role|level III\+)$/, t);
+      assert.equal(titleLevel(t).clear, false, t);
+    }
+  }
 });
 
 test('F-06 a manager title with co-op, new grad, university or rotational wording is entry level; a nurse manager is not', () => {

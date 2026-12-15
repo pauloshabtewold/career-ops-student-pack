@@ -10,7 +10,7 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { CLOSED, jdRule, requiredYears } from '../../lib/jd-rules.mjs';
 import { riskRules } from '../../lib/posting-risk.mjs';
-import { prefilter } from '../../scripts/prefilter.mjs';
+import { prefilter, titleLevel } from '../../scripts/prefilter.mjs';
 import { reasonPredicate } from '../../scripts/fail-audit.mjs';
 import { save as saveJd } from '../../lib/jd-store.mjs';
 import { line, makeRoot, pipelineText, runScript, rowsOf, jobUrl } from '../helpers/script-harness.mjs';
@@ -64,11 +64,17 @@ test('TR-3 teacher grades, nurse unit levels and bare roman numerals are not sen
   }
 });
 
-test('TR-3 engineer and analyst levels still fail as the shared rule reads them', () => {
-  assert.match(prefilterReason('Software Engineer III'), /level III\+/);
-  assert.match(prefilterReason('Data Analyst IV'), /level III\+/);
-  assert.match(prefilterReason('Level 4 Engineer'), /level III\+/);
-  assert.match(prefilterReason('Software Engineer II'), /level II without new-grad wording/);
+// QRF-6 (2026-12-15, owner decision): a level ladder is an unclear title level now. The prefilter writes no FAIL line
+// for it; titleLevel still reads the level as the shared rule does, and triage sends that reading as a hint.
+test('TR-3 engineer and analyst levels are still read as the shared rule reads them, and go to triage', () => {
+  const level = (t) => titleLevel(t)?.reason ?? '';
+  for (const t of ['Software Engineer III', 'Data Analyst IV', 'Level 4 Engineer']) {
+    assert.match(level(t), /level III\+/, t);
+    assert.equal(prefilterReason(t), '', t);
+  }
+  assert.match(level('Software Engineer II'), /level II without new-grad wording/);
+  assert.equal(prefilterReason('Software Engineer II'), '');
+  assert.doesNotMatch(level('Software Engineer I/II'), /level/);
   assert.doesNotMatch(prefilterReason('Software Engineer I/II'), /level/);
 });
 

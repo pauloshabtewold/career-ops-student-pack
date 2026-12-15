@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { CLOSED, jdRule, requiredYears } from '../../lib/jd-rules.mjs';
 import { riskRules } from '../../lib/posting-risk.mjs';
-import { prefilter } from '../../scripts/prefilter.mjs';
+import { prefilter, titleLevel } from '../../scripts/prefilter.mjs';
 import { recordApplied } from '../../lib/shared/applied-row.mjs';
 import { parseTracker, trackerIndex } from '../../lib/shared/job-filters.mjs';
 import { checkSessionAnswer } from '../../lib/shared/session-answer.mjs';
@@ -58,12 +58,19 @@ test('TR-4 QR-1 a role noun with N+ years in a requirement is still a requiremen
 
 const CYCLE = { today: '2026-12-11', phase: 'student', terms: [], newgrad_years: [2027], internship_years: [2027], experience_ceiling_years: 1 };
 const reason = (title) => prefilter({ pipelineText: pipelineText({ pending: [line(jobUrl(1), 'Example Org', title)] }), applicationsText: '', config: { dealbreakers: [] }, preset: {}, cycle: CYCLE }).join('\n');
+// QRF-6 (2026-12-15, owner decision): a level ladder is an unclear title level, so the prefilter writes no FAIL line for
+// it; level() is the reading triage sends as a hint, with no FAIL line beside it.
+const level = (title) => (titleLevel(title)?.clear === false && reason(title) === '' ? titleLevel(title).reason : '');
 
 test('TR-3 QR-1 roman levels after a tech role word, with separators, are seniority; teacher and nurse levels are not', () => {
-  for (const t of ['SDE III', 'SWE III', 'Software Engineer, III', 'Software Engineer (III)', 'Member of Technical Staff III', 'Systems Administrator III']) assert.match(reason(t), /level III\+/, t);
-  for (const t of ['SDE II', 'Software Engineer - II']) assert.match(reason(t), /level II without new-grad wording/, t);
-  for (const t of ['Grade 4 Teacher', 'Staff Nurse III', 'Nurse Resident - Level 3 NICU', 'Software Engineer, 4 month co-op']) assert.doesNotMatch(reason(t), /level II|level III/, t);
+  for (const t of ['SDE III', 'SWE III', 'Software Engineer, III', 'Software Engineer (III)', 'Member of Technical Staff III', 'Systems Administrator III']) assert.match(level(t), /level III\+/, t);
+  for (const t of ['SDE II', 'Software Engineer - II']) assert.match(level(t), /level II without new-grad wording/, t);
+  for (const t of ['Grade 4 Teacher', 'Staff Nurse III', 'Nurse Resident - Level 3 NICU', 'Software Engineer, 4 month co-op']) {
+    assert.doesNotMatch(reason(t), /level II|level III/, t);
+    assert.equal(titleLevel(t), null, t);
+  }
   assert.doesNotMatch(reason('Software Engineer II (New Grad)'), /level/, 'level II with new-grad wording passes');
+  assert.equal(titleLevel('Software Engineer II (New Grad)'), null);
 });
 
 test('FD-2 QR-1 an earlier-cycle row with no URL or another URL is refused; the same URL is moved and redated', async (t) => {

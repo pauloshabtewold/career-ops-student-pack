@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { requiredYears } from '../../lib/jd-rules.mjs';
 import { riskRules } from '../../lib/posting-risk.mjs';
-import { prefilter } from '../../scripts/prefilter.mjs';
+import { prefilter, titleLevel } from '../../scripts/prefilter.mjs';
 import { main as appliedMain } from '../../scripts/applied.mjs';
 import { appliedLine, recordApplied } from '../../lib/shared/applied-row.mjs';
 import { contactKind } from '../../lib/shared/outreach-plan.mjs';
@@ -51,11 +51,17 @@ test('TR-4 QR-2 "working with" a thing is a requirement; "work with" people who 
 
 const CYCLE = { today: '2026-12-11', phase: 'student', terms: [], newgrad_years: [2027], internship_years: [2027], experience_ceiling_years: 1 };
 const reason = (title) => prefilter({ pipelineText: pipelineText({ pending: [line(jobUrl(1), 'Example Org', title)] }), applicationsText: '', config: { dealbreakers: [] }, preset: {}, cycle: CYCLE }).join('\n');
+// QRF-6 (2026-12-15, owner decision): a level ladder is an unclear title level, so the prefilter writes no FAIL line for
+// it; level() is the reading triage sends as a hint, with no FAIL line beside it.
+const level = (title) => (titleLevel(title)?.clear === false && reason(title) === '' ? titleLevel(title).reason : '');
 
 test('TR-3 QR-2 V&V, IV&V and II-VI are not levels; SDE III and Software Engineer - II still are', () => {
-  for (const t of ['Software Engineer - V&V', 'Test Engineer, V&V', 'Verification Engineer - IV&V', 'Engineer, II-VI Materials']) assert.doesNotMatch(reason(t), /level II|level III/, t);
-  for (const t of ['SDE III', 'SWE III', 'Member of Technical Staff III', 'Software Engineer - IV']) assert.match(reason(t), /level III\+/, t);
-  for (const t of ['SDE II', 'Software Engineer - II']) assert.match(reason(t), /level II without new-grad wording/, t);
+  for (const t of ['Software Engineer - V&V', 'Test Engineer, V&V', 'Verification Engineer - IV&V', 'Engineer, II-VI Materials']) {
+    assert.doesNotMatch(reason(t), /level II|level III/, t);
+    assert.equal(titleLevel(t), null, t);
+  }
+  for (const t of ['SDE III', 'SWE III', 'Member of Technical Staff III', 'Software Engineer - IV']) assert.match(level(t), /level III\+/, t);
+  for (const t of ['SDE II', 'Software Engineer - II']) assert.match(level(t), /level II without new-grad wording/, t);
 });
 
 test('OU-2 QR-2 a lowercase employer after "at" under another company gets no lane; "at scale" still does', () => {

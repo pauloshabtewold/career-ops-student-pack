@@ -3,7 +3,7 @@
 // title_rules.exclude.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { prefilter } from '../../scripts/prefilter.mjs';
+import { prefilter, titleLevel } from '../../scripts/prefilter.mjs';
 import { line, pipelineText, jobUrl, PRESET } from '../helpers/script-harness.mjs';
 
 const CONFIG = { dealbreakers: ['clearance'] };
@@ -28,8 +28,11 @@ test('M-004-S4 emits one TRIAGE FAIL line per exclude, dealbreaker, above-entry,
     assert.ok(m, `bad line shape: ${l}`);
     return [m[1], m[2]];
   }));
-  assert.equal(lines.length, 5);
-  assert.deepEqual([...failed.keys()].sort(), [jobUrl(1), jobUrl(2), jobUrl(3), jobUrl(6), jobUrl(7)].sort());
+  // QRF-6 (2026-12-15, owner decision): a PhD title is an unclear title level now, so jobUrl(6) gets no FAIL line here
+  // and goes to triage with the hint; it was 5 lines with jobUrl(6).
+  assert.equal(lines.length, 4);
+  assert.deepEqual([...failed.keys()].sort(), [jobUrl(1), jobUrl(2), jobUrl(3), jobUrl(7)].sort());
+  assert.deepEqual(titleLevel('PhD Research Scientist Intern'), { reason: 'PhD role', clear: false });
   assert.equal(failed.get(jobUrl(1)), 'Sales Development Intern');
   assert.equal(failed.get(jobUrl(3)), 'Senior Software Engineer');
 });

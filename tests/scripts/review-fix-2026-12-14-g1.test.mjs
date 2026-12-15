@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { CLOSED, jdRule, requiredYears } from '../../lib/jd-rules.mjs';
 import { gradOutside, missingLanguage, seniorityAbove } from '../../lib/shared/job-filters.mjs';
-import { prefilter } from '../../scripts/prefilter.mjs';
+import { prefilter, titleLevel } from '../../scripts/prefilter.mjs';
 
 const check = (rows, f) => {
   const wrong = rows.filter(([input, want]) => JSON.stringify(f(input)) !== JSON.stringify(want)).map(([input, want]) => `${JSON.stringify(input)}: want ${JSON.stringify(want)}, got ${JSON.stringify(f(input))}`);
@@ -240,7 +240,10 @@ test('TR-6 title table: a student\'s school year, a fundraising program, an offi
   check(TITLE_TABLE, (t) => seniorityAbove(t, 'entry'));
   const pipelineText = ['# Pipeline', '', '## Pending', ...TITLE_TABLE.map(([t], i) => `- [ ] https://jobs.example.com/${i} | Acme | ${t} | unknown`), ''].join('\n');
   const failed = new Set(prefilter({ pipelineText, preset: null, config: { locations: [] }, cycle: null }).map((l) => Number(/example\.com\/(\d+)/.exec(l)[1])));
-  check(TITLE_TABLE.map(([t, want], i) => [[t, i], want !== null]), ([, i]) => failed.has(i));
+  // QRF-6 (2026-12-15, owner decision): a lead title is an unclear title level now; the prefilter leaves it to triage
+  // (it failed before), and titleLevel still reads a level wherever the shared rule does.
+  check(TITLE_TABLE.map(([t, want], i) => [[t, i], want !== null && want !== 'lead title']), ([, i]) => failed.has(i));
+  check(TITLE_TABLE.map(([t, want]) => [t, want !== null]), (t) => titleLevel(t) !== null);
 });
 
 // The new wordings scan untrusted job text, so the 200 KB adversarial bound of review-fix-2026-12-13-qr2 holds for them.

@@ -76,6 +76,7 @@ import { companyTitleKey, cycleStart, filterRows, freeRuleHint, inCycle, normNam
 import { PROMPT_VERSION, bankFingerprint, buildScorePrompt, readAnswer, scorePosting } from '../lib/shared/job-score.mjs';
 import * as likelihood from '../lib/shared/likelihood.mjs';
 import { amazonJobId, amazonJobText, amazonSearchUrl } from '../lib/shared/amazon-jobs.mjs';
+import { titleLevel } from './prefilter.mjs';
 
 const FETCH_TIMEOUT_MS = 30 * 1000;
 const JD_CHARS = 6000;
@@ -491,7 +492,8 @@ export const withUrl = (line, url) => String(line).replace(/^(TRIAGE:\s*\w+\s*\|
 
 // The free rules on one posting split by how sure they are (Mirror: personal local/v2/scripts/daily-triage.mjs
 // freeRuleSplit): the job-text rules (jdRuleHits: closed, years, degree, location, never and must-have words) and the
-// shared rules (ruleHits: work mode, seniority, language, grad window, work authorization, pay, agency, sponsorship).
+// shared rules (ruleHits: work mode, seniority, language, grad window, work authorization, pay, agency, sponsorship), plus
+// the prefilter's unclear title level (titleLevel) as a hint only.
 // fail is the first clear hit, which fails the posting with no model call: { reason (the FAIL reason), rule and
 // dropReason (the drop log's) }; with none, hints holds every unclear hit, which goes to the model with the posting.
 // text '' runs only the rules on the row's own cells.
@@ -502,7 +504,11 @@ export function freeRuleSplit(row, text, { student = {}, profile = null } = {}) 
   const shared = profile ? ruleHits({ ...row, text: text ?? '' }, profile) : [];
   const sharedClear = shared.find((h) => h.clear);
   if (sharedClear) return { fail: { reason: `rule ${sharedClear.rule}: ${sharedClear.reason}`, rule: sharedClear.rule, dropReason: sharedClear.reason }, hints: [] };
-  return { fail: null, hints: [...jd, ...shared] };
+  // A title level the prefilter left to triage (a manager or lead title, a level ladder, a PhD title) rides along as a
+  // hint, unless the shared seniority rule already flagged the title.
+  const level = titleLevel(row.title);
+  const title = level && !level.clear && !shared.some((h) => h.rule === 'seniority') ? [{ rule: 'title level', reason: level.reason, clear: false }] : [];
+  return { fail: null, hints: [...jd, ...shared, ...title] };
 }
 
 // The text the triage cache keys a posting on: its job text, plus the free-rule hint it was sent with, so a verdict the

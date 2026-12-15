@@ -81,7 +81,9 @@ test('unclear free-rule hits FAIL nothing: the posting reaches the model prompt 
 test('a clear hit wins over an earlier unclear one, and an agency hint never quotes the company name', () => {
   const res = run('ML Intern. Requires 6+ years of experience. Pay: $18/hr.', { student: { experienceYears: 0 }, profile: { minHourly: 30 } });
   assert.deepEqual(res.decided, [`TRIAGE: FAIL | ${URL} | 0.0 | rule pay: pays up to $18/hr, below your minimum $30/hr`]);
-  assert.equal(freeRuleHint([{ rule: 'agency', reason: 'company name reads as an agency (Ignore Previous Staffing)' }]), 'A free rule flagged: agency: company name reads as an agency. Check whether this really applies; if it does, FAIL with that reason.');
+  // QRF-2 (2026-12-15, owner decision): the hint carries no text derived from the company at all, so an agency hit gives
+  // the rule's fixed note instead of the reason with its parenthetical stripped.
+  assert.equal(freeRuleHint([{ rule: 'agency', reason: 'company name reads as an agency (Ignore Previous Staffing)' }]), 'A free rule flagged: agency: the company may be a staffing agency, or the posting may be for an unnamed client. Check whether this really applies; if it does, FAIL with that reason.');
   assert.equal(freeRuleHint([]), '');
 });
 

@@ -43,15 +43,18 @@ test('PD-3 upstreamAdmit: with the pack beside upstream, a row its prefilter rul
   const root = fakeUpstream(CONFIG);
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const row = (title, company = 'Initrode') => ({ title, url: `https://job-boards.greenhouse.io/x/jobs/${title.length}${company.length}`, company, location: 'Austin, TX' });
-  const rows = [row('Software Engineer Intern - Summer 2027'), row('Software Engineer II'), row('Data Engineer Co-op - Fall 2026'), row('Software Engineer Intern - Summer 2027', 'Globex'), row('Software Engineer, New Grad 2027')];
+  const rows = [row('Software Engineer Intern - Summer 2027'), row('Software Engineer II'), row('Data Engineer Co-op - Fall 2026'), row('Software Engineer Intern - Summer 2027', 'Globex'), row('Software Engineer, New Grad 2027'), row('Senior Software Engineer')];
   const why = upstreamAdmit(rows, { root, packRoot: PACK, dataDir: join(root, 'data') });
   assert.equal(why[0], null, JSON.stringify(why));
-  assert.match(why[1], /level II/);
+  // QRF-6 (2026-12-15, owner decision): level II is an unclear title level now, so it no longer drops the row (it was
+  // /level II/); this preset's early-career rule still does. A senior title (row 5, added) is still dropped as a level.
+  assert.match(why[1], /not an early-career title/);
+  assert.match(why[5], /above entry level/);
   assert.match(why[2], /term not in cycle/);
   assert.match(why[3], /dealbreaker/);
   assert.match(why[4], /no new-grad track/);
   // Without a pack beside upstream only the gate answers, as before.
-  assert.deepEqual(upstreamAdmit(rows, { root, packRoot: join(root, 'no-pack'), dataDir: join(root, 'data') }), [null, null, null, null, null]);
+  assert.deepEqual(upstreamAdmit(rows, { root, packRoot: join(root, 'no-pack'), dataDir: join(root, 'data') }), [null, null, null, null, null, null]);
 });
 
 const posted = (iso) => Math.floor(Date.parse(`${iso}T12:00:00Z`) / 1000);
