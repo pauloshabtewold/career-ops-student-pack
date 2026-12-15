@@ -354,6 +354,35 @@ seed_employers:
     careers_url: https://target.wd5.myworkdayjobs.com/targetcareers
   - name: "Disney"
     careers_url: https://disney.wd5.myworkdayjobs.com/disneycareer
+  # More big early-career employers, on the same Workday and Eightfold boards the other presets list for them.
+  - name: "Cisco"
+    careers_url: https://cisco.wd5.myworkdayjobs.com/Cisco_Careers
+  - name: "Visa"
+    careers_url: https://visa.wd5.myworkdayjobs.com/Visa
+  - name: "Micron"
+    careers_url: https://micron.wd1.myworkdayjobs.com/External
+  - name: "Applied Materials"
+    careers_url: https://amat.wd1.myworkdayjobs.com/External
+  - name: "KLA"
+    careers_url: https://kla.wd1.myworkdayjobs.com/Search
+  - name: "Broadcom"
+    careers_url: https://broadcom.wd1.myworkdayjobs.com/External_Career
+  - name: "Analog Devices"
+    careers_url: https://analogdevices.wd1.myworkdayjobs.com/External
+  - name: "Autodesk"
+    careers_url: https://autodesk.wd1.myworkdayjobs.com/Ext
+  - name: "Qualcomm"
+    careers_url: https://qualcomm.eightfold.ai/careers?domain=qualcomm.com
+  - name: "Lockheed Martin"
+    careers_url: https://lockheedmartin.eightfold.ai/careers?domain=lockheedmartin.com
+  - name: "Northrop Grumman"
+    careers_url: https://ngc.wd1.myworkdayjobs.com/Northrop_Grumman_External_Site
+  - name: "RTX"
+    careers_url: https://globalhr.wd5.myworkdayjobs.com/REC_RTX_Ext_Gateway
+  - name: "Wells Fargo"
+    careers_url: https://wf.wd1.myworkdayjobs.com/WellsFargoJobs
+  - name: "Zillow"
+    careers_url: https://zillow.wd5.myworkdayjobs.com/Zillow_Group_External
   # Big early-career employers on upstream providers: Amazon and Microsoft are detected from their careers_url (the
   # same entries the other presets carry); Google reads only with its provider config.
   - name: "Google"

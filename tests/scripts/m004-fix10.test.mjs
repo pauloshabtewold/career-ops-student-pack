@@ -267,10 +267,10 @@ test('fix 10 D the other rails: Subject line, blank-line runs, length caps, link
   assert.equal(f('Write me at sam@example.com any time. What is new?'), '', 'the profile email is the student\'s own');
   assert.match(f('Would you be open to referring me? What is new?'), /referral in a first message/);
   assert.match(f('Best regards,\nSam Placeholder'), /no body/);
-  const twice = await roundFor(person('Carl Connect', 'Wayne Example', 'connect'), { drafts: [`${'Your work looks great. '.repeat(12)}`, 'Your posts on Python tools are a great read.'] });
+  const twice = await roundFor(person('Carl Connect', 'Wayne Example', 'connect'), { drafts: [`${'Your work looks great. '.repeat(12)}`, 'I build Python tools and would like to connect.'] });
   assert.equal(twice.drafting.length, 2);
   assert.match(twice.drafting[1].prompt, /note of \d+ characters exceeds the 200 limit/);
-  assert.equal(twice.items[0].message, 'Hi Carl, your posts on Python tools are a great read.');
+  assert.equal(twice.items[0].message, 'Hi Carl, I build Python tools and would like to connect.');
 });
 
 test('fix 10 D the final string is NFKC-normalized before the rails and stored that way (r8 M3)', async () => {
@@ -282,7 +282,7 @@ test('fix 10 D the final string is NFKC-normalized before the rails and stored t
 // E. checked === stored === verified, for every draft kind (r8 N2).
 const KIND_CASES = [
   [ALICE, "I'm a CS student who automated a weekly report at my internship. What does your team spend the most time on?"],
-  [person('Carl Connect', 'Wayne Example', 'connect'), 'Your posts on Python tools are a great read, and I would like to connect.'],
+  [person('Carl Connect', 'Wayne Example', 'connect'), 'I build Python tools as a CS student, and I would like to connect.'],
   [person('Nora Nudge', 'Umbrella Example', 'follow-up'), 'Just a quick nudge on my note in case it got buried. Would a short chat in the next few weeks work?'],
   [person('Rita Reply', INITECH, 'reply', { replyText: 'When do you graduate?' }), 'Thanks for asking! I graduate in May 2027. Which teams at {company} take interns?'],
   [person('Gina Globex', GLOBEX, 'referral-ask'), 'Really enjoyed the conversation about the platform team. Would you be comfortable referring me for an open role at {company}? It is completely fine to say no.'],
@@ -299,6 +299,15 @@ test('fix 10 E checked === stored === verified for every draft kind', async () =
     assert.equal(out.items[0].message, checked.text, `${job.action} stored === checked`);
     assert.equal(draftIn(out.verifies[0].prompt), checked.text, `${job.action} verified === checked`);
   }
+});
+
+// A connect note praising the reader ("your posts on Python tools are a great read") with nothing about their posts in
+// the contact facts is flagged. Before, the code greeting "Hi Carl," on the same line joined that sentence and the
+// contact's name backed the claim; the greeting is now a sentence of its own and the name is no contact fact.
+test('fix 10 E a connect note praising the reader with nothing in the contact facts is flagged despite the same-line greeting', () => {
+  const carl = person('Carl Connect', 'Wayne Example', 'connect');
+  const checked = od.checkDraft('Your posts on Python tools are a great read, and I would like to connect.', carl, { sources: SOURCES });
+  assert.match(checked.flags.join('; '), /about the reader with nothing in the contact facts: "your posts on Python tools are a great read/);
 });
 
 // The honest live replies of round 6 (ev/r6, synthetic student), as the model wrote them.

@@ -79,7 +79,7 @@ async function catchUp({ dataDir, config, kind, start, out }) {
 
 // Each script runs as its own child process, so a crash or timeout in the daily run cannot stop triage and the reverse.
 // daily.mjs gets --via-scheduled so it knows this wrapper already starts triage.
-export async function scheduledRun({ root, packRoot, passThrough, agent, agentPath, claude, dataDir = resolvePaths({ root }).dataDir, today, runner = defaultRunner, out = (s) => console.log(s) }) {
+export async function scheduledRun({ root, packRoot, passThrough, agent, agentPath, claude, dataDir = resolvePaths({ root }).dataDir, today, runner = defaultRunner, out = (s) => console.log(s), falseDrop = falseDropSample }) {
   if (existsSync(join(dataDir, PAUSE_FILE))) {
     out('scheduled: paused (node student/scripts/schedule.mjs resume turns it back on)');
     // The paused day is recorded so the next run does not list it as a missed run.
@@ -87,18 +87,39 @@ export async function scheduledRun({ root, packRoot, passThrough, agent, agentPa
     await recordRun(dataDir, { start: now, end: now, kind: 'daily', status: 'paused' }).catch(() => {});
     return 0;
   }
+  // RunAtLoad starts this entry at every login and at install, so a day whose daily run already finished ok is not run
+  // again.
+  const ranToday = await dailyRanToday({ root, dataDir, today });
+  if (ranToday) {
+    out(`scheduled: the daily run already finished today (${ranToday}); nothing to do`);
+    return 0;
+  }
   const start = new Date().toISOString();
   mkdirSync(dataDir, { recursive: true });
   // While this run is in progress the hourly job sends nothing (autopilot.mjs --hourly reads the marker).
   markDailyRun(dataDir);
   try {
-    return await dailySteps({ root, packRoot, passThrough, agent, agentPath, claude, dataDir, today, runner, out, start });
+    return await dailySteps({ root, packRoot, passThrough, agent, agentPath, claude, dataDir, today, runner, out, start, falseDrop });
   } finally {
     clearDailyRun(dataDir);
   }
 }
 
-async function dailySteps({ root, packRoot, passThrough, agent, agentPath, claude, dataDir, today, runner, out, start }) {
+// The start of today's last daily run that finished ok, or null. Today is the student's local date (config.timezone,
+// or --today); an unreadable ledger or config counts as not run, so the run goes ahead.
+export async function dailyRanToday({ root, dataDir, today = null, load = loadStudentConfig }) {
+  try {
+    const config = await load({ root }).catch(() => null);
+    const clock = createClock({ timezone: config?.timezone });
+    const last = lastSuccess(await readRuns(dataDir), 'daily');
+    if (!last) return null;
+    return clock.localTime(new Date(last)).date === (today ?? clock.today()) ? last : null;
+  } catch {
+    return null;
+  }
+}
+
+async function dailySteps({ root, packRoot, passThrough, agent, agentPath, claude, dataDir, today, runner, out, start, falseDrop }) {
   const early = await loadStudentConfig({ root }).catch(() => null);
   await catchUp({ dataDir, config: early, kind: 'daily', start, out });
   let ran = 0;
@@ -150,7 +171,7 @@ async function dailySteps({ root, packRoot, passThrough, agent, agentPath, claud
     // day of the week; its rate lines and any warning go into today's digest after daily.mjs wrote it.
     if (isSunday(day)) {
       try {
-        const res = await falseDropSample({ root, dataDir, packRoot, config, today: day });
+        const res = await falseDrop({ root, dataDir, packRoot, config, today: day, deps: { agentPath: agentPath ?? claude ?? null } });
         for (const line of res.lines) out(line);
         if (res.status === 'failed') failed.push({ name: 'false-drop-sample', why: res.lines[0] });
       } catch (err) {
@@ -250,19 +271,28 @@ export const HOURLY_TRIAGE_TIMEOUT_MS = 30 * 60 * 1000;
 // triage_budget.daily (daily-triage.mjs --hourly). Only under automation scheduled-discovery-plus-triage; otherwise one
 // digest line says why it was skipped. daily-triage takes the .student-triage lock with no wait and says so when another
 // triage holds it, and writes its own digest line when today's budget is spent.
-export async function hourlyTriage({ added, root, dataDir, child, out, load = loadStudentConfig, today = null }) {
+export async function hourlyTriage({ added, root, dataDir, child, out, load = loadStudentConfig, today = null, agentFlags = [] }) {
   if (!added) return 'none';
   const config = await load({ root }).catch(() => null);
   if (config?.automation !== 'scheduled-discovery-plus-triage') {
     const day = today ?? createClock({ timezone: config?.timezone }).today();
-    const line = `hourly triage skipped: automation is ${config?.automation ?? 'unset'}, not scheduled-discovery-plus-triage; ${added} new row(s) wait for triage`;
-    appendDigestLines({ dataDir, today: day, heading: 'Daily triage', lines: [line] });
-    out(`scheduled: ${line}`);
+    const line = `hourly triage skipped: automation is ${config?.automation ?? 'unset'}, not scheduled-discovery-plus-triage; new rows wait for triage`;
+    // The line goes into the digest once a day (a marker file names the day it was written); the run log gets it hourly.
+    const marker = join(dataDir, SKIP_LINE_MARKER);
+    let written = null;
+    try { written = readFileSync(marker, 'utf8').trim(); } catch { written = null; }
+    if (written !== day) {
+      appendDigestLines({ dataDir, today: day, heading: 'Daily triage', lines: [line] });
+      writeFileSync(marker, `${day}\n`);
+    }
+    out(`scheduled: ${line} (${added} new this hour)`);
     return 'skipped';
   }
-  child('daily-triage.mjs', ['--hourly', '--limit', String(HOURLY_LIMIT), '--deadline', String(Date.now() + HOURLY_TRIAGE_TIMEOUT_MS)], [TRIAGE_STOPPED_LINE], HOURLY_TRIAGE_TIMEOUT_MS);
+  child('daily-triage.mjs', ['--hourly', '--limit', String(HOURLY_LIMIT), ...agentFlags, '--deadline', String(Date.now() + HOURLY_TRIAGE_TIMEOUT_MS)], [TRIAGE_STOPPED_LINE], HOURLY_TRIAGE_TIMEOUT_MS);
   return 'ran';
 }
+// The day the hourly "triage skipped" digest line was last written.
+export const SKIP_LINE_MARKER = '.hourly-triage-skipped';
 
 // The hourly entry: the fresh-jobs scan, then autopilot.mjs --hourly (the reply watch, which drafts only, and the
 // contact search), both reading only through the read runner when readGateOpen. It exits 0 without work while paused.
@@ -270,7 +300,7 @@ export async function hourlyTriage({ added, root, dataDir, child, out, load = lo
 // failed record is reported and never fails the run.
 // Once a week it also starts the full ATS sweep (scripts/ats-sweep.mjs) as its own detached process, which runs for
 // hours without holding this hourly run; sweep replaces startSweepIfDue in tests.
-export async function freshRun({ root, packRoot, passThrough, dataDir = resolvePaths({ root }).dataDir, runner = defaultRunner, out = (s) => console.log(s), sweep = startSweepIfDue }) {
+export async function freshRun({ root, packRoot, passThrough, agent, agentPath, claude, dataDir = resolvePaths({ root }).dataDir, runner = defaultRunner, out = (s) => console.log(s), sweep = startSweepIfDue }) {
   if (existsSync(join(dataDir, PAUSE_FILE))) {
     // A paused row for the hourly kind too, as the personal scheduled.mjs writes, so run health reads a paused stretch as
     // paused and not as a stopped schedule once the student resumes.
@@ -296,7 +326,7 @@ export async function freshRun({ root, packRoot, passThrough, dataDir = resolveP
     }
   };
   const scan = child('fresh-scan.mjs', [], [FRESH_ALL_FAILED_LINE, FRESH_STOPPED_LINE]);
-  await hourlyTriage({ added: freshAdded(scan), root, dataDir, child, out });
+  await hourlyTriage({ added: freshAdded(scan), root, dataDir, child, out, agentFlags: agentFlagsFor({ agent, agentPath, claude }) });
   child('autopilot.mjs', ['--hourly'], [HOURLY_STOPPED_LINE]);
   try {
     await recordRun(dataDir, { start, end: new Date().toISOString(), kind: 'fresh', status: failed ? 'failed' : 'ok' });
@@ -376,7 +406,7 @@ async function main() {
     ...(flags.today ? ['--today', flags.today] : []),
     ...(flags.logFile ? ['--log-file', flags.logFile] : []),
   ];
-  if (flags.fresh) return freshRun({ root: paths.root, packRoot: paths.packRoot, passThrough, dataDir: paths.dataDir });
+  if (flags.fresh) return freshRun({ root: paths.root, packRoot: paths.packRoot, passThrough, agent: flags.agent, agentPath: flags.agentPath, claude: flags.claude, dataDir: paths.dataDir });
   if (flags.check) {
     const report = await scheduledCheck({ root: paths.root, packRoot: paths.packRoot, passThrough, agent: flags.agent, agentPath: flags.agentPath, claude: flags.claude });
     for (const line of report.lines) console.log(line);

@@ -229,7 +229,8 @@ function contactLines(contact) {
 }
 
 // The facts known about the reader, which a sentence about them must stay within (verifierFlags).
-export const contactFacts = (job) => [job.contact?.name, job.contact?.company, job.contact?.headline, job.contact?.profile, job.replyText].filter(Boolean).join('\n');
+// The contact's name is not a fact about them: a draft naming the reader backs no claim about their work with it.
+export const contactFacts = (job) => [job.contact?.company, job.contact?.headline, job.contact?.profile, job.replyText].filter(Boolean).join('\n');
 
 // Outreach drafting runs on Claude (Sonnet, the MID tier) whenever the claude CLI is available, whatever config.agent
 // says; otherwise on the configured codex agent, said in one line. Drafting sends nothing either way.

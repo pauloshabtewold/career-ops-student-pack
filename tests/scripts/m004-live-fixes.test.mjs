@@ -52,7 +52,7 @@ const PROFILE = 'candidate:\n  full_name: "Sam Placeholder"\n  email: "sam@examp
 // Drafts shaped like the live real-model run, as prose bodies (fix 10): the model writes the body, code the frame.
 const LIVE = {
   'Alice Alpha': "I'm a CS student who automated a weekly report at my internship, and I'm curious how your team works. What kind of problems does your team work on?",
-  'Carl Connect': 'Your work on developer tools looks great, and as a Data Structures TA I would like to follow it.',
+  'Carl Connect': 'As a Data Structures TA who builds small developer tools, I would like to connect and follow the work at Wayne Example.',
   'Nora Nudge': 'Just a quick nudge on my earlier note. Would it be easier to chat, or is there a better person to reach out to?',
   'Rita Reply': 'Thanks for getting back so quickly! I graduate in May 2027, and I liked building a Python script at Sample Labs. Which teams at {company} are growing right now?',
   'Hiring team': 'My internship at Sample Labs, where I built a Python script that saved my team hours each week, is why this role appeals to me.',
@@ -138,6 +138,20 @@ test('row 2 realistic drafts like the live ones pass the rails and the verifier 
     assert.equal(res.ready, 5, said.join('\n'));
     const items = res.ids.flatMap((id) => readBatch(r.data, id).items);
     assert.deepEqual(items.map((i) => i.company).sort(), [ACME, GLOBEX, INITECH, UMBRELLA, WAYNE]);
+  } finally {
+    r.cleanup();
+  }
+});
+
+// The earlier live connect note praised the reader ("your work on developer tools looks great") with nothing about
+// Carl's work in the contact facts. It passed only because the code greeting "Hi Carl," sat on the same line and the
+// name backed the claim; the greeting is now its own sentence and the name is no contact fact, so the note is flagged.
+test('row 2 a connect note that praises the reader with nothing in the contact facts is flagged, though the greeting names them', async () => {
+  const r = liveRoot();
+  try {
+    const { res } = await run(r, { texts: { 'Carl Connect': 'Your work on developer tools looks great, and as a Data Structures TA I would like to follow it.' } });
+    const flags = Object.fromEntries(res.flagged.map((f) => [f.name, f.flags.join('; ')]));
+    assert.match(flags['Carl Connect'] ?? '', /about the reader with nothing in the contact facts: "your work on developer tools looks great/);
   } finally {
     r.cleanup();
   }
@@ -314,7 +328,7 @@ test('row 7 batch.mjs approve success and its exit-5 could-not-read reply end wi
 // Round 5
 
 const LONG_LINE = 'Your thoughtful posts about developer tooling, testing culture, reliable deployment pipelines, observability dashboards, incident reviews and career growth for early engineers are consistently excellent reads.';
-const SHORT_LINE = 'Your posts on developer tooling are a great read.';
+const SHORT_LINE = 'As a CS student who builds developer tools, I would like to connect.';
 const LONG_NOTE = LONG_LINE;
 const SHORT_NOTE = SHORT_LINE;
 // The notes as sent: the code greeting, then the body with its first letter lowercased.

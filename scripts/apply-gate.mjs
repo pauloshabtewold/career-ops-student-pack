@@ -17,7 +17,9 @@
 // next, and the page holding Submit compares and summarizes every page read so far as one form, with one hash over all
 // of them. Recording a page again with different content drops the summary the student was shown, so a go-ahead given
 // before the change is refused (exit 3). A read listing a frame from another site it could not read (unreadFrames) is
-// never clean: that frame may hold required fields, so the session opens its address in its own tab.
+// never clean: that frame may hold required fields, so the session opens its address in its own tab. A captcha,
+// analytics or chat frame, a hidden or zero-size frame, or one outside the form is listed in skippedFrames instead and
+// printed as a warning line.
 //   node student/scripts/apply-gate.mjs blocked --batch-id B --item N --reason TEXT
 //   node student/scripts/apply-gate.mjs drop --batch-id B --item N --reason TEXT
 //   node student/scripts/apply-gate.mjs finish --batch-id B --item N --reason TEXT
@@ -373,6 +375,10 @@ async function cmdRecord({ paths, flags, deps, say }) {
     say(`apply-gate: the read lists ${read.unreadFrames.length} frame(s) from another site it could not read (${hosts}); they may hold required fields, so this read is not clean. Open each frame's address in its own tab, fill and read it there, then rerun record`);
     return EXIT.refused;
   }
+  if (Array.isArray(read.skippedFrames) && read.skippedFrames.length) {
+    const skipped = read.skippedFrames.map((u) => `${cell(u?.host || 'unknown')} (${cell(u?.why || 'skipped')})`).join(', ');
+    say(`apply-gate: warning: ${read.skippedFrames.length} frame(s) from another site were not read and hold no planned field: ${skipped}`);
+  }
   if (flags.page !== undefined) {
     const paged = recordPage({ shownFile: found.shownFile, read, page: flags.page });
     if (paged.missing) {
@@ -484,9 +490,12 @@ export function summaryLines({ plan, read, line = {} }) {
   const letter = coverName && files.includes(coverName) ? `attached (${coverName})` : coverBox ? `written in the box "${cell(coverBox.label)}"` : 'not attached';
   const answered = (plan.fields ?? []).filter((f) => hasValue(f.value) && !f.slot && kindOf(f) !== 'file' && !isCoverBox(f));
   const user = answered.filter((f) => fromUser(f.source)).map((f) => f.label || f.selector);
-  const fromFiles = answered.filter((f) => !fromUser(f.source)).map((f) => f.label || f.selector);
+  // An answer a saved question of another wording supplied names that wording, so the student sees it was reused.
+  const fromFiles = answered.filter((f) => !fromUser(f.source)).map((f) => `${f.label || f.selector}${f.reusedFrom ? ` (reused from: ${squash(f.reusedFrom)})` : ''}`);
   const unusual = [];
   if (plan.account || line.account) unusual.push('an account was created or used on this site');
+  const reused = answered.filter((f) => !fromUser(f.source) && f.reusedFrom).map((f) => f.label || f.selector);
+  if (reused.length) unusual.push(`answers reused from a saved question worded differently: ${listOf(reused)}`);
   const demographic = answered.filter((f) => isProtectedQuestion(f.label)).map((f) => f.label);
   if (demographic.length) unusual.push(`demographic boxes answered (values hidden): ${listOf(demographic)}`);
   const salary = answered.filter((f) => SALARY.test(String(f.label ?? '')) && !isProtectedQuestion(f.label)).map((f) => f.label);

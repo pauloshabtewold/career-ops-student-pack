@@ -23,7 +23,7 @@ B.S. Computer Science, Example State University, May 2027
 
 ## Experience
 
-### Example Robotics — Springfield
+### Example Robotics \u2014 Springfield
 **Software Engineering Intern**
 Jun 2025 - Aug 2025
 - Built a Python scheduling tool used by 3 teams

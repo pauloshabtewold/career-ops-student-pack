@@ -27,7 +27,7 @@ jordan.testwell@example.com
 
 ## Experience
 
-### Example Robotics — Springfield
+### Example Robotics \u2014 Springfield
 **Software Engineering Intern**
 Jun 2025 - Aug 2025
 - ${SOURCE}
@@ -167,12 +167,12 @@ function signalGroup(child, signal) {
   }
 }
 
-async function inChrome(html, fn) {
+async function inChrome(html, fn, extraArgs = []) {
   const profile = mkdtempSync(join(tmpdir(), 'pack-p7-page-'));
   const page = join(profile, 'fixture.html');
   writeFileSync(page, html);
   const sandbox = typeof process.getuid === 'function' && process.getuid() === 0 ? ['--no-sandbox'] : [];
-  const child = spawn(CHROME, [...launchArgs(profile, { headless: true }), ...sandbox, 'about:blank'], { stdio: 'ignore', detached: process.platform !== 'win32' });
+  const child = spawn(CHROME, [...launchArgs(profile, { headless: true }), ...sandbox, ...extraArgs, 'about:blank'], { stdio: 'ignore', detached: process.platform !== 'win32' });
   const exited = new Promise((res) => child.once('exit', res));
   try {
     const { port, ready } = await waitForDevtools(profile, child.pid);
@@ -212,6 +212,36 @@ test('M-006-AC13 the read walks a same-origin iframe and an open shadow root and
   assert.ok(Array.isArray(by['Shadow question'].shadow) && by['Shadow question'].shadow.length === 1, JSON.stringify(by['Shadow question']));
   assert.deepEqual(read.unreadFrames, [{ host: '127.0.0.1', frame: [1] }]);
   assert.equal(JSON.stringify(read).includes('http://127.0.0.1:9/form'), false, 'no URL is returned');
+});
+
+// Cross-origin frames that hold no field: a reCAPTCHA frame on google.com, a chat widget, a hidden frame and a frame
+// outside the form. Every host resolves to nothing (no network); a visible frame inside the form from another site is
+// still unread.
+const WIDGET_FRAMES_PAGE = `<!doctype html><html><body>
+<iframe id="outside" src="https://forms.example.net/outside" style="width:300px;height:150px"></iframe>
+<form id="f">
+<label for="top_q">Top question</label><input id="top_q" type="text">
+<iframe id="captcha" src="https://www.google.com/recaptcha/api2/anchor?k=x" style="width:300px;height:80px"></iframe>
+<iframe id="chat" src="https://widget.intercom.io/frame" style="width:300px;height:150px"></iframe>
+<iframe id="pixel" src="https://ads.example.net/p" style="display:none"></iframe>
+<iframe id="tiny" src="https://ads.example.net/t" width="1" height="1"></iframe>
+<iframe id="real" src="https://forms.example.net/embedded" style="width:300px;height:150px"></iframe>
+</form></body></html>`;
+
+test('r9-3 the read skips captcha, chat, hidden, tiny and outside-the-form frames and lists only the real one as unread', { skip: !CHROME && 'no Chrome binary found' }, async () => {
+  const read = await inChrome(WIDGET_FRAMES_PAGE, async (run) => {
+    await run(`new Promise((done) => setTimeout(() => done(true), 500))`);
+    return run(pageReadFormScript([]));
+  }, ['--host-resolver-rules=MAP * ~NOTFOUND', '--no-proxy-server']);
+  assert.deepEqual(read.unreadFrames, [{ host: 'forms.example.net', frame: [5] }], JSON.stringify(read));
+  const why = Object.fromEntries(read.skippedFrames.map((f) => [`${f.host}#${f.frame.join('.')}`, f.why]));
+  assert.deepEqual(why, {
+    'forms.example.net#0': 'outside the form',
+    'www.google.com#1': 'widget',
+    'widget.intercom.io#2': 'widget',
+    'ads.example.net#3': 'hidden',
+    'ads.example.net#4': 'hidden',
+  });
 });
 
 // A native select, an ARIA combobox with its listbox, a second combobox whose listbox has no equal option, and a button

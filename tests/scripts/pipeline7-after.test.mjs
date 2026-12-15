@@ -17,7 +17,7 @@ import { PACK_ROOT, makeRoot } from '../helpers/script-harness.mjs';
 
 const TODAY = '2026-12-15';
 const HEADER = '| # | Date | Company | Role | Score | Status | PDF | Report | Notes |\n|---|------|---------|------|-------|--------|-----|--------|-------|';
-const row = (n, date, company, status, score = '4.0/5', notes = '') => `| ${n} | ${date} | ${company} | Intern | ${score} | ${status} | ❌ | — | ${notes} |`;
+const row = (n, date, company, status, score = '4.0/5', notes = '') => `| ${n} | ${date} | ${company} | Intern | ${score} | ${status} | \u274c | \u2014 | ${notes} |`;
 
 // M-015-S1 / AC1
 test('M-015-AC1 the inbox search covers every company with an active application in the last 90 days', () => {
@@ -39,7 +39,7 @@ test('M-015-AC1 the inbox search covers every company with an active application
   const many = ['# Applications Tracker', '', HEADER, ...Array.from({ length: 25 }, (_, i) => row(i + 1, `2026-10-${String(i + 1).padStart(2, '0')}`, `Company ${i + 1} Example`, 'Applied'))].join('\n');
   assert.equal(activeCompanies(many, TODAY).length, 25);
   // Column order comes from the header row, so a tracker with Status before Score still reads.
-  const swapped = '| # | Date | Company | Role | Status | Score | PDF | Report | Notes |\n|---|---|---|---|---|---|---|---|---|\n| 1 | 2026-12-01 | Kappa Example | Intern | Applied | 4.0/5 | ❌ | — | |';
+  const swapped = '| # | Date | Company | Role | Status | Score | PDF | Report | Notes |\n|---|---|---|---|---|---|---|---|---|\n| 1 | 2026-12-01 | Kappa Example | Intern | Applied | 4.0/5 | \u274c | \u2014 | |';
   assert.deepEqual(activeCompanies(swapped, TODAY), ['Kappa Example']);
 });
 

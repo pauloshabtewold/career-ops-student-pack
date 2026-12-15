@@ -140,13 +140,14 @@ test('P3-W2 a why-us answer with a company fact not in the posting gets the one 
   assert.equal(plan.writingCalls, 3, 'the tailoring call, its one repair and the letter call');
 });
 
-test('P3-W3 a why-us with no personal tie on file is asked, never drafted; an answer still failing after repair is asked', async (t) => {
+// The personal tie is optional (checkAnswer): a why-us with no tie on file goes to the writing call like any other, and
+// no note asks for a tie.
+test('P3-W3 a why-us with no personal tie on file is still sent to the writing call; an answer still failing after repair is asked', async (t) => {
   const r = scratch(t);
   const s = stubs({ replies: [(o) => reply(o.prompt, { answers: [] })] });
   const plan = await planRow(row(), ctxFor(r, s.deps, { ties: [] }));
-  assert.doesNotMatch(writes(s.calls)[0].prompt, /why-us/);
-  assert.ok(plan.unknown.includes(WHY));
-  assert.ok(plan.notes.some((n) => /needs a personal tie/.test(n)));
+  assert.match(writes(s.calls)[0].prompt, /why-us/);
+  assert.ok(!plan.notes.some((n) => /needs a personal tie/.test(n)), JSON.stringify(plan.notes));
   const r2 = scratch(t);
   const bad = () => reply('', { answers: [{ id: 'q1', text: answer(), company_fact: 'nothing like this', tie: TIE }] });
   const s2 = stubs({ replies: [(o) => reply(o.prompt, { answers: [{ id: 'q1', text: answer(), company_fact: 'nothing like this', tie: TIE }] }), bad] });

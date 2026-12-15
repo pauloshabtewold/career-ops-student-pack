@@ -163,17 +163,22 @@ export function resolveFields(form, ctx) {
     const guarded = !f.key && isProtectedQuestion(f.label);
     let source;
     let value;
+    let reusedFrom;
     if (guarded) {
       const saved = savedProtectedAnswer(f.label, ctx.answers, { eeo: null });
       value = saved?.value;
       if (saved) source = `saved ${saved.key}`;
       else notes.push(`"${f.label}" is a protected question with no exact saved answer; you answer it on this form`);
     } else {
-      const hit = f.key ? null : matchQuestionHit(ctx.answers, f.label);
+      const hit = f.key ? null : matchQuestionHit(ctx.answers, f.label, f);
       value = f.key ? answerFor(f.key, ctx, f) : hit?.value;
       // A reworded question answered through its canonical key carries that key, so session-fill's savedKeyFits check
-      // applies to any value the session records over it.
-      if (hit?.canonical) source = `saved:${canonicalQuestionKey(f.label)}`;
+      // applies to any value the session records over it, and the saved wording it came from (reusedFrom), which the
+      // apply-gate summary names beside the field.
+      if (hit?.canonical) {
+        source = `saved:${canonicalQuestionKey(f.label)}`;
+        reusedFrom = hit.question;
+      }
     }
     if (value === undefined && !guarded && f.label) {
       const rule = ruleAnswer(f, ctx.rules ?? {}, { referral: ctx.referral ?? null, cvNamesCompany: Boolean(ctx.cvNamesCompany), eeo, company: ctx.company ?? '' });
@@ -211,7 +216,7 @@ export function resolveFields(form, ctx) {
       value = undefined;
     }
     if (value === undefined && f.label) unknown.push(f.label);
-    return { ...f, value, ...(value !== undefined && source ? { source } : {}) };
+    return { ...f, value, ...(value !== undefined && source ? { source } : {}), ...(value !== undefined && reusedFrom && source?.startsWith('saved:') ? { reusedFrom } : {}) };
   });
   return { fields, unknown, blocked, notes };
 }
@@ -767,29 +772,28 @@ async function coverFor({ row, jobText, ctx, agent, writing = null }) {
 
 // What the one writing call writes for this form, and only that: a letter when the form has a cover slot (a file upload,
 // even an optional one, or a cover text box, whose limit sizes the letter), a draft for each unanswered why-us or open
-// question (sized from the limit the page states), the trap questions (flagged for the student, never answered), the
-// why-us questions with no personal tie on file (asked, never invented), and the unanswered short questions the call may
+// question (sized from the limit the page states), the trap questions (flagged for the student, never answered), and
+// the unanswered short questions the call may
 // match to a saved answer worded differently. EEO, demographic, health, accommodation and sensitive questions never reach
 // the call: questionKind makes them traps, and a protected saved question is never offered as a match target.
-export function formNeeds(fields, { ties = [], answers = {} } = {}) {
+export function formNeeds(fields, { answers = {} } = {}) {
   const coverField = fields.find((f) => !f.slot && f.value === undefined && (f.key === COVER_TEXT_KEY || questionKind(f) === 'cover'));
   const coverSlot = fields.some((f) => f.slot === 'cover');
   const letter = coverField || coverSlot ? letterShape(coverField ? readLimit(coverField) : {}) : null;
   const questions = [];
   const traps = [];
-  const noTie = [];
   const unmatched = [];
   for (const f of fields) {
     if (f.slot || f.value !== undefined || !f.label || f.key === SENSITIVE_KEY || String(f.key ?? '').startsWith('eeo.') || f === coverField) continue;
     const kind = questionKind(f);
     if (kind === 'trap') traps.push(f.label);
-    else if (kind === 'why-us' && !ties.length) noTie.push(f.label);
     else if (kind === 'why-us' || kind === 'open') questions.push({ id: `q${questions.length + 1}`, label: f.label, kind, shape: answerShape(readLimit(f)), selector: f.selector });
     else if (!kind && !f.key && !isProtectedQuestion(f.label)) unmatched.push({ id: `u${unmatched.length + 1}`, label: f.label });
   }
   const savedKeys = Object.keys(answers?.questions && typeof answers.questions === 'object' ? answers.questions : {}).filter((k) => !isProtectedQuestion(k));
   const saved = savedKeys.map((k, i) => ({ id: `s${i + 1}`, label: k }));
-  return { letter, coverField, questions, traps, noTie, matches: unmatched.length && saved.length ? { unknown: unmatched, saved } : null };
+  // noTie is always empty: a why-us draft is written with or without a personal tie on file (the tie is optional).
+  return { letter, coverField, questions, traps, noTie: [], matches: unmatched.length && saved.length ? { unknown: unmatched, saved } : null };
 }
 
 // The 20 newest letters already written, for the repetition check: the avoid list sent with the call and the note after
