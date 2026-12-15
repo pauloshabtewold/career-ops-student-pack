@@ -16,6 +16,8 @@ const SENIOR_RULES = [
 const PHD_RE = /\bph\.?\s?d\b/i;
 const NON_PHD_RE = /\b(bachelor|bachelors|b\.?s\.?|master|masters|m\.?s\.?|undergrad|undergraduate)\b/i;
 
+const LIST_KINDS = new Set(['internship', 'newgrad', 'coop']);
+
 const matchAny = (patterns, text) => (patterns ?? []).some((p) => new RegExp(p, 'i').test(text));
 
 function termsIn(text) {
@@ -27,7 +29,9 @@ export function isEligible(row, { cycle, titleRules = {}, earlyCareer } = {}) {
   const title = row.title ?? '';
   if (SENIOR_RULES.some((re) => re.test(title))) return fail('senior title');
   if (PHD_RE.test(title) && !NON_PHD_RE.test(title)) return fail('PhD-only role');
-  if (earlyCareer && !new RegExp(earlyCareer, 'i').test(title)) return fail('not an early-career title');
+  // A row of an internship, co-op or new-grad list is early career by the list it is on, whatever its title says (a
+  // new-grad list's plain "Software Engineer" row); the title pattern gates only rows of other kinds.
+  if (earlyCareer && !LIST_KINDS.has(row.kind) && !new RegExp(earlyCareer, 'i').test(title)) return fail('not an early-career title');
   if (titleRules.include?.length && !matchAny(titleRules.include, title)) return fail('no include rule matched');
   if (matchAny(titleRules.exclude, title)) return fail('matched an exclude rule');
 

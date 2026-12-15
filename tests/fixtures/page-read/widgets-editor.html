@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Apply - Example Robotics</title>
+<!-- Synthetic fixture: a rich-text cover letter box with a formatting toolbar (role=toolbar) and an editor whose
+     pressed-state buttons sit next to its contenteditable area, beside a real pressed-state yes/no question. The
+     formatting buttons are no answer widgets. No real person's or company's data. -->
+</head>
+<body>
+<form id="application-form">
+  <label for="first">First Name*</label> <input id="first" type="text" value="">
+  <div class="question">
+    <div class="question-label">Will you require visa sponsorship?*</div>
+    <div class="buttons"><button type="button" id="sp_yes" aria-pressed="false">Yes</button><button type="button" id="sp_no" aria-pressed="false">No</button></div>
+  </div>
+  <div class="question">
+    <div class="question-label">Why do you want to work here?*</div>
+    <div role="toolbar" aria-label="Formatting"><button type="button" id="tb_bold" aria-pressed="false">Bold</button><button type="button" id="tb_italic" aria-pressed="true">Italic</button></div>
+    <div class="rte">
+      <div class="menu"><button type="button" id="ed_list" aria-pressed="false">List</button><button type="button" id="ed_quote" aria-pressed="false">Quote</button></div>
+      <div id="why" contenteditable="true"></div>
+    </div>
+  </div>
+  <button type="submit" id="submit_app">Submit application</button>
+</form>
+</body>
+</html>

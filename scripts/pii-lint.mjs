@@ -65,6 +65,9 @@ const ALLOWED_EMAIL_ADDRESSES = new Set([
   'no-reply@usajobs.gov',
   'noreply@glassdoor.com',
   'noreply@indeedemail.com',
+  // ATS relay senders the outcome rules recognise (lib/outcome-rules.mjs), used in tests.
+  'no-reply@greenhouse.io',
+  'no-reply@jobvite.com',
 ]);
 
 const EMAIL_RE = /[A-Za-z0-9._%+-]+@([A-Za-z0-9.-]+\.[A-Za-z]{2,})/g;

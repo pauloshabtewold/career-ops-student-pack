@@ -72,6 +72,17 @@ export function titleLevel(title) {
   return null;
 }
 
+// Rows from a curated early-career list (github-lists: every source is an internship, co-op or new-grad list) need no
+// early-career wording in the title.
+const LIST_SRC = /^github(?::|-lists?$)/i;
+
+// The unclear hint for a title the preset's early_career pattern does not match, or null: { rule, reason, clear: false }.
+// daily-triage freeRuleSplit sends it to the model with the posting; it never drops the row.
+export function earlyCareerHint(row, pattern) {
+  if (!pattern || !row?.title || LIST_SRC.test(row.notes?.get?.('src') ?? '')) return null;
+  return new RegExp(pattern, 'i').test(row.title) ? null : { rule: 'title level', reason: 'no early-career wording in the title', clear: false };
+}
+
 function namesOnlyOutOfCycleTerm(title, cycle) {
   const found = [...title.matchAll(TERM_RE)].map((m) => `${m[1].toLowerCase() === 'autumn' ? 'fall' : m[1].toLowerCase()} ${m[2]}`);
   if (!found.length || !cycle?.terms?.length) return false;
@@ -124,7 +135,8 @@ export function prefilter({ pipelineText, applicationsText = '', preset: merged,
     if (!reason && anyDealbreaker(config?.dealbreakers, `${title} ${row.company} ${row.location} ${(row.extra ?? []).join(' ')}`)) reason = 'dealbreaker';
     // Row data only: a remote-only student with an on-site posting is a job-text matter and stays with triage.
     if (!reason && locationMismatch(row.location, '', config?.locations ?? []) === 'location') reason = 'location not in your list';
-    if (!reason && merged?.early_career && !new RegExp(merged.early_career, 'i').test(title)) reason = 'not an early-career title';
+    // A title with no early-career wording (a plain "Software Engineer") is not dropped here: triage sends it to the model
+    // with the hint earlyCareerHint gives, since startups and new-grad lists post new-grad roles under plain titles.
     if (!reason && namesOnlyOutOfCycleTerm(title, cycle)) reason = 'term not in cycle';
     if (reason) lines.push(`TRIAGE: FAIL | ${url} | 0.0/5 | Title pre-filter: ${reason} (${title.replace(/[|;]/g, ',').replace(/\(/g, '[').replace(/\)/g, ']').slice(0, 80)})`);
   }

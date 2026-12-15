@@ -444,6 +444,20 @@
         "on",
         "off"
       ]
+    },
+    "compensation": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "intern_hourly": {
+          "type": "number",
+          "minimum": 1
+        },
+        "newgrad_annual": {
+          "type": "number",
+          "minimum": 1000
+        }
+      }
     }
   }
 }

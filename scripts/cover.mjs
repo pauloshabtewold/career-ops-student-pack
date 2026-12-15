@@ -17,7 +17,7 @@ import * as yaml from 'js-yaml';
 import { UsageError, isMain, parseArgs, runCli } from '../lib/args.mjs';
 import { clean, stockPhrases } from '../lib/clean-text.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
-import { companyOutsideSentences, check as factCheck, repairEmployerProblems, stripInvisible } from '../lib/fact-gate.mjs';
+import { claimsName, companyOutsideSentences, check as factCheck, repairEmployerProblems, stripInvisible } from '../lib/fact-gate.mjs';
 import { runHeadless } from '../lib/headless.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { readProfileAnswers } from '../lib/profile-answers.mjs';
@@ -162,13 +162,29 @@ const onlyCompany = (gate, company) => gate.length === 1 && gate[0].toLowerCase(
 // reply's new sentences are checked by repairEmployerProblems (lib/fact-gate.mjs) and a reference refuses the letter.
 export const companySentenceProblem = (company, sentences) => `these sentences name ${company} outside the opening sentence; rewrite each one with no reference to the company or its people at all (no name, no "you" or "your", no "there", "the company" or "the team"; this replaces any instruction to say "your team" for these sentences), keeping only your own facts, or delete it, and claim no work for or with them: ${sentences.map((s) => JSON.stringify(s)).join(' ')}`;
 
+// The letter text the fact gate reads: the one quoted copy of the company fact left out, as fill-plan's answerGate does
+// for a why-us answer, unless the fact stands in an experience claim ("I built <fact>"), which is still read.
+const escapeText = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+export function withoutLetterFact(text, fact) {
+  const words = String(fact ?? '').trim().split(/\s+/).filter(Boolean);
+  return words.length && !claimsName(text, fact) ? String(text).replace(new RegExp(words.map(escapeText).join('\\s+'), 'iu'), ' ') : text;
+}
+
+// The company fact a letter may carry: a why-us answer's checked company_fact, unless it names the company, which the
+// letter names only in its opening sentence (COMPANY_FRAME_RULE).
+export const letterFact = (fact, company) => {
+  const f = String(fact ?? '').trim();
+  const name = String(company ?? '').trim().toLowerCase();
+  return f && !(name && f.toLowerCase().includes(name)) ? f : '';
+};
+
 // Hard problems of one letter: unfilled placeholders, the shared locked facts, size and shape, plus the fact gate of
 // lib/fact-gate.mjs. companyOnly: the one hard problem is the target company named outside the allowed frames (no other
 // gate finding, no placeholder, no shape or locked-fact problem), the case whose repair prompt quotes the sentences.
 function letterProblems(paragraphs, shape, ctx) {
   const drafts = (paragraphs ?? []).map((p) => fillPlaceholders(clean(stripInvisible(p)), ctx));
   const res = checkLetter(drafts.map((d) => d.text), shape, ctx);
-  const gate = res.text ? factCheck(res.text, ctx.gateSources) : [];
+  const gate = res.text ? factCheck(withoutLetterFact(res.text, ctx.companyFact), ctx.gateSources) : [];
   const unfilled = [...new Set(drafts.flatMap((d) => d.unfilled))];
   const hard = [...(unfilled.length ? [`letter: unfilled placeholder ${unfilled.join(', ')}`] : []), ...(gate.length ? [`cover letter named facts absent from cv.md: ${gate.join(', ')}`] : []), ...res.hard];
   const companyOnly = Boolean(paragraphs?.length) && !unfilled.length && !res.hard.length && onlyCompany(gate, ctx.company);
@@ -181,25 +197,31 @@ function letterProblems(paragraphs, shape, ctx) {
  * runHeadless, injected by tests), root, packRoot, out, limit ({ words, chars } of the form's cover field), ties (the
  * student's stated ties), url (the posting URL, which names the file), rules (the modes/_custom.md Writing Rules, put
  * before every prompt when present), baseLetter, avoid (phrases repeated across earlier letters), draft (the paragraphs the job's
- * writing call wrote) and callsLeft (model calls this letter may still use: 2 for the command, what the job has left in
- * fill-plan). With no draft the first call writes the letter; a failing letter gets one repair call while calls are left.
+ * writing call wrote), callsLeft (model calls this letter may still use: 2 for the command, what the job has left in
+ * fill-plan), facts (the job's top ranked tailored bullets, the letter's proof; every cv bullet when absent) and
+ * companyFact (a why-us answer's checked company fact, the one posting fact paragraph 1 may carry; left out when it names
+ * the company). With no draft the first call writes the letter; a failing letter gets one repair call while calls are left.
  */
-export async function writeCover({ cv, posting, answers, company, role, presets = [], signature = '', dataDir, date, agent = 'claude', headless = runHeadless, root = null, packRoot = PACK_ROOT, out = null, limit = {}, ties = [], baseLetter = null, avoid = [], draft = null, callsLeft = 2, url = '', rules = '' }) {
+export async function writeCover({ cv, posting, answers, company, role, presets = [], signature = '', dataDir, date, agent = 'claude', headless = runHeadless, root = null, packRoot = PACK_ROOT, out = null, limit = {}, ties = [], baseLetter = null, avoid = [], draft = null, callsLeft = 2, url = '', rules = '', facts: proof = null, companyFact = '' }) {
   const shape = letterShape(limit);
   const base = baseLetter ?? baseLetterText(readBase(familyFor(presets, packRoot), packRoot), { bullets: cvBullets(cv).map((b) => b.text) });
-  const facts = cvBullets(cv).map((b) => b.text);
+  // The proof: the job's top ranked tailored bullets when fill-plan passes them, else every cv bullet.
+  const facts = proof?.length ? proof : cvBullets(cv).map((b) => b.text);
+  const fact = letterFact(companyFact, company);
   const allowed = letterAnswers(answers);
   const answerText = Object.entries(allowed).map(([k, v]) => `${k}: ${typeof v === 'object' ? JSON.stringify(v) : v}`).join('\n');
   // clean() turns an en or em dash in the letter into a comma or hyphen, so a company or role the posting writes with one
   // is no longer verbatim after it; the checks compare both in that same cleaned form.
   const named = { company: clean(company), role: clean(role) };
-  const ctx = { sources: [cv, answerText, ...ties], names: [named.company, named.role, signature].filter(Boolean), vocabulary: cvVocabulary(cv), ...named, gateSources: { cv: [cv, ...ties].join('\n'), answers: allowed, posting, ...named, target: presetVocabulary(presets, packRoot) } };
+  // The tailored bullets passed the per-bullet locked facts and the fact gate against the cv, so they are sources too.
+  const tailored = proof?.length ? proof : [];
+  const ctx = { sources: [cv, answerText, ...ties, ...tailored], names: [named.company, named.role, signature].filter(Boolean), vocabulary: cvVocabulary(cv), ...named, companyFact: fact, gateSources: { cv: [cv, ...ties, ...tailored].join('\n'), answers: allowed, posting, ...named, target: presetVocabulary(presets, packRoot) } };
   const call = async (prompt) => (await headless({ agent, prompt: [rules, COMPANY_FRAME_RULE(company, role), prompt].filter(Boolean).join('\n\n'), step: 'cover', feature: 'M8', dataDir, date, root, packRoot }))?.text ?? '';
   let calls = 0;
   let paragraphs = draft;
   if (!paragraphs && callsLeft > 0) {
     calls += 1;
-    paragraphs = letterOf(await call(letterPrompt({ facts, posting, letter: shape, baseLetter: base, company, role, avoid })));
+    paragraphs = letterOf(await call(letterPrompt({ facts, posting, letter: shape, baseLetter: base, company, role, avoid, companyFact: fact })));
   }
   let res = letterProblems(paragraphs, shape, ctx);
   if (res.hard.length && calls < callsLeft) {

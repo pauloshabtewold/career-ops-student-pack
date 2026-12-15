@@ -491,7 +491,8 @@ export function summaryLines({ plan, read, line = {} }) {
   const answered = (plan.fields ?? []).filter((f) => hasValue(f.value) && !f.slot && kindOf(f) !== 'file' && !isCoverBox(f));
   const user = answered.filter((f) => fromUser(f.source)).map((f) => f.label || f.selector);
   // An answer a saved question of another wording supplied names that wording, so the student sees it was reused.
-  const fromFiles = answered.filter((f) => !fromUser(f.source)).map((f) => `${f.label || f.selector}${f.reusedFrom ? ` (reused from: ${squash(f.reusedFrom)})` : ''}`);
+  // A salary answered from the posting's own range is neither a rule nor a saved file: it gets its own check line.
+  const fromFiles = answered.filter((f) => !fromUser(f.source) && f.source !== 'posted').map((f) => `${f.label || f.selector}${f.reusedFrom ? ` (reused from: ${squash(f.reusedFrom)})` : ''}`);
   const unusual = [];
   if (plan.account || line.account) unusual.push('an account was created or used on this site');
   const reused = answered.filter((f) => !fromUser(f.source) && f.reusedFrom).map((f) => f.label || f.selector);
@@ -500,6 +501,9 @@ export function summaryLines({ plan, read, line = {} }) {
   if (demographic.length) unusual.push(`demographic boxes answered (values hidden): ${listOf(demographic)}`);
   const salary = answered.filter((f) => SALARY.test(String(f.label ?? '')) && !isProtectedQuestion(f.label)).map((f) => f.label);
   if (salary.length) unusual.push(`salary given: ${listOf(salary)}`);
+  // A salary answered from the posting's own range (no compensation target on file) is named on its own line.
+  const fromPosted = answered.filter((f) => f.source === 'posted').map((f) => f.label || f.selector);
+  if (fromPosted.length) unusual.push(`salary taken from the posted range (no compensation target on file): ${listOf(fromPosted)}`);
   const consents = fields.filter((f) => kindOf(f) === 'checkbox' && f.checked && CONSENT.test(String(f.label ?? ''))).map((f) => f.label || f.selector);
   const missing = (Array.isArray(line.missing) ? line.missing : String(line.missing ?? '').split(/\s+\/\s+/)).map((m) => squash(m)).filter(Boolean).slice(0, 3);
   return [
@@ -510,6 +514,7 @@ export function summaryLines({ plan, read, line = {} }) {
     `- letter: ${letter}`,
     `- answers from rules or your saved files: ${listOf(fromFiles)}`,
     `- answers from you: ${listOf(user)}`,
+    ...(fromPosted.length ? [`- check: answered from the posting's range (no pay target on file): ${listOf(fromPosted)}`] : []),
     `- unusual: ${unusual.length ? unusual.join('; ') : 'none'}`,
     `- consent boxes ticked: ${listOf(consents)}`,
     `- uploads: ${files.length ? files.map(cell).join(', ') : 'none'}`,

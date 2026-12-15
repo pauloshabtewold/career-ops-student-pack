@@ -37,6 +37,16 @@ import { dailyCountLine, likelyGhost, rankJobs } from '../lib/shared/job-rank.mj
 import { compScore, locationScore } from '../lib/shared/job-score.mjs';
 import { MIN_GROUP, earlyPart, freshnessPart, historyPart, isAggregator, likelihood, networkPart } from '../lib/shared/likelihood.mjs';
 import { holdDecision } from '../lib/shared/outreach-plan.mjs';
+import { reapplyHolds } from '../lib/shared/after-apply.mjs';
+
+// The after-apply store (after-apply.json in the data dir), or null when it is missing or unreadable.
+export const readStore = (dataDir) => {
+  try {
+    return JSON.parse(readFileSync(join(dataDir, 'after-apply.json'), 'utf8'));
+  } catch {
+    return null;
+  }
+};
 
 // Used only when config.rank.weights is empty; a configured map replaces it, so unlisted factors weigh nothing. All but
 // triage are score points on the 0-5 triage scale: age is the boost for a posting 3 days old or less, ghost the penalty
@@ -444,7 +454,9 @@ function rowOutcome(row, { closes, today, keyOf, rules, contacts, holdOnConnect,
 export const dailyCap = (config = {}) => Math.min(Number.isInteger(config.daily_target) ? config.daily_target : 10, effectiveLimits(config).values.submit_per_day);
 
 // jdText(url) returns the saved job text of a posting ('' when none), for the pay tie-break.
-export function rankQueue({ doc, config, today, actionRows = [], contactsText = '', connectionsText = '', applicationsText = '', sidecarText = '', n, spares = 0, jdText = () => '' }) {
+// reapply: the after-apply store's reapply cooldowns ([{ company, role, until }], lib/shared/after-apply.mjs reapplyHolds),
+// held like a recent rejection.
+export function rankQueue({ doc, config, today, actionRows = [], contactsText = '', connectionsText = '', applicationsText = '', sidecarText = '', n, spares = 0, jdText = () => '', reapply = [] }) {
   const { values: limits } = effectiveLimits(config);
   const pending = sectionRows(doc, 'Pending');
   const keyOf = keyOfFromConfig(config);
@@ -457,15 +469,16 @@ export function rankQueue({ doc, config, today, actionRows = [], contactsText = 
   const rules = blockRules({ config, pending, keyOf, history, submitted: submitCounts(actionRows, keyOf) });
   // A company the student set an explicit cap for is governed by that cap, not by the in-process hold. A big employer
   // (BIG_EMPLOYERS, plus rank.hold_exempt) is held per requisition: only rows with the same company and title.
-  const index = trackerIndex(parseTracker(applicationsText), { today, keyOf, exempt: new Set(rules.caps.keys()), holdExempt: config.rank?.hold_exempt ?? [] });
+  const index = trackerIndex(parseTracker(applicationsText), { today, keyOf, exempt: new Set(rules.caps.keys()), holdExempt: config.rank?.hold_exempt ?? [], reapply });
   const inProcess = index.inProcess;
   const reqHeld = (row) => Boolean(row.title && index.heldTitles?.get(`${keyOf(row.company)}|${normName(row.title)}`));
+  const cooling = (row) => Boolean(index.rejected.get(keyOf(row.company))?.reapply);
 
   const ctx = { closes, today, keyOf, rules, contacts, holdOnConnect, scoring };
   const scored = [];
   const counts = { held: 0, blocked: 0, closed: 0, untriaged: 0 };
   for (const { row } of pending) {
-    if (row.notes.has('triage') && reqHeld(row)) {
+    if ((row.notes.has('triage') && reqHeld(row)) || cooling(row)) {
       counts.held++;
       continue;
     }
@@ -512,6 +525,7 @@ async function main() {
     jdText: (url) => loadJd(paths.dataDir, url),
     n: flags.n ?? dailyCap(config),
     spares: flags.spares ?? 0,
+    reapply: reapplyHolds(readStore(paths.dataDir), today),
   });
   if (res.contactsMissing.length) {
     console.error(`rank-queue: contacts.tsv has no ${res.contactsMissing.join(' or ')} column for contacts_format status-notes; contact state ignored`);

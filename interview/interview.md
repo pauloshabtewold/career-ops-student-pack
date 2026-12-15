@@ -92,6 +92,8 @@ One batch for what forms ask for again and again. Reply rules: "all recommended"
 7. Resume variants. Does: names one resume per track with a page limit. (recommended) one page per track, because that is what recruiters read. The files themselves stay under the student's control.
 8. Priority companies, blacklist, dealbreakers and target employers. Does: ranks, hides or adds employers (dealbreakers are phrases such as "unpaid" or "on-site only outside my metros"). (recommended) none now, because Part B already added employers for your field; add them any time.
 
+Pay target, optional and unnumbered, so "all recommended" and "ok" skip it. Ask it once in the same batch: the hourly pay the student wants for an internship or co-op track, and the annual base salary for a new-grad track, only for the tracks they chose. Record it as `compensation` with `intern_hourly` (a number per hour) and `newgrad_annual` (a number per year); it is written to `compensation.target_range` in `config/profile.yml` and answers "desired salary" on forms. Left blank, a form's salary question is answered from the posting's own pay range when it shows one, and is flagged for review; otherwise it is asked.
+
 The eight EEO questions below are voluntary and usually not seen by the hiring team. They have no recommended value: "all recommended" and "ok" do not cover them. Each takes a value in the student's words or "decline", which is stored as the string `decline` and shown as "decline to self-identify". If any are left unanswered, ask for only those once, in the same reply to the student's answers.
 
 9. Gender. personal, no default. Does: fills the gender question on forms.

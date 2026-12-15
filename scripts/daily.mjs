@@ -54,6 +54,7 @@ import { outreachState } from './outreach-state.mjs';
 import { expireRows, expiredBySource, flaggedCount, recordExpired } from './flagged.mjs';
 import { recheckLine, weeklyRecheck } from './fail-audit.mjs';
 import { writeAtomic } from '../lib/tsv.mjs';
+import { outcomeSummary } from './outcome-report.mjs';
 
 const HOUR_MS = 3600000;
 const DAY_MS = 24 * HOUR_MS;
@@ -351,13 +352,16 @@ async function expireFlagged(dataDir, today, notes) {
   }
 }
 
-// The Sunday notes: Flagged rows expired this week by source, and the look-alike suggestions written that day.
+// The Sunday notes: Flagged rows expired this week by source, the look-alike suggestions written that day and the
+// outcome report's summary line (scripts/outcome-report.mjs outcomeSummary; none before the first applied row).
 export function sundayNotes(dataDir, today) {
   const notes = [];
   const bySrc = [...expiredBySource(dataDir, today)].sort((a, b) => b[1] - a[1]);
   notes.push(`flagged expired this week by source: ${bySrc.length ? bySrc.map(([src, n]) => `${src} ${n}`).join(', ') : 'none'}`);
   const names = [...readIf(join(dataDir, 'lookalike-suggestions.md')).matchAll(/^\d+\. ([^:\n]+):/gm)].map((m) => m[1].trim());
   notes.push(`look-alike companies: ${names.length} suggestion(s)${names.length ? ` (${names.slice(0, 3).join(', ')}); say which to add` : ''}`);
+  const outcomes = outcomeSummary({ dataDir, today });
+  if (outcomes) notes.push(outcomes);
   return notes;
 }
 

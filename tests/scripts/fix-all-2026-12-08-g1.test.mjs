@@ -183,7 +183,7 @@ test('DIF-029 reply-watch offers call times in the profile zone when the config 
     writeFileSync(input, JSON.stringify([{ id: 'm1', ts: '2026-12-03T14:00:00Z', from: 'Riley Sample <riley.sample@example.com>', subject: 'Re: hello', text: 'Happy to chat! Want to hop on a quick call next week?' }]));
     const headless = async () => ({ text: JSON.stringify({ drafts: [{ id: '1', subject: 'Re: thanks', body: 'Thank you so much for writing back. A short call next week would be great, and I can work around your schedule.' }] }) });
     const lines = [];
-    const code = await replyWatchMain(['poll', '--input', input, '--root', r.root, '--data-dir', r.data, '--today', '2026-12-03'], { say: (l) => lines.push(l), nowFn: () => new Date('2026-12-03T15:00:00Z'), headless });
+    const code = await replyWatchMain(['poll', '--input', input, '--root', r.root, '--data-dir', r.data, '--today', '2026-12-03'], { verify: false, say: (l) => lines.push(l), nowFn: () => new Date('2026-12-03T15:00:00Z'), headless });
     assert.equal(code, 0, lines.join('\n'));
     const batch = JSON.parse(readFileSync(join(r.data, 'batches', '2026-12-03-outreach-1.json'), 'utf8'));
     assert.match(batch.items[0].preview, /Times to offer \(America\/Los_Angeles\)/);
@@ -201,7 +201,7 @@ test('DIF-029 outreach-day schedules a recruiter email at 08:30 in the profile z
     const headless = async ({ prompt }) => ({ text: JSON.stringify({ drafts: [...prompt.matchAll(/- id (\d+): (linkedin|email) (\S+)/g)].map(([, id]) => ({ id, subject: 'State University student, Software Engineering Intern', body: 'I am a computer science student at State University, and I am applying for the Software Engineering Intern role, job id 4000001. Last summer at Example Labs I built a Python service that cut report time by 40 percent, and I would like to bring that kind of work to your team. Could you tell me what the team looks for in interns, or whether there is a good time for a short call this month?' })) }) });
     const paths = { root: r.root, dataDir: r.data, configDir: join(r.root, 'config'), packRoot: '' };
     const email = { resolveMx: async () => [{ exchange: 'mx.example.com', priority: 10 }], env: {} };
-    const res = await outreachDay({ paths, today: '2026-12-03', deps: { queue, headless, nowMs: Date.parse('2026-12-03T14:00:00Z'), email, lessons: '' }, say: () => {} });
+    const res = await outreachDay({ paths, today: '2026-12-03', deps: { verify: false, queue, headless, nowMs: Date.parse('2026-12-03T14:00:00Z'), email, lessons: '' }, say: () => {} });
     const riley = res.items.find((it) => it.target === 'Riley Sample');
     assert.ok(riley, JSON.stringify(res.items));
     assert.equal(riley.not_before, '2026-12-03T16:30:00.000Z', '08:30 Pacific, not 08:30 UTC');

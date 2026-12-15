@@ -41,9 +41,10 @@ import { emailNotBefore, jobIdOf, proposeTimes } from '../lib/shared/outreach-pl
 import { assembleEmail, assembleLinkedIn, contactNameProblem, draftPrompt, parseDrafts, signature, toneOf } from '../lib/shared/outreach-text.mjs';
 import { bouncedAddress, handoffKit, interviewSource, linkedinNotification, newMessages, prepBrief, reactionTo, replyEvent } from '../lib/shared/reply-watch.mjs';
 import { evaluate } from './budget.mjs';
-import { BOUNCES_FILE, splitName } from './email-address.mjs';
+import { BOUNCES_FILE, harvestSamples, splitName } from './email-address.mjs';
 import { guardSkip, linkedinGate } from './linkedin-guard.mjs';
 import { FOUND_FILE, appliedPostings, draftProblems, notAfterOf, readTemplates, recordStop, studentFacts } from './outreach-day.mjs';
+import { draftAgent, unsupportedFlag, verifyClaims } from './outreach-drafts.mjs';
 import { outreachState } from './outreach-state.mjs';
 import { trackerCompanies } from './inbox.mjs';
 import { append as appendLedger, runSource, zeroRow } from '../lib/usage-ledger.mjs';
@@ -153,7 +154,16 @@ async function draftReply({ who, kind, posting, ctx }) {
     }
     const subject = who.channel === 'email' ? d.subject || `Re: ${posting.title || who.company}`.slice(0, 60) : '';
     flags = draftProblems({ ...job, kind: item.kind }, { ...d, subject }, ctx).filter((f) => !/first email carries no link/.test(f));
-    if (!flags.length) return { job, draft: { ...d, subject }, flags };
+    if (flags.length) continue;
+    // The claim check outreach-drafts runs (verifyClaims) on the text as sent; unsupported claims get the second
+    // attempt, a failed check holds the reply.
+    if (!ctx.verify) return { job, draft: { ...d, subject }, flags };
+    const text = who.channel === 'email' ? assembleEmail({ first: first(who.name), body: d.body, sign: ctx.sign }) : assembleLinkedIn({ first: first(who.name), body: d.body });
+    const body = String(d.body ?? '');
+    const res = await ctx.verify({ contact: { name: who.name, company: who.company }, title: posting.title, replyText: who.text, draft: text, frame: text.split('\n').filter((l) => l.trim() && !body.includes(l.trim())) });
+    if (res.flag) return { job, flags: [res.flag] };
+    if (!res.claims.length) return { job, draft: { ...d, subject }, flags: [] };
+    flags = [unsupportedFlag(res.claims)];
   }
   return { job, flags };
 }
@@ -178,7 +188,11 @@ export async function poll({ paths, config, today, now, input, messages: given =
   const { cv, digest, candidate, facts } = studentFacts({ ...paths, configDir: paths.configDir ?? join(paths.root, 'config') });
   const studentName = String(candidate.full_name ?? '').trim() || (/^#\s+([^:\n]+)/m.exec(cv)?.[1].trim() ?? '');
   const sign = signature({ name: studentName, school: config.outreach?.school ?? '', linkedin: config.outreach?.linkedin_url ?? '' });
-  const ctx = { facts, sources: [cv, digest, ...Object.values(candidate).map(String)].join('\n'), sign, student: { name: studentName, school: config.outreach?.school ?? '' }, templates: deps.templates ?? readTemplates(paths.dataDir), styles: deps.styles ?? readStyles(paths.dataDir), agent: config.agent ?? 'claude', dataDir: paths.dataDir, today, source: deps.source ?? runSource(), root: paths.root, headless: deps.headless ?? runHeadless };
+  const ctx = { facts, sources: [cv, digest, ...Object.values(candidate).map(String)].join('\n'), sign, student: { name: studentName, school: config.outreach?.school ?? '' }, templates: deps.templates ?? readTemplates(paths.dataDir), styles: deps.styles ?? readStyles(paths.dataDir), agent: deps.agent ?? draftAgent(config, (l) => say(l.replace(/^outreach-drafts:/, 'reply-watch:'))), dataDir: paths.dataDir, today, source: deps.source ?? runSource(), root: paths.root, headless: deps.headless ?? runHeadless };
+  // Every reply draft that passes the rails goes through the claim check outreach-drafts runs (verifyClaims, the drafting
+  // agent: Claude at Sonnet, else codex). With an injected runner (deps.headless) and no deps.verify the
+  // check still runs, through that runner; only an explicit deps.verify of false (or null) turns it off.
+  ctx.verify = deps.verify === false || deps.verify === null ? null : deps.verify ? deps.verify : (v) => verifyClaims({ ...v, cv, digest, agent: ctx.agent, dataDir: paths.dataDir, root: paths.root, date: today, source: ctx.source, headless: ctx.headless });
   const applied = appliedPostings(paths.dataDir, actionRows);
   const appsFile = join(paths.dataDir, 'applications.md');
   const tracked = trackerCompanies(existsSync(appsFile) ? readFileSync(appsFile, 'utf8') : '');
@@ -188,6 +202,9 @@ export async function poll({ paths, config, today, now, input, messages: given =
   for (const m of fresh) {
     seen.add(m.key);
     const event = replyEvent(m);
+    // A real address in an inbox email (the sender line or a signature, next to a name, on an employer domain) is kept as
+    // a sample, so the domain's pattern can be learned without a manual sample.
+    if (event !== 'bounce' && m.channel !== 'linkedin' && !dryRun) await harvestSamples({ paths, text: `${m.from ?? ''}\n${m.text ?? ''}`, source: 'inbox', today, own: [candidate.email, config.outreach?.ping_address] });
     if (event === 'bounce') {
       const addr = bouncedAddress(m.text);
       if (addr && !dryRun) {

@@ -30,7 +30,8 @@
 // pending and done. Interviewer contacts never get the cold connect or opener outreach-state would propose.
 // An application follow-up reaches a batch only with an address the student sees: an email logged on the application's
 // apply rows, else a recruiter or hiring contact at the company in contacts.tsv (role and email columns) who has not
-// declined. A follow-up with neither is left out and listed under "needs an address"; --followup-to supplies one.
+// declined. A follow-up with neither goes as a LinkedIn message to a contact at the company who accepted the invite
+// (followupContact, draft only, approved like any item, and only while the outreach switch is on); one with none of these is left out and listed under "needs an address"; --followup-to supplies one.
 // Usage: outreach-drafts.mjs [--replies FILE] [--root R] [--data-dir D] [--today YYYY-MM-DD]
 //        outreach-drafts.mjs --followup-to <application url or company> <email>
 //   --replies: JSON [{ name, company, text, channel?, email?, subject? }] of incoming replies read from LinkedIn or Gmail.
@@ -53,7 +54,7 @@ import { resolveAgentPath } from '../lib/agent.mjs';
 import { isOn, leverOpts } from '../lib/levers.mjs';
 import { guidedFooter } from '../lib/next-step.mjs';
 import { readActiveStyles, readLessons, readStyles, recordStyles } from '../lib/outreach-lessons.mjs';
-import { closedStage, contactRecords, interviewerSet, isInterviewer, isAppFollowup, lower, readInterviewStore } from '../lib/outreach-state.mjs';
+import { closedStage, contactRecords, interviewerSet, inviteAccepted, isInterviewer, isAppFollowup, lower, readInterviewStore, releaseDaysOf } from '../lib/outreach-state.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { SECTION_ORDER, formatNotes, parsePipeline, sectionRows } from '../lib/pipeline-md.mjs';
 import { archiveMessage } from '../lib/thread-archive.mjs';
@@ -137,7 +138,7 @@ export function plainTitle(title) {
 
 // The value of each placeholder for one job; '' when the job has none (a person draft has no {title}).
 export function placeholderValues(job) {
-  const first = job.action !== 'application-follow-up' ? String(job.contact?.name ?? '').trim().split(/\s+/)[0] : '';
+  const first = job.action !== 'application-follow-up' || job.channel !== 'email' ? String(job.contact?.name ?? '').trim().split(/\s+/)[0] : '';
   const date = isoParts(job.application?.submitted);
   return {
     first_name: first,
@@ -332,7 +333,7 @@ export function applicationOpening(job) {
 // reader or their company, so a proper noun of the student's data keeps its capital.
 const lowerFirst = (t, job) => t.replace(/^(\p{Lu})(\p{Ll}+)(?![\p{L}'\u2019])(?!\s+\p{Lu})/u, (m, a, b) => (COMMON_WORDS.has(m.toLowerCase()) && !nameWords(`${job.contact?.name} ${job.contact?.company}`).includes(m.toLowerCase()) ? a.toLowerCase() + b : m));
 
-const greetingOf = (job) => (job.action === 'application-follow-up' ? 'Hello {company} hiring team,' : job.channel === 'email' ? 'Hello {first_name},' : 'Hi {first_name},');
+const greetingOf = (job) => (job.action === 'application-follow-up' && job.channel === 'email' ? 'Hello {company} hiring team,' : job.channel === 'email' ? 'Hello {first_name},' : 'Hi {first_name},');
 
 // fill: true fills the frame's placeholders only (the body comes in already filled).
 export function assembleDraft(body, job, { fill = false } = {}) {
@@ -614,6 +615,34 @@ function nameFlag(name) {
   return name.length > NAME_MAX ? `the contact name is over ${NAME_MAX} characters, ${held}` : '';
 }
 
+// The claim gate for drafts written outside this script: outreach-day.mjs (same-day openers, referral asks, recruiter
+// emails) and reply-watch.mjs (replies) send each draft that passed their own rails here, so every outreach draft gets
+// the same separate verifier call (verifyPrompt, parseVerdict, at most VERIFY_CALLS calls with one re-verify of a
+// malformed verdict). frame holds the lines code wrote into the message (greeting, sign-off, signature), passed as known
+// true. Returns { claims } (an empty list passes) or { flag } when the check failed or never answered in the required
+// JSON: the caller holds the draft, never sends it unchecked.
+// The agent is draftAgent's (Claude at the MID tier, Sonnet, when the claude CLI exists; else codex, said in one line by the
+// caller).
+export async function verifyClaims({ cv, digest = '', contact, title = '', replyText = '', draft, frame = [], known = [], agent = 'claude', dataDir, root = null, date, source, headless, feature = 'P4' }) {
+  const job = { action: 'connect', channel: 'linkedin', contact: { name: contact?.name ?? '', company: contact?.company ?? '' }, ...(title ? { application: { title } } : {}), ...(replyText ? { replyText } : {}) };
+  const facts = [...known, ...frame.filter((l) => String(l).trim()).map((l) => `Code writes this line into the message: "${String(l).trim()}"`)];
+  let roundTag = fenceTag();
+  for (let i = 0; i < VERIFY_CALLS; i += 1) {
+    let reply;
+    try {
+      reply = (await headless({ agent, prompt: verifyPrompt({ cv, digest, job, draft, known: facts, roundTag }), step: 'outreach-verify', feature, dataDir, date, source, root, timeoutMs: OUTREACH_CALL_TIMEOUT_MS })).text;
+    } catch (err) {
+      return { flag: `the claim check call failed (${String(err?.message ?? err).split('\n')[0]}), so the draft is held and never sent unchecked` };
+    }
+    const claims = parseVerdict(reply);
+    if (claims) return { claims };
+    roundTag = fenceTag();
+  }
+  return { flag: MALFORMED_FLAG };
+}
+
+export const unsupportedFlag = (claims) => claimsFlag(claims);
+
 async function draftOne(job, ctx) {
   const badName = nameFlag(String(job.contact?.name ?? ''));
   if (badName) return { ...job, text: '', flags: [badName] };
@@ -695,6 +724,29 @@ export function contactRoles(contactRows = []) {
 // Replies T6 sorts out of the AI step: none while T6 is off; with T6 on, the thanks and no replies.
 const sortedOut = (replies, t6On) => (t6On ? replies.map((r) => ({ ...r, kind: sortReply(r.text) })).filter((r) => r.kind !== 'needs-answer') : []);
 
+// An application follow-up with no address goes as a LinkedIn message to someone at the company who accepted the
+// student's invite (a contact record whose invite was taken and whose outreach is not closed, never an interviewer), the
+// most recently active first. null when there is none; the follow-up then stays under needs an address.
+export function followupContact(f, { records = [], interviewers = new Set(), nowMs = Date.now() } = {}) {
+  const at = records.filter((c) => lower(c.company) === lower(f.company) && c.name && inviteAccepted(c) && !closedStage(c, nowMs) && !isInterviewer(interviewers, c.name, c.company));
+  const last = (c) => Math.max(-Infinity, c.lastConnect ?? -Infinity, ...(c.accepts ?? []), ...(c.messages ?? []), ...(c.replies ?? []));
+  return at.sort((a, b) => last(b) - last(a))[0] ?? null;
+}
+
+// Application follow-ups already handled on LinkedIn: an application-follow-up LinkedIn item (its application field is
+// the application) that a send or pending row spent, so the follow-up is not drafted again.
+function linkedinFollowupsDone(dataDir, actionRows) {
+  const spent = new Set(actionRows.filter((r) => ['linkedin.message', 'linkedin.pending'].includes(r.action)).map((r) => `${detailValue(r.detail, 'batch')}#${detailValue(r.detail, 'item')}`));
+  const done = new Set();
+  for (const id of listBatches(dataDir)) {
+    const b = readBatch(dataDir, id);
+    (b?.items ?? []).forEach((it, i) => {
+      if (it.action === 'application-follow-up' && it.channel === 'linkedin' && it.application && spent.has(`${b.id}#${i + 1}`)) done.add(`${lower(it.company)}|${lower(it.application)}`);
+    });
+  }
+  return done;
+}
+
 // An email job's address and subject.
 const emailOf = (to, subject) => ({ channel: 'email', to: to ?? '', subject });
 
@@ -729,7 +781,10 @@ export function draftJobs({ due, followups, replies = [], t6On, noteSlots = 0, n
     const channel = r.channel === 'email' ? emailOf(r.email, `Re: ${r.subject ?? 'your message'}`) : { channel: 'linkedin' };
     jobs.push({ action: 'reply', contact: { name: r.name, company: r.company }, replyText: r.text, ...channel });
   }
-  for (const f of followups) jobs.push({ action: 'application-follow-up', contact: { name: 'Hiring team', company: f.company }, application: f, ...emailOf(f.email, `Following up on my application to ${f.company}`) });
+  for (const f of followups) {
+    if (!f.email && f.via) jobs.push({ action: 'application-follow-up', contact: { name: f.via.name, company: f.company }, application: f, channel: 'linkedin' });
+    else jobs.push({ action: 'application-follow-up', contact: { name: 'Hiring team', company: f.company }, application: f, ...emailOf(f.email, `Following up on my application to ${f.company}`) });
+  }
   return jobs;
 }
 
@@ -830,7 +885,7 @@ export function withStyle(job, styles, t5On = false) {
   const key = `${lower(job.contact?.name)}|${lower(job.contact?.company)}`;
   if (job.action === 'warm-opener') {
     if (t5Opener(job, t5On)) return job;
-    const pick = pickStyle({ key, assigned: styles.assigned, active: styles.active, all: STYLE_IDS, messaged: false });
+    const pick = pickStyle({ key, assigned: styles.assigned, active: styles.active, all: STYLE_IDS, messaged: false, explore: 0 });
     return { ...job, style: pick.style, ...(pick.isNew ? { newStyle: true } : {}) };
   }
   const stored = styles.assigned.get(key)?.style;
@@ -847,7 +902,9 @@ const itemOf = (d) => ({
   message: d.text,
   action: d.action,
   channel: d.channel ?? 'linkedin',
-  target: d.application?.target ?? d.contact.name,
+  // A LinkedIn follow-up goes to the contact; its application field names the application it follows up on.
+  target: d.channel === 'email' ? (d.application?.target ?? d.contact.name) : d.contact.name,
+  ...(d.application && d.channel !== 'email' ? { application: d.application.target } : {}),
   ...(d.channel === 'email' ? { to: d.to, subject: d.subject } : {}),
   ...(d.style ? { style: d.style } : {}),
 });
@@ -1023,7 +1080,7 @@ function waitingKeys(dataDir, actionRows, { today, followups = false }) {
     if (b?.kind !== 'outreach') continue;
     (b.items ?? []).forEach((it, i) => {
       const open = it.action === 'application-follow-up' ? followups && !b.approved : String(b.date ?? '') >= since && (!b.approved || approvedItem(actionRows, b.id, i + 1));
-      if (open) keys.add(`${lower(it.company)}|${lower(it.target)}`);
+      if (open) keys.add(`${lower(it.company)}|${lower(it.application ?? it.target)}`);
     });
   }
   return keys;
@@ -1044,13 +1101,21 @@ export async function outreachDrafts({ paths, today, replies = [], deps = {}, sa
   const t5On = t5Setting(paths.root, deps);
   const mode = config.switches?.outreach ?? 'on';
   for (const r of replies) if (r.name && r.company) archiveMessage(paths.dataDir, { name: r.name, company: r.company, direction: 'received', channel: r.channel ?? 'linkedin', text: r.text });
-  const state = deps.state ?? (await outreachState(paths.dataDir, nowMs));
+  const state = deps.state ?? (await outreachState(paths.dataDir, nowMs, { releaseDays: releaseDaysOf(config) }));
   const actionRows = await readActionLog(join(paths.dataDir, 'action-log.tsv'));
   const notes = noteBudget(config, actionRows, nowMs);
   const { rows: contactRows } = await readTsv(join(paths.dataDir, 'contacts.tsv'));
   const titles = jobTitles(paths.dataDir);
-  const resolved = (state.followups ?? []).map((f) => ({ ...f, title: f.title || titles.get(lower(f.target)) || '', email: f.email || followupAddress(f, { actionRows, contactRows, nowMs }) }));
-  const needsAddress = resolved.filter((f) => !f.email);
+  const linkedinDone = linkedinFollowupsDone(paths.dataDir, actionRows);
+  const resolved0 = (state.followups ?? []).filter((f) => !linkedinDone.has(`${lower(f.company)}|${lower(f.target)}`)).map((f) => ({ ...f, title: f.title || titles.get(lower(f.target)) || '', email: f.email || followupAddress(f, { actionRows, contactRows, nowMs }) }));
+  // A follow-up with no address goes as a LinkedIn message to an accepted contact at the company (followupContact);
+  // only one with neither stays under needs an address. That LinkedIn message goes to a person, so it is drafted only
+  // while the outreach switch is on, like every other LinkedIn draft; at off or drafts the follow-up stays under needs an
+  // address.
+  const followupInterviewers = interviewerSet({ contactRows, store: readInterviewStore(paths.dataDir) });
+  const records = contactRecords(contactRows, actionRows);
+  const resolved = resolved0.map((f) => (f.email || mode !== 'on' ? f : { ...f, via: followupContact(f, { records, interviewers: followupInterviewers, nowMs }) }));
+  const needsAddress = resolved.filter((f) => !f.email && !f.via);
   // Application follow-ups belong to the apply side: they are drafted and batched whatever the outreach switch says.
   // Contact outreach is batched only while the switch is on, goes to the drafts file at drafts, and is skipped at off.
   const roles = contactRoles(contactRows);
@@ -1070,7 +1135,7 @@ export async function outreachDrafts({ paths, today, replies = [], deps = {}, sa
   const candidate = readCandidate(paths);
   const cv = readCv(paths.root);
   const signature = signatureOf(candidate, cv);
-  const allJobs = [...contactJobs, ...draftJobs({ due: [], followups: resolved.filter((f) => f.email), t6On })].map((j) => ({ ...j, signature }));
+  const allJobs = [...contactJobs, ...draftJobs({ due: [], followups: resolved.filter((f) => f.email || f.via), t6On })].map((j) => ({ ...j, signature }));
   const styles = deps.styles ?? { assigned: readStyles(paths.dataDir), active: readActiveStyles(paths.dataDir) };
   const jobs = allJobs.filter((j) => !waiting.has(jobKey(j))).map((j) => withStyle(j, styles, t5On));
   const held = (mode === 'off' ? 0 : due.length - open.length) + allJobs.length - jobs.length;

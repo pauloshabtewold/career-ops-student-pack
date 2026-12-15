@@ -374,9 +374,10 @@ test('M-003-S14 due prints today: lines for items due today, offer deadlines wit
     'today: interview Northwind Robotics at 10:00',
     'today: offer Globex decide by 2026-12-11 (2 day(s))',
     'today: closing Tailspin Toys Data Intern closes today',
-    'today: stale New Co Applied 99 days',
     'today: replies 2',
   ]);
+  // A stale row left as a proposal is a weekly line, not a due-today item (rating v2, stale close-outs).
+  assert.ok(due.lines.some((l) => /^stale: New Co, Analyst looks stale \(Applied 99 days\)/.test(l)), due.lines.join('\n'));
   assert.deepEqual(due.statusChanges.map((c) => c.num), ['4']);
   const quiet = afterApply('due', { store: emptyStore(), nowMs, tz: TZ });
   assert.deepEqual(quiet.lines, ['after-apply: nothing due today']);

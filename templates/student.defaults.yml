@@ -173,6 +173,10 @@ outreach:
   school: ""
   warm_from: 11
   warm_to: 50
+  # Days a pending, unaccepted connection request holds its company before the next contact there may get one. 21 (the
+  # default) is when the request is withdrawn anyway; a lower value (7 or more) lets more people at one company be
+  # contacted at once, so only change it yourself, on purpose.
+  invite_release_days: 21
   linkedin_name: ""
   linkedin_url: ""
   email_finder_key_env: ""

@@ -57,7 +57,7 @@ test('a full day: connect with no note, recruiter email in the morning, one per 
   const lines = [];
   try {
     const h = fakeHeadless();
-    const res = await outreachDay({ paths, today: TODAY, deps: { queue, headless: h.fn, nowMs: NOW, email: mx, lessons: '' }, say: (l) => lines.push(l) });
+    const res = await outreachDay({ paths, today: TODAY, deps: { verify: false, queue, headless: h.fn, nowMs: NOW, email: mx, lessons: '' }, say: (l) => lines.push(l) });
     const byTarget = Object.fromEntries(res.items.map((it) => [it.target, it]));
     assert.equal(byTarget['Morgan Mock'].action, 'connect');
     assert.equal(byTarget['Morgan Mock'].message, '', 'connection requests carry no note');
@@ -89,7 +89,7 @@ test('same-day message to an accepted contact names the role but not the job id;
   ];
   const { r, paths } = setup({ contacts, actions, foundRows: [] });
   try {
-    const res = await outreachDay({ paths, today: TODAY, deps: { queue, headless: fakeHeadless().fn, nowMs: NOW, email: mx, lessons: '' }, say: () => {} });
+    const res = await outreachDay({ paths, today: TODAY, deps: { verify: false, queue, headless: fakeHeadless().fn, nowMs: NOW, email: mx, lessons: '' }, say: () => {} });
     const sameDay = res.items.find((it) => it.target === 'Avery Example');
     assert.equal(sameDay.action, 'same-day');
     assert.match(sameDay.message, /Software Engineering Intern/);
@@ -111,7 +111,7 @@ test('one reply is not enough for a referral ask: outreach-state needs two excha
   ];
   const { r, paths } = setup({ contacts, actions, foundRows: [] });
   try {
-    const res = await outreachDay({ paths, today: TODAY, deps: { queue, headless: fakeHeadless().fn, nowMs: NOW, email: mx, lessons: '' }, say: () => {} });
+    const res = await outreachDay({ paths, today: TODAY, deps: { verify: false, queue, headless: fakeHeadless().fn, nowMs: NOW, email: mx, lessons: '' }, say: () => {} });
     assert.equal(res.items.find((it) => it.target === 'Quinn Example' && it.action === 'referral-ask'), undefined, JSON.stringify(res.items.map((i) => [i.target, i.action])));
   } finally {
     r.cleanup();
@@ -122,14 +122,14 @@ test('a draft that invents facts or carries a link is asked for once more, then 
   const { r, paths } = setup();
   try {
     const h = fakeHeadless({ bad: true });
-    const res = await outreachDay({ paths, today: TODAY, deps: { queue, headless: h.fn, nowMs: NOW, email: mx, lessons: '' }, say: () => {} });
+    const res = await outreachDay({ paths, today: TODAY, deps: { verify: false, queue, headless: h.fn, nowMs: NOW, email: mx, lessons: '' }, say: () => {} });
     assert.equal(h.calls.length, 2, 'one repair call');
     assert.match(h.calls[1].prompt, /broke the rules/);
     assert.ok(res.items.find((it) => it.target === 'Riley Sample'), 'the repaired draft is batched');
     const always = async () => ({ text: JSON.stringify({ drafts: [{ id: '1', subject: 'Hi', body: 'I led a team of 12 at Globex Example.' }] }) });
     const { r: r2, paths: p2 } = setup();
     try {
-      const res2 = await outreachDay({ paths: p2, today: TODAY, deps: { queue, headless: always, nowMs: NOW, email: mx, lessons: '' }, say: () => {} });
+      const res2 = await outreachDay({ paths: p2, today: TODAY, deps: { verify: false, queue, headless: always, nowMs: NOW, email: mx, lessons: '' }, say: () => {} });
       assert.equal(res2.items.find((it) => it.target === 'Riley Sample'), undefined);
       assert.match(res2.flagged[0].flags.join(' '), /locked-fact|words/);
     } finally {
@@ -144,7 +144,7 @@ test('an address without a source is never used; a domain with no mail server is
   const rows = [{ company: 'Co1 Example', name: 'Riley Sample', headline: 'University Recruiter', email: 'riley@co1.example.com', email_source: '' }];
   const { r, paths } = setup({ foundRows: rows });
   try {
-    const res = await outreachDay({ paths, today: TODAY, deps: { queue, headless: fakeHeadless().fn, nowMs: NOW, email: mx, lessons: '' }, say: () => {} });
+    const res = await outreachDay({ paths, today: TODAY, deps: { verify: false, queue, headless: fakeHeadless().fn, nowMs: NOW, email: mx, lessons: '' }, say: () => {} });
     assert.equal(res.items.filter((it) => it.channel === 'email').length, 0);
     assert.equal(res.items.find((it) => it.target === 'Riley Sample')?.action, 'connect', 'the recruiter is reached on LinkedIn instead');
   } finally {
@@ -154,7 +154,7 @@ test('an address without a source is never used; a domain with no mail server is
   const { r: r2, paths: p2 } = setup({ foundRows: sourced });
   try {
     const noMx = { resolveMx: async () => { throw Object.assign(new Error('ENOTFOUND'), { code: 'ENOTFOUND' }); }, env: {} };
-    const res = await outreachDay({ paths: p2, today: TODAY, deps: { queue, headless: fakeHeadless().fn, nowMs: NOW, email: noMx, lessons: '' }, say: () => {} });
+    const res = await outreachDay({ paths: p2, today: TODAY, deps: { verify: false, queue, headless: fakeHeadless().fn, nowMs: NOW, email: noMx, lessons: '' }, say: () => {} });
     assert.equal(res.items.filter((it) => it.channel === 'email').length, 0);
   } finally {
     r2.cleanup();
@@ -171,7 +171,7 @@ test('a referral after applying drafts a code-written email asking the recruiter
     mkdirSync(join(r.data, 'batches'), { recursive: true });
     writeFileSync(join(r.data, 'batches', '2026-11-28-apply-1.json'), JSON.stringify({ id: '2026-11-28-apply-1', items: [{ company: 'Co3 Example', role: 'Software Engineering Intern', link: 'https://boards.greenhouse.io/co3/jobs/4012345' }] }));
     const h = fakeHeadless();
-    const res = await outreachDay({ paths, today: TODAY, deps: { queue: queue.slice(3), headless: h.fn, nowMs: NOW, email: mx, lessons: '' }, say: () => {} });
+    const res = await outreachDay({ paths, today: TODAY, deps: { verify: false, queue: queue.slice(3), headless: h.fn, nowMs: NOW, email: mx, lessons: '' }, say: () => {} });
     const link = res.items.find((it) => it.action === 'referral-link');
     assert.ok(link, JSON.stringify(res.items.map((i) => i.action)));
     assert.match(link.message, /job ID 4012345/);
@@ -197,7 +197,7 @@ test('planDay: connects split half today, half warm-up; warm-up stops once a wee
 test('outreach off drafts nothing', async () => {
   const { r, paths } = setup({ config: 'switches:\n  outreach: "off"\n' });
   try {
-    const res = await outreachDay({ paths, today: TODAY, deps: { queue, headless: async () => assert.fail('no call'), nowMs: NOW, email: mx }, say: () => {} });
+    const res = await outreachDay({ paths, today: TODAY, deps: { verify: false, queue, headless: async () => assert.fail('no call'), nowMs: NOW, email: mx }, say: () => {} });
     assert.equal(res.items.length, 0);
   } finally {
     r.cleanup();
@@ -223,7 +223,7 @@ test('templates: the prompt carries the template for each kind it drafts, and a 
     assert.equal(own.intro, DEFAULT_TEMPLATES.intro, 'other kinds keep the default');
     const seen = [];
     const fn = async (a) => { seen.push(a.prompt); return fakeHeadless().fn(a); };
-    await outreachDay({ paths, today: TODAY, deps: { queue, headless: fn, nowMs: NOW, email: mx, lessons: '' }, say: () => {} });
+    await outreachDay({ paths, today: TODAY, deps: { verify: false, queue, headless: fn, nowMs: NOW, email: mx, lessons: '' }, say: () => {} });
     assert.ok(seen.some((pr) => pr.includes('My own same-day shape')), 'outreach-day reads the templates file');
   } finally {
     r.cleanup();

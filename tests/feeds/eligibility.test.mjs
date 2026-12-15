@@ -48,7 +48,9 @@ test('M-003-S3 a title matching an exclude rule is dropped with a reason', () =>
 });
 
 test('M-003-S3 a title that is not early-career is dropped', () => {
-  const r = check({ title: 'Software Engineer II - Summer 2027' });
+  // Round 2 (2026-12-15): the title gate now applies only to rows that are not on an internship, co-op or new-grad list
+  // (it was checked with the default kind 'internship'), so the drop is checked on a row of another kind.
+  const r = check({ title: 'Software Engineer II - Summer 2027', kind: 'other' });
   assert.equal(r.ok, false);
   assert.ok(r.reason);
 });

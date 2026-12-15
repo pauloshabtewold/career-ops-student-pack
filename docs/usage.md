@@ -200,6 +200,7 @@ Codex: file upload through the Codex Chrome plugin is not verified yet; when an 
 - `linkedin_risk_ack`: the date you acknowledged the LinkedIn risk notice (`linkedin-guard.mjs ack --yes` writes it). Empty means no automated LinkedIn reads.
 - `school`: your school as LinkedIn shows it; alumni engineers are found by it.
 - `warm_from` and `warm_to` (11 and 50): the queue ranks whose companies get warm-up contacts.
+- `invite_release_days` (21): how many days a connection request that was not accepted keeps its company to itself. Until then no second person there gets a request; at 21 days the request is withdrawn anyway. A lower value (7 or more) frees the company sooner, which loosens the one-active-contact-per-company limit, so change it only by your own edit of `config/student.yml`. `outreach-day.mjs` and `budget.mjs` read the same value.
 - `connect_notes` (`"off"`): connection requests go with no note; `"on"` brings back notes under the free-note limit.
 - `linkedin_name` and `linkedin_url`: your LinkedIn name and profile URL; the URL is the one link in an email signature.
 - `email_finder_key_env`: the name of an environment variable that holds an email finder key (only the name is stored, never the key). Without it no verifier runs and only sourced or two-sample pattern addresses are used.

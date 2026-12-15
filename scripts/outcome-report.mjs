@@ -16,15 +16,40 @@ import { isMain, parseArgs, runCli } from '../lib/args.mjs';
 import { createClock } from '../lib/clock.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { trackerRows } from './after-apply.mjs';
-import { outcomeRows, rateBy, refit, reportLines, verdict } from '../lib/shared/outcome-stats.mjs';
+import { MIN_GROUP } from '../lib/reply-rates.mjs';
+import { VERDICT_MIN, outcomeRows, rateBy, refit, reportLines, verdict } from '../lib/shared/outcome-stats.mjs';
+
+const readRows = (dataDir, today) => {
+  const logFile = join(dataDir, 'status-log.tsv');
+  return outcomeRows(trackerRows(dataDir), existsSync(logFile) ? readFileSync(logFile, 'utf8') : '', today);
+};
+
+/**
+ * outcomeSummary({ dataDir, today }) -> one digest line for the Sunday notes: applied and interviewed counts, the source
+ * with the best interview rate among sources with MIN_GROUP or more applications, and the verdict (or how many outcomes
+ * it still needs). Empty string when no row has been applied.
+ */
+export function outcomeSummary({ dataDir, today }) {
+  const rows = readRows(dataDir, today);
+  if (!rows.length) return '';
+  const interviewed = rows.filter((r) => r.interviewed).length;
+  const pct = (x) => `${Math.round(x * 100)}%`;
+  const best = rateBy(rows, 'source').filter((g) => g.value !== 'unknown' && g.applied >= MIN_GROUP).sort((a, b) => b.rate - a.rate)[0];
+  const v = verdict(rows);
+  return [
+    `outcome report: ${rows.length} applied, ${interviewed} interviewed (${pct(interviewed / rows.length)})`,
+    best ? `best source ${best.value} (${best.interviewed} of ${best.applied})` : '',
+    v.predicts === null ? `scores vs interviews: not enough outcomes (${v.n} of ${VERDICT_MIN})` : `your scores predict interviews: ${v.predicts ? 'yes' : 'no'}`,
+    'say "outcome report" for the full table',
+  ].filter(Boolean).join('; ');
+}
 
 export async function main(argv = process.argv.slice(2), deps = {}) {
   const { flags } = parseArgs(argv, { flags: { refit: 'boolean' } });
   const paths = resolvePaths({ root: flags.root, dataDir: flags.dataDir });
   const say = deps.say ?? ((l) => console.log(l));
   const today = flags.today ?? createClock({}).today();
-  const logFile = join(paths.dataDir, 'status-log.tsv');
-  const rows = outcomeRows(trackerRows(paths.dataDir), existsSync(logFile) ? readFileSync(logFile, 'utf8') : '', today);
+  const rows = readRows(paths.dataDir, today);
   const refitResult = flags.refit ? refit(rows) : undefined;
   if (flags.json) say(JSON.stringify({ rows: rows.length, bySource: rateBy(rows, 'source'), byBand: rateBy(rows, 'band'), byAge: rateBy(rows, 'age'), byVariant: rateBy(rows, 'variant'), verdict: verdict(rows), ...(flags.refit ? { refit: refitResult } : {}) }));
   else for (const l of reportLines(rows, { refitResult, verdictLine: true })) say(l);

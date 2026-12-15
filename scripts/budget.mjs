@@ -38,7 +38,7 @@ import { loadMerged } from '../lib/presets.mjs';
 import { LOG_HEADER, appendAction, readActionLog, detailValue } from '../lib/action-log.mjs';
 import { withLock } from '../lib/dir-lock.mjs';
 import { readBatch } from '../lib/batch-file.mjs';
-import { FOLLOWUP_MAX_DAYS, FOLLOWUP_MIN_DAYS, closedStage, contactRecords, isAppFollowup, isMessage, isNudge, lower, withPendingSends } from '../lib/outreach-state.mjs';
+import { FOLLOWUP_MAX_DAYS, FOLLOWUP_MIN_DAYS, contactRecords, holdsCompany, isAppFollowup, isMessage, isNudge, lower, releaseDaysOf, withPendingSends } from '../lib/outreach-state.mjs';
 import { appendTsv, escapeCell, readTsv } from '../lib/tsv.mjs';
 import { companyKey } from '../lib/company-key.mjs';
 import { ackGiven, guardMode, guardRefusal } from '../lib/shared/linkedin-guard.mjs';
@@ -356,12 +356,13 @@ function hygieneRefusal(ctx, action) {
 }
 
 // A contact is active from the first send on either channel, or a contacts.tsv connect row, until closedStage() from
-// lib/outreach-state.mjs ends them. Each contact is built from their contacts.tsv rows and action-log rows together, so an
+// lib/outreach-state.mjs ends them or their invite has been pending outreach.invite_release_days (holdsCompany with
+// releaseDaysOf(config), the value outreach-day's planner reads too). Each contact is built from their contacts.tsv rows and action-log rows together, so an
 // invite or accept recorded only in the sheet counts here too.
 // The limit counts per channel: an email contact never holds the company's LinkedIn slot, and the reverse. A contacts.tsv
 // connect row is a LinkedIn contact.
 const channelOf = (action) => (action === 'gmail.send' ? 'email' : 'linkedin');
-function activeCompanyRefusal({ action, args, L, rows, contacts, nowMs, refuse, interviewer }) {
+function activeCompanyRefusal({ action, args, config, L, rows, contacts, nowMs, refuse, interviewer }) {
   if (!args.company || interviewer) return null;
   const atCompany = (r) => lower(r.company) === lower(args.company);
   const channel = channelOf(action);
@@ -371,7 +372,7 @@ function activeCompanyRefusal({ action, args, L, rows, contacts, nowMs, refuse, 
   const others = [...new Map(names.filter(Boolean).map((t) => [lower(t), t])).entries()].filter(([k]) => k !== lower(args.target)).map(([, t]) => t);
   const open = (t) => {
     const [contact] = contactRecords(personSheet(contacts, t, args.company), personRows(rows, t, args.company));
-    return contact && !closedStage(contact, nowMs, { inviteWithdrawDays: L.invite_withdraw_days, nudgeAfterDays: L.nudge_min_days });
+    return contact && holdsCompany(contact, nowMs, { inviteWithdrawDays: L.invite_withdraw_days, nudgeAfterDays: L.nudge_min_days, releaseDays: releaseDaysOf(config) });
   };
   const active = others.filter(open);
   return active.length >= L.contacts_active_per_company ? refuse(`${args.company} already has an active contact (${active[0]}) on ${channel}; one per channel at a time`, { unlogged: true }) : null;

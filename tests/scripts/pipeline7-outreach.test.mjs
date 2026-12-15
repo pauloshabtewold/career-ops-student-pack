@@ -115,7 +115,7 @@ test('M-013-AC8 a company gets at most 2 contact-search reads a local day; a thi
 });
 
 // M-013-S2 / AC2
-test('M-013-AC2 the pack never narrows outreach styles, even with a clear leader after three weeks and 40 contacts each', async () => {
+test('M-013-AC2 the pack never removes a style for good: with a clear leader after three weeks and 40 contacts each the loser rotates back to the pool', async () => {
   const r = makeRoot();
   try {
     mkdirSync(join(r.data, 'outreach'), { recursive: true });
@@ -135,11 +135,13 @@ test('M-013-AC2 the pack never narrows outreach styles, even with a clear leader
     }
     r.write(`data/${STYLES_FILE}`, `${ledger.join('\n')}\n`);
     const res = await weeklyLessons({ dataDir: r.data, root: r.root, today: '2026-11-22', agent: 'claude', actionRows, contactRows: [], headless: async () => assert.fail('no thread: no model call') });
-    assert.deepEqual(readActiveStyles(r.data), [...STYLE_IDS]);
     const state = JSON.parse(r.read(`data/${STATE_FILE}`));
-    assert.deepEqual(state.styles.active, [...STYLE_IDS]);
-    assert.equal(state.styles.metric, null);
-    assert.match(res.line, /styles are never narrowed automatically/);
+    // warm-direct (30/40 replied) beats short-call (1/40); short-call is not retired, so it can enter again later.
+    assert.deepEqual(state.styles.retired, [], 'no style is removed for good');
+    assert.deepEqual(state.styles.active, ['warm-direct', 'long-rapport'], 'the winner stays, the next style enters');
+    assert.deepEqual(readActiveStyles(r.data), ['warm-direct', 'long-rapport']);
+    assert.equal(state.styles.metric, 'reply-accepted');
+    assert.match(res.line, /warm-direct beat short-call on reply rate of accepted contacts \(75% vs 3%\); short-call goes back to the pool; long-rapport enters/);
   } finally {
     r.cleanup();
   }

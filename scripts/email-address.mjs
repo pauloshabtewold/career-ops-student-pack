@@ -17,7 +17,7 @@ import { UsageError, isMain, parseArgs, runCli } from '../lib/args.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { appendTsv, readTsv } from '../lib/tsv.mjs';
-import { SOURCES, chooseAddress, domainOf, finderSamples, finderVerify, isEmail, mxCheck, patternOf, patternWatch } from '../lib/shared/email-address.mjs';
+import { SOURCES, chooseAddress, domainOf, finderSamples, finderVerify, isEmail, mxCheck, patternOf, patternWatch, samplesFromText } from '../lib/shared/email-address.mjs';
 
 export const SAMPLES_FILE = join('outreach', 'email-samples.tsv');
 export const BOUNCES_FILE = join('outreach', 'bounces.tsv');
@@ -69,6 +69,10 @@ export async function resolveEmail({ paths, config = {}, name, domain, sourced =
   const key = noFinder || sourced.length ? '' : finderKey(config, env);
   const { rows: sampleRows } = await readTsv(join(paths.dataDir, SAMPLES_FILE));
   let samples = sampleRows.filter((r) => domainOf(r.email) === d);
+  // A harvested address printed next to this contact's own name (in a posting, on a company page or in the inbox) is
+  // their sourced address, not a pattern.
+  const own = samples.filter((r) => ['posting', 'company-page', 'inbox'].includes(r.source) && String(r.first).toLowerCase() === contact.first.toLowerCase() && String(r.last).toLowerCase() === contact.last.toLowerCase()).map((r) => ({ email: r.email, source: r.source }));
+  if (own.length) sourced = [...sourced, ...own];
   const found = key ? await cachedFinder(paths.dataDir, d, now, () => finderSamples(d, { key, fetchFn })) : null;
   if (found) samples = [...samples, ...found];
   const direct = found?.find((s) => s.first.toLowerCase() === contact.first.toLowerCase() && s.last.toLowerCase() === contact.last.toLowerCase());
@@ -85,6 +89,24 @@ export async function resolveEmail({ paths, config = {}, name, domain, sourced =
   const watch = patternWatch({ domain: d, pattern: first.pattern, sends, bounces, nowMs: now.getTime() });
   const verify = key ? await finderVerify(first.email, { key, fetchFn }) : null;
   return chooseAddress({ contact, domain: d, sourced: allSourced, samples, mx, verify, watch });
+}
+
+/**
+ * harvestSamples({ paths, text, source, url, domain, today }) -> rows added. Real addresses printed next to a person's name
+ * in text already read (a posting, a company page, an inbox message; shared samplesFromText) are appended to
+ * outreach/email-samples.tsv once each, so a domain's pattern can be learned from them without a manual sample.
+ */
+// own: the user's own addresses (profile email, ping address), never kept as a sample: quoted in a reply on an employer or
+// school domain, they would teach that domain the user's own name.
+export async function harvestSamples({ paths, text, source, url = '', domain = '', today, own = [] }) {
+  const mine = new Set(own.map((e) => String(e ?? '').trim().toLowerCase()).filter(Boolean));
+  const found = samplesFromText(text, { source, url, domain }).filter((r) => !mine.has(String(r.email).toLowerCase()));
+  if (!found.length) return 0;
+  const { rows } = await readTsv(join(paths.dataDir, SAMPLES_FILE));
+  const known = new Set(rows.map((r) => String(r.email).toLowerCase()));
+  const fresh = found.filter((r) => !known.has(r.email)).map((r) => ({ ...r, added: today ?? new Date().toISOString().slice(0, 10) }));
+  if (fresh.length) await appendTsv(join(paths.dataDir, SAMPLES_FILE), SAMPLE_HEADER, fresh);
+  return fresh.length;
 }
 
 async function cmdResolve({ paths, config, flags, deps, say }) {

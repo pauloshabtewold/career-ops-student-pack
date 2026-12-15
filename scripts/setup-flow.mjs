@@ -9,8 +9,11 @@
 // with the Next/Type/Why block.
 // A sign-in the student skipped (interview Part A allows "skip" for each; recorded as skipped in
 // data/interview-answers.json, or later with --skip-signin) counts as settled, so setup can still complete.
+// Once the schedule step is done it asks, once, for the class timetable; --classes "Mon Wed 10:00-11:15; Tue Thu 1-2:30pm"
+// seeds after_apply.interview_days, interview_hours and oa_hours around it (lib/shared/after-apply.mjs
+// scheduleFromClasses), only for the keys config/student.yml does not set yet.
 // Usage: setup-flow.mjs [--browser-ready] [--signed-in LinkedIn,Gmail,Handshake] [--skip-signin Handshake] [--slot-cmd CMD]
-//        [--root R] [--data-dir D] [--today D]
+//        [--classes "TIMETABLE"] [--root R] [--data-dir D] [--today D]
 // Exit 0 always; the block says what is next.
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -28,6 +31,8 @@ import { bankFromCv } from '../lib/shared/bullet-bank.mjs';
 import { fillCheck } from '../lib/shared/fill-check.mjs';
 import { append, zeroRow } from '../lib/usage-ledger.mjs';
 import { LINKEDIN_ACK_LINE, ackGiven } from '../lib/shared/linkedin-guard.mjs';
+import { scheduleFromClasses } from '../lib/shared/after-apply.mjs';
+import * as yaml from 'js-yaml';
 
 export const STATE_FILE = 'setup-state.json';
 export const CACHE_FILE = '.profile-cache.json';
@@ -170,6 +175,54 @@ export function schoolAsk({ config, root, state, today, say }) {
   return true;
 }
 
+// The after_apply keys the student's own config/student.yml sets (a default never counts as set).
+function ownAfterApply(root) {
+  try {
+    const file = join(resolvePaths({ root }).configDir, 'student.yml');
+    const doc = existsSync(file) ? yaml.load(readFileSync(file, 'utf8')) : null;
+    return doc?.after_apply && typeof doc.after_apply === 'object' ? doc.after_apply : {};
+  } catch {
+    return {};
+  }
+}
+const CLASS_KEYS = ['interview_days', 'interview_hours', 'oa_hours'];
+
+/**
+ * seedClassSchedule({ root, text, say }) -> the keys written. Reads the timetable with scheduleFromClasses and writes each
+ * of after_apply.interview_days, interview_hours and oa_hours the student's config does not set yet; a key already set
+ * is kept (settings changes it).
+ */
+export function seedClassSchedule({ root, text, say }) {
+  const plan = scheduleFromClasses(text);
+  if (!plan) {
+    say('setup: no day with a class time found; write it like "Mon Wed 10:00-11:15; Tue Thu 1-2:30pm"');
+    return [];
+  }
+  const own = ownAfterApply(root);
+  const written = [];
+  for (const key of CLASS_KEYS) {
+    if (!plan[key] || own[key] !== undefined) continue;
+    writeConfigKey({ root }, `after_apply.${key}`, plan[key]);
+    written.push(`${key} ${plan[key].join(', ')}`);
+  }
+  say(written.length ? `setup: from your ${plan.classes} class time(s): ${written.join('; ')}` : 'setup: your interview and OA hours are already set, or no free window was found; nothing changed');
+  return written;
+}
+
+/**
+ * classScheduleAsk({ config, root, state, today, say }) -> whether it asked. One optional question for the class
+ * timetable, so interview slots and OA blocks avoid classes, then state.classes_asked=<today>; nothing when the student's
+ * config already sets interview_hours and oa_hours or the question was asked before.
+ */
+export function classScheduleAsk({ config, root, state, today, say }) {
+  if (!config || state.classes_asked) return false;
+  const own = ownAfterApply(root);
+  if (own.interview_hours !== undefined && own.oa_hours !== undefined) return false;
+  say('setup: when are your classes? Interview times and OA work blocks are then offered around them; optional, say them or skip. Type: node student/scripts/setup-flow.mjs --classes "Mon Wed 10:00-11:15; Tue Thu 1-2:30pm"');
+  state.classes_asked = today;
+  return true;
+}
+
 function defaultDeps({ paths, config }) {
   return {
     buildResume: async ({ cvFile, outDir }) => (await import('./build-resume.mjs')).buildResume({ root: paths.root, cvFile, outDir, config }),
@@ -240,6 +293,7 @@ export async function setupFlow({ paths: given, flags = {}, today, deps = {} }) 
     writeConfigKey({ root: paths.root }, 'browser.slot_cmd', slot);
     say('setup: browser slot command saved to config/student.yml');
   }
+  if (config && String(flags.classes ?? '').trim()) seedClassSchedule({ root: paths.root, text: flags.classes, say });
 
   // New pack permissions merge into an existing .claude/settings.local.json, keeping every entry the student has there
   // (setup.mjs writes a missing file).
@@ -303,12 +357,14 @@ export async function setupFlow({ paths: given, flags = {}, today, deps = {} }) 
         // this, setup never completes and every session start repeats the SETUP line.
         if (config?.automation !== 'manual') return false;
         say('setup: automation is manual, so no schedule is installed; runs happen when you ask in a session');
+        classScheduleAsk({ config, root: paths.root, state, today, say });
         return true;
       }
       const reach = await recordChromeReach(paths.root);
       if (reach) say(reach);
       findingGatesAsk({ config, root: paths.root, today, say });
       schoolAsk({ config, root: paths.root, state, today, say });
+      classScheduleAsk({ config, root: paths.root, state, today, say });
       return true;
     }],
   ];
@@ -340,7 +396,7 @@ export async function setupFlow({ paths: given, flags = {}, today, deps = {} }) 
 }
 
 async function main() {
-  const { flags } = parseArgs(process.argv.slice(2), { flags: { 'browser-ready': 'boolean', 'signed-in': 'string', 'skip-signin': 'string', 'slot-cmd': 'string' } });
+  const { flags } = parseArgs(process.argv.slice(2), { flags: { 'browser-ready': 'boolean', 'signed-in': 'string', 'skip-signin': 'string', 'slot-cmd': 'string', classes: 'string' } });
   const paths = resolvePaths({ root: flags.root, dataDir: flags.dataDir });
   const today = createClock({ today: flags.today }).today();
   await setupFlow({ paths, flags, today });

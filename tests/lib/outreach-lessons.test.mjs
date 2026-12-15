@@ -172,8 +172,10 @@ function styledFixture(r, replied = { 'warm-direct': 8, 'short-call': 1, 'long-r
 const stateOf = (r) => JSON.parse(r.read(`data/${STATE_FILE}`));
 
 // M-002-S3
-// PD-013: style auto-narrowing is off in the pack, so every style stays active whatever its reply rate.
-test('M-002-S3-gprg a styles ledger adds a Styles section before Lessons, keeps every style active and adds a styles summary; readLessons stays lessons only', async () => {
+// Round 2 replaces PD-013 (every style active) with a two-arm tournament: two styles are active at a time, the winner on
+// reply rate stays and the loser returns to the waiting pool for a later turn; no style is ever removed for good for one
+// student.
+test('M-002-S3-gprg a styles ledger adds a Styles section before Lessons, runs a two-arm test and adds a styles summary; readLessons stays lessons only', async () => {
   const r = makeRoot();
   try {
     const { actionRows, contactRows } = styledFixture(r);
@@ -183,26 +185,27 @@ test('M-002-S3-gprg a styles ledger adds a Styles section before Lessons, keeps 
     assert.equal(calls.length, 0, 'no thread: no model call');
     const text = r.read(`data/${LESSONS_FILE}`);
     assert.ok(text.indexOf('## Styles') >= 0 && text.indexOf('## Styles') < text.indexOf('## Lessons'), text);
-    assert.match(text, /^- short-call: 15 reached, 1 replied \(7%\), 0 asked, 0 referred \(0%\); active$/m);
-    assert.match(text, /^- warm-direct: 15 reached, 8 replied \(53%\), 0 asked, 0 referred \(0%\); active$/m);
+    assert.match(text, /^- short-call: 15 reached, 15 accepted, 1 replied \(7% of accepted\), 0 asked, 0 referred \(0%\); in test$/m);
+    assert.match(text, /^- warm-direct: 15 reached, 15 accepted, 8 replied \(53% of accepted\), 0 asked, 0 referred \(0%\); in test$/m);
+    assert.match(text, /^- long-rapport: .*; waiting$/m, 'a style outside the two arms waits its turn');
     assert.equal(readLessons(r.data), '- Keep openers short.', 'no style line reaches the drafting prompt');
-    assert.deepEqual(stateOf(r).styles, { active: [...STYLE_IDS], decided: SUNDAY, metric: null });
-    assert.deepEqual(readActiveStyles(r.data), [...STYLE_IDS]);
-    assert.match(res.line, /; styles: all 4 in rotation; styles are never narrowed automatically \(contacts per style: warm-direct 15\/30, short-call 15\/30, long-rapport 15\/30, common-ground 15\/30\)$/);
+    assert.deepEqual(stateOf(r).styles, { active: STYLE_IDS.slice(0, 2), retired: [], decided: SUNDAY, metric: null });
+    assert.deepEqual(readActiveStyles(r.data), STYLE_IDS.slice(0, 2));
+    assert.match(res.line, /; styles: test warm-direct vs short-call; it decides at 30 accepted contacts per arm and 21 days \(warm-direct 15\/30, short-call 15\/30\)$/);
   } finally {
     r.cleanup();
   }
 });
 
 // M-002-S3: before 21 days the summary says narrowing waits and every style stays in rotation.
-test('M-002-S3-gprg before three weeks the styles summary keeps all four styles and counts contacts per style', async () => {
+test('M-002-S3-gprg before three weeks the styles summary keeps the two arms and counts accepted contacts per arm', async () => {
   const r = makeRoot();
   try {
     mkdirSync(join(r.data, 'outreach'), { recursive: true });
     r.write(`data/${STYLES_FILE}`, 'date\tname\tcompany\tstyle\n2026-11-15\tAvery Example\tCo1 Example\tcommon-ground\n');
     const res = await run(r, { headless: fakeHeadless().headless, actionRows: [act('linkedin.message', 'Avery Example', 'Co1 Example', '2026-11-16')] });
-    assert.match(res.line, /; styles: all 4 in rotation; styles are never narrowed automatically \(contacts per style: warm-direct 0\/30, short-call 0\/30, long-rapport 0\/30, common-ground 1\/30\)$/);
-    assert.deepEqual(stateOf(r).styles.active, [...STYLE_IDS]);
+    assert.match(res.line, /; styles: test warm-direct vs short-call; it decides at 30 accepted contacts per arm and 21 days \(warm-direct 0\/30, short-call 0\/30; 14 day\(s\) left\)$/);
+    assert.deepEqual(stateOf(r).styles.active, STYLE_IDS.slice(0, 2));
     assert.equal(stateOf(r).styles.metric, null);
   } finally {
     r.cleanup();
@@ -210,14 +213,14 @@ test('M-002-S3-gprg before three weeks the styles summary keeps all four styles 
 });
 
 // M-002-S7
-test('M-002-S7-gprg a missing or unparsable state keeps all styles; the lever off scores nothing; no ledger writes no styles; unknown styles are skipped', async () => {
+test('M-002-S7-gprg a missing or unparsable state starts the first two styles; the lever off scores nothing; no ledger writes no styles; unknown styles are skipped', async () => {
   const r = makeRoot();
   try {
-    assert.deepEqual(readActiveStyles(r.data), [...STYLE_IDS], 'no state file');
+    assert.deepEqual(readActiveStyles(r.data), STYLE_IDS.slice(0, 2), 'no state file');
     r.write(`data/${STATE_FILE}`, '{not json');
-    assert.deepEqual(readActiveStyles(r.data), [...STYLE_IDS], 'unparsable state file');
+    assert.deepEqual(readActiveStyles(r.data), STYLE_IDS.slice(0, 2), 'unparsable state file');
     r.write(`data/${STATE_FILE}`, JSON.stringify({ styles: { active: ['retired-style'] } }));
-    assert.deepEqual(readActiveStyles(r.data), [...STYLE_IDS], 'no known id saved');
+    assert.deepEqual(readActiveStyles(r.data), STYLE_IDS.slice(0, 2), 'no known id saved');
 
     const noLedger = await run(r, { headless: fakeHeadless().headless });
     assert.doesNotMatch(noLedger.line, /styles:/);
@@ -247,7 +250,7 @@ test('M-002-S7-gprg a missing or unparsable state keeps all styles; the lever of
       const res = await run(off, { headless: fakeHeadless().headless });
       assert.equal(res.ran, false);
       assert.equal(off.read(`data/${STATE_FILE}`), saved, 'the saved active set is untouched');
-      assert.deepEqual(readActiveStyles(off.data), ['warm-direct']);
+      assert.deepEqual(readActiveStyles(off.data), ['warm-direct', 'short-call'], 'the saved arm stays first; the pair is filled to two arms');
     } finally {
       off.cleanup();
     }

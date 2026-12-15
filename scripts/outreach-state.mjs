@@ -14,7 +14,7 @@ import { createClock } from '../lib/clock.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { companyKey } from '../lib/company-key.mjs';
 import { readStyles } from '../lib/outreach-lessons.mjs';
-import { contactRecords, followupsDue, lastChannel, lower, nextAction, oneActivePerCompany, weeklySentBy, withPendingSends } from '../lib/outreach-state.mjs';
+import { INVITE_RELEASE_DAYS, contactRecords, followupsDue, lastChannel, lower, nextAction, oneActivePerCompany, releaseDaysOf, weeklySentBy, withPendingSends } from '../lib/outreach-state.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { parsePipeline, sectionRows } from '../lib/pipeline-md.mjs';
 import { archiveMessage } from '../lib/thread-archive.mjs';
@@ -30,8 +30,9 @@ const readIf = (f) => (existsSync(f) ? readFileSync(f, 'utf8') : '');
 // most one opener per company, none while another contact there is active), the application follow-ups due and the
 // weekly sent counts. A contact follow-up carries the channel (and address) of the contact's last message. Each due entry
 // carries the contact's conversation style ('' when none), and a styled contact's referral bar is its style's.
-// styles (readStyles of the data folder by default) lets a test pass the ledger.
-export async function outreachState(dataDir, now, { styles = readStyles(dataDir) } = {}) {
+// styles (readStyles of the data folder by default) lets a test pass the ledger. releaseDays is
+// outreach.invite_release_days (releaseDaysOf); a caller holding the config passes it.
+export async function outreachState(dataDir, now, { styles = readStyles(dataDir), releaseDays = INVITE_RELEASE_DAYS } = {}) {
   // A Date or epoch milliseconds.
   const nowMs = Number(now);
   // An unconfirmed gmail.pending counts as its email, so a contact with a pending first email gets no second opener.
@@ -44,7 +45,7 @@ export async function outreachState(dataDir, now, { styles = readStyles(dataDir)
     .filter((d) => !['stop', 'wait'].includes(d.action))
     // A follow-up and a referral ask go out on the channel of the contact's last message (lib/outreach-state.mjs lastChannel).
     .map((d) => (d.action === 'follow-up' || d.action === 'referral-ask' ? { ...d, ...lastChannel(actions, d.name, d.company) } : d));
-  return { due: oneActivePerCompany(all, contacts, nowMs), followups: followupsDue(actions, nowMs), weekly: weeklySentBy(actions, nowMs) };
+  return { due: oneActivePerCompany(all, contacts, nowMs, { releaseDays }), followups: followupsDue(actions, nowMs), weekly: weeklySentBy(actions, nowMs) };
 }
 
 function archive(paths, flags) {
@@ -72,7 +73,7 @@ async function main() {
   if (command === 'archive') return archive(paths, flags);
   const config = await loadStudentConfig({ root: paths.root }).catch(() => null);
   const nowMs = createClock({ today: flags.today, timezone: config?.timezone }).now().getTime();
-  const st = await outreachState(paths.dataDir, nowMs);
+  const st = await outreachState(paths.dataDir, nowMs, { releaseDays: releaseDaysOf(config) });
   if (command === 'weekly') {
     const w = st.weekly;
     console.log(flags.json ? JSON.stringify(w) : `outreach this week: ${w.total} sent (connects ${w.connects}, messages ${w.messages}, emails ${w.emails})`);

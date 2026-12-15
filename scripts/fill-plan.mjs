@@ -55,9 +55,10 @@ import { activeBullets, cvBullets, cvVocabulary, insertBankBullets } from '../li
 import { pageFill, shortWrapLines, softChecks, FILL_MIN } from '../lib/shared/resume-checks.mjs';
 import { fillCheck } from '../lib/shared/fill-check.mjs';
 import { SHOW_FULL_FIRST, savePackage } from '../lib/shared/app-package.mjs';
+import { trimJobText } from '../lib/shared/job-score.mjs';
 import { answerShape, checkAnswer, checkLetter, commonPhrases, factProblems, letterShape, packageRecord, parseWritingReply, repeatedPhrases, writingPrompt, writingRepairPrompt, writingSection } from '../lib/shared/application-writing.mjs';
 import { formUrlOf } from '../lib/shared/form-url.mjs';
-import { addMatches, canonicalQuestionKey, consistencyProblems, isProtectedQuestion, needsAccount, pickOption, postedRange, questionKind, readLimit, resumeFileName, salaryAnswer, sizeLimitBytes } from '../lib/shared/form-answers.mjs';
+import { addMatches, canonicalQuestionKey, consistencyProblems, isProtectedQuestion, needsAccount, noCompTarget, pickOption, postedRange, postedSalaryAnswer, questionKind, readLimit, resumeFileName, salaryAnswer, sizeLimitBytes } from '../lib/shared/form-answers.mjs';
 import { applyRewrites, checkRewrites, dropIds, lengthenedIds, mergeRepair, namedIds, orderAndDrop, orderSkills, parseTailorReply, repairPrompt, restoreBullets, tailorPrompt } from '../lib/shared/resume-tailor.mjs';
 import { pageOverflow } from '../lib/page-overflow.mjs';
 import { JOB_RESERVE_CALLS, UsageCapError, remainingCalls } from '../lib/shared/usage-cap.mjs';
@@ -178,6 +179,12 @@ export function resolveFields(form, ctx) {
       if (hit?.canonical) {
         source = `saved:${canonicalQuestionKey(f.label)}`;
         reusedFrom = hit.question;
+      }
+      // With no compensation target, a salary expectation is answered from the posting's own range (source posted),
+      // which the apply summary names, instead of being asked on every form that states one.
+      if (value === undefined && f.key === SALARY_KEY && noCompTarget(ctx.comp ?? {})) {
+        value = postedSalaryAnswer(f, ctx.posted ?? null) ?? undefined;
+        if (value !== undefined) source = 'posted';
       }
     }
     if (value === undefined && !guarded && f.label) {
@@ -653,7 +660,7 @@ async function resumeFor({ row, cv, outDir, root, deps, date, dataDir, agent, se
   // The bullets the page fit left out go on the plan (tailoring.dropped and a note), so the batch page shows them.
   const goneIds = dropIds(base, ranked, fit.drops);
   const dropped = [...goneIds.map((id) => bankById.get(id)?.text ?? id), ...(fit.drops > 0 ? fitExtras(base, ranked, row.jobText).dropped : [])];
-  return { ...(await resumeResult(ctx, row, fitText(fit, passed), out, settings, vocabulary, { status: 'tailored', repaired, restored, dropped, leftOut, ...(repairError ? { repairError } : {}) })), ...written, bulletIds: ranked.filter((id) => !goneIds.includes(id)) };
+  return { ...(await resumeResult(ctx, row, fitText(fit, passed), out, settings, vocabulary, { status: 'tailored', repaired, restored, dropped, leftOut, ...(repairError ? { repairError } : {}) })), ...written, bulletIds: ranked.filter((id) => !goneIds.includes(id)), topFacts: topFacts(ranked, passed, bankById, goneIds) };
 }
 
 // A CV with no bank bullets has nothing to reword: it is rendered and checked as-is, with no model call.
@@ -757,6 +764,16 @@ export const reviewWith = (deps, { cv, agent, dataDir, date }) => async (plan) =
   return { ok, flagged, notes: ok ? [] : held.slice(0, 3) };
 };
 
+// The company fact of the first why-us answer that passed its checks (draftAnswers sources), or '': the one posting fact
+// a letter may carry.
+export const whyUsFact = (sources) => [...(sources?.values?.() ?? [])].map((x) => String(x?.company_fact ?? '').trim()).find(Boolean) ?? '';
+
+// The letter's proof: the job's top LETTER_FACTS ranked bullets as tailored (the rewrite, else the source wording),
+// leaving out any the page fit dropped.
+const LETTER_FACTS = 3;
+export const topFacts = (rankedIds, passed, bankById, goneIds = []) =>
+  rankedIds.filter((id) => !goneIds.includes(id)).map((id) => passed.get(id) ?? bankById.get(id)?.text).filter(Boolean).slice(0, LETTER_FACTS);
+
 // The letter for a form with a cover slot. writeCover returns a path, or { path, flags | flagged } (cover.mjs writeCover).
 async function coverFor({ row, jobText, ctx, agent, writing = null }) {
   const res = await (ctx.writeCover ?? writeCover)({
@@ -793,7 +810,10 @@ export function formNeeds(fields, { answers = {} } = {}) {
   const savedKeys = Object.keys(answers?.questions && typeof answers.questions === 'object' ? answers.questions : {}).filter((k) => !isProtectedQuestion(k));
   const saved = savedKeys.map((k, i) => ({ id: `s${i + 1}`, label: k }));
   // noTie is always empty: a why-us draft is written with or without a personal tie on file (the tie is optional).
-  return { letter, coverField, questions, traps, noTie: [], matches: unmatched.length && saved.length ? { unknown: unmatched, saved } : null };
+  // A cover slot is required when its text box or any cover file field is: a letter that fails for an optional slot is
+  // left out with a note instead of flagging the job.
+  const coverRequired = Boolean(coverField?.required) || fields.some((f) => f.slot === 'cover' && f.required);
+  return { letter, coverField, coverRequired, questions, traps, noTie: [], matches: unmatched.length && saved.length ? { unknown: unmatched, saved } : null };
 }
 
 // The 20 newest letters already written, for the repetition check: the avoid list sent with the call and the note after
@@ -957,7 +977,9 @@ export async function planRow(row, ctx) {
   const posting = row.jobText ?? (ctx.fetchJob ? await ctx.fetchJob(row) : '');
   // The guarded text without the lines the guard flagged: they reach no model call and no saved copy.
   const cleaned = cleanJobText(String(posting ?? ''));
-  const jobText = cleaned.slice(0, JD_CHARS);
+  // Requirement and qualification sections first, then the rest, up to JD_CHARS (the shared trimJobText): a head cut lost
+  // the requirements of a long posting that opens with company text.
+  const jobText = trimJobText(cleaned, JD_CHARS);
   const overrides = readOverrides(root);
   // ctx.learnedOn stands in for the T3 lever in tests; a real run reads the lever.
   const learnedOn = ctx.learnedOn ?? isOn('T3', { overrides });
@@ -966,7 +988,7 @@ export async function planRow(row, ctx) {
   // the form route, never the posting link alone.
   const tab = { url: formUrlOf(ctx.form?.url ?? row.url) };
   const rules = { rules: readRules(answers), handling: readHandling(answers), referral: referralFor(dataDir, row.company, ctx.config), cvNamesCompany: namesCompany(cv, row.company), company: row.company ?? '' };
-  const resolved = resolveFields({ url: row.url, fields: form.fields }, { answers, candidate, comp: ctx.comp ?? {}, intern: row.track ? /intern/i.test(row.track) : undefined, posted: postedRange(jobText), ...rules });
+  const resolved = resolveFields({ url: row.url, fields: form.fields }, { answers, candidate, comp: ctx.comp ?? {}, intern: row.track ? /intern/i.test(row.track) : undefined, posted: postedRange(cleaned), ...rules });
   const { blocked } = resolved;
   let { fields, unknown } = resolved;
   const outDir = ctx.outDir ?? join(dataDir, 'fill-plans', ctx.batchId ? `${ctx.batchId}-work` : `${today}-work`, String(ctx.item ?? 1));
@@ -1025,12 +1047,14 @@ export async function planRow(row, ctx) {
   notes.push(...answered.value.notes);
   const coverStep = await heldOn(async () =>
     needs.letter
-      ? coverFor({ row, jobText, ctx, agent, writing: { limit: needs.coverField ? readLimit(needs.coverField) : {}, ties, baseLetter: base?.text ?? null, avoid: commonPhrases(previous), draft: null, callsLeft: LETTER_CALLS, rules: writeRules } })
+      ? coverFor({ row, jobText, ctx, agent, writing: { limit: needs.coverField ? readLimit(needs.coverField) : {}, ties, baseLetter: base?.text ?? null, avoid: commonPhrases(previous), draft: null, callsLeft: LETTER_CALLS, rules: writeRules, facts: resume.topFacts ?? null, companyFact: whyUsFact(answered.value.sources) } })
       : { path: null, flags: [], notes: [] },
   );
   if (coverStep.held) return held(coverStep.held);
   const cover = coverStep.value;
-  flags.push(...cover.flags);
+  // A letter that fails for an optional cover slot leaves the slot empty with a note; only a required slot flags the job.
+  if (cover.flags.length && !needs.coverRequired) notes.push(`cover letter left out (the cover slot is optional): ${cover.flags[0]}`);
+  else flags.push(...cover.flags);
   notes.push(...(cover.notes ?? []));
   let letterText = cover.path ? readFileSync(cover.path, 'utf8').trim() : '';
   if (letterText) {

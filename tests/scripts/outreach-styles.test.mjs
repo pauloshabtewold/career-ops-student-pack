@@ -57,7 +57,7 @@ function dayHeadless({ bad = false } = {}) {
   };
   return { fn, prompts };
 }
-const day = (paths, h, extra = {}, flags = {}) => outreachDay({ paths, today: TODAY, flags, deps: { queue, headless: h.fn, nowMs: NOW, email: mx, lessons: '', ...extra }, say: () => {} });
+const day = (paths, h, extra = {}, flags = {}) => outreachDay({ paths, today: TODAY, flags, deps: { verify: false, queue, headless: h.fn, nowMs: NOW, email: mx, lessons: '', ...extra }, say: () => {} });
 
 // outreach-drafts' calls: a clean body for every drafting step, an empty verdict for the claim check.
 function draftsHeadless() {
@@ -132,7 +132,7 @@ test('M-002-S2-gprg a warm opener gets one Style line right after the Task line;
       prompts.push(prompt);
       return { text: JSON.stringify({ drafts: [{ id: '1', subject: '', body: 'Computer science at State University. How did you get into robotics?' }] }) };
     };
-    const code = await replyWatch(['poll', '--input', input, '--root', rw.root, '--data-dir', rw.data, '--today', '2026-12-03'], { say: () => {}, nowFn: () => new Date('2026-12-03T15:00:00Z'), headless });
+    const code = await replyWatch(['poll', '--input', input, '--root', rw.root, '--data-dir', rw.data, '--today', '2026-12-03'], { verify: false, say: () => {}, nowFn: () => new Date('2026-12-03T15:00:00Z'), headless });
     assert.equal(code, 0);
     assert.equal(prompts.length, 1);
     assert.ok(prompts[0].includes(`- id 1: ${OUTREACH_STYLES['long-rapport'].reply}`), 'the stored style reaches the reply prompt');

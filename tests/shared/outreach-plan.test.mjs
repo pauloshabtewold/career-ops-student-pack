@@ -12,7 +12,7 @@ const school = 'State University';
 test('contact kinds follow the five lanes; a hiring manager only when the posting names them', () => {
   assert.equal(contactKind({ known: true, headline: 'CTO' }), 'known');
   assert.equal(contactKind({ headline: 'University Recruiter at Example Robotics' }), 'university-recruiter');
-  assert.equal(contactKind({ headline: 'Technical Recruiter, Infrastructure' }), null, 'a non-university recruiter is not a lane');
+  assert.equal(contactKind({ headline: 'Technical Recruiter, Infrastructure' }), 'recruiter', 'a technical recruiter has its own lane after alumni engineers');
   assert.equal(contactKind({ headline: 'Software Engineer | State University alum' }, { school }), 'alumni-engineer');
   assert.equal(contactKind({ headline: 'Software Engineer I' }, { school }), 'early-career-engineer');
   assert.equal(contactKind({ headline: 'Senior Staff Engineer' }, { school }), null);

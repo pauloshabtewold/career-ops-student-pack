@@ -31,7 +31,7 @@ title_rules:
     - "marketing"
     - "nurse"
     - "clinical"
-early_career: "\\b(intern(ship)?|co-?op|new ?grad(uate)?|early[- ]career|entry[- ]level|university|campus|junior|associate|engineer i|software engineer i)\\b"
+early_career: "\\b(intern(ship)?|co-?op|new ?grad(uate)?s?|grad(uate)?s?|recent grad(uate)?s?|university grad(uate)?s?|early[- ]career|early[- ]talent|entry[- ]level|university|campus|junior|associate|associate software engineer|rotational|(engineer|developer|sde|software engineer)\\s*(i|1))\\b"
 recruiting_calendar:
   rollover_month: 7
   lead_months: 12

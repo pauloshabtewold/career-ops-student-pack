@@ -29,11 +29,11 @@ import { append as appendLedger, ledgerRow } from '../lib/usage-ledger.mjs';
 import { defaultRunner } from '../lib/upstream.mjs';
 import { oneLine } from '../lib/text.mjs';
 import { effectiveLimits } from './budget.mjs';
-import { agentClassifier, runInbox } from './inbox.mjs';
+import { recordRun } from '../lib/run-ledger.mjs';
+import { EXCERPT_CHARS, agentClassifier, assessmentSenders, runInbox } from './inbox.mjs';
 
 // 40 messages keeps the agent's reading, and so the token cost of one pass, bounded.
 export const MESSAGE_CAP = 40;
-const COMPANY_LIMIT = 30;
 const COMPANIES_PER_SEARCH = 10;
 const SNIPPET_CHARS = 300;
 const HOUR_MS = 3600000;
@@ -56,8 +56,9 @@ export const ACTIVE_DAYS = 90;
 
 /**
  * activeCompanies(applicationsText, today, days) -> the companies the inbox pass searches: tracker rows whose status is
- * Applied, Responded, Assessment, Interview or Offer and whose date is within the last days, newest first, at most
- * COMPANY_LIMIT. The columns are read from the tracker's header row.
+ * Applied, Responded, Assessment, Interview or Offer and whose date is within the last days, newest first, every one of
+ * them (buildPrompt splits them into searches of COMPANIES_PER_SEARCH; MESSAGE_CAP bounds what one pass reads, the
+ * personal rule). The columns are read from the tracker's header row.
  */
 export function activeCompanies(applicationsText, today, days = ACTIVE_DAYS) {
   const from = new Date(Date.parse(`${today}T00:00:00Z`) - days * DAY_MS).toISOString().slice(0, 10);
@@ -77,7 +78,7 @@ export function activeCompanies(applicationsText, today, days = ACTIVE_DAYS) {
     if (!company || !ACTIVE_STATUSES.has(String(cells[cols.status] ?? '').toLowerCase()) || !(date >= from && date <= today)) continue;
     if (date > (latest.get(company) ?? '')) latest.set(company, date);
   }
-  return [...latest].sort((a, b) => b[1].localeCompare(a[1])).slice(0, COMPANY_LIMIT).map(([name]) => name);
+  return [...latest].sort((a, b) => b[1].localeCompare(a[1])).map(([name]) => name);
 }
 
 const chunks = (list, n) => Array.from({ length: Math.ceil(list.length / n) }, (_, i) => list.slice(i * n, i * n + n));
@@ -99,8 +100,9 @@ export function buildPrompt({ epoch, assessmentDomains = [], companies = [], che
     `${searches.length + 1}. ${alertSearch}  (job alerts)`,
     ...(skipIds.length ? [`These message ids were read already: leave them out and do not count them toward the ${MESSAGE_CAP}-message cap: ${skipIds.join(' ')}`] : []),
     "Mail from indeedemail.com whose subject or snippet reads as a message about the student's application (the subject starts with Re:, or it says \"your application\", asks for an interview, a phone screen or an assessment, names a next step, is a message from the employer or recruiter, or thanks them for applying), or whose address starts with reply-, is a relayed reply, not a job alert: do not read its body, and give it no jobs and no links. Read any other indeedemail.com mail as a job alert and give its jobs and links, even when its copy mentions an interview or a call (\"Schedule an interview directly from Indeed\", \"book a call with the hiring team\").",
-    'Read a message body only for job alert senders, to find each job title, company, location, the job id shown in the job link text and the link target (href) of each job link. Copy link targets as text; never open or follow one. For every other message use the sender, subject and snippet from the search result.',
-    `Answer with only one JSON object and no other text: {"messages":[{"id":"...","from":"...","subject":"...","snippet":"at most ${SNIPPET_CHARS} characters","date":"...","jobs":[{"title":"","company":"","location":"","job_id":"","site":"","link":""}],"links":["..."]}],"not_read":N}`,
+    'Read a message body only for job alert senders, to find each job title, company, location, the job id shown in the job link text and the link target (href) of each job link. Copy link targets as text; never open or follow one.',
+    `For a message from searches 1 to ${searches.length} that is not a job alert (mail from an online-assessment sender or about one of the companies), also read its body and copy into "excerpt" at most ${EXCERPT_CHARS} characters of it, verbatim, around its outcome or deadline wording (a decision, a rejection, an invitation, an offer, a deadline, "within N days", "expires", a date and time); leave "excerpt" empty when the body has none. For every other message use the sender, subject and snippet from the search result.`,
+    `Answer with only one JSON object and no other text: {"messages":[{"id":"...","from":"...","subject":"...","snippet":"at most ${SNIPPET_CHARS} characters","excerpt":"at most ${EXCERPT_CHARS} characters, or empty","date":"...","jobs":[{"title":"","company":"","location":"","job_id":"","site":"","link":""}],"links":["..."]}],"not_read":N}`,
     `Give jobs and links only for job alert senders; links lists every job link target in the body, in order. not_read is the number of matching messages you did not read because of the ${MESSAGE_CAP}-message cap.`,
   ].join('\n');
 }
@@ -269,8 +271,20 @@ function summaryLine({ counts, notRead, dropped = 0 }) {
 // Returns { ok, reason } so --check and the digest share one verdict. `config` may be null for --check.
 export async function inboxPass({ paths, config, agent, agentPath, today, deadline = Infinity, check = false, runner = defaultRunner, platform = process.platform, now = Date.now, inboxDeps = {} }) {
   const digest = (lines) => appendDigestLines({ dataDir: paths.dataDir, today, heading: 'Inbox', lines });
-  const fail = (reason, { toDigest = true } = {}) => {
+  // Each pass is a student-runs.tsv row of kind inbox, so run health sees a connector that lost its sign-in (INBOX_AUTH)
+  // and a pass that keeps failing (lib/shared/run-health-core.mjs); the detail is the fixed failure reason, never mail text.
+  const ledger = async (status, detail = '') => {
+    if (check) return;
+    const at = new Date(now()).toISOString();
+    try {
+      await (inboxDeps.recordRun ?? recordRun)(paths.dataDir, { start: at, end: at, kind: 'inbox', status, detail });
+    } catch {
+      // The ledger is a health signal only; the pass's own result stands.
+    }
+  };
+  const fail = async (reason, { toDigest = true } = {}) => {
     if (toDigest && !check) digest([`inbox pass skipped: ${reason}`]);
+    await ledger('failed', reason);
     return { ok: false, reason };
   };
   if (!agentPath) return fail(`${agent} not found; install it and run schedule.mjs install again`);
@@ -281,7 +295,7 @@ export async function inboxPass({ paths, config, agent, agentPath, today, deadli
   const prompt = buildPrompt({
     epoch,
     check,
-    assessmentDomains: inboxDeps.assessmentDomains ?? loadMerged(config?.presets ?? [])?.assessment_domains ?? [],
+    assessmentDomains: inboxDeps.assessmentDomains ?? assessmentSenders(loadMerged(config?.presets ?? [])?.assessment_domains ?? []),
     companies: activeCompanies(existsSync(appsFile) ? readFileSync(appsFile, 'utf8') : '', today),
     skipIds: check ? [] : overflowIds(paths.dataDir),
   });
@@ -306,6 +320,7 @@ export async function inboxPass({ paths, config, agent, agentPath, today, deadli
   if (!answer) return fail('answer was not a JSON array');
   const classify = inboxDeps.classify ?? agentClassifier({ agent, agentPath, runner, dataDir: paths.dataDir, today, deadline, now });
   await stageAndApply({ paths, today, answer, runner, now, last, epoch, inboxDeps: { ...inboxDeps, classify }, digest });
+  await ledger('ok');
   return { ok: true, reason: '' };
 }
 
