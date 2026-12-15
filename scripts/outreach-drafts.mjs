@@ -409,7 +409,7 @@ const HISTORY = {
   'linkedin.connect': (r) => `the student sent the reader a LinkedIn connection request${Number(detailValue(r.detail, 'note')) > 0 ? ' with a note' : ''}`,
   'linkedin.accept': () => 'the reader accepted the student\'s LinkedIn connection request',
   // Logged when a connection request was closed because the two were already connected: no request was sent or accepted.
-  'linkedin.connected': () => 'the reader is already a LinkedIn connection of the student',
+  'linkedin.connected': () => 'the reader was already a LinkedIn connection of the student (no connection request was sent)',
   'linkedin.message': () => 'the student sent the reader a LinkedIn message',
   'linkedin.nudge': () => 'the student sent the reader a LinkedIn follow-up message',
   // the mail send path logs an email reply as linkedin.reply too (one reply event for both channels), so no channel.

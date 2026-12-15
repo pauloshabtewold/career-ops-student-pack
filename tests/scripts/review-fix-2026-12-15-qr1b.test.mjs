@@ -190,7 +190,7 @@ test('QR1B-7 resume asks in other frames are caught; a resume reviewed by a ment
 
 // ---- QR1B-8 ----
 
-test('QR1B-8 the item’s own SmartRecruiters one-click form and a Taleo login step are its form; another company is not', () => {
+test("QR1B-8 the item's own SmartRecruiters one-click form and a Taleo login step are its form; another company is not", () => {
   const sr = 'https://jobs.smartrecruiters.com/Acme/743999912345678-data-intern';
   assert.equal(otherPostingForm([sr], 'https://jobs.smartrecruiters.com/oneclick-ui/company/Acme/publication/3f2c9a10-1b2c-4d5e-8f90-123456789abc?dcr_ci=Acme'), false);
   assert.equal(otherPostingForm([sr], 'https://jobs.smartrecruiters.com/oneclick-ui/company/Globex/publication/3f2c9a10-1b2c-4d5e-8f90-123456789abc?dcr_ci=Globex'), true);
