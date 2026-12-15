@@ -67,16 +67,30 @@ const boardOf = (url) => {
   const host = /^https?:\/\//i.test(url) && !String(url).startsWith(HANDSHAKE_SEARCH_URL) && !isShortLink(url) ? hostOf(url).replace(/^www\./, '') : '';
   return host && !isAggregator(host) ? host : '';
 };
-// Whether a row on this board repeats one of the known boards for the same company+title, the shared rule
+// Whether a row repeats one of the known rows for the same company+title, the shared rule
 // (lib/shared/job-filters.mjs filterRows): the same title on another employer board is one opening listed twice, but on
-// the same board it is two openings (two requisitions, one title in two cities), and a twin with no employer board never
-// knocks out an employer row. A row with no employer board of its own repeats any twin: nothing tells it apart. A
-// same-board twin with the same posting id is one posting under two URL spellings ('/uuid' and '/uuid/apply').
-const repeatsTwin = (url, twins) => {
-  const board = boardOf(url);
-  if (!board) return twins.length > 0;
-  const id = postingId(url);
-  return twins.some((t) => boardOf(t) && (boardOf(t) !== board || (id !== null && postingId(t) === id)));
+// the same board it is two openings (two requisitions, one title in two cities), and a twin with no employer board (a
+// Flagged row, a needs-url placeholder, a short link) never knocks out an employer row. A same-board twin with the same
+// posting id is one posting under two URL spellings ('/uuid' and '/uuid/apply'). A row with no employer board of its
+// own repeats a twin that has one. Two rows with no board are one job only when their posting ids match, or, when either
+// has none, their locations do: alerts list one title in several cities, and a later alert repeating the same job id
+// is the same job (FD-3). Two unexpanded short links are never one job: each hides its own posting, and a list names
+// one title once per city or requisition (a robots.txt refusal keeps every link on that host short). twins are rows.
+const PLACEHOLDER_EXTID = /^(none|null|n-?a|unknown|undefined|-+)?$/i;
+const boardlessId = (row) => {
+  const ext = String(row.notes?.get('extid') ?? '');
+  return postingId(row.url) ?? postingId(row.notes?.get('url') ?? '') ?? (PLACEHOLDER_EXTID.test(ext) ? null : `extid:${ext.toLowerCase()}`);
+};
+const sameBoardless = (a, b) => {
+  if (isShortLink(a.url) && isShortLink(b.url)) return false;
+  const [x, y] = [boardlessId(a), boardlessId(b)];
+  return x && y ? x === y : compact(a.location) === compact(b.location);
+};
+const repeatsTwin = (row, twins) => {
+  const board = boardOf(row.url);
+  if (!board) return twins.some((t) => boardOf(t.url) || sameBoardless(row, t));
+  const id = postingId(row.url);
+  return twins.some((t) => boardOf(t.url) && (boardOf(t.url) !== board || (id !== null && postingId(t.url) === id)));
 };
 const readIf = (file) => (existsSync(file) ? readFileSync(file, 'utf8') : '');
 
@@ -216,7 +230,7 @@ function skipReason(row, known, blacklisted) {
   if (key && known.urls.has(key)) return 'dupUrl';
   if (key && known.blacklistedUrls.has(key)) return 'blacklisted';
   const twins = known.ct.get(ctKey(row.company, row.title)) ?? [];
-  if (known.applied.has(companyTitleKey(row.company, row.title)) || repeatsTwin(row.url, twins)) return workdayReq(row.url) ? 'workdayRepost' : 'dupCT';
+  if (known.applied.has(companyTitleKey(row.company, row.title)) || repeatsTwin(row, twins)) return workdayReq(row.url) ? 'workdayRepost' : 'dupCT';
   if (blacklisted(row.company)) return 'blacklisted';
   const req = workdayReq(row.url);
   if (req && known.req.has(req)) return 'workdayRepost';
@@ -350,7 +364,7 @@ export function plan({ doc, stagingText, applicationsText, blacklistText, sideca
     const key = isPlaceholder(row.url) ? null : urlKey(row.url);
     if (key) known.urls.add(key);
     const ct = ctKey(row.company, row.title);
-    known.ct.set(ct, [...(known.ct.get(ct) ?? []), row.url]);
+    known.ct.set(ct, [...(known.ct.get(ct) ?? []), row]);
     const req = workdayReq(row.url);
     if (req) known.req.add(req);
   };

@@ -158,34 +158,49 @@ export const RECHECK_N = 100;
 export const RECHECK_MARK = '.fail-recheck';
 const WEEK_DAYS = 7;
 
-// The files whose code decides a free FAIL: the shared filters, the job-text rules, the scam rules, the prefilter and
-// the title patterns it reads.
-const RULE_FILES = ['../lib/shared/job-filters.mjs', '../lib/jd-rules.mjs', '../lib/posting-risk.mjs', '../lib/title-patterns.mjs', './prefilter.mjs'].map((f) => fileURLToPath(new URL(f, import.meta.url)));
+// The files whose code decides a free FAIL: the shared filters and the metro table the location rule reads, the job-text
+// rules, the scam rules, the prefilter, the title patterns and preset title rules it reads, daily-triage's
+// ruleFailReason and the rank profile (lib/job-prefs.mjs).
+export const RULE_FILES = ['../lib/shared/job-filters.mjs', '../lib/shared/metros.mjs', '../lib/jd-rules.mjs', '../lib/posting-risk.mjs', '../lib/title-patterns.mjs', '../lib/presets.mjs', '../lib/job-prefs.mjs', './prefilter.mjs', './daily-triage.mjs'].map((f) => fileURLToPath(new URL(f, import.meta.url)));
+// The config keys the free rules read (studentFromConfig, the prefilter and the preset title rules); job_prefs goes in as
+// the rule profile prefsFromConfig builds from it, so its ranking-only keys (soft, target_hourly) change no version. The
+// rest (switches, onboarding, schedule) changes no rule.
+const RULE_CONFIG_KEYS = ['experience_years', 'degree', 'locations', 'dealbreakers', 'must_have', 'metro_extra', 'tracks', 'presets', 'us_citizen'];
+// The cycle fields the prefilter reads; computed_at and today change on every monthly cycle step without changing a rule.
+const CYCLE_SKIP = new Set(['computed_at', 'today']);
 
-// The version of the free rules a row was rechecked against: a hash of the rule code, the config, the merged presets
-// and the cycle. recheck reads a row again once this changes (a pack update that fixes a rule, a new location in the
-// config), so a row kept once is not kept for good.
+// The version of the free rules a row was rechecked against: a hash of the rule code and of the rule inputs only, the
+// config keys above, the merged presets and the cycle without its dates. recheck reads a row again once this changes (a
+// pack update that fixes a rule, a new location in the config), so a row kept once is not kept for good. A version that
+// changed with every cycle rewrite or config edit sent recheck back to the same newest rows each time.
 export function ruleVersion(config, dataDir) {
   const hash = createHash('sha256');
   for (const file of RULE_FILES) hash.update(existsSync(file) ? readFileSync(file) : '');
-  hash.update(JSON.stringify(config ?? {}));
+  hash.update(JSON.stringify([...RULE_CONFIG_KEYS.map((k) => [k, config?.[k] ?? null]), ['profile', prefsFromConfig(config ?? {}).profile]]));
   try {
     hash.update(JSON.stringify(config?.presets?.length ? loadMerged(config.presets) : null));
   } catch {
     hash.update('presets unreadable');
   }
-  const cycle = join(dataDir, 'student-cycle.json');
-  hash.update(existsSync(cycle) ? readFileSync(cycle) : '');
+  const cycleFile = join(dataDir, 'student-cycle.json');
+  try {
+    const cycle = existsSync(cycleFile) ? JSON.parse(readFileSync(cycleFile, 'utf8')) : null;
+    hash.update(JSON.stringify(cycle && typeof cycle === 'object' ? Object.entries(cycle).filter(([k]) => !CYCLE_SKIP.has(k)) : cycle));
+  } catch {
+    hash.update('cycle unreadable');
+  }
   return hash.digest('hex').slice(0, 12);
 }
 
 // The free-rule FAILs pickRows never picks, so a rule fixed since (PRs 115 and 116 changed closed, scam, language,
 // agency, years and never words) would otherwise keep its wrong drops for good. Rows with saved job text, whose rules are
 // rerun on it without a fetch, and rows a cell rule dropped before any fetch, whose rule is rerun on the cells; a text
-// rule's row without saved text would take a slot every week without being read. Newest first, at most n per run, like
-// pick; each row checked is marked rules=<version>, so the next run reaches the older ones and a row is read again only
-// once the version changes. Without a version (an older caller) an audited row is skipped, as before. Title pre-filter
-// drops are taken too: the prefilter's own row rule is rerun on their cells.
+// rule's row without saved text would take a slot every week without being read. At most n per run: rows recheck has
+// never read (no rules=) first, newest first like pick, then rows read under an older version, the longest unread first
+// (audited= oldest first), so every row is reached in turn even when the version changes every week. Each row checked
+// is marked rules=<version>, and a row is read again only once the version changes. Without a version (an older caller)
+// an audited row is skipped, as before. Title pre-filter drops are taken too: the prefilter's own row rule is rerun on
+// their cells. Mirror: personal local/v2/scripts/fail-audit.mjs recheckPicks.
 export function recheckPicks(doc, { n = RECHECK_N, hasText = () => true, version = null, duplicateReason = 'first', requireTriage, ...options } = {}) {
   const isJudgment = reasonPredicate(options);
   const rows = [];
@@ -195,9 +210,11 @@ export function recheckPicks(doc, { n = RECHECK_N, hasText = () => true, version
     const reason = (duplicateReason === 'last' ? row.notes.get('reason') : rowNoteEntries(line).find(([k]) => k === 'reason')?.[1]) ?? '';
     const ruleRow = RULE_REASON.test(reason) && !MECHANICAL.test(reason) && !isJudgment(reason) && (hasText(row.url) || CELL_RULE_REASON.test(reason));
     if (!ruleRow && !PREFILTER_REASON.test(reason)) continue;
-    rows.push({ date: row.notes.get('triaged') ?? row.notes.get('imported') ?? '', url: row.url });
+    const read = row.notes.has('rules') ? row.notes.get('audited') ?? '' : null;
+    rows.push({ read, date: row.notes.get('triaged') ?? row.notes.get('imported') ?? '', url: row.url });
   }
-  return new Set(rows.sort((a, b) => b.date.localeCompare(a.date) || a.url.localeCompare(b.url)).slice(0, n).map((r) => r.url));
+  const order = (a, b) => (b.read === null) - (a.read === null) || (a.read ?? '').localeCompare(b.read ?? '') || b.date.localeCompare(a.date) || a.url.localeCompare(b.url);
+  return new Set(rows.sort(order).slice(0, n).map((r) => r.url));
 }
 
 // Reruns stillFails(row, reason) (the free rules on the saved text, or null) on the picked rows: a pass returns the row
@@ -292,10 +309,11 @@ export function recheckDue(dataDir, today) {
 // The zero-token recheck once a week, for daily.mjs and session-start: null when it is not due or there is no
 // pipeline yet, else runRecheck's counts. The mark is written only after a run that read the pipeline, so a locked
 // pipeline is tried again on the next call.
-export async function weeklyRecheck({ root, dataDir, config, today, lockOptions = {} }) {
+export async function weeklyRecheck({ root, dataDir, config, today, dryRun = false, lockOptions = {} }) {
   if (!existsSync(join(dataDir, 'pipeline.md')) || !recheckDue(dataDir, today)) return null;
-  const res = await runRecheck({ root, dataDir, config, today, lockOptions });
-  writeFileSync(join(dataDir, RECHECK_MARK), `${today}\n`);
+  const res = await runRecheck({ root, dataDir, config, today, dryRun, lockOptions });
+  // A dry run writes nothing, the mark included: a mark from a dry run would skip the real weekly run for 7 days.
+  if (!dryRun) writeFileSync(join(dataDir, RECHECK_MARK), `${today}\n`);
   return res;
 }
 
@@ -333,7 +351,7 @@ async function main() {
     let result;
     try {
       result = flags.weekly
-        ? await weeklyRecheck({ root: paths.root, dataDir: paths.dataDir, config, today })
+        ? await weeklyRecheck({ root: paths.root, dataDir: paths.dataDir, config, today, dryRun: flags.dryRun })
         : await runRecheck({ root: paths.root, dataDir: paths.dataDir, config, today, n: flags.n ?? RECHECK_N, dryRun: flags.dryRun });
     } catch (err) {
       if (!(err instanceof LockTimeoutError)) throw err;
