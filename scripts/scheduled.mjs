@@ -24,7 +24,7 @@ import { createClock } from '../lib/clock.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { resolveAgentPath, AGENT_TIMEOUT_MS } from '../lib/agent.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
-import { clearDailyRun, lastSuccess, markDailyRun, missedLine, missedSlots, pausedDates, readRuns, recordRun } from '../lib/run-ledger.mjs';
+import { clearDailyRun, dayDone, lastSuccess, markDailyRun, missedLine, missedSlots, pausedDates, readRuns, recordRun } from '../lib/run-ledger.mjs';
 import { oneLine, stepErrorText } from '../lib/text.mjs';
 import { appendDigestLines } from '../lib/triage-budget.mjs';
 import { defaultRunner } from '../lib/upstream.mjs';
@@ -105,15 +105,15 @@ export async function scheduledRun({ root, packRoot, passThrough, agent, agentPa
   }
 }
 
-// The start of today's last daily run that finished ok, or null. Today is the student's local date (config.timezone,
-// or --today); an unreadable ledger or config counts as not run, so the run goes ahead.
+// The start of the daily run that made today done, or null: one that finished ok with no failed step, or a second ok
+// run, so a day whose triage (or another step) failed runs once more. Today is the student's local date
+// (config.timezone, or --today); an unreadable ledger or config counts as not run, so the run goes ahead.
 export async function dailyRanToday({ root, dataDir, today = null, load = loadStudentConfig }) {
   try {
     const config = await load({ root }).catch(() => null);
     const clock = createClock({ timezone: config?.timezone });
-    const last = lastSuccess(await readRuns(dataDir), 'daily');
-    if (!last) return null;
-    return clock.localTime(new Date(last)).date === (today ?? clock.today()) ? last : null;
+    const day = today ?? clock.today();
+    return dayDone(await readRuns(dataDir), 'daily', (start) => clock.localTime(new Date(start)).date === day);
   } catch {
     return null;
   }
@@ -186,9 +186,9 @@ async function dailySteps({ root, packRoot, passThrough, agent, agentPath, claud
   try {
     // A run whose daily step or every step stopped did nothing the day needed, so it is not a success: run health
     // reports it and the next run lists this day as missed. Any other failed step leaves the run ok, as personal records
-    // it; the ledger has no detail column for the personal failed=<step> note, so the digest and the run log name it.
+    // it, with failed=<step> in detail so the next start that day runs once more (dailyRanToday).
     const status = daily !== true || (ran && failed.length === ran) ? 'failed' : 'ok';
-    await recordRun(dataDir, { start, end: new Date().toISOString(), kind: 'daily', status });
+    await recordRun(dataDir, { start, end: new Date().toISOString(), kind: 'daily', status, detail: failed.length ? `failed=${failed.map((f) => f.name).join(',')}` : '' });
   } catch (err) {
     out(`scheduled: run not recorded (${oneLine(err.message)})`);
   }

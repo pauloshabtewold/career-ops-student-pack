@@ -25,6 +25,7 @@ import { formNeeds, resolveFields } from '../../scripts/fill-plan.mjs';
 import { contactFacts } from '../../scripts/outreach-drafts.mjs';
 import { buildFreshPlist, buildFreshTaskScript } from '../../scripts/schedule.mjs';
 import { SKIP_LINE_MARKER, freshRun, hourlyTriage, scheduledRun } from '../../scripts/scheduled.mjs';
+import { TRIAGE_STOPPED_LINE } from '../../scripts/daily-triage.mjs';
 import { PACK_ROOT, makeRoot } from '../helpers/script-harness.mjs';
 
 const TODAY = '2026-12-15';
@@ -135,6 +136,45 @@ test('r9-5 a daily run that already finished ok today returns at once; a failed 
   const text = await run();
   assert.deepEqual(started, [], 'no child starts');
   assert.match(text, /scheduled: the daily run already finished today/);
+});
+
+test('r9-5 a daily run whose triage failed runs once more that day; the retry makes the day done', async (t) => {
+  const r = makeRoot({ config: 'automation: scheduled-discovery-plus-triage\n' });
+  t.after(r.cleanup);
+  const started = [];
+  const runner = (cmd, args) => {
+    started.push(args[0]);
+    return args[0].endsWith('daily-triage.mjs') ? `${TRIAGE_STOPPED_LINE} (test)` : '';
+  };
+  const run = async () => {
+    const lines = [];
+    await scheduledRun({ root: r.root, packRoot: PACK_ROOT, passThrough: [], agent: 'claude', agentPath: '/opt/sample/bin/claude', today: TODAY, runner, out: (l) => lines.push(String(l)), falseDrop: async () => ({ lines: [], status: 'ok' }) });
+    return lines.join('\n');
+  };
+  // An older four-column ledger with an ok run that had a failed step recorded nowhere gets the detail column first.
+  writeFileSync(join(r.data, 'student-runs.tsv'), `start\tend\tkind\tstatus\n${TODAY}T01:00:00.000Z\t${TODAY}T01:10:00.000Z\tdaily\tfailed\n`);
+  await recordRun(r.data, { start: `${TODAY}T15:00:00.000Z`, end: `${TODAY}T15:10:00.000Z`, kind: 'daily', status: 'ok', detail: 'failed=daily-triage' });
+  assert.match(readFileSync(join(r.data, 'student-runs.tsv'), 'utf8').split('\n')[0], /^start\tend\tkind\tstatus\tdetail$/);
+  await run();
+  assert.ok(started.some((p) => p.endsWith('daily.mjs')), 'an ok run with a failed step does not make the day done');
+  started.length = 0;
+  const text = await run();
+  assert.deepEqual(started, [], 'the second ok run of the day was the one retry');
+  assert.match(text, /scheduled: the daily run already finished today/);
+});
+
+test('r9-5 the scheduled run records its failed step in the ledger detail; a clean run records none', async (t) => {
+  const r = makeRoot({ config: 'automation: scheduled-discovery-plus-triage\n' });
+  t.after(r.cleanup);
+  let fail = true;
+  const runner = (cmd, args) => (args[0].endsWith('daily-triage.mjs') && fail ? `${TRIAGE_STOPPED_LINE} (test)` : '');
+  const go = () => scheduledRun({ root: r.root, packRoot: PACK_ROOT, passThrough: [], agent: 'claude', agentPath: '/opt/sample/bin/claude', today: TODAY, runner, out: () => {}, falseDrop: async () => ({ lines: [], status: 'ok' }) });
+  await go();
+  const rows = () => readFileSync(join(r.data, 'student-runs.tsv'), 'utf8').replace(/\n$/, '').split('\n').slice(1).map((l) => l.split('\t'));
+  assert.deepEqual(rows().map((c) => [c[2], c[3], c[4]]), [['daily', 'ok', 'failed=daily-triage']]);
+  fail = false;
+  await go();
+  assert.deepEqual(rows().at(-1).slice(2), ['daily', 'ok', '']);
 });
 
 // ---- 6. ghosted closes hold nothing

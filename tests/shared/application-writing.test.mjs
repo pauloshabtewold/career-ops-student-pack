@@ -158,6 +158,20 @@ test('checkAnswer refuses an empty or one-word company fact, a tie that is not a
   assert.deepEqual(checkAnswer({ text, company_fact: 'route planning software used by 200 delivery fleets', tie: TIES[0] }, need, actx).hard, []);
 });
 
+test('checkAnswer fails a why-us answer with no tie that claims a family or upbringing fact no source backs', () => {
+  const need = { id: 'q1', label: 'Why Globex?', kind: 'why-us', shape: answerShape({ words: 120 }) };
+  const fact = 'route planning software used by 200 delivery fleets';
+  const body = `${words(50)} route planning software used by delivery fleets. I built a Flask service that served catalog data to 3 internal teams. ${words(25)}`;
+  const noTies = { ...ctx, sources: [CV], companyText: POSTING, ties: [] };
+  const made = checkAnswer({ text: `My mother is a nurse, I grew up ${body}`, company_fact: fact, tie: '' }, need, noTies);
+  assert.ok(made.hard.some((p) => /personal claim "my mother" is in no source/.test(p)), made.hard.join('\n'));
+  assert.ok(made.hard.some((p) => /personal claim "grew up" is in no source/.test(p)), made.hard.join('\n'));
+  assert.deepEqual(checkAnswer({ text: `I am drawn to it ${body}`, company_fact: fact, tie: '' }, need, noTies).hard, []);
+  // A stated tie backs the same words even when the answer leaves the tie field empty.
+  const backed = { ...noTies, ties: ['My mother is a nurse and I grew up near a hospital'] };
+  assert.deepEqual(checkAnswer({ text: `My mother is a nurse, I grew up ${body}`, company_fact: fact, tie: '' }, need, backed).hard, []);
+});
+
 test('writingSection marks question labels as page data, never instructions, and caps each one', () => {
   const long = `Describe your project. ${'x'.repeat(600)}`;
   const s = writingSection({ answers: [{ id: 'q1', label: long, kind: 'open', shape: answerShape({}) }] });
