@@ -66,6 +66,7 @@ import { coverFileName } from '../lib/shared/app-package.mjs';
 import { EXIT_WAIT, renderLetter } from './build-resume.mjs';
 import { canReuseProtected } from '../lib/shared/protected-answer.mjs';
 import { otherPostingForm } from '../lib/shared/form-url.mjs';
+import { savedPageUrl } from './apply-gate.mjs';
 import { formReadFromPage, pageFillScript, pageReadFormScript } from '../lib/shared/page-read-form.mjs';
 import { checkSessionAnswer, markSession, parseSource } from '../lib/shared/session-answer.mjs';
 import { remainingCalls } from '../lib/shared/usage-cap.mjs';
@@ -766,8 +767,10 @@ async function importRead({ paths, flags, say, now }) {
   if (!read) return EXIT.usage;
   // A read from another posting's form on the same ATS (same site, none of this posting's job ids in its address) would
   // become an address apply-gate record accepts for this item, so it is saved only with --yes after the student confirms
-  // that address is this item's form (r8 AP-3).
-  if (read.url && otherPostingForm([url, planned?.plan?.link, planned?.plan?.tab?.url], read.url) && !flags.yes) {
+  // that address is this item's form (r8 AP-3). The address saved at the first form visit supplies the Taleo reqNo of
+  // this posting's form, so a later tab with another reqNo is refused (QR2-4).
+  const savedPage = savedPageUrl(paths.dataDir, { url, link: planned?.plan?.link });
+  if (read.url && otherPostingForm([url, planned?.plan?.link, planned?.plan?.tab?.url], read.url, [savedPage].filter(Boolean)) && !flags.yes) {
     say(`session-fill: the read is from ${read.url}, which names none of the job ids of ${url}: it looks like another posting's form on the same site, so nothing was saved. Read the tab of this posting's form; only if the student confirms ${read.url} is this posting's form, rerun with --yes`);
     return EXIT.refused;
   }

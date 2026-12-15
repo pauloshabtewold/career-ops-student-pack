@@ -311,12 +311,14 @@ async function cmdRecord({ paths, flags, deps, say }) {
   // tab.url is the apply URL fill-plan wrote; a plan saved before it wrote one still matches at the form route of its
   // posting URL (Lever /apply, Ashby /application), the posting URL or the batch link.
   const expected = plan.tab?.url ?? formUrlOf(plan.url ?? plan.link);
-  const urls = [plan.tab?.url, formUrlOf(plan.url), plan.url, plan.link, savedPageUrl(dataDir, plan)].filter(Boolean);
+  const savedPage = savedPageUrl(dataDir, plan);
+  const urls = [plan.tab?.url, formUrlOf(plan.url), plan.url, plan.link, savedPage].filter(Boolean);
   const known = urls.map(pageKey).filter(Boolean);
   if (known.length && !known.includes(pageKey(read.url)) && !stepOfPosting(read.url, urls)) {
     // The full address, since another company's form on the same ATS shares the host (r8 AP-3). A read that names none
-    // of this posting's job ids is another posting's form: import-read refuses it, so it is never offered.
-    if (otherPostingForm([plan.url, plan.link, plan.tab?.url], read.url)) {
+    // of this posting's job ids is another posting's form: import-read refuses it, so it is never offered. The saved
+    // first-visit address supplies the Taleo reqNo of this posting's form (QR2-4).
+    if (otherPostingForm([plan.url, plan.link, plan.tab?.url], read.url, [savedPage].filter(Boolean))) {
       say(`apply-gate: the read is from ${cell(read.url)}, not the form of this item: it is another posting's form on the same site and names none of this item's job ids (expected ${expected}). Read the tab of this item's form; do not save this read with import-read`);
       return EXIT.refused;
     }
