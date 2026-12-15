@@ -308,7 +308,10 @@ seed_employers:
   - name: "Procter & Gamble"
     careers_url: https://pg.wd5.myworkdayjobs.com/1000
   - name: "Amazon"
-    careers_url: https://www.amazon.jobs
+    careers_url: https://www.amazon.jobs/en/
+    provider: amazon
+    amazon:
+      loc_query: "USA"
   - name: "Corning"
     careers_url: https://corningjobs.corning.com
     watch_only: true

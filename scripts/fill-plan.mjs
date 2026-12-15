@@ -52,7 +52,7 @@ import { detailValue } from '../lib/action-log.mjs';
 import { clean } from '../lib/clean-text.mjs';
 import { checkAndReview } from '../lib/self-check.mjs';
 import { activeBullets, cvBullets, cvVocabulary, insertBankBullets } from '../lib/shared/bullet-bank.mjs';
-import { keywordGap, keywordQuestions, pageFill, shortWrapLines, softChecks, FILL_MIN } from '../lib/shared/resume-checks.mjs';
+import { keywordReport, pageFill, requiredCarrier, shortWrapLines, softChecks, FILL_MIN } from '../lib/shared/resume-checks.mjs';
 import { fillCheck } from '../lib/shared/fill-check.mjs';
 import { SHOW_FULL_FIRST, savePackage } from '../lib/shared/app-package.mjs';
 import { trimJobText } from '../lib/shared/job-score.mjs';
@@ -69,11 +69,12 @@ import { effectiveLimits, releasedPending } from './budget.mjs';
 import { applyTriageFile, parseResults } from './apply-triage.mjs';
 import { dailyCap, referredContact } from './rank-queue.mjs';
 import { keyOfFromConfig } from '../lib/job-prefs.mjs';
-import { handlingAnswer, readHandling, readRules, ruleAnswer, ruleProblems } from '../lib/shared/answer-rules.mjs';
+import { handlingAnswer, readHandling, readRules, ruleAnswer, ruleCategoryOf, ruleProblems } from '../lib/shared/answer-rules.mjs';
 import { savedProtectedAnswer } from '../lib/shared/protected-answer.mjs';
 import { EXIT_WAIT, buildResume, discardResume, promoteResume, renderLetter, resumeOrder } from './build-resume.mjs';
 import { reflowWraps, sourceContacts, sourceWords, textLayerProblems } from './check-resume.mjs';
 import { ensureBaseLetter, markBaseShown, personalTies, writeCover, writingRules } from './cover.mjs';
+import { ensureFresh } from './refresh-resumes.mjs';
 import { createFetchGate, fetchPosting } from './daily-triage.mjs';
 import { buildReviewPrompt, flaggedAnswers, reviewFindings } from './review-app.mjs';
 import { expandShortLink, isShortLink, samePostingRedirect } from '../lib/shared/short-links.mjs';
@@ -196,6 +197,11 @@ export function resolveFields(form, ctx) {
         value = rule.value;
         source = `rule ${rule.category}`;
       }
+    }
+    // A required privacy or data-processing acknowledgement box with no saved privacy_ack rule is asked once, never ticked
+    // by code; the note offers to save the student's answer as that rule, so later forms tick it (plan.consents).
+    if (value === undefined && !guarded && f.required && String(f.type ?? '').toLowerCase() === 'checkbox' && !ctx.rules?.privacy_ack && ruleCategoryOf(f.label, { type: f.type, eeo, options: f.options, company: ctx.company ?? '' })?.category === 'privacy_ack') {
+      notes.push(`"${f.label}" is a privacy acknowledgement box: ask the student once whether to tick it, and offer to save the answer as their privacy_ack rule (write {"question": "<the box label>", "value": "<their answer>"} to a file with your file tool, then node student/scripts/session-fill.mjs rule privacy_ack --input <file> --yes after they say yes) so later forms tick it by code`);
     }
     // How the student wants this kind of per-application question handled, only for a field nothing saved answered (a
     // saved exact answer or canonical key always wins): a fixed answer they stated fills it, an instruction or "ask"
@@ -359,7 +365,8 @@ async function renderAndCheck(ctx, text) {
 // first, repair and restore, builds its text here, so the rewrites always land on the same fitted bullets. Skill items
 // the posting names lead their line (reordered only), so an ATS and a recruiter see them first. Project entries are
 // ordered by their best-ranked bullet (moveProjects), so the most relevant project leads its section.
-const fitText = (fit, passed) => applyRewrites(orderSkills(orderAndDrop(fitBase(fit), fit.ranked, { drops: fit.drops, moveProjects: true }), fit.jobText), passed);
+// fit.carries keeps the last bullet naming a required posting term until nothing else can drop (resume-tailor lowestRanked).
+const fitText = (fit, passed) => applyRewrites(orderSkills(orderAndDrop(fitBase(fit), fit.ranked, { drops: fit.drops, moveProjects: true, carries: fit.carries }), fit.jobText), passed);
 
 // The text the fit drops bullets from: from the first drop on, also without what a one-page resume needs least
 // (fitExtras), so that space is freed before a ranked bullet is cut. A resume that fits keeps every project and section.
@@ -418,7 +425,7 @@ export function fitExtras(cvText, rankedIds, jobText = '') {
 
 // How many lines a drop count leaves out: the lowest-ranked bullets plus, from the first drop on, the fitExtras projects
 // and section.
-const fitDropped = (fit, drops) => dropIds(fit.base, fit.ranked, drops).length + (drops > 0 ? fitExtras(fit.base, fit.ranked, fit.jobText).dropped.length : 0);
+const fitDropped = (fit, drops) => dropIds(fit.base, fit.ranked, drops, { carries: fit.carries }).length + (drops > 0 ? fitExtras(fit.base, fit.ranked, fit.jobText).dropped.length : 0);
 
 // Renders with the fit's drop count; while the render fails only on page overflow, one more lowest-ranked bullet drops
 // and it renders again, until it fits, the cap is reached or the next count leaves nothing more out. A count that drops
@@ -436,7 +443,7 @@ async function renderFitting(ctx, fit, passed) {
 
 // The hold reason for a render that still fails: an overflow names the bullets the page fit left out and the cap (a
 // count spent only on projects or Interests left out no bullet).
-const failReason = (out, fit) => (out.overflow ? `resume still ${out.overflow.pages} pages after the page fit left out ${dropIds(fit.base, fit.ranked, fit.drops).length} bullet(s) (resume.max_drops ${fit.cap})` : `resume failed ATS check ${out.problems[0]}`);
+const failReason = (out, fit) => (out.overflow ? `resume still ${out.overflow.pages} pages after the page fit left out ${dropIds(fit.base, fit.ranked, fit.drops, { carries: fit.carries }).length} bullet(s) (resume.max_drops ${fit.cap})` : `resume failed ATS check ${out.problems[0]}`);
 
 // Runs one step of a job's plan: a HeldError or a reached usage cap ends the job held ({ held: reason }), not the run.
 async function heldOn(fn) {
@@ -627,6 +634,8 @@ async function resumeFor({ row, cv, outDir, root, deps, date, dataDir, agent, se
   const leftOut = [...backed.leftOut, ...refused.leftOut];
   ctx.bank = bank;
   const base = insertBankBullets(cv, bank);
+  // The keyword questions read the student's own record: cv.md with the bank bullets they approved.
+  ctx.record = base;
   const job = { posting: row.jobText ?? '', company: row.company ?? '', role: row.role ?? row.title ?? '' };
   const vocabulary = cvVocabulary(cv);
   const bankById = new Map(activeBullets(bank).map((b) => [b.id, b]));
@@ -641,7 +650,7 @@ async function resumeFor({ row, cv, outDir, root, deps, date, dataDir, agent, se
   let passed = gated.passed;
   const failed = [...locked.failed, ...gated.failed];
   const ranked = parsed.picks.map((p) => p.id);
-  const fit = { base, ranked, jobText: row.jobText, drops: 0, cap: settings.max_drops };
+  const fit = { base, ranked, jobText: row.jobText, drops: 0, cap: settings.max_drops, carries: requiredCarrier(postingTermGroups(row.jobText ?? '')) };
   const first = await renderFitting(ctx, fit, passed);
   if (first.wait) return { wait: true, flags: [`resume not rendered: ${first.error}`] };
   const state = await repairOnce(ctx, { row, settings, vocabulary, bankById, base, fit, job }, { passed, failed, out: first, slotUsed });
@@ -660,7 +669,7 @@ async function resumeFor({ row, cv, outDir, root, deps, date, dataDir, agent, se
     if (out.problems.length) throw new HeldError(failReason(out, fit));
   }
   // The bullets the page fit left out go on the plan (tailoring.dropped and a note), so the batch page shows them.
-  const goneIds = dropIds(base, ranked, fit.drops);
+  const goneIds = dropIds(base, ranked, fit.drops, { carries: fit.carries });
   const dropped = [...goneIds.map((id) => bankById.get(id)?.text ?? id), ...(fit.drops > 0 ? fitExtras(base, ranked, row.jobText).dropped : [])];
   return { ...(await resumeResult(ctx, row, fitText(fit, passed), out, settings, vocabulary, { status: 'tailored', repaired, restored, dropped, leftOut, ...(repairError ? { repairError } : {}) })), ...written, bulletIds: ranked.filter((id) => !goneIds.includes(id)), topFacts: topFacts(ranked, passed, bankById, goneIds) };
 }
@@ -710,10 +719,14 @@ async function resumeResult(ctx, row, rendered, first, settings, vocabulary, tai
   const fill = out.res.fill ?? null;
   // The posting's requirement terms the cv never names: every required one, then the nice-to-have ones, as notes to add
   // to cv.md only if true; each missing required term is also a question for the user (keywordQuestions), never added.
+  // The questions are asked against cv.md, the student's own record; a required term cv.md has that the page fit left
+  // out of this resume is a separate note (keywordLeftOut), never a "have you used it?" question.
   const terms = postingTermGroups(row.jobText ?? '');
-  const keywordAsks = keywordQuestions(keywordGap(text, terms));
+  const keywords = keywordReport(ctx.record ?? text, text, terms);
+  const keywordAsks = keywords.questions;
   const notes = softChecks(text, row.jobText, settings, { vocabulary, postingTerms: terms });
   if (keywordAsks.length) notes.push(`keyword gap: ${keywordAsks.length} question(s) for you in resumeChecks.keywordQuestions; a term goes into cv.md only if true`);
+  if (keywords.leftOut.length) notes.push(`keyword gap: in cv.md but left out of this resume by the page fit: ${keywords.leftOut.join(', ')}`);
   if (!fill) notes.push('page fill not measured');
   else if (fill.pages === 1 && fill.fill < FILL_MIN) notes.push(`page fill ${fill.fill.toFixed(2)} (under ${FILL_MIN})`);
   if (coursework) notes.push(`page fill: added Relevant Coursework from your own courses (${coursework.join(', ')})`);
@@ -725,7 +738,7 @@ async function resumeResult(ctx, row, rendered, first, settings, vocabulary, tai
   if (cut.length) notes.push(`page fit: left out ${cut.length} lowest-ranked bullet(s) to fit one page: ${cut.map((t) => `"${t}"`).join(', ')}`);
   if (extras.length) notes.push(`page fit: also left out ${extras.map((t) => `"${t}"`).join(', ')} to fit one page`);
   // html is the source the PDF was rendered from, the file check-resume --html reads (plan.resumeHtml).
-  return { ok: true, path: out.built.pdf, html: out.built.html ?? null, text, tailoring, checks: { notes, fill: fill?.fill ?? null, wraps: out.res.wraps ?? [], ...(questions.length ? { fillQuestions: questions } : {}), ...(keywordAsks.length ? { keywordQuestions: keywordAsks } : {}) } };
+  return { ok: true, path: out.built.pdf, html: out.built.html ?? null, text, tailoring, checks: { notes, fill: fill?.fill ?? null, wraps: out.res.wraps ?? [], ...(questions.length ? { fillQuestions: questions } : {}), ...(keywordAsks.length ? { keywordQuestions: keywordAsks, keywordMissing: keywords.missing } : {}), ...(keywords.leftOut.length ? { keywordLeftOut: keywords.leftOut } : {}) } };
 }
 
 // Adds jd=<file> to the row's note in pipeline.md under the pipeline lock.
@@ -1092,7 +1105,8 @@ export async function planRow(row, ctx) {
     if (!text) return f;
     const src = q.kind === 'why-us' ? answered.value.sources?.get(q.id) : null;
     drafted.push({ label: f.label, text, ...(src ? { company_fact: src.company_fact, tie: src.tie, source: row.url } : {}) });
-    return { ...f, value: text, drafted: q.kind };
+    // source 'drafted' tells the Submit summary this text came from the model, so it prints it in full.
+    return { ...f, value: text, drafted: q.kind, source: 'drafted' };
   });
   const filledLabels = new Set(drafted.map((d) => d.label));
   unknown = unknown.filter((l) => !filledLabels.has(l));
@@ -1139,7 +1153,7 @@ export async function planRow(row, ctx) {
   // An answer the reviewer could not ground is never filled: it is dropped and asked.
   const flaggedLabels = new Set(check.flagged ?? []);
   if (flaggedLabels.size) {
-    check.plan.fields = check.plan.fields.map((f) => (f.drafted && f.drafted !== 'cover' && flaggedLabels.has(f.label) ? { ...f, value: undefined, drafted: undefined } : f));
+    check.plan.fields = check.plan.fields.map((f) => (f.drafted && f.drafted !== 'cover' && flaggedLabels.has(f.label) ? { ...f, value: undefined, drafted: undefined, source: undefined } : f));
     for (const label of flaggedLabels) {
       notes.push(`the reviewer could not ground the answer to "${label}"; you answer it`);
       if (!unknown.includes(label)) unknown.push(label);
@@ -1167,9 +1181,12 @@ export async function planRow(row, ctx) {
   });
   flags.push(...pkg.problems);
   const uploads = fields.filter((f) => f.slot && f.selector).map((f) => ({ selector: f.selector, path: f.slot === 'resume' ? pkg.resume ?? resume.path : pkg.cover })).filter((u) => u.path);
+  // Required privacy acknowledgement boxes the student's saved privacy_ack rule answers: the session ticks them and the
+  // batch line and the summary list them. With no saved rule a box stays an unknown question (resolveFields notes it).
+  const consents = check.plan.fields.filter((f) => f.required && f.source === 'rule privacy_ack' && String(f.type ?? '').toLowerCase() === 'checkbox').map((f) => ({ selector: f.selector ?? null, label: f.label }));
   return {
     batchId: ctx.batchId ?? null, item: ctx.item ?? null, url: row.url, link: row.url, tab, company: row.company, role, score: fit, ...(row.triage !== undefined ? { rank: row.score } : {}), track: row.track,
-    fields: check.plan.fields, ...formRead, unknown, blocked, uploads, cover: pkg.cover, ...(letterText ? { letter: letterText } : {}), resume: pkg.resume ?? resume.path, ...(resume.html ? { resumeHtml: resume.html } : {}), resumeText: resume.text, resumeChecks: resume.checks, tailoring: resume.tailoring, jd,
+    fields: check.plan.fields, ...formRead, unknown, blocked, uploads, consents, cover: pkg.cover, ...(letterText ? { letter: letterText } : {}), resume: pkg.resume ?? resume.path, ...(resume.html ? { resumeHtml: resume.html } : {}), resumeText: resume.text, resumeChecks: resume.checks, tailoring: resume.tailoring, jd,
     drafted, traps, notes, talk, package: pkg.manifest, ...(pkg.full ? { full: pkg.full } : {}), ...(base?.shownNow ? { baseLetter: { path: base.path, text: base.text } } : {}), ...(needsAccount(row.url) ? { account: true } : {}),
     writingCalls: counter.calls + (cover.calls ?? 0),
     selfCheck: { ok: check.ok, fixed: check.fixed, flags: check.flags, notes: check.notes ?? [] }, flags, inBatch: flags.length === 0,
@@ -1307,6 +1324,13 @@ export function defaultCloseRow(paths, today) {
  * autopilot does not rank it again until job text is saved. With limit, rows are taken in order until limit of them are
  * not held, so a held job frees its slot for the next ranked row in the same run.
  */
+// The upload slots a Handshake application takes: the tailored resume and a cover letter, so its package is built the
+// way a planned form's is.
+const HANDSHAKE_FIELDS = Object.freeze([
+  { label: 'Resume', name: 'resume', type: 'file', required: true },
+  { label: 'Cover Letter', name: 'cover_letter', type: 'file' },
+]);
+
 export async function fillPlans({ paths, rows, today, limit = Infinity, into = null, deps = {}, say = console.log }) {
   const ctxBase = await planContext(paths, today, deps);
   // A malformed rules entry is skipped, never guessed; each one is named once per run with no value.
@@ -1317,15 +1341,53 @@ export async function fillPlans({ paths, rows, today, limit = Infinity, into = n
   let used = 0;
   let held = 0;
   let baseShown = false;
+  let handshakeBuilt = 0;
+  // The base resume (data/resume/resume.pdf) the student uploads on a job with no tailored package is checked once a run
+  // and rebuilt when cv.md or the render code is newer (refresh-resumes.mjs ensureFresh), as the personal fill-plan does.
+  let baseCheck = null;
+  const freshBase = async () => {
+    if (!baseCheck) {
+      baseCheck = await (deps.freshBase ?? ensureFresh)({ root: paths.root, dataDir: paths.dataDir });
+      if (baseCheck.rebuilt) say(`fill-plan: base resume rebuilt before use (was ${baseCheck.reason})`);
+      else if (baseCheck.error) say(`fill-plan: base resume ${baseCheck.reason}: ${baseCheck.error}; rebuild it with "rebuild my resume" before you upload it`);
+      else if (baseCheck.waiting) say(`fill-plan: base resume ${baseCheck.reason}; waiting for a browser slot, so rebuild it with "rebuild my resume" before you upload it`);
+    }
+    return baseCheck;
+  };
   // One work folder per run: a second run on the same day never overwrites a resume an earlier batch still uploads.
   const runDir = join(paths.dataDir, 'fill-plans', `${today}-run-${deps.runId ?? randomUUID().slice(0, 8)}`);
   for (const [i, row] of rows.entries()) {
     if (used >= limit) break;
     // Handshake applications are never filled by a session: the row goes to finish these yourself with its link, and
-    // takes no fill slot.
+    // takes no fill slot. Its tailored package (resume and letter, with every check a planned job gets) is still built,
+    // up to limit packages a run, and its files go on the entry, so the student uploads tailored files on Handshake; a
+    // package that cannot be built leaves the fresh base resume (ensureFresh) on the entry instead.
     if (isHandshakeUrl(row.url)) {
-      finishYourself.push({ company: row.company, role: row.role ?? row.title, link: row.url, reason: 'Handshake: apply on Handshake yourself', added: today });
-      say(`fill-plan: ${row.company} | ${row.role ?? row.title}: finish these yourself: Handshake applications are yours to send (${row.url})`);
+      const entry = { company: row.company, role: row.role ?? row.title, link: row.url, reason: 'Handshake: apply on Handshake yourself', added: today };
+      const label = `${row.company} | ${row.role ?? row.title}`;
+      if (handshakeBuilt < limit) {
+        handshakeBuilt += 1;
+        const outDir = join(runDir, `handshake-${i + 1}`);
+        mkdirSync(outDir, { recursive: true });
+        const plan = await planRow(row, { ...ctxBase, form: { url: row.url, fields: HANDSHAKE_FIELDS }, item: i + 1, outDir });
+        if (!plan.held && !plan.wait && !plan.finish && plan.inBatch && plan.selfCheck?.ok && plan.resume && existsSync(plan.resume)) {
+          entry.files = { resume: plan.resume, ...(plan.cover && existsSync(plan.cover) ? { cover: plan.cover } : {}) };
+          if (plan.package) entry.package = plan.package;
+          for (const n of plan.notes ?? []) say(`fill-plan: ${label}: note: ${n}`);
+          // One of the first applications: the same full view as a regular package, before the files go up on Handshake.
+          if (plan.full) {
+            entry.full = plan.full;
+            say(`fill-plan: ${label}: one of your first ${SHOW_FULL_FIRST} applications; read it in full before you upload it on Handshake: ${plan.full}`);
+          }
+        } else say(`fill-plan: ${label}: no tailored package for Handshake (${plan.reason ?? [...(plan.flags ?? []), ...(plan.selfCheck?.flags ?? [])][0] ?? plan.finish ?? 'not built'}); upload your base resume there`);
+      }
+      if (!entry.files) {
+        const base = await freshBase();
+        if (base.path && !base.error && !base.waiting && existsSync(base.path)) entry.files = { resume: base.path, base: true };
+      }
+      finishYourself.push(entry);
+      const files = entry.files ? `; upload ${[entry.files.resume, entry.files.cover].filter(Boolean).join(' and ')}` : '';
+      say(`fill-plan: ${label}: finish these yourself: Handshake applications are yours to send (${row.url})${files}`);
       continue;
     }
     used += 1;
@@ -1338,7 +1400,9 @@ export async function fillPlans({ paths, rows, today, limit = Infinity, into = n
       continue;
     }
     if (formGaveUp(join(paths.dataDir, FIELDS_DIR), row.url)) {
-      say(`fill-plan: ${row.company} | ${row.role ?? row.title}: kept out: finish these yourself: no application form found in ${EMPTY_READ_TRIES} reads of ${row.url}`);
+      const base = await freshBase();
+      const upload = base.path && !base.error && !base.waiting && existsSync(base.path) ? `; upload ${base.path}` : '';
+      say(`fill-plan: ${row.company} | ${row.role ?? row.title}: kept out: finish these yourself: no application form found in ${EMPTY_READ_TRIES} reads of ${row.url}${upload}`);
       continue;
     }
     const outDir = join(runDir, String(i + 1));
@@ -1390,7 +1454,7 @@ export async function fillPlans({ paths, rows, today, limit = Infinity, into = n
   }
   const missing = missingByUrl(paths.dataDir);
   if (into) return replaceItem(paths.dataDir, into, { ready, flagged, missing, held, say });
-  const ids = writeBatches(paths.dataDir, { date: today, kind: 'apply', flags: flagged, finishYourself, items: ready.map((p) => ({ company: p.company, role: p.role, score: p.score, preview: previewOf(p), link: p.link, ...(missingOf(missing, p.link) ? { missing: missingOf(missing, p.link) } : {}), ...(p.full ? { full: p.full } : {}), ...(p.account ? { account: true } : {}) })) });
+  const ids = writeBatches(paths.dataDir, { date: today, kind: 'apply', flags: flagged, finishYourself, items: ready.map((p) => ({ company: p.company, role: p.role, score: p.score, preview: previewOf(p), link: p.link, ...(missingOf(missing, p.link) ? { missing: missingOf(missing, p.link) } : {}), ...resumeGapOf(p), ...(p.consents?.length ? { ticks: p.consents.map((c) => c.label) } : {}), ...(p.full ? { full: p.full } : {}), ...(p.account ? { account: true } : {}) })) });
   let offset = 0;
   for (const id of ids) {
     updateBatch(paths.dataDir, id, (b) => {
@@ -1459,6 +1523,14 @@ export function againTarget(dataDir, file) {
 // and the item's line (preview, missing) follows it; the new plan names its own new package folder. A row that did not
 // come out ready (held, flagged, closed) changes nothing: the item keeps its old plan and its old package, untouched,
 // which check-resume still refuses while it is stale.
+// The batch line's resume keyword gap: required posting terms cv.md never names (asked once), and the ones cv.md has
+// that the page fit left out of this resume (a note, not a question).
+export const resumeGapOf = (plan) => {
+  const missing = plan?.resumeChecks?.keywordMissing ?? [];
+  const leftOut = plan?.resumeChecks?.keywordLeftOut ?? [];
+  return { ...(missing.length ? { resumeMissing: missing } : {}), ...(leftOut.length ? { resumeLeftOut: leftOut } : {}) };
+};
+
 function replaceItem(dataDir, { batchId, item }, { ready, flagged, missing, held, say }) {
   const plan = ready[0];
   if (!plan) {
@@ -1471,7 +1543,7 @@ function replaceItem(dataDir, { batchId, item }, { ready, flagged, missing, held
   writeAtomic(file, `${JSON.stringify(next, null, 2)}\n`);
   const top = missingOf(missing, next.link);
   updateBatch(dataDir, batchId, (b) => ({ ...b, items: b.items.map((it, k) => (k + 1 !== item ? it : {
-    ...it, company: next.company, role: next.role, score: next.score, preview: previewOf(next), ...(top ? { missing: top } : {}),
+    ...it, company: next.company, role: next.role, score: next.score, preview: previewOf(next), ...(top ? { missing: top } : {}), ticks: next.consents?.length ? next.consents.map((c) => c.label) : undefined, resumeMissing: resumeGapOf(next).resumeMissing, resumeLeftOut: resumeGapOf(next).resumeLeftOut,
     plan: file, fields: writeFieldTable(file, next),
   })) }));
   say(`fill-plan: ${batchId} item ${item} prepared again; its resume is now ${next.resume}`);

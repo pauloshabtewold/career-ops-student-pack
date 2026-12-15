@@ -212,7 +212,7 @@ test('M-003-AC6 setup with a signed-in agent sets automation scheduled-discovery
   }
   const m = setupRoot();
   try {
-    const out = await sessionStart({ root: m.root, packRoot: PACK_ROOT, dataDir: m.dataDir, update: async () => ({ lines: [], code: 0 }), refresh: () => ({ status: 'unchanged', line: '' }), t14On: false });
+    const out = await sessionStart({ root: m.root, packRoot: PACK_ROOT, verify: () => ({ ok: true, restored: false }), dataDir: m.dataDir, update: async () => ({ lines: [], code: 0 }), refresh: () => ({ status: 'unchanged', line: '' }), t14On: false });
     assert.ok(out.includes(MANUAL_LINE), out.join('\n'));
   } finally {
     m.cleanup();

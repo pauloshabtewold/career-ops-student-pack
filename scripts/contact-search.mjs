@@ -11,7 +11,7 @@
 //        contact-search.mjs due   (the hourly job, up to 3 runs a day: searches the queued companies with no contact yet, in queue order)
 //        contact-search.mjs web --company "Name" [--school S]
 //        contact-search.mjs add --company "Name" --name "First Last" --headline "Title" [--email A --email-source S]
-//                               [--profile-url U] [--degree 2] [--mutual 3] [--timezone Area/City] [--source web|known]
+//                               [--profile-url U] [--degree 2] [--mutual 3] [--timezone Area/City] [--source web|known] [--school S]
 //        [--root R] [--data-dir D] [--today YYYY-MM-DD]
 // Exit codes: 0 ok, 2 usage, 3 refused (not acknowledged, guard paused or stopped, budget refused), 4 wait (hourly limit;
 // the earliest time is printed; search with no --file in a session also exits 3 after naming the browser queue command),
@@ -22,17 +22,17 @@ import { appendAction, readActionLog } from '../lib/action-log.mjs';
 import { UsageError, isMain, parseArgs, runCli } from '../lib/args.mjs';
 import { createClock } from '../lib/clock.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
-import { lower } from '../lib/outreach-state.mjs';
+import { closedStage, contactRecords, keyOf, lower } from '../lib/outreach-state.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { readPage, readProbeRecord } from '../lib/read-runner.mjs';
 import { readGateOpen } from '../lib/shared/read-runner-core.mjs';
 import { readTsv, writeAtomic, writeTsvAtomic } from '../lib/tsv.mjs';
 import { SOURCES, isEmail } from '../lib/shared/email-address.mjs';
 import { pageFromHtml, splitFrame } from '../lib/shared/linkedin-guard.mjs';
-import { laneSearch, peopleAt, rankContacts, schoolFromCv } from '../lib/shared/outreach-plan.mjs';
+import { alumniSearch, laneSearch, peopleAt, rankContacts, schoolFromCv } from '../lib/shared/outreach-plan.mjs';
 import { evaluate } from './budget.mjs';
 import { guardSkip, linkedinGate, observeLinkedIn } from './linkedin-guard.mjs';
-import { FOUND_FILE, FOUND_HEADER, loadQueue } from './outreach-day.mjs';
+import { FOUND_FILE, FOUND_HEADER, loadQueue, stoppedKeys } from './outreach-day.mjs';
 
 export const SEARCH_ACTION = 'linkedin.contact_search';
 
@@ -83,6 +83,22 @@ const logRead = async (dataDir, company, today, page) => {
 
 export const peopleSearchUrl = (company, words = '') => `https://www.linkedin.com/search/results/people/?keywords=${encodeURIComponent(`${words} ${company}`.trim())}&origin=GLOBAL_SEARCH_HEADER`;
 
+// Credentials a result name carries after the person's name ("Jane Doe, PhD", "Jane Doe MBA, PMP").
+const CREDENTIAL = /\s+(?:ph\.?\s?d\.?|mba|m\.?sc?\.?|b\.?sc?\.?|m\.?eng\.?|p\.?e\.?|pmp|cpa|cfa|csm|md|phr|sphr|shrm-(?:cp|scp)|aphr|cdr|cir|cssbb)$/i;
+
+/**
+ * cleanName(raw) -> the person's name without what LinkedIn shows around it: a parenthetical such as pronouns
+ * ("(she/her)"), everything after the first comma (", PhD", ", MBA, PMP") and trailing credentials ("PhD", "MBA").
+ */
+export function cleanName(raw) {
+  let name = String(raw ?? '').replace(/\s*\([^()]*\)/g, ' ').split(',')[0].replace(/\s+/g, ' ').trim();
+  for (let prev = ''; prev !== name; ) {
+    prev = name;
+    name = name.replace(CREDENTIAL, '').trim();
+  }
+  return name;
+}
+
 /**
  * parsePeople(text, company) -> [{ name, headline, degree, mutual, profile_url }]
  * Reads people-search results from page text (one result per block: a name line with a degree, a headline line, an
@@ -94,7 +110,7 @@ export function parsePeople(text, company) {
   for (let i = 0; i < lines.length; i++) {
     const m = /^(.+?)\s*(?:•\s*)?(1st|2nd|3rd\+?)\b/.exec(lines[i]);
     if (!m) continue;
-    const name = m[1].replace(/\s*(?:View .*profile|Status is .*)$/i, '').trim();
+    const name = cleanName(m[1].replace(/\s*(?:View .*profile|Status is .*)$/i, ''));
     if (!/^[\p{L}][\p{L}' .-]{1,60}$/u.test(name) || name.split(/\s+/).length < 2) continue;
     const headline = lines[i + 1] ?? '';
     if (!headline || /mutual connection/i.test(headline)) continue;
@@ -199,7 +215,19 @@ async function cmdSearch({ paths, config, flags, now, today, deps, say, viaDue =
 }
 
 // One people-search read under the hourly budget: { code: 0, text } or { code } when it was not read.
-async function readOnePage({ paths, config, url, now, today, deps, say, company }) {
+// The alumni lane's own read (alumniSearch: the school alone at the company), one per company, for a company whose lane
+// search ran on an earlier day: alumniDueCompanies picks them. It spends one linkedin.contact_search unit under the same
+// daily and hourly limits; everyone it finds is saved with the school. Returns the read's exit code (0 read).
+async function alumniRead({ paths, config, school, now, today, deps, say, company }) {
+  const url = alumniSearch(company, { school, companyId: readIds(paths.dataDir)[lower(company)] ?? null });
+  const res = await readOnePage({ paths, config, url, now, today, deps, say, company, tag: { school } });
+  if (res.code !== 0) return res.code;
+  await logRead(paths.dataDir, company, today, ALUMNI_PAGE);
+  say(`contact-search: ${peopleAt(parsePeople(res.text, company), company, url).length} people read at ${company} on the ${school} alumni search`);
+  return 0;
+}
+
+async function readOnePage({ paths, config, url, now, today, deps, say, company, tag = {} }) {
   const flags = { company };
   {
     const history = await readActionLog(join(paths.dataDir, 'action-log.tsv'));
@@ -223,7 +251,7 @@ async function readOnePage({ paths, config, url, now, today, deps, say, company 
       return { code: 7 };
     }
     const { finishPeople } = await import('../lib/linkedin-read.mjs');
-    const done = await finishPeople({ paths, config, output: res.output, company: flags.company, url, now, today, deps });
+    const done = await finishPeople({ paths, config, output: res.output, company: flags.company, url, now, today, deps, tag });
     if (done.mode !== 'run') {
       say(`contact-search: LinkedIn showed a ${done.state} page; LinkedIn jobs are ${done.mode}`);
       return { code: 3 };
@@ -254,7 +282,7 @@ async function cmdWeb({ paths, config, flags, say }) {
 async function cmdAdd({ paths, flags, today, say }) {
   if (!flags.company || !flags.name || !flags.headline) throw new UsageError('add needs --company, --name and --headline');
   if (flags.email && (!isEmail(flags.email) || !SOURCES.includes(flags.emailSource ?? '') || flags.emailSource === 'pattern')) throw new UsageError(`--email needs a real address and --email-source, one of ${SOURCES.filter((s) => s !== 'pattern').join(', ')}`);
-  const person = { company: flags.company, name: flags.name, headline: flags.headline, email: flags.email ?? '', email_source: flags.email ? flags.emailSource : '', profile_url: flags.profileUrl ?? '', degree: flags.degree ?? '', mutual: flags.mutual ?? '', timezone: flags.timezone ?? '', source: flags.source ?? 'web' };
+  const person = { company: flags.company, name: flags.name, headline: flags.headline, email: flags.email ?? '', email_source: flags.email ? flags.emailSource : '', profile_url: flags.profileUrl ?? '', degree: flags.degree ?? '', mutual: flags.mutual ?? '', timezone: flags.timezone ?? '', source: flags.source ?? 'web', school: flags.school ?? '' };
   await saveFound(paths.dataDir, [person], today);
   say(`contact-search: kept ${flags.name} at ${flags.company}`);
   return 0;
@@ -265,9 +293,16 @@ async function cmdAdd({ paths, flags, today, say }) {
 export const RESEARCH_DAYS = 7;
 
 // Companies of the outreach queue, in queue order (today's applications first, then the warm-up ranks), with no contact
-// found yet, no contacts.tsv row and no search in the last RESEARCH_DAYS.
-export function dueCompanies({ queue = [], found = [], contactRows = [], actionRows = [], nowMs }) {
-  const known = new Set([...found, ...contactRows].map((r) => lower(r.company)));
+// found yet, no contacts.tsv row and no search in the last RESEARCH_DAYS. A company whose LinkedIn company id is known
+// (companyIds, lowercase names) is searched again, under the currentCompany facet, once no saved person there can still
+// be reached: every found row is out of the lanes (school is the alumni lane's), or closed (declined, closed, withdrawn
+// or stopped: the closed set of 'name|company' keys), and every contacts.tsv row is closed too.
+export function dueCompanies({ queue = [], found = [], contactRows = [], actionRows = [], nowMs, companyIds = new Set(), closed = new Set(), school = '' }) {
+  const open = (r) => !closed.has(keyOf(r.name, r.company));
+  const reachable = (f) => open(f) && rankContacts([{ ...f, degree: Number(f.degree) || null, mutual: Number(f.mutual) || 0, known: f.source === 'known' }], { school }).length > 0;
+  const saved = new Set([...found, ...contactRows].map((r) => lower(r.company)));
+  const live = new Set([...found.filter(reachable), ...contactRows.filter(open)].map((r) => lower(r.company)));
+  const known = new Set([...saved].filter((k) => !companyIds.has(k) || live.has(k)));
   const recent = new Set(actionRows.filter((r) => r.action === SEARCH_ACTION && nowMs - (r.ms ?? Date.parse(r.ts)) < RESEARCH_DAYS * 86400000).map((r) => lower(r.company)));
   const out = [];
   for (const q of queue) {
@@ -275,6 +310,35 @@ export function dueCompanies({ queue = [], found = [], contactRows = [], actionR
     if (k && !known.has(k) && !recent.has(k) && !out.some((c) => lower(c) === k)) out.push(q.company);
   }
   return out;
+}
+
+// The reads-log page value of an alumni read.
+export const ALUMNI_PAGE = 'alumni';
+
+/**
+ * alumniDueCompanies({ queue, found, readRows, school, today }) -> the queued companies, in queue order, due an alumni
+ * read: a school is set, the company's lane search ran on an earlier day (a contact-search-reads.tsv row before today,
+ * and none today, so the company keeps to COMPANY_READS_PER_DAY), it never had an alumni read, and no saved person there
+ * is an alumni engineer already. `due` reads them with the hourly budget the lane searches leave.
+ */
+export function alumniDueCompanies({ queue = [], found = [], readRows = [], school = '', today }) {
+  if (!String(school ?? '').trim()) return [];
+  const rowsOf = (k) => readRows.filter((r) => lower(r.company) === k);
+  const alumnus = (k) => rankContacts(found.filter((f) => lower(f.company) === k).map((f) => ({ ...f, degree: Number(f.degree) || null, mutual: Number(f.mutual) || 0 })), { school }).some((c) => c.kind === 'alumni-engineer');
+  const out = [];
+  for (const q of queue) {
+    const k = lower(q.company);
+    const rows = rowsOf(k);
+    if (!k || out.some((c) => lower(c) === k) || !rows.some((r) => r.date < today) || rows.some((r) => r.date === today || r.page === ALUMNI_PAGE) || alumnus(k)) continue;
+    out.push(q.company);
+  }
+  return out;
+}
+
+// The 'name|company' keys of contacts whose outreach is over: declined, closed or withdrawn (closedStage), or stopped.
+async function closedKeys({ dataDir, contactRows, actionRows, nowMs }) {
+  const ended = contactRecords(contactRows, actionRows).filter((c) => closedStage(c, nowMs)).map((c) => keyOf(c.name, c.company));
+  return new Set([...ended, ...(await stoppedKeys(dataDir))]);
 }
 
 // The scheduled contact search (autopilot.mjs --hourly, up to 3 runs a day inside the LinkedIn window): the LinkedIn people search for each due company in turn, under the same gate as a
@@ -289,10 +353,11 @@ async function cmdDue({ paths, config, flags, now, today, deps, say }) {
   const { rows: found } = await readTsv(join(paths.dataDir, FOUND_FILE));
   const { rows: contactRows } = await readTsv(join(paths.dataDir, 'contacts.tsv'));
   const queue = deps.queue ?? (await loadQueue({ paths, config, today, actionRows, n: config.outreach?.warm_to ?? 50 }));
-  const due = dueCompanies({ queue, found, contactRows, actionRows, nowMs: now.getTime() });
+  const closed = await closedKeys({ dataDir: paths.dataDir, contactRows, actionRows, nowMs: now.getTime() });
+  const due = dueCompanies({ queue, found, contactRows, actionRows, nowMs: now.getTime(), companyIds: new Set(Object.keys(readIds(paths.dataDir))), closed, school: outreachSchool(config, paths.root) });
   if (!due.length) {
     say(`contact-search: no company to search (every queued company has contacts or was searched in the last ${RESEARCH_DAYS} days)`);
-    return 0;
+    return alumniPass({ paths, config, queue, found, now, today, deps, say });
   }
   let searched = 0;
   for (const company of due) {
@@ -305,6 +370,24 @@ async function cmdDue({ paths, config, flags, now, today, deps, say }) {
     return code === 4 ? 0 : code;
   }
   say(`contact-search: ${searched} of ${due.length} due companies searched`);
+  return alumniPass({ paths, config, queue, found, now, today, deps, say });
+}
+
+// The alumni reads after the lane searches, while the hourly budget lasts; a wait ends the pass for this run.
+async function alumniPass({ paths, config, queue, found, now, today, deps, say }) {
+  const school = outreachSchool(config, paths.root);
+  const due = alumniDueCompanies({ queue, found, readRows: (await readTsv(join(paths.dataDir, READS_FILE))).rows, school, today });
+  let read = 0;
+  for (const company of due) {
+    const code = await alumniRead({ paths, config, school, now, today, deps, say, company });
+    if (code === 0) {
+      read++;
+      continue;
+    }
+    if (read || code !== 4) say(`contact-search: ${read} of ${due.length} alumni searches read; stopped at ${company} (exit ${code})`);
+    return code === 4 ? 0 : code;
+  }
+  if (due.length) say(`contact-search: ${read} of ${due.length} alumni searches read`);
   return 0;
 }
 

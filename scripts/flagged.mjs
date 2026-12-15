@@ -5,7 +5,9 @@
 //   list                                  prints the Flagged rows, newest first, each with its row id
 //   auto-resolve                          for each aggregator, alert or LinkedIn row (not a flag=review row) looks the
 //                                         role up at the employer with no model (lib/employer-lookup.mjs) and moves
-//                                         each hit to Pending as resolve does; every row left is named with its reason
+//                                         each hit to Pending as resolve does; every row left is named with its reason;
+//                                         a row in its last 3 days before expiry that misses is looked up again on a
+//                                         relaxed title (no year, season or level words)
 //   resolve --id ID --employer-url U      moves the row to Pending with U as its URL and orig=<its old URL> in its note;
 //                                         an aggregator, short-link or non-https U is refused and the row stays. A row
 //                                         that expired to Skipped ('flagged, not resolved') can still be resolved. A
@@ -201,7 +203,36 @@ export function lookupCandidate(row) {
 
 // The lookups run outside the pipeline lock (they make network reads); the moves then run under it through resolveRow,
 // which checks each row again, so a row another process moved meanwhile is refused, not duplicated.
-export async function autoResolve({ dataDir, portalsFile, fetch: fetchFn = politeFetch(), lookup = findEmployerPosting, deadline = Date.now() + 10 * 60000, say = console.log }) {
+// A Flagged row this close to expiry gets a second employer lookup on a relaxed title (relaxTitle) when the first misses.
+export const LAST_CHANCE_DAYS = 3;
+export const lastChance = (row, today) => {
+  const day = flaggedDay(row);
+  return Boolean(day) && ageDays(day, today) >= EXPIRE_DAYS - LAST_CHANCE_DAYS;
+};
+const SEASON = /\b(?:summer|fall|autumn|winter|spring)\b/gi;
+/**
+ * relaxTitle(title) -> the title without the words an alert or aggregator copy often words differently from the
+ * employer's own board: years ("2027"), seasons ("Summer"), parentheticals and stray separators; null when nothing
+ * changed or under two words are left. Level words ("II", "L3", "Level 2", "Senior") stay: titlesMatch keeps
+ * requisitions of different levels apart by them.
+ */
+export function relaxTitle(title) {
+  const t = String(title ?? '');
+  const out = t.replace(/\([^()]*\)/g, ' ').replace(/\b20\d\d\b/g, ' ').replace(SEASON, ' ').replace(/[-\u2013\u2014|,/:]+/g, ' ').replace(/\s+/g, ' ').trim();
+  return out && out !== t.replace(/\s+/g, ' ').trim() && out.split(' ').length >= 2 ? out : null;
+}
+
+// The employer lookup for one row, and on a row's last days before expiry a second one on its relaxed title.
+async function lookupWithRetry(lookup, row, opts, today) {
+  const ask = (title) => lookup({ company: row.company, title, location: row.location, url: row.url }, opts);
+  const res = await ask(row.title);
+  const loose = !res.url && lastChance(row, today) ? relaxTitle(row.title) : null;
+  if (!loose) return res;
+  const again = await ask(loose);
+  return again.url ? { url: again.url, how: `${again.how}; relaxed title "${loose}", before expiry` } : { url: null, how: `${res.how}; relaxed title "${loose}" before expiry: ${again.how}` };
+}
+
+export async function autoResolve({ dataDir, portalsFile, fetch: fetchFn = politeFetch(), lookup = findEmployerPosting, deadline = Date.now() + 10 * 60000, say = console.log, today = new Date().toISOString().slice(0, 10) }) {
   const file = join(dataDir, 'pipeline.md');
   if (!existsSync(file)) return { moved: 0, left: 0 };
   const portals = existsSync(portalsFile) ? yaml.load(readFileSync(portalsFile, 'utf8'), { schema: yaml.JSON_SCHEMA }) ?? {} : {};
@@ -209,7 +240,7 @@ export async function autoResolve({ dataDir, portalsFile, fetch: fetchFn = polit
   const hits = [];
   let left = 0;
   for (const row of rows) {
-    const res = await lookup({ company: row.company, title: row.title, location: row.location, url: row.url }, { portals, fetch: fetchFn, deadline });
+    const res = await lookupWithRetry(lookup, row, { portals, fetch: fetchFn, deadline }, today);
     if (res.url) hits.push({ id: rowId(row), url: res.url, how: res.how });
     else {
       left++;
@@ -275,7 +306,7 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     });
   } else if (command === 'auto-resolve' && !positionals.length) {
     try {
-      const res = await autoResolve({ dataDir: paths.dataDir, portalsFile: paths.portalsFile, say });
+      const res = await autoResolve({ dataDir: paths.dataDir, portalsFile: paths.portalsFile, say, today });
       out = { line: `flagged: auto-resolve moved ${res.moved} row(s) to Pending, ${res.left} left in Flagged` };
     } catch (err) {
       if (!(err instanceof LockTimeoutError)) throw err;

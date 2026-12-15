@@ -8,7 +8,7 @@
 //   - a same-day LinkedIn warm opener to an accepted contact at a company applied to today (role title, no job id, no ask);
 //   - a referral ask by job id once outreach-state recommends it (two exchanges; warm-up openers asking advice stay
 //     with outreach-drafts.mjs);
-//   - a first email to a university recruiter whose address was sourced (50 to 100 words, short subject, plain text,
+//   - a first email to a university or technical recruiter whose address was sourced (50 to 100 words, short subject, plain text,
 //     no link or attachment, only the LinkedIn URL in the signature), on the recipient's weekday morning;
 //   - an email asking the recruiter to link a referral that came after the application, by job id (code-written).
 // The LinkedIn daily budget goes half to today's applications and half to warm-up; LinkedIn sends are spread through the
@@ -49,9 +49,14 @@ import { cacheKey } from './research-cache.mjs';
 import { runSource } from '../lib/usage-ledger.mjs';
 
 export const FOUND_FILE = 'contacts-found.tsv';
+// The lanes an intro email may go to: a university recruiter first (rankContacts order), then a technical recruiter or
+// talent acquisition partner. Their addresses pass the same rules (sourced, or a proven pattern on a domain with MX).
+export const INTRO_EMAIL_LANES = new Set(['university-recruiter', 'recruiter']);
 // domain is the employer's mail domain (companyDomain of its careers URL, or its portals.yml entry), which an address
 // for a found person is resolved on.
-export const FOUND_HEADER = ['found', 'company', 'name', 'headline', 'degree', 'mutual', 'email', 'email_source', 'profile_url', 'timezone', 'source', 'domain'];
+// school is set on a person the alumni search found (the school searched), so contactKind files them in the alumni lane;
+// a file written before the column existed reads '' there.
+export const FOUND_HEADER = ['found', 'company', 'name', 'headline', 'degree', 'mutual', 'email', 'email_source', 'profile_url', 'timezone', 'source', 'domain', 'school'];
 export const FEATURES_FILE = join('outreach', 'features.tsv');
 const FEATURE_HEADER = ['date', 'batch', 'item', 'company', 'target', 'channel', 'kind', 'words', 'chars', 'subject_words', 'question', 'referral_ask', 'job_id'];
 const DAY_MS = 86400000;
@@ -109,7 +114,7 @@ export function activeChannels(records, actionRows, nowMs, { releaseDays } = {})
 }
 
 // Names that asked to stop, on any channel (data/outreach/stops.tsv, written by reply-watch.mjs).
-async function stoppedKeys(dataDir) {
+export async function stoppedKeys(dataDir) {
   const { rows } = await readTsv(join(dataDir, 'outreach', 'stops.tsv'));
   return new Set(rows.map((r) => keyOf(r.name, r.company)));
 }
@@ -243,7 +248,7 @@ export function connectionContacts(csvText, queue = []) {
     const name = [c[col('first name')], c[col('last name')]].filter(Boolean).join(' ').trim();
     if (!company || !name) continue;
     const position = c[col('position')] ?? '';
-    out.push({ company, name, headline: position ? `${position} at ${company}` : company, degree: '1', mutual: '', email: '', email_source: '', profile_url: c[col('url')] ?? '', timezone: '', source: 'known', domain: '' });
+    out.push({ company, name, headline: position ? `${position} at ${company}` : company, degree: '1', mutual: '', email: '', email_source: '', profile_url: c[col('url')] ?? '', timezone: '', source: 'known', domain: '', school: '' });
   }
   return out;
 }
@@ -325,7 +330,7 @@ export function planDay({ queue, found, records, contactRows = [], actionRows = 
     // A 1st-degree contact (a search result or a Connections.csv connection) is already a connection: linkedin-send
     // refuses a connect to them, so the first one gets an opener message instead (same-day for a company applied to
     // today, else an advice opener), and that replaces the connect at this company; the others are named in a skip line.
-    const linkedinLane = (c) => c.kind !== 'university-recruiter' || !c.email;
+    const linkedinLane = (c) => !INTRO_EMAIL_LANES.has(c.kind) || !c.email;
     const connected = active.has(`${lower(r.company)}|linkedin`) ? [] : ranked.filter((c) => linkedinLane(c) && c.degree === 1);
     const openTo = connected[0] ?? null;
     if (openTo) jobs.push({ ...p, contact: openTo, channel: 'linkedin', kind: r.sameDay ? 'same-day' : 'advice', sameDay: r.sameDay });
@@ -334,8 +339,8 @@ export function planDay({ queue, found, records, contactRows = [], actionRows = 
     // An address counts when it was sourced, or built from a domain pattern that resolveEmail proved (two samples, or one clear name-shaped sample marked
     // ONE_SAMPLE_NOTE; MX, bounce watch).
     const usable = (c) => c.email && (SOURCES.includes(c.email_source) || c.email_source === 'pattern');
-    const mail = active.has(`${lower(r.company)}|email`) ? null : ranked.find((c) => c.kind === 'university-recruiter' && usable(c));
-    if (!mail && !active.has(`${lower(r.company)}|email`)) for (const c of ranked.filter((x) => x.kind === 'university-recruiter' && x.email_skip)) skipped.push({ company: r.company, reason: `no email for ${c.name}: ${c.email_skip}` });
+    const mail = active.has(`${lower(r.company)}|email`) ? null : ranked.find((c) => INTRO_EMAIL_LANES.has(c.kind) && usable(c));
+    if (!mail && !active.has(`${lower(r.company)}|email`)) for (const c of ranked.filter((x) => INTRO_EMAIL_LANES.has(x.kind) && x.email_skip)) skipped.push({ company: r.company, reason: `no email for ${c.name}: ${c.email_skip}` });
     if (li) jobs.push({ ...p, contact: li, channel: 'linkedin', kind: 'connect', sameDay: r.sameDay });
     if (mail) jobs.push({ ...p, contact: mail, channel: 'email', kind: 'intro', sameDay: r.sameDay });
     if (!li && !mail && !ranked.length) skipped.push({ company: r.company, reason: people.length ? 'no contact in the five lanes' : 'no contacts found yet (run contact-search.mjs)' });

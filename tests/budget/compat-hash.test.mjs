@@ -127,8 +127,10 @@ test('M-002-S21 compat-hash --write rewrites only budgetSha256, keeping key orde
 // Round-2 review fix 2026-12-15 (the one-active-contact check uses holdsCompany with outreach.invite_release_days, as the
 // planner does) moved it again (was 5e3361183bed3469...); dropping the then-unused closedStage import moved it once
 // more (was 75c811747e6c5485...).
+// Round-4 resume/apply fix 2026-12-15 (the per-company cap, employer policies and track confirms match the company by
+// companyKey, so a spelling variant shares one count) moved it again (was 1fa81d17a5371799...).
 test('M-001-S13-vuak keep: scripts/budget.mjs and compat.json budgetSha256 stay byte-identical', () => {
-  const PINNED = '1fa81d17a53717999d29cc25f48a572c85ce03952346fb8cbb919d69f5620628';
+  const PINNED = 'e1e229ea7edd4056f573dd659b75e1d66ef2ee9bfd6f50cc7b656ed20e7dcb9e';
   assert.equal(sha(join(PACK_ROOT, 'scripts', 'budget.mjs')), PINNED);
   assert.equal(JSON.parse(readFileSync(join(PACK_ROOT, 'compat.json'), 'utf8')).budgetSha256, PINNED);
 });

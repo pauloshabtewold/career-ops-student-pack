@@ -24,7 +24,7 @@ import { parseArgs, runCli, isMain } from '../lib/args.mjs';
 import { ISO_DATE, createClock, isRealDate } from '../lib/clock.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { readActionLog } from '../lib/action-log.mjs';
-import { parsePipeline, sectionRows } from '../lib/pipeline-md.mjs';
+import { parsePipeline, postedSegment, sectionRows } from '../lib/pipeline-md.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { parseTsv } from '../lib/tsv.mjs';
 import { urlKey } from '../lib/url-key.mjs';
@@ -178,14 +178,16 @@ function contactState(text, keyOf, { format = 'stage', today } = {}) {
   return format === 'status-notes' ? statusNotesState(text, keyOf, today) : { state: stageState(text, keyOf), missing: [] };
 }
 
-// Posting age in days from a posted~<N>d token, else from a posted=<date> or imported=<date> token. realPosted says
-// whether it came from the posting's own date: an import date says when the row arrived, not when the job was posted.
-function postingAge(notes, today) {
+// Posting age in days from a posted~<N>d token, else from a posted=<date> token or upstream scan.mjs's `| posted: <date>`
+// cell (segment), else an imported=<date> token. realPosted says whether it came from the posting's own date: an import
+// date says when the row arrived, not when the job was posted.
+export function postingAge(notes, today, segment = '') {
   for (const k of notes.keys()) {
     const m = /^posted~(\d+)d$/.exec(k);
     if (m) return { age: Number(m[1]), realPosted: true };
   }
   if (ISO_DATE.test(notes.get('posted') ?? '')) return { age: daysBetween(notes.get('posted'), today), realPosted: true };
+  if (ISO_DATE.test(segment ?? '')) return { age: daysBetween(segment, today), realPosted: true };
   const date = notes.get('imported');
   return { age: ISO_DATE.test(date ?? '') ? daysBetween(date, today) : null, realPosted: false };
 }
@@ -311,12 +313,24 @@ export function roleFamily(title) {
   return 'other';
 }
 
+// The family split by track (personal lib/reply-rates.mjs trackFamily): a software title is software-intern,
+// software-new-grad or software (neither), so an internship's reply rate does not weigh a new-grad row; every other
+// family stays as roleFamily returns it.
+export function trackFamily(title) {
+  const family = roleFamily(title);
+  if (family !== 'software') return family;
+  const t = String(title ?? '');
+  if (/\b(intern|internship|co-?op)\b/i.test(t)) return 'software-intern';
+  return /\b(new[\s-]?grad(uate)?|graduate|entry[\s-]level|early[\s-]career|university grad)\b/i.test(t) ? 'software-new-grad' : 'software';
+}
+
 // Tracker rows as reply-rate input: status, the furthest stage the status ledger (data/status-log.tsv) knows, role
-// family, and the src= and resume= tokens of the Notes column.
+// family and track (trackFamily), and the src= and resume= tokens of the Notes column.
 export function trackerApps(applicationsText, statusLogText = '') {
   const reached = reachedStates(statusLogText);
   return [...String(applicationsText ?? '').matchAll(/^\|\s*(\d+)\s*\|[^|]*\|[^|]*\|([^|]*)\|[^|]*\|([^|]*)\|[^|]*\|[^|]*\|([^|]*)\|/gm)].map(([, num, title, status, notes]) => [title, status.trim(), notes, furthestStage(status, reached.get(num))]).map((m) => ({
     family: roleFamily(m[0]),
+    track: trackFamily(m[0]),
     status: m[1],
     stage: m[3],
     source: /\bsrc=([^;\s]+)/.exec(m[2])?.[1] ?? '',
@@ -325,10 +339,13 @@ export function trackerApps(applicationsText, statusLogText = '') {
 }
 
 // The history part's input for one row: the mean reply rate of its role family and source groups that have one (a group
-// under MIN_GROUP applications has none) against the student's base rate.
+// under MIN_GROUP applications has none) against the student's base rate. The row's track group (software-intern,
+// software-new-grad) stands in for its family once it has a rate, so intern and new-grad reply rates do not blend.
 export function historyInput(row, rates, base) {
   const src = row.notes?.get?.('src') ?? row.src ?? '';
-  const known = [rates?.family?.[roleFamily(row.title)], rates?.source?.[src]].filter((v) => typeof v === 'number');
+  const track = rates?.track?.[trackFamily(row.title)];
+  const family = typeof track === 'number' ? track : rates?.family?.[roleFamily(row.title)];
+  const known = [family, rates?.source?.[src]].filter((v) => typeof v === 'number');
   return known.length ? { rate: known.reduce((a, b) => a + b, 0) / known.length, baseRate: base ?? null, n: MIN_GROUP } : { rate: null, baseRate: base ?? null, n: 0 };
 }
 
@@ -354,7 +371,7 @@ function scoreRow({ row, triage, key, age, state, closesIn }, { weights, marquee
   const referral = Boolean(state.referred);
   const warm = Boolean(state.warm);
   const lh = likelihood({
-    fit: { value: triage, known: true },
+    fit: triage === null ? { value: null, known: false } : { value: triage, known: true },
     early: earlyPart({ title: row.title }),
     freshness: freshnessPart({ ageDays, reposts, ghost: likelyGhost({ reposts, ageDays }), aggregator: isAggregator(row.url) }),
     network: haveContacts ? networkPart(referral ? 'referral' : warm ? 'warm' : 'none') : networkPart(null),
@@ -365,7 +382,7 @@ function scoreRow({ row, triage, key, age, state, closesIn }, { weights, marquee
   const tiebreak = tiebreakValue({ closesIn, pay: pay.known ? pay.score : null, location: place.known ? place.score : null });
   // track goes into the fill plan, so the submit check passes --track and budget.mjs runs its other-track check.
   return {
-    url: row.url, company: row.company, title: row.title, location: row.location, triage, fitUnknown: /fit unknown/i.test(String(row.notes.get('reason') ?? '')), likelihood: lh.value, score: weights.triage * lh.value, nudge,
+    url: row.url, company: row.company, title: row.title, location: row.location, triage: triage ?? undefined, fitUnknown: /fit unknown/i.test(String(row.notes.get('reason') ?? '')), likelihood: lh.value, score: weights.triage * lh.value, nudge,
     ageDays, reposts, referral, warm,
     anomaly: [...row.notes.values()].some((v) => /\bANOMALY\b/.test(String(v))), whyExtra: why, tiebreak, closesIn, key, applied: appliedBefore.has(key), track: isIntern(row.title) ? 'intern' : 'fulltime', roleType: `${roleFamily(row.title)}-${isIntern(row.title) ? 'intern' : 'fulltime'}`,
   };
@@ -441,9 +458,11 @@ function scoringContext({ config, keyOf, connectionsText, applicationsText, stat
 // (reserved-slot, intern_only, one track, caps); a reserving row is itself evaluated normally. Blocked precedes holds
 // so a permanently blocked row is never reported as held and never looks like it will lift. Returns the scored row or the
 // name of the count it adds to.
-function rowOutcome(row, { closes, today, keyOf, rules, contacts, holdOnConnect, scoring }) {
-  const triage = Number(row.notes.get('triage'));
-  if (!row.notes.has('triage') || !Number.isFinite(triage)) return 'untriaged';
+function rowOutcome(row, { closes, today, keyOf, rules, contacts, holdOnConnect, scoring, untriaged = false }) {
+  const scored = row.notes.has('triage') && Number.isFinite(Number(row.notes.get('triage')));
+  if (!scored && !untriaged) return 'untriaged';
+  // An untriaged row (zero-model ranking) has no fit: its fit part drops out of the likelihood.
+  const triage = scored ? Number(row.notes.get('triage')) : null;
   // A passed close date ends the row before any other rule, so a closed posting is never reported as held or blocked.
   const closeOn = closeDate(row, closes);
   const left = closeOn ? daysBetween(today, closeOn) : null;
@@ -454,7 +473,7 @@ function rowOutcome(row, { closes, today, keyOf, rules, contacts, holdOnConnect,
   // hold=YYYY-MM-DD holds the row until that date passes; free text after the date is an annotation, any other shape is ignored. held also counts contact-state holds.
   const holdUntil = HOLD_DATE.exec(row.notes.get('hold') ?? '')?.[1];
   if (holdUntil && holdUntil > today) return 'held';
-  const age = postingAge(row.notes, today);
+  const age = postingAge(row.notes, today, postedSegment(row));
   const state = contacts.get(key) ?? {};
   return isHeld(state, age.age, today, holdOnConnect) ? 'held' : scoreRow({ row, triage, key, age, state, closesIn }, scoring);
 }
@@ -466,7 +485,9 @@ export const dailyCap = (config = {}) => Math.min(Number.isInteger(config.daily_
 // jdText(url) returns the saved job text of a posting ('' when none), for the pay tie-break.
 // reapply: the after-apply store's reapply cooldowns ([{ company, role, until }], lib/shared/after-apply.mjs reapplyHolds),
 // held like a recent rejection.
-export function rankQueue({ doc, config, today, actionRows = [], contactsText = '', connectionsText = '', applicationsText = '', statusLogText = '', sidecarText = '', n, spares = 0, jdText = () => '', reapply = [] }) {
+// untriaged true ranks the Pending rows no triage scored too (the zero-model ranking the digest shows while model triage
+// is off): their fit part drops out, and freshness, network, history and the nudges order them.
+export function rankQueue({ doc, config, today, actionRows = [], contactsText = '', connectionsText = '', applicationsText = '', statusLogText = '', sidecarText = '', n, spares = 0, jdText = () => '', reapply = [], untriaged = false }) {
   const { values: limits } = effectiveLimits(config);
   const pending = sectionRows(doc, 'Pending');
   const keyOf = keyOfFromConfig(config);
@@ -484,7 +505,7 @@ export function rankQueue({ doc, config, today, actionRows = [], contactsText = 
   const reqHeld = (row) => Boolean(row.title && index.heldTitles?.get(`${keyOf(row.company)}|${normName(row.title)}`));
   const cooling = (row) => Boolean(index.rejected.get(keyOf(row.company))?.reapply);
 
-  const ctx = { closes, today, keyOf, rules, contacts, holdOnConnect, scoring };
+  const ctx = { closes, today, keyOf, rules, contacts, holdOnConnect, scoring, untriaged };
   const scored = [];
   const counts = { held: 0, blocked: 0, closed: 0, untriaged: 0 };
   for (const { row } of pending) {
@@ -516,27 +537,46 @@ export function rankQueue({ doc, config, today, actionRows = [], contactsText = 
   return { picks, spares: ranked.spares.map((r) => ({ ...shape(r), spare: true })), eligible: scored.length - ranked.held.length, held: counts.held, inProcess: ranked.held.filter((h) => !h.anomaly).length, review: ranked.held.filter((h) => h.anomaly).length, blocked: counts.blocked, closed: counts.closed, untriaged: counts.untriaged, contactsMissing };
 }
 
+// The rankQueue inputs read from the data folder.
+async function rankInputs(dataDir, today) {
+  const read = (name) => readIf(join(dataDir, name));
+  return {
+    doc: parsePipeline(read('pipeline.md')),
+    actionRows: await readActionLog(join(dataDir, 'action-log.tsv')),
+    contactsText: read('contacts.tsv'),
+    connectionsText: read('Connections.csv'),
+    applicationsText: read('applications.md'),
+    statusLogText: read('status-log.tsv'),
+    sidecarText: read('student-rows.tsv'),
+    jdText: (url) => loadJd(dataDir, url),
+    reapply: reapplyHolds(readStore(dataDir), today),
+  };
+}
+
+export const LOOK_AT_N = 10;
+
+/**
+ * lookAtLines({ dataDir, config, today, n }) -> the digest's zero-model top n while model triage is off: the Pending
+ * rows ranked with no triage fit (rankQueue untriaged), one line each with company, title, rank score, why and link.
+ * Ranking only: nothing is applied to and no row moves.
+ */
+export async function lookAtLines({ dataDir, config, today, n = LOOK_AT_N }) {
+  const res = rankQueue({ ...(await rankInputs(dataDir, today)), config, today, n, untriaged: true });
+  return res.picks.map((r, i) => `${i + 1}. ${r.company} | ${r.title} (rank ${r.score})${r.why ? ` [${r.why}]` : ''} ${r.url}`);
+}
+
 async function main() {
   const { flags } = parseArgs(process.argv.slice(2), { flags: { n: 'int', spares: 'int' } });
   const paths = resolvePaths({ root: flags.root, dataDir: flags.dataDir });
   const config = await loadStudentConfig({ root: paths.root });
   if (!config) throw new Error('config/student.yml is missing: start the personalization interview first');
   const today = createClock({ today: flags.today, timezone: config.timezone }).today();
-  const read = (name) => readIf(join(paths.dataDir, name));
   const res = rankQueue({
-    doc: parsePipeline(read('pipeline.md')),
+    ...(await rankInputs(paths.dataDir, today)),
     config,
     today,
-    actionRows: await readActionLog(join(paths.dataDir, 'action-log.tsv')),
-    contactsText: read('contacts.tsv'),
-    connectionsText: read('Connections.csv'),
-    applicationsText: read('applications.md'),
-    statusLogText: read('status-log.tsv'),
-    sidecarText: read('student-rows.tsv'),
-    jdText: (url) => loadJd(paths.dataDir, url),
     n: flags.n ?? dailyCap(config),
     spares: flags.spares ?? 0,
-    reapply: reapplyHolds(readStore(paths.dataDir), today),
   });
   if (res.contactsMissing.length) {
     console.error(`rank-queue: contacts.tsv has no ${res.contactsMissing.join(' or ')} column for contacts_format status-notes; contact state ignored`);

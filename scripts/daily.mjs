@@ -26,7 +26,7 @@ import { ISO_DATE, createClock } from '../lib/clock.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { LockTimeoutError, acquireLock, releaseLock, withLock } from '../lib/dir-lock.mjs';
 import { appliedBySource, feedHealth } from '../lib/feed-health.mjs';
-import { enabledListCount, failedGate, ingestStepNames, ingestSteps, presetFeedPlugins, robotsGatePortals, stepRunners } from '../lib/ingest.mjs';
+import { LIVENESS_MARK, enabledListCount, failedGate, ingestStepNames, ingestSteps, presetFeedPlugins, robotsGatePortals, stepRunners, sweepDue } from '../lib/ingest.mjs';
 import { parsePipeline, sectionRows, serializePipeline } from '../lib/pipeline-md.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { oneLine, stepErrorText } from '../lib/text.mjs';
@@ -41,7 +41,8 @@ import { backlogCount } from './backfill.mjs';
 import { listBatches, readBatch } from '../lib/batch-file.mjs';
 import { summaryLines, waitingCounts } from '../lib/digest.mjs';
 import { ping as outreachPing } from '../lib/outreach-ping.mjs';
-import { weeklySentBy } from '../lib/outreach-state.mjs';
+import { acceptCheckLine, weeklySentBy } from '../lib/outreach-state.mjs';
+import { lookAtLines } from './rank-queue.mjs';
 import { writeHealth } from './health-line.mjs';
 import { skillList } from './skill-list.mjs';
 import { weeklyFilterReport } from './filter-report.mjs';
@@ -102,9 +103,10 @@ async function acquireRunLock(lockFile, staleMs, now) {
 const MONTHLY_STEPS = ['cycle', 'discover-github-lists', 'audit-portals'];
 
 // Step names in run order. Monthly and Sunday steps are listed only on the days they run.
-export function plannedSteps({ today, markerText, hasConfig, feeds = [], alerts = false }) {
+// sweepMark is the text of data/.liveness-sweep (sweepDue); without one the sweep is planned on Sundays.
+export function plannedSteps({ today, markerText, hasConfig, feeds = [], alerts = false, sweepMark = '' }) {
   if (!hasConfig) return ['config'];
-  return ['snapshot', ...(monthlyDue(today, markerText) ? MONTHLY_STEPS : []), ...ingestStepNames({ sweep: isSunday(today), feeds, alerts }), 'flagged-auto-resolve', ...(isSunday(today) ? ['lookalike'] : []), 'verify-pipeline', ...AFTER_STEPS];
+  return ['snapshot', ...(monthlyDue(today, markerText) ? MONTHLY_STEPS : []), ...ingestStepNames({ sweep: sweepDue(sweepMark, today), feeds, alerts }), 'flagged-auto-resolve', ...(isSunday(today) ? ['lookalike'] : []), 'verify-pipeline', ...AFTER_STEPS];
 }
 
 // After the ingest: today's after-apply reminders, drafts and stale close-outs, then the anonymous metrics counts (sent
@@ -158,7 +160,7 @@ function runSteps({ root, dataDir, packRoot, today, config, limits, runner, resu
     step('audit-portals', () => upstream('audit-portals.mjs', ['--summary']));
     writeFileSync(markerFile, `${today.slice(0, 7)}\n`);
   }
-  ingestSteps({ root, dataDir, packRoot, today, runner, step, sweep: isSunday(today), feeds: feedsFor(root, config), flag: (line) => flags.push(line), alerts: alertsOn(config, dataDir), portalsGate, listPasses: enabledListCount(dataDir) + 1 });
+  ingestSteps({ root, dataDir, packRoot, today, runner, step, sweep: sweepDue(readIf(join(dataDir, LIVENESS_MARK)), today), feeds: feedsFor(root, config), flag: (line) => flags.push(line), alerts: alertsOn(config, dataDir), portalsGate, listPasses: enabledListCount(dataDir) + 1 });
   step('flagged-auto-resolve', () => pack('flagged.mjs', ['auto-resolve', '--today', today]));
   // Weekly look-alike suggestions (zero model calls); they are suggestions in data/lookalike-suggestions.md only.
   if (isSunday(today)) step('lookalike', () => pack('lookalike.mjs', ['--today', today]));
@@ -213,6 +215,16 @@ async function autoSkillList({ root, dataDir, today }) {
   }
 }
 
+// The zero-model top 10 for the digest; a ranking that fails is one line, never a failed digest.
+async function lookAtFact({ dataDir, config, today }) {
+  try {
+    const lines = await lookAtLines({ dataDir, config, today });
+    return lines.length ? lines : null;
+  } catch (err) {
+    return [`not ranked (${oneLine(err.message)})`];
+  }
+}
+
 // A fact that cannot be read becomes { error }, which the digest prints as 'not counted (<reason>)', never 0.
 async function factOf(fn) {
   try {
@@ -232,6 +244,8 @@ async function digestSummary({ root, dataDir, today, nowMs, config, limits, dueT
     const actions = await factOf(() => readActionLog(join(dataDir, 'action-log.tsv')));
     const fromActions = (fn) => (actions.error ? actions : fn(actions));
     const state = await factOf(() => outreachState(dataDir, nowMs));
+    // Model triage runs only under scheduled-discovery-plus-triage; otherwise the found rows get a zero-model ranking.
+    const lookAt = config?.automation === 'scheduled-discovery-plus-triage' ? null : await lookAtFact({ dataDir, config, today });
     const skill = await autoSkillList({ root, dataDir, today });
     return { skillMade: skill.made, lines: summaryLines({
       warnings,
@@ -239,6 +253,8 @@ async function digestSummary({ root, dataDir, today, nowMs, config, limits, dueT
       applied: fromActions((a) => appliedSinceLastDigest(a, dataDir, today)),
       outreach: fromActions((a) => ({ ...weeklySentBy(a, nowMs), connectLimit: limits.connect_per_rolling_7d })),
       replies: state.error ? state : state.due.filter((d) => d.action === 'reply' || d.action === 'referral-ask').length,
+      acceptCheck: state.error ? null : acceptCheckLine(state.pendingInvites ?? 0),
+      lookAt,
       missed: readIf(join(dataDir, MISSED_FILE)).trim() || null,
       // The 7-day mean of the usage ledger once it holds measured days (printed as measured), else the constants.
       estimate: perDayEstimate(config, { ledgerRows: await readLedger(dataDir).catch(() => []), today }),
@@ -346,7 +362,7 @@ async function dryRunReport({ root, dataDir, today }) {
   } catch (err) {
     configError = oneLine(err.message);
   }
-  const steps = plannedSteps({ today, markerText: readIf(join(dataDir, '.student-monthly')), hasConfig, feeds, alerts });
+  const steps = plannedSteps({ today, markerText: readIf(join(dataDir, '.student-monthly')), hasConfig, feeds, alerts, sweepMark: readIf(join(dataDir, LIVENESS_MARK)) });
   console.log(`student-daily dry run: ${steps.length} step(s) would run: ${steps.join(', ')}`);
   if (configError) console.log(`student-daily dry run: config/student.yml is unreadable (${configError}); a real run would stop at the config step`);
   return 0;

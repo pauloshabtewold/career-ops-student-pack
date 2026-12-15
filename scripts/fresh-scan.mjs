@@ -41,7 +41,7 @@
 // not land on the same minute every hour; the wait never crosses into the next clock hour, and the window is asked
 // again after it.
 // Exit 0 always, so the hourly schedule never retries.
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import * as yaml from 'js-yaml';
@@ -67,7 +67,7 @@ import { ackGiven } from '../lib/shared/linkedin-guard.mjs';
 import { appendTsv, readTsv, writeAtomic } from '../lib/tsv.mjs';
 import { urlKey } from '../lib/url-key.mjs';
 import { append as appendLedger, zeroRow } from '../lib/usage-ledger.mjs';
-import { HOUR_S, linkedinSearchUrl, normalizeSearches } from '../lib/shared/search-rotation.mjs';
+import { HOUR_S, linkedinSearchUrl, normalizeSearches, overflowPick, pageOverflowed } from '../lib/shared/search-rotation.mjs';
 import { readArchetypes, savedSearches } from './alert-plan.mjs';
 import { applyTriageFile, parseResults } from './apply-triage.mjs';
 import { CEILINGS, effectiveLimits } from './budget.mjs';
@@ -77,6 +77,15 @@ import { prefilter } from './prefilter.mjs';
 export const SEEN_FILE = 'fresh-seen.tsv';
 // Which saved search each hourly LinkedIn read used last; lib/shared/search-rotation.mjs picks the next one from it.
 export const ROTATION_FILE = 'linkedin-rotation.json';
+// A rotation read whose every card was new ({ url, windowS, at }): the next hourly read takes that search's next page.
+export const OVERFLOW_FILE = 'linkedin-overflow.json';
+const readOverflow = (dataDir) => {
+  try {
+    return JSON.parse(readFileSync(join(dataDir, OVERFLOW_FILE), 'utf8'));
+  } catch {
+    return null;
+  }
+};
 const SEEN_HEADER = ['url_key', 'first_seen', 'title_key', 'board'];
 const LINKEDIN_BOARD = 'linkedin';
 const JITTER_MS = 10 * 60 * 1000;
@@ -224,7 +233,8 @@ export function withHistory(jobs, seenRows, today = '') {
     const tk = titleKey(j);
     const earlier = (tk && byTitle.get(tk)?.filter((r) => r.url_key !== urlKey(j.url) && isDay(r.first_seen) && (!today || r.first_seen < today))) ?? [];
     const dates = [...new Set(earlier.map((r) => r.first_seen))].sort();
-    const posted = isDay(j.posted) ? j.posted : isDay(today) ? today : '';
+    // An undated posting stays undated: a scan date is not a posting date, and posted=today would score it as fresh.
+    const posted = isDay(j.posted) ? j.posted : '';
     return { ...j, reposts: dates.length, posted, titleSince: dates[0] ?? '' };
   });
 }
@@ -445,7 +455,11 @@ async function linkedinFresh({ paths, config, runner, notes, nowFn, sleep, force
   // The logged read spends the hour whether or not the page loads, so beginFresh moves the rotation on with it; only a
   // page that loads moves the start of that search's next window. An explicit search leaves the rotation as it was.
   const at = nowFn();
-  const pick = explicit ? { url: explicit.url, at: at.toISOString() } : beginFresh({ paths, config, now: at });
+  // A page that came back all new last hour is followed by its next page now, in place of the rotation's pick (the hour's
+  // one read either way); the saved overflow is used once.
+  const more = explicit ? null : overflowPick(readOverflow(paths.dataDir), at);
+  if (!explicit) rmSync(join(paths.dataDir, OVERFLOW_FILE), { force: true });
+  const pick = explicit ? { url: explicit.url, at: at.toISOString() } : more ?? beginFresh({ paths, config, now: at });
   const read = await (deps.readPage ?? readPage)({ paths, id: FRESH_ID, url: pick.url, today, say: () => {}, script: LINKEDIN_JOBS_CAPTURE_SCRIPT });
   if (!read?.ok) {
     await guardSkip({ paths, config, reason: read?.reason, url: pick.url, now: at, today });
@@ -458,8 +472,15 @@ async function linkedinFresh({ paths, config, runner, notes, nowFn, sleep, force
     return { pages: 1, jobs: [] };
   }
   if (explicit) notes.push(`fresh scan: LinkedIn search "${explicit.search.keywords}" read (past ${explicit.windowS >= LINKEDIN_WINDOWS.week ? 'week' : 'hour'})`);
+  else if (pick.overflow) notes.push('fresh scan: LinkedIn read the next page of the last search (its first page was all new)');
   else notes.push(`fresh scan: LinkedIn search ${pick.index + 1} of ${pick.count} read ("${pick.search.keywords}", past ${Math.round(pick.windowS / 60)} min)`);
   notes.push(linkedinCardsLine(read.capture, done.read ?? 0));
+  // Every card new: the page may have cut the look-back off, so the next hourly read takes the next page. Only after a
+  // rotation pick, so one search never takes more than two hours in a row.
+  if (!explicit && !pick.overflow && pageOverflowed({ read: done.read ?? 0, added: done.added ?? 0 })) {
+    writeAtomic(join(paths.dataDir, OVERFLOW_FILE), `${JSON.stringify({ url: pick.url, windowS: pick.windowS ?? null, at: at.toISOString() })}\n`);
+    notes.push('fresh scan: every LinkedIn card was new; the next hourly read takes the next page of this search');
+  }
   return { pages: 1, jobs: [], read: done.read ?? 0, added: done.added ?? 0 };
 }
 

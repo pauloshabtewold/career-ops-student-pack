@@ -29,11 +29,12 @@ test('five same-title reqs seeded in one scan are one scan date, and the new req
   assert.deepEqual(riskRules({ text: 'A normal new grad posting.', company: 'Example BigCo', ...hist }), []);
 });
 
-test('same-title rows first seen today are concurrent, not reposts; a posting with no board date gets today', () => {
+test('same-title rows first seen today are concurrent, not reposts; a posting with no board date stays undated', () => {
   const { h } = historyOf([seenRow(1001, '2026-11-21'), seenRow(1002, '2026-11-21')], '2026-11-21');
   assert.equal(h.reposts, 0);
   const [bare] = withHistory([{ ...job, posted: '' }], [], '2026-11-21');
-  assert.equal(bare.posted, '2026-11-21');
+  // Round 4: a scan date is not a posting date, so an undated posting is never written posted=today.
+  assert.equal(bare.posted, '');
 });
 
 test('a title reposted on more than three later scan dates over two months still reaches the ghost rule', () => {

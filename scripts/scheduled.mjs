@@ -28,6 +28,7 @@ import { resolvePaths } from '../lib/paths.mjs';
 import { clearDailyRun, dayDone, lastSuccess, markDailyRun, missedLine, missedSlots, pausedDates, readRuns, recordRun } from '../lib/run-ledger.mjs';
 import { oneLine, stepErrorText } from '../lib/text.mjs';
 import { appendDigestLines } from '../lib/triage-budget.mjs';
+import { sweepDue } from '../lib/ingest.mjs';
 import { defaultRunner } from '../lib/upstream.mjs';
 import { ping, pushSetUp } from '../lib/outreach-ping.mjs';
 import { startSweepIfDue } from './ats-sweep.mjs';
@@ -36,6 +37,7 @@ import { effectiveLimits } from './budget.mjs';
 import { HOURLY_LIMIT, TRIAGE_STOPPED_LINE, plannedChunks, triageChildTimeoutMs } from './daily-triage.mjs';
 import { refreshHealth } from './health-line.mjs';
 import { falseDropSample } from './false-drop-sample.mjs';
+import { weeklyJudge } from './fail-audit.mjs';
 import { FRESH_ALL_FAILED_LINE, FRESH_STOPPED_LINE } from './fresh-scan.mjs';
 import { INBOX_FAILED_LINE } from './inbox-pass.mjs';
 import { PAUSE_FILE } from './schedule.mjs';
@@ -82,7 +84,7 @@ export async function catchUp({ dataDir, config, kind, start, out }) {
 
 // Each script runs as its own child process, so a crash or timeout in the daily run cannot stop triage and the reverse.
 // daily.mjs gets --via-scheduled so it knows this wrapper already starts triage.
-export async function scheduledRun({ root, packRoot, passThrough, agent, agentPath, claude, dataDir = resolvePaths({ root }).dataDir, today, runner = defaultRunner, out = (s) => console.log(s), falseDrop = falseDropSample }) {
+export async function scheduledRun({ root, packRoot, passThrough, agent, agentPath, claude, dataDir = resolvePaths({ root }).dataDir, today, runner = defaultRunner, out = (s) => console.log(s), falseDrop = falseDropSample, judge = weeklyJudge }) {
   if (existsSync(join(dataDir, PAUSE_FILE))) {
     out('scheduled: paused (node student/scripts/schedule.mjs resume turns it back on)');
     // The paused day is recorded so the next run does not list it as a missed run.
@@ -102,7 +104,7 @@ export async function scheduledRun({ root, packRoot, passThrough, agent, agentPa
   // While this run is in progress the hourly job sends nothing (autopilot.mjs --hourly reads the marker).
   markDailyRun(dataDir);
   try {
-    return await dailySteps({ root, packRoot, passThrough, agent, agentPath, claude, dataDir, today, runner, out, start, falseDrop });
+    return await dailySteps({ root, packRoot, passThrough, agent, agentPath, claude, dataDir, today, runner, out, start, falseDrop, judge });
   } finally {
     clearDailyRun(dataDir);
   }
@@ -122,7 +124,7 @@ export async function dailyRanToday({ root, dataDir, today = null, load = loadSt
   }
 }
 
-async function dailySteps({ root, packRoot, passThrough, agent, agentPath, claude, dataDir, today, runner, out, start, falseDrop }) {
+async function dailySteps({ root, packRoot, passThrough, agent, agentPath, claude, dataDir, today, runner, out, start, falseDrop, judge }) {
   const early = await loadStudentConfig({ root }).catch(() => null);
   await catchUp({ dataDir, config: early, kind: 'daily', start, out });
   let ran = 0;
@@ -184,6 +186,21 @@ async function dailySteps({ root, packRoot, passThrough, agent, agentPath, claud
       } catch (err) {
         out(`scheduled: false-drop-sample stopped (${stepErrorText(err)})`);
         failed.push({ name: 'false-drop-sample', why: `false-drop-sample stopped (${stepErrorText(err)})` });
+      }
+    }
+    // The re-judge of the week's judgment FAILs at the triage tier with the triage prompt (fail-audit weeklyJudge),
+    // unattended, so it never waits for a session the student may not open. It is due on a Sunday, and after a missed
+    // Sunday on the next scheduled run (7 days since the last judge that finished, FAIL_AUDIT_MARK, as the liveness sweep).
+    const judgeMark = join(dataDir, FAIL_AUDIT_MARK);
+    if (sweepDue(existsSync(judgeMark) ? readFileSync(judgeMark, 'utf8') : '', day)) {
+      try {
+        const res = await judge({ root, dataDir, packRoot, config, today: day, deps: { agentPath: agentPath ?? claude ?? null } });
+        for (const line of res.lines) out(line);
+        if (res.status === 'failed') failed.push({ name: 'fail-audit', why: res.lines.at(-1) });
+        else writeFileSync(judgeMark, `${day}\n`);
+      } catch (err) {
+        out(`scheduled: fail-audit judge stopped (${stepErrorText(err)})`);
+        failed.push({ name: 'fail-audit', why: `fail-audit judge stopped (${stepErrorText(err)})` });
       }
     }
   }
@@ -276,6 +293,8 @@ function stoppedDigest({ dataDir, today, why, out }) {
 }
 
 const isSunday = (day) => new Date(`${day}T00:00:00Z`).getUTCDay() === 0;
+// The date of the last scheduled fail-audit judge that finished (data/.fail-audit-judge).
+export const FAIL_AUDIT_MARK = '.fail-audit-judge';
 
 // The rows the hourly fresh scan added (fresh-scan.mjs prints `fresh-scan: N new row(s)`; it has run the free rules on
 // them already), or 0.

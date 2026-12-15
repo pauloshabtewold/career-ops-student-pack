@@ -16,12 +16,12 @@ import { readBatch } from '../../lib/batch-file.mjs';
 import { save as saveJd } from '../../lib/jd-store.mjs';
 import { CV_EDUCATION_KEYS, cvEducation } from '../../lib/profile-answers.mjs';
 import { CEILINGS } from '../../scripts/budget.mjs';
-import { recordPage } from '../../scripts/apply-gate.mjs';
-import { fillPlans, isHandshakeUrl, resolveFields } from '../../scripts/fill-plan.mjs';
+import { recordPage, summaryLines } from '../../scripts/apply-gate.mjs';
+import { fillPlans, isHandshakeUrl, planRow, resolveFields } from '../../scripts/fill-plan.mjs';
 import { main as profileAnswers } from '../../scripts/profile-answers.mjs';
 import { BATCH, PLAN, URL, sessionRoot } from '../helpers/session-fill-fixture.mjs';
 import { PACK_ROOT } from '../helpers/script-harness.mjs';
-import { echoReply } from '../helpers/tailor-stubs.mjs';
+import { bulletLines, echoReply, tailorStubs } from '../helpers/tailor-stubs.mjs';
 
 const COMPANY = 'Example Robotics';
 const FACT = 'route planning software used by delivery fleets';
@@ -311,4 +311,61 @@ test('M-010-AC10 CEILINGS.first_week_submit_per_session stays 3 under its name',
   const c = CEILINGS.first_week_submit_per_session;
   assert.equal(c.value, 3);
   assert.equal(c.period, 'session');
+});
+
+// Round 4 apply: the producer/consumer contract. A why-us answer planRow drafts at prepare time is model text; the summary
+// built from the real planRow output lists it as drafted, never as "from rules or your saved files", and prints it in
+// full under "Drafted text" before "Submit?".
+test('M-010-AC11 a why-us answer drafted by planRow is printed in full in the summary and not labelled as saved', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'pack-p7-drafted-'));
+  const dataDir = join(root, 'data');
+  mkdirSync(dataDir);
+  mkdirSync(join(root, 'config'));
+  writeFileSync(join(root, 'config', 'student.yml'), 'timezone: America/Chicago\npresets: [software-cs]\nonboarding:\n  complete: true\n');
+  writeFileSync(join(root, 'config', 'profile.yml'), DRAFT_PROFILE);
+  writeFileSync(join(root, 'cv.md'), DRAFT_CV);
+  const WHY100 = `${WHY} (100 words max)`;
+  const answer100 = `${COMPANY} builds ${FACT}, and that matters to me because ${TIE.toLowerCase()}. I would bring the Python scheduling tool work I did for 3 teams to your dispatch team. ${words(52)}.`;
+  const LETTER = [
+    `I am applying for the Software Engineering Intern role at ${COMPANY}. Your team writes Python services for real dispatch work, and I want to help. ${words(47)}.`,
+    `In my internship I built a Python scheduling tool used by 3 teams, and I want to keep building tools like it. ${words(50)}.`,
+    `I would bring that same care to your dispatch team and to each report it needs. ${words(54)}.`,
+  ];
+  const s = tailorStubs({ text: '' });
+  const headless = async (opts) => {
+    s.calls.push(opts);
+    if (opts.step === 'review') return { text: 'VERDICT: CLEAN', usage: null, model: 'sonnet' };
+    if (opts.step === 'cover') return { text: JSON.stringify({ letter: LETTER }), usage: null, model: 'sonnet' };
+    return { text: JSON.stringify({ bullets: bulletLines(opts.prompt).map((b) => ({ ...b, talk: 'Walk through the tool.' })), answers: [{ id: 'q1', text: answer100, company_fact: FACT, tie: TIE }] }), usage: null, model: 'sonnet' };
+  };
+  const url = 'https://boards.greenhouse.io/examplerobotics/jobs/9301';
+  const fields = [
+    { label: 'First Name', name: 'first_name', type: 'text', required: true },
+    { label: 'Resume/CV', name: 'resume', type: 'file', required: true },
+    { label: WHY100, name: 'why', type: 'textarea' },
+  ];
+  try {
+    const plan = await planRow({ url, company: COMPANY, role: 'Software Engineering Intern', score: 4.1, track: 'swe-intern', jobText: POSTING }, {
+      headless, buildResume: s.buildResume, atsCheck: s.atsCheck, renderLetter: s.renderLetter, root, dataDir, today: '2026-12-03', batchId: '2026-12-03-apply-1', item: 1, answers: {},
+      candidate: { full_name: 'Jordan Testwell' }, cv: DRAFT_CV, presets: ['software-cs'], config: { reviewer: 'on' }, ties: [TIE], comp: {}, outDir: join(dataDir, 'work', '1'), form: { url, fields },
+    });
+    const why = plan.fields.find((f) => f.label === WHY100);
+    assert.ok(why?.value, JSON.stringify({ flags: plan.flags, notes: plan.notes }));
+    assert.equal(why.drafted, 'why-us');
+    assert.equal(why.source, 'drafted', 'the producer marks a prepare-time draft as drafted');
+    const lines = summaryLines({ plan, read: { fields: [] } });
+    const saved = lines.find((l) => l.startsWith('- answers from rules or your saved files:'));
+    assert.ok(!saved.includes('Why do you want'), saved);
+    assert.match(lines.find((l) => l.startsWith('- answers drafted for you')), /Why do you want to work at Example Robotics/);
+    assert.ok(!lines.includes('Drafted text: none'), lines.join('\n'));
+    const at = (x) => lines.findIndex((l) => l.includes(x));
+    assert.ok(at(`- ${WHY100}:`) > at('Drafted text:') && at(`- ${WHY100}:`) < lines.indexOf('Submit?'), lines.join('\n'));
+    assert.ok(lines.includes(`    ${why.value.trim()}`), 'the whole answer is printed, not a 60-character cell');
+    // A plan written before the source mark (drafted kind only) is still read as drafted.
+    const legacy = summaryLines({ plan: { fields: [{ label: 'Why us?', value: 'Model text here.', drafted: 'why-us', selector: '#w' }] }, read: { fields: [] } });
+    assert.match(legacy.find((l) => l.startsWith('- answers from rules')), /: none$/);
+    assert.ok(legacy.includes('    Model text here.'));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

@@ -14,7 +14,7 @@ import { createClock } from '../lib/clock.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { companyKey } from '../lib/company-key.mjs';
 import { readStyles } from '../lib/outreach-lessons.mjs';
-import { INVITE_RELEASE_DAYS, contactRecords, followupsDue, lastChannel, lower, nextAction, oneActivePerCompany, releaseDaysOf, weeklySentBy, withPendingSends } from '../lib/outreach-state.mjs';
+import { INVITE_RELEASE_DAYS, contactRecords, followupsDue, lastChannel, lower, nextAction, oneActivePerCompany, releaseDaysOf, staleInvites, weeklySentBy, withPendingSends } from '../lib/outreach-state.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { parsePipeline, sectionRows } from '../lib/pipeline-md.mjs';
 import { archiveMessage } from '../lib/thread-archive.mjs';
@@ -51,7 +51,7 @@ export async function outreachState(dataDir, now, { styles = readStyles(dataDir)
     .filter((d) => !['stop', 'wait'].includes(d.action))
     // A follow-up and a referral ask go out on the channel of the contact's last message (lib/outreach-state.mjs lastChannel).
     .map((d) => (d.action === 'follow-up' || d.action === 'referral-ask' ? { ...d, ...lastChannel(actions, d.name, d.company) } : d));
-  return { due: oneActivePerCompany(all, contacts, nowMs, { releaseDays }), followups: followupsDue(actions, nowMs), weekly: weeklySentBy(actions, nowMs) };
+  return { due: oneActivePerCompany(all, contacts, nowMs, { releaseDays }), followups: followupsDue(actions, nowMs), weekly: weeklySentBy(actions, nowMs), pendingInvites: staleInvites(contacts, nowMs).length };
 }
 
 /** appliedOpen(dataDir, nowMs) -> the data/applications.md rows a referral ask may still name (appliedOpenPostings). */

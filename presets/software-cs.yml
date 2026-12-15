@@ -383,8 +383,9 @@ seed_employers:
     careers_url: https://wf.wd1.myworkdayjobs.com/WellsFargoJobs
   - name: "Zillow"
     careers_url: https://zillow.wd5.myworkdayjobs.com/Zillow_Group_External
-  # Big early-career employers on upstream providers: Amazon and Microsoft are detected from their careers_url (the
-  # same entries the other presets carry); Google reads only with its provider config.
+  # Big early-career employers on upstream providers, each with its provider config (the entries the personal
+  # bigtech-boards block uses): Amazon's search API, Microsoft's Eightfold board at apply.careers.microsoft.com (the
+  # older microsoft.eightfold.ai host no longer lists its jobs), and Google's results page.
   - name: "Google"
     careers_url: https://www.google.com/about/careers/applications/jobs/results/
     provider: google
@@ -392,9 +393,14 @@ seed_employers:
       location: "United States"
       queries: ["software engineer intern", "software engineering intern", "new grad software engineer", "university graduate software engineer"]
   - name: "Amazon"
-    careers_url: https://www.amazon.jobs
+    careers_url: https://www.amazon.jobs/en/
+    provider: amazon
+    amazon:
+      loc_query: "USA"
   - name: "Microsoft"
-    careers_url: https://microsoft.eightfold.ai/careers?domain=microsoft.com
+    careers_url: https://apply.careers.microsoft.com/careers?domain=microsoft.com
+    provider: eightfold
+    eightfold_host: apply.careers.microsoft.com
   - name: "IBM"
     careers_url: https://www.ibm.com/careers
     provider: ibm

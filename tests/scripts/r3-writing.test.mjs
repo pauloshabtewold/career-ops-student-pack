@@ -12,6 +12,7 @@ import { join } from 'node:path';
 import { planRow } from '../../scripts/fill-plan.mjs';
 import { writeCover } from '../../scripts/cover.mjs';
 import { UsageCapError } from '../../lib/shared/usage-cap.mjs';
+import { openerFor } from '../../lib/shared/application-writing.mjs';
 import { bulletLines, tailorStubs } from '../helpers/tailor-stubs.mjs';
 
 const TODAY = '2026-12-03';
@@ -121,7 +122,8 @@ test('r3 a letter with no why-us fact asks for its own company fact and carries 
   assert.equal(res.ok, true, JSON.stringify(res.flags));
   assert.equal(c.calls.length, 1);
   assert.match(c.calls[0].prompt, /"letter_fact"/);
-  assert.match(c.calls[0].prompt, /Because <why this work interests the candidate, built on the company fact>, I am applying for the/);
+  // Round 4: the opener shape rotates by company (openerFor); the prompt asks for this company's shape in full.
+  assert.ok(c.calls[0].prompt.includes(openerFor(COMPANY).text(ROLE, COMPANY)));
   assert.ok(res.text.startsWith(OPENER));
 });
 

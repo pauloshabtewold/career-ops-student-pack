@@ -57,7 +57,7 @@ import { loadCache, record as recordCache, status as cacheStatus } from '../lib/
 import { urlKey } from '../lib/url-key.mjs';
 import { postingId } from '../lib/shared/url-key.mjs';
 import { LockTimeoutError, acquireLock } from '../lib/dir-lock.mjs';
-import { SECTION_ORDER, parsePipeline, rowNoteEntries, sectionRows } from '../lib/pipeline-md.mjs';
+import { SECTION_ORDER, parsePipeline, postedSegment, rowNoteEntries, sectionRows } from '../lib/pipeline-md.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { loadMerged, recruitingCycleStart } from '../lib/presets.mjs';
 import { createRobotsChecker } from '../lib/robots.mjs';
@@ -80,7 +80,7 @@ import * as likelihood from '../lib/shared/likelihood.mjs';
 import { amazonJobId, amazonJobText, amazonSearchUrl } from '../lib/shared/amazon-jobs.mjs';
 import { reapplyHolds } from '../lib/shared/after-apply.mjs';
 import { readStore } from './rank-queue.mjs';
-import { earlyCareerHint, titleLevel } from './prefilter.mjs';
+import { earlyCareerHint, excludeHint, titleLevel } from './prefilter.mjs';
 
 const FETCH_TIMEOUT_MS = 30 * 1000;
 const JD_CHARS = 6000;
@@ -495,7 +495,7 @@ export function knownDuplicates(rows, known) {
 // row, gives 0 for each.
 export function rowHistory(row, today) {
   const reposts = Number(row.notes?.get('reposts'));
-  const posted = Date.parse(`${row.notes?.get('title_since') ?? row.notes?.get('posted') ?? ''}T00:00:00Z`);
+  const posted = Date.parse(`${row.notes?.get('title_since') ?? row.notes?.get('posted') ?? (postedSegment(row) || '')}T00:00:00Z`);
   const now = Date.parse(`${today ?? ''}T00:00:00Z`);
   const ageDays = Number.isFinite(posted) && Number.isFinite(now) ? Math.max(0, Math.round((now - posted) / 86400000)) : 0;
   return { repostCount: Number.isInteger(reposts) && reposts > 0 ? reposts : 0, ageDays };
@@ -512,7 +512,7 @@ export const withUrl = (line, url) => String(line).replace(/^(TRIAGE:\s*\w+\s*\|
 // fail is the first clear hit, which fails the posting with no model call: { reason (the FAIL reason), rule and
 // dropReason (the drop log's) }; with none, hints holds every unclear hit, which goes to the model with the posting.
 // text '' runs only the rules on the row's own cells.
-export function freeRuleSplit(row, text, { student = {}, profile = null, earlyCareer = null } = {}) {
+export function freeRuleSplit(row, text, { student = {}, profile = null, earlyCareer = null, titleExclude = [] } = {}) {
   const jd = text ? jdRuleHits({ text, location: row.location }, student) : [];
   const jdClear = jd.find((h) => h.clear);
   if (jdClear) return { fail: { reason: `rule ${jdClear.rule}`, rule: `jd-${jdClear.rule}`, dropReason: `rule ${jdClear.rule}` }, hints: [] };
@@ -525,7 +525,9 @@ export function freeRuleSplit(row, text, { student = {}, profile = null, earlyCa
   const title = level && !level.clear && !shared.some((h) => h.rule === 'seniority') ? [{ rule: 'title level', reason: level.reason, clear: false }] : [];
   // A title the preset's early_career pattern misses (earlyCareer) is a hint too, never a drop (earlyCareerHint).
   const early = title.length ? null : earlyCareerHint(row, earlyCareer);
-  return { fail: null, hints: [...jd, ...shared, ...title, ...(early ? [early] : [])] };
+  // A preset exclude word next to an engineering word, which the prefilter kept for triage (excludeHint).
+  const excluded = excludeHint(row, titleExclude);
+  return { fail: null, hints: [...jd, ...shared, ...title, ...(early ? [early] : []), ...(excluded ? [excluded] : [])] };
 }
 
 // The text the triage cache keys a posting on: its job text, plus the free-rule hint it was sent with, so a verdict the
@@ -540,7 +542,7 @@ export const cacheText = (text, hint = '') => (hint ? `${text}\n\n${hint}` : tex
 // flagged is held for a person (a PASS 0.0 line with an `ANOMALY:` reason, which apply-triage sends to Flagged) before
 // any call, so no model call is paid for a row that is held anyway; a row a person released (guardCleared) is sent
 // without the flagged lines.
-export function preModel(open, { student, cache, t1On, t16On, recheck = new Set(), today = null, profile = null, bank = null, earlyCareer = null }) {
+export function preModel(open, { student, cache, t1On, t16On, recheck = new Set(), today = null, profile = null, bank = null, earlyCareer = null, titleExclude = [] }) {
   const decided = [];
   const send = [];
   const riskAfter = new Map();
@@ -548,7 +550,7 @@ export function preModel(open, { student, cache, t1On, t16On, recheck = new Set(
   for (let f of open) {
     const again = recheck.has(f.row.url);
     if (again && !f.text) continue;
-    const free = freeRuleSplit(f.row, f.text ?? '', { student, profile, earlyCareer });
+    const free = freeRuleSplit(f.row, f.text ?? '', { student, profile, earlyCareer, titleExclude });
     if (free.fail) {
       decided.push(ruleLine(f.row.url, free.fail.reason));
       drops.push({ row: f.row, rule: free.fail.rule, reason: free.fail.dropReason });
@@ -692,6 +694,7 @@ export function triageChildTimeoutMs({ chunks, runLockHours }) {
 // tailored resume and the cover letter instead of fetching the posting again.
 // The merged presets' early_career pattern, or null with no presets.
 const earlyCareerOf = (config) => (config?.presets?.length ? (loadMerged(config.presets)?.early_career ?? null) : null);
+const titleExcludeOf = (config) => (config?.presets?.length ? (loadMerged(config.presets)?.title_rules?.exclude ?? []) : []);
 
 async function prepareChunk({ chunk, config, root, dataDir, runner, mayFetch, cache, recheck, today, levers, bank }) {
   const fetched = [];
@@ -699,7 +702,7 @@ async function prepareChunk({ chunk, config, root, dataDir, runner, mayFetch, ca
   // The saved copy leaves out the lines the guard flagged; the row still carries them for the hold below.
   for (const f of fetched) if (f.text?.trim() && dataDir) saveJd(dataDir, f.row.url, f.flagged?.length ? withoutFlagged(f.text, f.flagged) : f.text);
   const closed = fetched.filter((f) => f.closed !== undefined).map((f) => expiredLine(f.row.url, f.closed));
-  const pre = preModel(fetched.filter((f) => f.closed === undefined), { student: studentFromConfig(config), cache, t1On: resolveLever('T1', levers).on, t16On: resolveLever('T16', levers).on, recheck, today, profile: prefsFromConfig(config).profile, bank: bank?.fingerprint ?? null, earlyCareer: earlyCareerOf(config) });
+  const pre = preModel(fetched.filter((f) => f.closed === undefined), { student: studentFromConfig(config), cache, t1On: resolveLever('T1', levers).on, t16On: resolveLever('T16', levers).on, recheck, today, profile: prefsFromConfig(config).profile, bank: bank?.fingerprint ?? null, earlyCareer: earlyCareerOf(config), titleExclude: titleExcludeOf(config) });
   const closedDrops = fetched.filter((f) => f.closed !== undefined).map((f) => ({ row: f.row, rule: 'closed', reason: 'posting closed' }));
   if (dataDir) await appendDrops(dataDir, today, [...closedDrops, ...pre.drops]);
   const guard = { removed: fetched.reduce((acc, f) => addRemoved(acc, f.removed), {}), flagged: fetched.filter((f) => f.flagged.length).length };
@@ -763,6 +766,28 @@ async function triageChunk({ chunk, configured, file, config, root, dataDir, pac
     return { failure: { kind: 'call', reason }, sent: open.length };
   }
   return finishChunk({ expired, open, lines, passed, ignored, guard, apply, record, dataDir, today, bank });
+}
+
+/**
+ * The free-rule split and the scoring call daily triage makes, for a caller that re-judges rows outside a triage run
+ * (fail-audit judge): judgeSplit(row, text) is freeRuleSplit with this config's rules, and score(open) sends
+ * [{ row, text, hint? }] in one call at the standard tier (sonnet, never opus) on the configured agent and returns its
+ * final TRIAGE lines. A failed call throws, with the agent's own error.
+ */
+export function triageScorer({ config, root, dataDir, packRoot, today, runner = defaultRunner, platform = process.platform, agentPath = null, source = 'scheduled' }) {
+  const { configured, file } = resolveTriageAgent({ config, agent: null, agentPath, claude: null, platform });
+  const prefs = prefsFromConfig(config);
+  const student = studentFromConfig(config);
+  const bank = triageBank(root, dataDir, prefs.score, levelKey(config, prefs));
+  const rules = { student, profile: prefs.profile, earlyCareer: earlyCareerOf(config), titleExclude: titleExcludeOf(config) };
+  const brief = readIf(join(root, 'modes', '_brief.md'));
+  const score = async (open) => {
+    const postings = open.map(({ row, text, hint }) => ({ url: row.url, company: row.company, title: row.title, location: row.location, payListed: Boolean(parsePay(text ?? '')), text: modelText(text), ...(hint ? { hint } : {}) }));
+    const convert = { open, bank: bank.records, bankIds: bank.ids, level: (f) => levelFacts({ text: f.text ?? '', title: f.row.title }, student), scorePrefs: prefs.score };
+    const reply = await callAgent({ configured, file, config, prompt: buildPrompt({ brief, bullets: bank.records, education: bank.education, postings }), packRoot, runner, platform, dataDir, today, rows: open.length, tier: 'standard', source });
+    return triageLinesFromReply(reply, convert);
+  };
+  return { configured, file, judgeSplit: (row, text) => freeRuleSplit(row, text, rules), score };
 }
 
 // Chunks run one after another; the digest gets a progress line after each so a parent kill keeps the counts so far.

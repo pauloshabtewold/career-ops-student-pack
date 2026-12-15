@@ -9,7 +9,7 @@ import { postingTermGroups, requirementTerms } from '../../lib/fact-gate.mjs';
 import { keywordGap, keywordQuestions, softChecks, POSTING_TERMS_MAX } from '../../lib/shared/resume-checks.mjs';
 import { checkClaims } from '../../lib/shared/locked-facts.mjs';
 import { checkRewrites } from '../../lib/shared/resume-tailor.mjs';
-import { letterFactCheck, parseWritingReply, writingSection, letterShape } from '../../lib/shared/application-writing.mjs';
+import { letterFactCheck, openerFor, parseWritingReply, writingSection, letterShape } from '../../lib/shared/application-writing.mjs';
 
 const NEW_GRAD = `Example Payments builds card processing for small shops.
 
@@ -111,7 +111,9 @@ test('r3 letter fact: the letter asks for its own company fact, which must be qu
   assert.equal(parseWritingReply(JSON.stringify({ letter: ['a'], letter_fact: 'x y z w' })).letterFact, 'x y z w');
   const ask = writingSection({ letter: letterShape(), company: 'Globex Logistics', role: 'Intern' });
   assert.match(ask.reply, /"letter_fact"/);
-  assert.ok(ask.extra.some((l) => /Because <why this work interests the candidate, built on the company fact>, I am applying for the Intern role at Globex Logistics\./.test(l)));
+  // Round 4: the opener shape rotates by company (openerFor); the prompt asks for this company's shape in full.
+  assert.ok(ask.extra.some((l) => l.includes(openerFor('Globex Logistics').text('Intern', 'Globex Logistics'))));
+  assert.ok(ask.extra.some((l) => l.includes('I would like to bring <what the candidate offers, in plain words> to Globex Logistics.')));
   const given = writingSection({ letter: letterShape(), company: 'Globex Logistics', role: 'Intern', companyFact: 'route planning software used by delivery fleets' });
   assert.doesNotMatch(given.reply, /letter_fact/, 'a why-us fact is the letter fact; none is asked');
 });

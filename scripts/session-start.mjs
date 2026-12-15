@@ -11,6 +11,7 @@
 // line gives way to them. When nothing watches LinkedIn between sessions (manual automation, or chrome_in_schedule not
 // yes) and outreach waits on a reply or an accept, the first line says to run the reply and accept reads first.
 // Usage: session-start.mjs [--root R]
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { readActionLog } from '../lib/action-log.mjs';
 import { refreshOverride } from '../lib/agents-override.mjs';
@@ -152,9 +153,24 @@ export async function awaitingOutreach(dataDir, nowMs = Date.now()) {
     return Number.isFinite(lastSent) && lastSent > Math.max(-Infinity, ...c.replies);
   }).length;
 }
+// The inbox nudge: with no scheduled inbox pass, a session opens with "check my inbox" once the inbox has gone more
+// than INBOX_NUDGE_HOURS without a read (the session read's mark or the pass's, whichever is later), so a student on
+// manual automation does not go days without reading OA mail. A backend other than connector or paste reads no mail.
+export const INBOX_NUDGE_HOURS = 24;
+const INBOX_MARKS = ['.student-inbox-last-read', '.student-inbox-last-pass'];
+const OPEN_APPLICATION = /^\|\s*\d+\s*\|(?:[^|]*\|){4}\s*(Applied|Responded|Assessment|Interview|Offer)\s*\|/im;
+export function inboxNudge({ dataDir, config, nowMs = Date.now() }) {
+  if (!config || config.mailbox?.schedule === 'on' || !['connector', 'paste'].includes(config.mailbox?.backend ?? 'connector')) return null;
+  const marks = INBOX_MARKS.map((f) => Number(existsSync(join(dataDir, f)) ? readFileSync(join(dataDir, f), 'utf8').trim() : NaN)).filter(Number.isFinite);
+  const last = marks.length ? Math.max(...marks) : null;
+  if (last !== null && nowMs - last <= INBOX_NUDGE_HOURS * 3600000) return null;
+  // Never read: only once an application is out (a tracker row at Applied or later), since until then no mail waits.
+  if (last === null && !OPEN_APPLICATION.test(existsSync(join(dataDir, 'applications.md')) ? readFileSync(join(dataDir, 'applications.md'), 'utf8') : '')) return null;
+  return `inbox: ${last === null ? 'not read here yet' : `not read for ${Math.floor((nowMs - last) / 3600000)} h`}; say "check my inbox" first, so no OA deadline or interview invite waits unseen`;
+}
 const unwatched = (config) => config.automation === 'manual' || config.chrome_in_schedule !== 'yes';
 
-export async function sessionStart({ root, packRoot, dataDir = resolvePaths({ root }).dataDir, update = runUpdate, refresh = refreshOverride, t14On, due }) {
+export async function sessionStart({ root, packRoot, dataDir = resolvePaths({ root }).dataDir, update = runUpdate, refresh = refreshOverride, verify = verifyAndRestore, t14On, due, nowMs = Date.now() }) {
   const lines = [];
   try {
     lines.push(...collapseOffline((await update({ root, packRoot, safetyOnly: true })).lines).filter((l) => !ROUTINE_RE.test(l)));
@@ -168,7 +184,8 @@ export async function sessionStart({ root, packRoot, dataDir = resolvePaths({ ro
   } catch (err) {
     lines.push(`AGENTS.override.md not refreshed (${oneLine(err.message) || 'write failed'})`);
   }
-  const integrity = verifyAndRestore({ packRoot });
+  // verify is injectable so tests that point packRoot at this checkout never restore its working tree from HEAD.
+  const integrity = verify({ packRoot });
   if (integrity.restored || !integrity.ok) lines.push(integrity.message);
   lines.push(...runBudgetSessionStart({ root, packRoot }));
 
@@ -196,15 +213,26 @@ export async function sessionStart({ root, packRoot, dataDir = resolvePaths({ ro
       if (dueLines.length) for (let i = lines.length - 1; i >= 0; i--) if (UP_TO_DATE.test(lines[i])) lines.splice(i, 1);
       lines.push(...dueLines);
     }
+    let waitingLine = null;
     if (unwatched(config)) {
       try {
         const waiting = await awaitingOutreach(dataDir);
         // After the warnings and ahead of the manual and due lines, so it is the first thing to do in the session.
         const at = lines.indexOf(MANUAL_LINE);
-        if (waiting) lines.splice(at < 0 ? lines.length : at, 0, REPLY_READS_LINE(waiting));
+        if (waiting) {
+          waitingLine = REPLY_READS_LINE(waiting);
+          lines.splice(at < 0 ? lines.length : at, 0, waitingLine);
+        }
       } catch (err) {
         lines.push(`outreach wait check not run (${oneLine(err.message)})`);
       }
+    }
+    // After the warnings (update, integrity, clamps, stops) and ahead of the reply-reads, manual and due lines: reading
+    // the inbox comes first among the things to do, and the line cap never drops a warning for it.
+    const nudge = inboxNudge({ dataDir, config, nowMs });
+    if (nudge) {
+      const todo = lines.findIndex((l) => l === MANUAL_LINE || (waitingLine && l === waitingLine));
+      lines.splice(todo < 0 ? lines.length : todo, 0, nudge);
     }
     const on = t14On ?? isOn('T14', { overrides: readOverrides(root) });
     tail = [`outreach=${config.switches.outreach} handshake=${config.switches.handshake}`, ...guidedLines({ dataDir, root, t14On: on, oneLine: true })];

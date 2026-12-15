@@ -17,7 +17,7 @@ import { runHeadless } from '../lib/headless.mjs';
 import { load as loadJd } from '../lib/jd-store.mjs';
 import { prefsFromConfig, readDrops } from '../lib/job-prefs.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
-import { SAMPLE_FILE, SAMPLE_HEADER, SAMPLE_MAX, parseAnswers, pickSample, ruleLines, samplePrompt } from '../lib/shared/false-drop.mjs';
+import { SAMPLE_FILE, SAMPLE_HEADER, SAMPLE_MAX, parseAnswers, pickSample, ruleLines, samplePrompt, sampleText } from '../lib/shared/false-drop.mjs';
 import { trimJobText } from '../lib/shared/job-score.mjs';
 import { writeTsvAtomic } from '../lib/tsv.mjs';
 import { appendDigestLines } from '../lib/triage-budget.mjs';
@@ -36,7 +36,8 @@ export async function falseDropSample({ root, dataDir, packRoot, config, today, 
   };
   const records = await (deps.readDrops ?? readDrops)(dataDir);
   const loadText = deps.loadJd ?? ((url) => loadJd(dataDir, url));
-  const rows = pickSample(records, { today, days, max: max * 3 }).map((r) => ({ ...r, text: loadText(r.url) })).filter((r) => r.text.trim()).slice(0, max);
+  // A title drop (prefilter, made before any fetch) is judged on its title and company (sampleText).
+  const rows = pickSample(records, { today, days, max: max * 3 }).map((r) => ({ ...r, text: sampleText(r, loadText(r.url)) })).filter((r) => r.text.trim()).slice(0, max);
   if (!rows.length) return done('none', ['false-drop sample: no clear-rule drop with saved job text this week']);
   const prefs = prefsFromConfig(config);
   const bank = deps.bank ?? triageBank(root, dataDir, prefs.score, levelKey(config, prefs));

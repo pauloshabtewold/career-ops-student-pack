@@ -91,7 +91,9 @@ test('R-07 the letter is about 200 words, and docs/usage.md says so', () => {
 test('R-11 the apply loop says which variant check-resume takes and what to do with no variants', () => {
   const mode = readFileSync(join(PACK_ROOT, 'modes', 'apply-loop.md'), 'utf8');
   assert.match(mode, /`<name>` is the `name` of the entry in `resume_variants`/);
-  assert.match(mode, /unknown resume variant`: skip this step/);
+  // Round 4: with no variants the step is no longer skipped; check-resume runs every other check (the stale package too).
+  assert.match(mode, /With no `resume_variants` \(the shipped default is `\[\]`\) leave `--variant` out: the script still runs the stale-package/);
+  assert.doesNotMatch(mode, /skip this step/);
 });
 
 // Round 2: the posting's own fact may sit in a claim sentence; the company may not stand in an experience claim; a month

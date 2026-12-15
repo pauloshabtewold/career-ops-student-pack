@@ -212,7 +212,7 @@ test('AI-2 session start runs the weekly recheck for a manual student only, with
       const url = jobUrl(5701);
       r.write('data/pipeline.md', pipelineText({ skipped: [line(url, 'Example Robotics', 'Data Intern', 'Remote', 'triage=0.0; reason=rule closed; triaged=2026-12-01')] }));
       saveJd(r.data, url, 'Data Intern. Applications are reviewed until the position has been filled. Build dashboards in Python.');
-      const lines = await sessionStart({ root: r.root, packRoot: PACK_ROOT, dataDir: r.data, update, refresh, t14On: false });
+      const lines = await sessionStart({ root: r.root, packRoot: PACK_ROOT, verify: () => ({ ok: true, restored: false }), dataDir: r.data, update, refresh, t14On: false });
       const back = rowsOf(r.read('data/pipeline.md'), 'Pending').map((x) => x.url);
       if (automation === 'manual') {
         assert.ok(lines.includes('weekly free-rule recheck: 1 skipped row(s) read again, 1 back in Pending for triage'), lines.join('\n'));

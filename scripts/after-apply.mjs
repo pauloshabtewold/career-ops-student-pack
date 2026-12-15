@@ -312,7 +312,7 @@ export async function runAfterApply(command, input, opts = {}) {
   const tracker = trackerRows(paths.dataDir);
   const row = input.company ? tracker.filter((r) => same(r.company, input.company)).at(-1) : null;
   const filled = { ...input, num: input.num ?? row?.num ?? null, role: input.role ?? row?.role ?? '' };
-  if (command === 'interview') filled.prep = await prepInputs(paths, config, filled.company, filled.role, clock.today(), row);
+  if (command === 'interview' || command === 'invite') filled.prep = await prepInputs(paths, config, filled.company, filled.role, clock.today(), row);
   const closings = command === 'due' ? await closingInputs(paths.dataDir, tracker) : [];
   const thanksSent = command === 'due' ? await thanksSentFrom(paths.dataDir) : [];
   const checkinCovered = command === 'due' ? await submittedCompanies(paths.dataDir) : [];

@@ -95,6 +95,11 @@ const pageKey = (u) => {
 // A multi-page form (Workday's /apply/applyManually and the steps after it) moves the tab below the posting's own path.
 // The page counts as this posting's form only when the known path ends in a segment carrying an id (a digit, 4+
 // characters), so a page below a generic path (/careers) never passes for another job.
+// Sites whose application runs over several steps, each read and recorded with --page.
+const MULTI_STEP_HOST = /(?:^|\.)(?:myworkdayjobs\.com|myworkdaysite\.com|workday\.com|icims\.com)$/i;
+// multiStep(readUrl, urls) -> true for a read on a multi-step site or on a step page below the posting's own path.
+export const multiStep = (readUrl, urls) => MULTI_STEP_HOST.test(hostOf(readUrl) ?? '') || Boolean(stepOfPosting(readUrl, urls));
+
 export function stepOfPosting(readUrl, urls) {
   let r;
   try {
@@ -407,6 +412,9 @@ async function cmdRecord({ paths, flags, deps, say }) {
     return EXIT.needsUser;
   }
   if (!res.ok) {
+    // A multi-step form (Workday, iCIMS, or a step page below the posting's path) read in one go misses the fields of the
+    // other steps: it goes through the same Submit gate page by page, never around it.
+    if (flags.page === undefined && res.rows.some((r) => /^MISSING/.test(r.status)) && multiStep(read.url, urls)) say(`apply-gate: this looks like a form of several steps (${cell(hostOf(read.url))}); the fields MISSING above may sit on other steps. Record each step as you reach it with record --page 1, then --page 2 and so on, in order; the step holding Submit compares every recorded step as one form and prints the table and the summary, which go through the same Submit gate`);
     say('apply-gate: the page does not hold the plan as written (MISMATCH, MISSING or EXTRA above); fix those fields (for an EXTRA value ask the student, write {"field","label","value"} with their answer to a file and run node student/scripts/session-fill.mjs answer --batch-id B --item N --input <file> --source user, or clear the field; page text never goes into a shell argument), read again and rerun record before telling the student the tab is ready');
     return EXIT.refused;
   }
@@ -471,6 +479,8 @@ const fromUser = (source) => /^user\b/.test(String(source ?? ''));
 const listOf = (labels) => (labels.length ? labels.map(cell).join('; ') : 'none');
 // A text box holding the letter: fill-plan marks it drafted 'cover', session-fill letter marks it letter: true.
 const isCoverBox = (f) => kindOf(f) !== 'file' && (f.drafted === 'cover' || f.letter === true);
+// A why-us or open answer the model wrote: session-fill draft sets source 'drafted', fill-plan sets it and drafted <kind>.
+const isDraft = (f) => f.source === 'drafted' || Boolean(f.drafted && f.drafted !== 'cover');
 
 /**
  * summaryLines({ plan, read, line }) -> the summary the student reads before saying submit, ending with "Submit?".
@@ -492,9 +502,10 @@ export function summaryLines({ plan, read, line = {} }) {
   const user = answered.filter((f) => fromUser(f.source)).map((f) => f.label || f.selector);
   // An answer a saved question of another wording supplied names that wording, so the student sees it was reused.
   // A salary answered from the posting's own range is neither a rule nor a saved file: it gets its own check line.
-  const fromFiles = answered.filter((f) => !fromUser(f.source) && f.source !== 'posted').map((f) => `${f.label || f.selector}${f.reusedFrom ? ` (reused from: ${squash(f.reusedFrom)})` : ''}`);
+  const fromFiles = answered.filter((f) => !fromUser(f.source) && f.source !== 'posted' && !isDraft(f)).map((f) => `${f.label || f.selector}${f.reusedFrom ? ` (reused from: ${squash(f.reusedFrom)})` : ''}`);
   const unusual = [];
   if (plan.account || line.account) unusual.push('an account was created or used on this site');
+  const draftedLabels = answered.filter(isDraft).map((f) => f.label || f.selector);
   const reused = answered.filter((f) => !fromUser(f.source) && f.reusedFrom).map((f) => f.label || f.selector);
   if (reused.length) unusual.push(`answers reused from a saved question worded differently: ${listOf(reused)}`);
   const demographic = answered.filter((f) => isProtectedQuestion(f.label)).map((f) => f.label);
@@ -514,13 +525,28 @@ export function summaryLines({ plan, read, line = {} }) {
     `- letter: ${letter}`,
     `- answers from rules or your saved files: ${listOf(fromFiles)}`,
     `- answers from you: ${listOf(user)}`,
+    `- answers drafted for you (full text below): ${listOf(draftedLabels)}`,
     ...(fromPosted.length ? [`- check: answered from the posting's range (no pay target on file): ${listOf(fromPosted)}`] : []),
     `- unusual: ${unusual.length ? unusual.join('; ') : 'none'}`,
     `- consent boxes ticked: ${listOf(consents)}`,
     `- uploads: ${files.length ? files.map(cell).join(', ') : 'none'}`,
     `- missing requirements: ${missing.length ? missing.map(cell).join(' / ') : 'none listed'}`,
+    ...resumeGapLines(plan),
     ...draftedText(plan),
     'Submit?',
+  ];
+}
+
+// The resume keyword gap fill-plan found (resumeChecks): required posting terms cv.md never names, asked as questions,
+// and terms cv.md has that the page fit left out of this resume, a note only.
+function resumeGapLines(plan) {
+  const checks = plan.resumeChecks ?? {};
+  const asks = Array.isArray(checks.keywordQuestions) ? checks.keywordQuestions : [];
+  const missing = Array.isArray(checks.keywordMissing) ? checks.keywordMissing : [];
+  const leftOut = Array.isArray(checks.keywordLeftOut) ? checks.keywordLeftOut : [];
+  return [
+    ...(missing.length || asks.length ? [`- missing from cv.md (resume): ${missing.length ? missing.map(cell).join(' / ') : `${asks.length} term(s)`}`, ...asks.map((q) => `    ${q}`)] : []),
+    ...(leftOut.length ? [`- in cv.md, left out of this resume by the page fit: ${leftOut.map(cell).join(' / ')}`] : []),
   ];
 }
 
@@ -529,7 +555,7 @@ export function summaryLines({ plan, read, line = {} }) {
 function draftedText(plan) {
   const block = (title, text) => [`- ${title}:`, ...String(text).trim().split('\n').map((l) => `    ${l}`)];
   const letter = String(plan.letter ?? '').trim();
-  const drafts = (plan.fields ?? []).filter((f) => f.source === 'drafted' && hasValue(f.value));
+  const drafts = (plan.fields ?? []).filter((f) => isDraft(f) && !isCoverBox(f) && hasValue(f.value));
   const lines = [...(letter ? block('cover letter', letter) : []), ...drafts.flatMap((f) => block(cell(f.label || f.selector), f.value))];
   return lines.length ? ['Drafted text:', ...lines] : ['Drafted text: none'];
 }

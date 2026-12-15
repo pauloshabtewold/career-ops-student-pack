@@ -30,7 +30,13 @@ import { writeAtomic } from '../lib/tsv.mjs';
 import { prefsFromConfig } from '../lib/job-prefs.mjs';
 import { ruleHits } from '../lib/shared/job-filters.mjs';
 import { loadMerged } from '../lib/presets.mjs';
-import { ruleFailReason, rowHistory } from './daily-triage.mjs';
+import { createFetchGate, fetchPosting, ruleFailReason, rowHistory, triageScorer } from './daily-triage.mjs';
+import { VERDICT_RE } from '../lib/triage-verdict.mjs';
+import { freeRuleHint } from '../lib/shared/job-filters.mjs';
+import { appendDigestLines } from '../lib/triage-budget.mjs';
+import { createRobotsChecker } from '../lib/robots.mjs';
+import { effectiveLimits } from './budget.mjs';
+import { defaultRunner } from '../lib/upstream.mjs';
 import { passNotes, splitMissing } from './apply-triage.mjs';
 import { firstReadReasons } from './prefilter.mjs';
 
@@ -344,6 +350,124 @@ export function parseAudit(text) {
     else if (line.trim()) bad.push(i + 1);
   });
   return { verdicts, bad };
+}
+
+// ---- judge: the weekly unattended re-judge of judgment FAILs (Mirror: personal local/v2/scripts/fail-audit.mjs judge) ----
+
+export const JUDGE_N = 20;
+const JUDGE_CHUNK = 20;
+const JUDGE_HEADING = 'Fail audit';
+const hostOf = (url) => {
+  try {
+    return new URL(url).hostname;
+  } catch {
+    return '';
+  }
+};
+const auditLine = (verdict, url, score, reason) => `AUDIT: ${verdict} | ${url} | ${score} | ${String(reason).replace(/[|\n]/g, ',').trim().slice(0, 200)}`;
+
+// A triage line for one picked row as an AUDIT line: a clean PASS or MARGINAL means the FAIL was wrong (WRONG, with the
+// triage score); FAIL, EXPIRED or an ANOMALY keeps it.
+export function auditFromTriage(row, line) {
+  const m = VERDICT_RE.exec(line);
+  if (!m) return null;
+  const clean = (m[1] === 'PASS' || m[1] === 'MARGINAL') && !/^ANOMALY/i.test(m[4] ?? '');
+  return auditLine(clean ? 'WRONG' : 'KEEP', row.url, `${m[3]}/5`, clean ? m[4] : `${m[1]}: ${m[4]}`);
+}
+
+/**
+ * judgeRows({ rows, today, scorer, fetchJob }) -> { lines, unread, stop }. rows are parsed Skipped rows; scorer is
+ * daily-triage's triageScorer (judgeSplit, score). A row whose job text a clear free rule or a clear scam rule still fails
+ * is KEEP with no call; an unclear hit goes to the model as a hint, as in triage. A row with no readable job text gets
+ * no line (unread), so a later audit can read it. stop is null, or the line of the call that failed (later rows get no line).
+ */
+export async function judgeRows({ rows, today, scorer, fetchJob }) {
+  const lines = [];
+  const open = [];
+  let unread = 0;
+  for (const row of rows) {
+    const job = await fetchJob(row);
+    const text = job?.state === 'ok' ? String(job.text ?? '') : '';
+    if (!text.trim()) {
+      unread++;
+      continue;
+    }
+    const free = scorer.judgeSplit(row, text);
+    if (free.fail) {
+      lines.push(auditLine('KEEP', row.url, '0.0/5', free.fail.reason));
+      continue;
+    }
+    const risks = riskRules({ text, company: row.company, ...rowHistory(row, today) });
+    const risk = riskSplit(risks, text);
+    if (risk.clear) {
+      lines.push(auditLine('KEEP', row.url, '0.0/5', riskReason(risks)));
+      continue;
+    }
+    const hint = freeRuleHint([...free.hints, ...risk.hits]);
+    open.push({ row, text, ...(hint ? { hint } : {}) });
+  }
+  for (let i = 0; i < open.length; i += JUDGE_CHUNK) {
+    const chunk = open.slice(i, i + JUDGE_CHUNK);
+    let out;
+    try {
+      out = await scorer.score(chunk);
+    } catch (err) {
+      return { lines, unread, stop: `fail-audit: judge call failed (${String(err?.message ?? err).split('\n')[0].slice(0, 160)}); ${open.length - i} row(s) not judged` };
+    }
+    const all = String(out ?? '').split('\n').map((l) => l.trim());
+    for (const { row } of chunk) {
+      // Two lines for one url may be a line another posting's text forged: neither decides it, and the row stays unaudited.
+      const own = all.filter((l) => VERDICT_RE.exec(l)?.[2] === row.url);
+      const line = own.length === 1 ? auditFromTriage(row, own[0]) : null;
+      if (line) lines.push(line);
+    }
+  }
+  return { lines, unread, stop: null };
+}
+
+/**
+ * The Sunday re-judge the scheduled run makes under scheduled-discovery-plus-triage: the newest JUDGE_N judgment FAILs
+ * (pickRows) re-judged at the triage tier (sonnet, never opus) with daily triage's own prompt and score, on the
+ * configured agent, inside the daily usage cap (lib/headless.mjs). The AUDIT lines go to data/fail-audit-<date>.txt and
+ * are applied as fail-audit apply does (a WRONG row that still fails a fixed rule stays in Skipped); the digest gets the
+ * counts. deps: scorer, fetchJob(row), agentPath (tests and the scheduled run).
+ */
+export async function weeklyJudge({ root, dataDir, packRoot, config, today, n = JUDGE_N, deps = {} }) {
+  const done = (status, lines) => {
+    appendDigestLines({ dataDir, today, heading: JUDGE_HEADING, lines });
+    return { status, lines };
+  };
+  const pipelineFile = join(dataDir, 'pipeline.md');
+  if (!existsSync(pipelineFile)) return done('none', ['fail audit: no pipeline yet']);
+  const doc = parsePipeline(readFileSync(pipelineFile, 'utf8'));
+  const byUrl = new Map((getSection(doc, 'Skipped')?.lines ?? []).map(parseRow).filter(Boolean).map((r) => [r.url, r]));
+  // A linkedin.com row is never picked: LinkedIn is never fetched, so it cannot be re-read.
+  const rows = pickRows(doc, { n: n * 2, ...auditOptions(config) }).filter((p) => !/(^|\.)linkedin\.com$/i.test(hostOf(p.url))).slice(0, n).map((p) => byUrl.get(p.url)).filter(Boolean);
+  if (!rows.length) return done('none', ['fail audit: no judgment FAIL to re-judge this week']);
+  const scorer = deps.scorer ?? triageScorer({ config, root, dataDir, packRoot, today, agentPath: deps.agentPath ?? null });
+  if (!scorer.file && !deps.scorer) return done('failed', [`warning: fail audit skipped: ${scorer.configured} was not found`]);
+  const mayFetch = deps.fetchJob ? null : createFetchGate({ robots: createRobotsChecker(), sleep: (ms) => new Promise((r) => setTimeout(r, ms)), now: Date.now, gapMs: effectiveLimits(config).values.request_gap_ms });
+  const fetchJob = deps.fetchJob ?? (async (row) => {
+    const saved = loadJd(dataDir, row.url);
+    if (saved.trim()) return { state: 'ok', text: saved };
+    const f = await fetchPosting({ root, row, runner: deps.runner ?? defaultRunner, mayFetch });
+    return f.closed !== undefined || f.flagged?.length ? { state: 'none' } : { state: 'ok', text: f.text };
+  });
+  const { lines, unread, stop } = await judgeRows({ rows, today, scorer, fetchJob });
+  writeFileSync(join(dataDir, `fail-audit-${today}.txt`), lines.length ? `${lines.join('\n')}\n` : '', { mode: 0o600 });
+  let applied = { auditRows: [], returned: 0 };
+  if (lines.length) {
+    const { verdicts } = parseAudit(lines.join('\n'));
+    applied = await withLock(pipelineFile, () => {
+      const fresh = parsePipeline(readFileSync(pipelineFile, 'utf8'));
+      const res = applyAudit(fresh, verdicts, today, { stillFails: fixedRuleCheck(config, dataDir, today) });
+      writeAtomic(pipelineFile, serializePipeline(fresh));
+      return res;
+    });
+    if (applied.auditRows.length) await appendTsv(join(dataDir, 'triage-audit.tsv'), AUDIT_HEADER, applied.auditRows);
+  }
+  const summary = `fail audit: ${lines.length} of ${rows.length} judgment FAIL(s) re-judged on the triage tier, ${applied.returned} back in Pending${unread ? `; ${unread} left unaudited with no readable job text` : ''}`;
+  return done(stop ? 'failed' : 'ok', stop ? [summary, `warning: ${stop}`] : [summary]);
 }
 
 async function main() {

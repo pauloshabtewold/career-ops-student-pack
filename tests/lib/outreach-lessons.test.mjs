@@ -178,14 +178,15 @@ const stateOf = (r) => JSON.parse(r.read(`data/${STATE_FILE}`));
 test('M-002-S3-gprg a styles ledger adds a Styles section before Lessons, runs a two-arm test and adds a styles summary; readLessons stays lessons only', async () => {
   const r = makeRoot();
   try {
-    const { actionRows, contactRows } = styledFixture(r);
+    // Round 4: at 15 accepted per arm a 2x reply-rate gap decides early (STYLE_EARLY_*), so the arms here are within it.
+    const { actionRows, contactRows } = styledFixture(r, { 'warm-direct': 8, 'short-call': 5, 'long-rapport': 7, 'common-ground': 6 });
     r.write(`data/${LESSONS_FILE}`, '# Outreach lessons (2026-11-15)\n\n## Lessons\n- Keep openers short.\n');
     const { headless, calls } = fakeHeadless();
     const res = await run(r, { headless, actionRows, contactRows });
     assert.equal(calls.length, 0, 'no thread: no model call');
     const text = r.read(`data/${LESSONS_FILE}`);
     assert.ok(text.indexOf('## Styles') >= 0 && text.indexOf('## Styles') < text.indexOf('## Lessons'), text);
-    assert.match(text, /^- short-call: 15 reached, 15 accepted, 1 replied \(7% of accepted\), 0 asked, 0 referred \(0%\); in test$/m);
+    assert.match(text, /^- short-call: 15 reached, 15 accepted, 5 replied \(33% of accepted\), 0 asked, 0 referred \(0%\); in test$/m);
     assert.match(text, /^- warm-direct: 15 reached, 15 accepted, 8 replied \(53% of accepted\), 0 asked, 0 referred \(0%\); in test$/m);
     assert.match(text, /^- long-rapport: .*; waiting$/m, 'a style outside the two arms waits its turn');
     assert.equal(readLessons(r.data), '- Keep openers short.', 'no style line reaches the drafting prompt');
