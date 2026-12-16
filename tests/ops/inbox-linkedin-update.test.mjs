@@ -8,7 +8,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { main } from '../../scripts/inbox.mjs';
 import { classifyMail } from '../../lib/mail-classify.mjs';
-import { linkedinApplicationUpdate, parseAlertEmail } from '../../lib/shared/alert-parsers.mjs';
+import { linkedinApplicationUpdate, linkedinUpdateEmployers, parseAlertEmail } from '../../lib/shared/alert-parsers.mjs';
+import { decideOutcome } from '../../lib/outcome-rules.mjs';
 
 const TODAY = '2026-10-27';
 const APPS = [
@@ -66,6 +67,54 @@ test('inbox: a LinkedIn rejection update is proposed as Rejected and stages no P
     assert.match(text, /li-1 Northwind Robotics:.*Rejected/, text);
     const staging = join(root, 'data', 'pipeline.staging.md');
     assert.ok(!existsSync(staging) || !readFileSync(staging, 'utf8').includes('Northwind'), 'no Pending row from the subject');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// The student can also have applied to LinkedIn itself. LinkedIn's update about another employer comes from
+// linkedin.com, so the sender domain must never pick the LinkedIn row: the employer is the subject's "at <Company>", and
+// the outcome stays a proposal for the student.
+const LINKEDIN_ROW = '| 2 | 2026-10-11 | LinkedIn | Software Engineering Intern | 4.0/5 | Applied | no | none | |';
+
+test('classifyMail takes a LinkedIn update\'s employer from "at <Company>", never from linkedin.com', () => {
+  assert.deepEqual(linkedinUpdateEmployers(UPDATE).slice(0, 2), ['Northwind Robotics', 'Northwind Robotics']);
+  const companies = [{ name: 'Northwind Robotics' }, { name: 'LinkedIn', domains: ['linkedin.com'] }];
+  assert.equal(classifyMail(UPDATE, { assessmentDomains: [], companies }).company, 'Northwind Robotics');
+  // An employer that is not tracked: no company, never the LinkedIn row.
+  const other = { ...UPDATE, subject: 'Your application to Data Intern at Fabrikam Labs', snippet: 'Unfortunately, we will not be moving forward with your application at Fabrikam Labs.', text: 'Fabrikam Labs on LinkedIn\nUnfortunately, we will not be moving forward.' };
+  assert.equal(classifyMail(other, { assessmentDomains: [], companies: [{ name: 'LinkedIn', domains: ['linkedin.com'] }] }).kind, 'ignore');
+});
+
+test('decideOutcome never sets a status from a LinkedIn update, even for a LinkedIn row the rules and agent agree on', async () => {
+  const about = { ...UPDATE, subject: 'Your application to Software Engineering Intern at LinkedIn' };
+  const d = await decideOutcome(about, { name: 'LinkedIn', domains: ['linkedin.com'] }, { classify: async () => 'rejection' });
+  assert.equal(d.status, undefined);
+  assert.equal(d.proposal, 'Rejected');
+});
+
+test('inbox: with a tracked LinkedIn application, an update about Northwind sets nothing and proposes Rejected for Northwind', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'inbox-li2-'));
+  try {
+    mkdirSync(join(root, 'data'));
+    mkdirSync(join(root, 'config'));
+    writeFileSync(join(root, 'config', 'student.yml'), 'timezone: America/Chicago\npresets: []\n');
+    writeFileSync(join(root, 'config', 'levers.yml'), 'T7: off\n');
+    writeFileSync(join(root, 'data', 'applications.md'), APPS.replace(/\n$/, `\n${LINKEDIN_ROW}\n`));
+    const input = join(root, 'msgs.json');
+    writeFileSync(input, JSON.stringify([UPDATE]));
+    const calls = [];
+    const lines = [];
+    const runner = async (argv) => (calls.push(argv), { code: 0, stdout: '' });
+    const code = await main(['--backend', 'connector', '--input', input, '--root', root, '--data-dir', join(root, 'data'), '--today', TODAY], { runner, assessmentDomains: [], out: (l) => lines.push(String(l)), classify: async () => 'rejection' });
+    assert.equal(code, 0);
+    const text = lines.join('\n');
+    assert.deepEqual(calls.filter((a) => a[0] === 'set-status.mjs'), [], text);
+    assert.doesNotMatch(text, /LinkedIn: (Rejected|marked)/, text);
+    assert.match(text, /li-1 Northwind Robotics:.*Rejected/, text);
+    const kept = JSON.parse(readFileSync(join(root, 'data', 'inbox-proposals.json'), 'utf8'));
+    const props = Array.isArray(kept) ? kept : (kept.proposals ?? []);
+    assert.deepEqual(props.map((p) => [p.company, p.status]), [['Northwind Robotics', 'Rejected']], JSON.stringify(kept));
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

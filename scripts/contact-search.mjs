@@ -410,6 +410,20 @@ async function closedKeys({ dataDir, contactRows, actionRows, nowMs }) {
   return new Set([...ended, ...(await stoppedKeys(dataDir))]);
 }
 
+// What dueCompanies reads besides the queue and the saved people: the learned LinkedIn company ids, the closed contacts,
+// the school (the alumni lane) and today's reads. The scheduled run (cmdDue) and the browser queue both pass it, so the
+// browser queue never offers a contact search the scheduled run would not make.
+export async function dueContext({ paths, config, contactRows, actionRows, nowMs, today }) {
+  return {
+    companyIds: new Set(Object.keys(readIds(paths.dataDir))),
+    closed: await closedKeys({ dataDir: paths.dataDir, contactRows, actionRows, nowMs }),
+    school: outreachSchool(config, paths.root),
+    readRows: (await readTsv(join(paths.dataDir, READS_FILE))).rows,
+    today,
+    tz: config?.timezone ?? '',
+  };
+}
+
 // The scheduled contact search (autopilot.mjs --hourly, up to 3 runs a day inside the LinkedIn window): the LinkedIn people search for each due company in turn, under the same gate as a
 // single search (the risk acknowledgement, the guard and the hourly limit). The first wait or refusal stops the run; the
 // remaining companies wait for the next run.
@@ -426,9 +440,7 @@ async function cmdDue({ paths, config, flags, now, today, deps, say }) {
   const { rows: found } = await readTsv(join(paths.dataDir, FOUND_FILE));
   const { rows: contactRows } = await readTsv(join(paths.dataDir, 'contacts.tsv'));
   const queue = deps.queue ?? (await loadQueue({ paths, config, today, actionRows, n: config.outreach?.warm_to ?? 50 }));
-  const closed = await closedKeys({ dataDir: paths.dataDir, contactRows, actionRows, nowMs: now.getTime() });
-  const readRows = (await readTsv(join(paths.dataDir, READS_FILE))).rows;
-  const due = dueCompanies({ queue, found, contactRows, actionRows, nowMs: now.getTime(), companyIds: new Set(Object.keys(readIds(paths.dataDir))), closed, school: outreachSchool(config, paths.root), readRows, today, tz: config?.timezone ?? '' });
+  const due = dueCompanies({ queue, found, contactRows, actionRows, nowMs: now.getTime(), ...(await dueContext({ paths, config, contactRows, actionRows, nowMs: now.getTime(), today })) });
   if (!due.length) {
     say(`contact-search: no company to search (every queued company has contacts or was searched in the last ${RESEARCH_DAYS} days)`);
     return alumniPass({ paths, config, queue, found, now, today, deps, say });

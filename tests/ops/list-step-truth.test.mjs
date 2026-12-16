@@ -103,3 +103,29 @@ test('bug 4: the queue view labels list rows by the sidecar before merge-post ha
   assert.ok(out.includes('source github:x-list: 1'), out.join('\n'));
   assert.ok(out.includes('source board: 1'), out.join('\n'));
 });
+
+// Each github-lists pass logs its own needs-url count; the step used to keep only the last pass's output, so a count
+// logged by an earlier pass of a multi-pass run was lost.
+test('every pass keeps its needs-url count line', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'step-truth-'));
+  try {
+    writeFileSync(join(dir, 'student-github-stats.tsv'), HEADER);
+    writeFileSync(join(dir, 'student-github-sources.json'), registry(['a']));
+    const passes = ['2026-11-10\ta\t50\t20\t5\t0\t0\t15\t0\n', '2026-11-10\ta\t50\t20\t5\t0\t0\t0\t0\n'];
+    const said = ['github-lists: 2 row(s) with no employer posting found sent to Flagged as needs-url', ''];
+    let calls = 0;
+    const runner = (cmd, args) => {
+      if (basename(args[0]) !== 'plugins.mjs') return '';
+      appendFileSync(join(dir, 'student-github-stats.tsv'), passes[Math.min(calls, passes.length - 1)]);
+      const extra = said[Math.min(calls, said.length - 1)];
+      calls++;
+      return `${extra ? `${extra}\n` : ''}github-lists ingest: 0 found, 0 new.\n`;
+    };
+    let out = '';
+    ingestSteps({ root: dir, dataDir: dir, packRoot: dir, today: '2026-11-10', runner, listPasses: 6, step: (name, fn) => { if (name === 'github-lists') out = fn(); } });
+    assert.equal(calls, 2);
+    assert.match(out, /^github-lists: 2 row\(s\) with no employer posting found sent to Flagged as needs-url$/m, out);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

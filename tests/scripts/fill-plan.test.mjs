@@ -204,7 +204,7 @@ test('M-002-S31-osdr a tailored resume that still fails check-resume after the r
     const { planRow } = await import('../../scripts/fill-plan.mjs');
     const full = row(4.5, 1031);
     const SOURCE = 'built a Python scheduling tool';
-    const reworded = (opts) => JSON.stringify({ bullets: bulletLines(opts.prompt).map((b) => ({ id: b.id, text: b.text.replace(SOURCE, 'created a Python scheduling tool') })) });
+    const reworded = (opts) => JSON.stringify({ bullets: bulletLines(opts.prompt).map((b) => ({ id: b.id, text: b.text.replace(SOURCE, 'built a scheduling tool in Python') })) });
     const { rec, ctx } = fakes({ root, dataDir, failCheck: 'single-column: the source uses a grid of two tracks', reply: reworded });
     const plan = await planRow(full, { ...ctx, form: { url: full.url, fields: GH_FIELDS } });
     assert.equal(rec.headless.filter((c) => c.step !== 'review').length, 2, 'the writing call plus one repair call');

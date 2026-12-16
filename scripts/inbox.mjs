@@ -52,6 +52,7 @@ import { effectiveLimits } from './budget.mjs';
 import { runAfterApply } from './after-apply.mjs';
 import { OA_VENDOR_DOMAINS, ghostClosed, parseProposedTime } from '../lib/shared/after-apply.mjs';
 import { PROPOSALS_FILE, addProposals, readProposals, resolveProposal, writeProposals } from '../lib/shared/inbox-proposals.mjs';
+import { linkedinApplicationUpdate } from '../lib/shared/alert-parsers.mjs';
 
 const BACKENDS = ['connector', 'paste', 'gmail-plugin'];
 // One alert body is a few kilobytes; the caps keep a malformed message from holding a large text in memory.
@@ -390,6 +391,8 @@ function outcomeCandidate({ m, c }, env) {
   const text = `${m.subject} ${m.snippet}`;
   if (c.company && (OUTCOME_KINDS.includes(c.kind) || (c.kind !== 'assessment' && phraseClass(text) === 'offer'))) return c.company;
   if (c.kind !== 'ignore') return null;
+  // classifyMail already read a LinkedIn update's "at <Company>"; its other text names LinkedIn, not the employer.
+  if (linkedinApplicationUpdate(m)) return null;
   if (phraseClass(text)) return companyInText(text, env.companies)?.name ?? null;
   if (!relayHint(m, text)) return null;
   return companyInText(`${String(m.from ?? '').replace(/<[^>]*>/g, ' ')} ${text}`, env.companies)?.name ?? null;

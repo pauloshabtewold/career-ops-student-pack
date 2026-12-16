@@ -26,6 +26,7 @@ import { resolvePaths } from '../lib/paths.mjs';
 import { load as loadJd } from '../lib/jd-store.mjs';
 import { WEAK_ONLY_REASON, riskReason, riskRules, riskSplit } from '../lib/posting-risk.mjs';
 import { appendTsv } from '../lib/tsv.mjs';
+import { forget as forgetTriage } from '../lib/triage-cache.mjs';
 import { writeAtomic } from '../lib/tsv.mjs';
 import { prefsFromConfig } from '../lib/job-prefs.mjs';
 import { ruleHits } from '../lib/shared/job-filters.mjs';
@@ -112,11 +113,13 @@ export function pickRows(doc, { n = 20, requireTriage = false, duplicateReason =
 // is daily triage's own code-built score: the row then gets it as its triage note with the notes apply-triage gives a
 // PASS (deadline=, missing=, check= from the reason, for rank-queue). A session's AUDIT score is the chat model's own
 // 0-5 read, on another scale than the requirement-based fits rank-queue compares, so that row returns untriaged (no
-// reason, triage or missing note) and daily-triage scores it like any new row.
+// reason, triage or missing note) and daily-triage scores it like any new row. `unscored` lists the urls returned that
+// way; the caller drops their triage-cache rows, so triage does not replay the cached FAIL the audit overturned.
 export function applyAudit(doc, verdicts, today, { stillFails = () => null, scored = false } = {}) {
   ensureSections(doc);
   const sec = getSection(doc, 'Skipped');
   const back = [];
+  const unscored = [];
   const auditRows = [];
   sec.lines = sec.lines.flatMap((line) => {
     const row = parseRow(line);
@@ -131,11 +134,12 @@ export function applyAudit(doc, verdicts, today, { stillFails = () => null, scor
     row.checkbox = ' ';
     for (const k of ['reason', 'triage', 'missing']) row.notes.delete(k);
     if (scored) passNotes(row, { score: v.score, ...splitMissing(v.reason) });
+    else unscored.push(row.url);
     back.push(formatRow(row));
     return [];
   });
   appendLines(doc, 'Pending', back);
-  return { auditRows, returned: back.length };
+  return { auditRows, returned: back.length, unscored };
 }
 
 // The clear rules a WRONG row must still pass before it returns, with today's config, as the personal judge reruns them:
@@ -506,9 +510,11 @@ async function main() {
   if (bad.length) throw new UsageError(`fail-audit: line(s) ${bad.join(', ')} of ${positionals[0]} are not in the format ${AUDIT_FORMAT}; pipeline.md left unchanged. Rewrite them and run apply again`);
   let result;
   try {
-    result = await withLock(pipelineFile, () => {
+    result = await withLock(pipelineFile, async () => {
       const doc = parsePipeline(readFileSync(pipelineFile, 'utf8'));
       const res = applyAudit(doc, verdicts, today, { stillFails: fixedRuleCheck(config, paths.dataDir, today) });
+      // The cache rows go first, under the pipeline lock: a cache lock that times out leaves pipeline.md unchanged.
+      if (!flags.dryRun) await forgetTriage(paths.dataDir, res.unscored);
       if (!flags.dryRun) writeAtomic(pipelineFile, serializePipeline(doc));
       return res;
     });

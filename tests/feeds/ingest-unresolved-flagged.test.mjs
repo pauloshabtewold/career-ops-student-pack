@@ -32,7 +32,7 @@ test('an unresolved list row is staged once as a needs-url row with its list, an
     assert.equal(jobs.length, 0, 'no employer url, so nothing goes to Pending directly');
     const lines = staging(s).split('\n').filter(Boolean);
     assert.equal(lines.length, 1, staging(s));
-    assert.match(lines[0], /^- \[ \] needs-url \| Unfindable Widgets \| Software Engineer Intern - Summer 2027 \| unknown \| note: src=github:list-a; reason=not found at employer; imported=2026-10-27$/);
+    assert.match(lines[0], /^- \[ \] needs-url \| Unfindable Widgets \| Software Engineer Intern - Summer 2027 \| unknown \| note: src=github:list-a; reason=unconfirmed, employer page not found by the resolver; imported=2026-10-27$/);
     assert.ok(logs.some((l) => /^github-lists: 1 row\(s\) with no employer posting found sent to Flagged as needs-url$/.test(l)), logs.join('\n'));
     // The next run reads the same row again: it is not staged a second time.
     const again = [];

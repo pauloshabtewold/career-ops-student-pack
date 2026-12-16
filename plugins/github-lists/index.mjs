@@ -227,9 +227,10 @@ function admittedKeys(ctx, jobs, { firstRead, firstMax, dataDir }) {
 }
 
 // A list row whose aggregator link resolveAggregator could not match to an employer posting is appended to
-// student-agg-unresolved.tsv. AGENTS.md's aggregator rule 4 keeps such a listing UNCONFIRMED, not gone, so the run's new
-// ones are staged as needs-url rows with their list as src; merge-post moves them to Flagged (flag=needs-url), where
-// flagged.mjs keeps looking for the employer posting. A row is staged the first time the file records it (a list re-reads
+// student-agg-unresolved.tsv. The resolver found no employer page for it, which AGENTS.md's aggregator rule 4 keeps
+// UNCONFIRMED, not gone (rule 3's "stale" needs the employer's own board read and the role missing from it), so the
+// note says reason=unconfirmed, and the run's new ones are staged as needs-url rows with their list as src; merge-post
+// moves them to Flagged (flag=needs-url), where flagged.mjs keeps looking for the employer posting. A row is staged the first time the file records it (a list re-reads
 // it every run); a list's first read stages none of its backlog, as its resolved older rows are seeded and not queued.
 const UNRESOLVED_FILE = 'student-agg-unresolved.tsv';
 const unresolvedKey = (r) => [r.company, r.title, r.source].map((v) => String(v ?? '').trim().toLowerCase()).join('|');
@@ -246,7 +247,7 @@ export function unresolvedStaging(before, after, { today, firstRead = new Set() 
       firstReadRows++;
       continue;
     }
-    rows.push(`- [ ] needs-url | ${stagingCell(r.company)} | ${stagingCell(r.title)} | unknown | note: src=github:${stagingCell(r.source).replace(/\s+/g, '-')}; reason=not found at employer; imported=${today}`);
+    rows.push(`- [ ] needs-url | ${stagingCell(r.company)} | ${stagingCell(r.title)} | unknown | note: src=github:${stagingCell(r.source).replace(/\s+/g, '-')}; reason=unconfirmed, employer page not found by the resolver; imported=${today}`);
   }
   return { rows, firstReadRows };
 }

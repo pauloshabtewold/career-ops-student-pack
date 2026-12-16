@@ -37,3 +37,21 @@ test('another tense of the source verb, a reorder that opens with a source verb,
   // "Python" opens no verb: the check leaves it to the render gate, which only warns there.
   assert.ok(!checkRewrites([picks[2]], BANK).failed.some((f) => f.problems.some((p) => p.kind === 'verb-changed')));
 });
+
+// The gate (verify-cv-facts.mjs predicateWords) reads the opening verb of every clause and sentence, not only the first
+// word: "... and deployed it to production" claims a deploy the source never states.
+test('a new verb opening a later clause or a linked sentence fails as verb-changed, a noun list or a passive participle does not', () => {
+  const src = new Map([['b4', { text: 'Built a Flask service that serves 300 requests a minute' }]]);
+  const run = (text) => (checkRewrites([{ id: 'b4', text }], src).failed[0]?.problems ?? []).filter((p) => p.kind === 'verb-changed');
+  assert.deepEqual(run('Built a Flask service that serves 300 requests a minute and deployed it to production'), [{ id: 'b4', kind: 'verb-changed', value: 'deployed', later: true }]);
+  assert.deepEqual(run('Built a Flask service that serves 300 requests a minute. Tested the Flask service daily'), [{ id: 'b4', kind: 'verb-changed', value: 'tested' }]);
+  // A sentence that shares fewer than two content words with the source is other work: the gate does not anchor it.
+  assert.deepEqual(run('Built a Flask service that serves 300 requests a minute. Wrote the docs for it'), []);
+  assert.deepEqual(run('Built a Flask service that serves 300 requests a minute; led the rollout'), [{ id: 'b4', kind: 'verb-changed', value: 'led', later: true }]);
+  // Left to the gate, which only warns: an -ed word before a noun, a same-form past before a passive preposition.
+  assert.deepEqual(run('Built a Flask service that serves 300 requests a minute and automated reporting'), []);
+  assert.deepEqual(run('Built a Flask service that serves 300 requests a minute, built on Postgres'), []);
+  assert.deepEqual(run('Built a Flask service that serves 300 requests a minute and built the tests'), []);
+  const repair = repairPrompt({ failures: checkRewrites([{ id: 'b4', text: 'Built a Flask service and deployed it to production' }], src).failed, posting: 'Data intern' });
+  assert.match(repair, /verb-changed \(a later clause opens with "deployed", which the source bullet never uses; keep the source's verbs\)/);
+});
