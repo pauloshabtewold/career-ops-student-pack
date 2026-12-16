@@ -129,8 +129,10 @@ test('M-002-S21 compat-hash --write rewrites only budgetSha256, keeping key orde
 // more (was 75c811747e6c5485...).
 // Round-4 resume/apply fix 2026-12-15 (the per-company cap, employer policies and track confirms match the company by
 // companyKey, so a spelling variant shares one count) moved it again (was 1fa81d17a5371799...).
+// Batch-2 fix 2026-12-16 (status lists apply.pending clicks never confirmed, blocked or dropped after 3 hours, so a
+// session that stopped after the click is closed by hand; nothing is marked Applied) moved it again (was e1e229ea7edd4056...).
 test('M-001-S13-vuak keep: scripts/budget.mjs and compat.json budgetSha256 stay byte-identical', () => {
-  const PINNED = 'e1e229ea7edd4056f573dd659b75e1d66ef2ee9bfd6f50cc7b656ed20e7dcb9e';
+  const PINNED = 'bfb03bf9bd6125e01b49f14ea6cce8512c9ae69894cb1375a4247836efc44db4';
   assert.equal(sha(join(PACK_ROOT, 'scripts', 'budget.mjs')), PINNED);
   assert.equal(JSON.parse(readFileSync(join(PACK_ROOT, 'compat.json'), 'utf8')).budgetSha256, PINNED);
 });

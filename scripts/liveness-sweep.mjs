@@ -5,7 +5,8 @@
 // (data/liveness-checked.tsv), the same rule as the personal sweep.
 // --top N runs the daily top check instead (dailyTop): the N best-scored Pending rows through the ATS API only.
 // Usage: liveness-sweep.mjs [--root R] [--data-dir D] [--skip-days N] [--limit N] [--top N] [--today YYYY-MM-DD] [--dry-run]
-// Prints one summary line last. Exit 0, 1 when the pipeline lock is held, 2 usage.
+// Prints one summary line last. Exit 0, 1 when the pipeline lock is held or a check-liveness batch failed (the line
+// starts 'liveness sweep: FAILED'), 2 usage.
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { UsageError, parseArgs, runCli, isMain } from '../lib/args.mjs';
@@ -30,6 +31,16 @@ const DAY_MS = 86400000;
 
 // argv is everything after node; check-liveness may exit non-zero after printing results, so stdout is kept.
 export const defaultRunner = async (argv, { cwd }) => runResult(process.execPath, argv, { cwd });
+
+// check-liveness exits 1 both when a posting is expired or uncertain and when it crashed, so the exit code alone says
+// nothing: a batch failed when it exited non-zero with fewer verdict lines than URLs sent, or printed no verdict at all.
+// Its first stderr line (or the exit code) is the reason, so a crash never reads as "0 expired".
+export function batchFailure(res, sent, found) {
+  const code = res?.code ?? 0;
+  if (found >= sent || (found > 0 && code === 0)) return null;
+  const why = String(res?.stderr ?? '').split('\n').map((l) => l.trim()).find(Boolean);
+  return `exit ${code}${why ? `: ${why.slice(0, 200)}` : ''}`;
+}
 
 // Every triaged Pending row is checked: with no score floor any of them can reach the daily top 10. With skipDays > 0 a
 // row this sweep checked within that many days of today (checked: url -> latest date) is left out.
@@ -69,12 +80,17 @@ export async function sweep({ root, dataDir, config, limit, dryRun, today = '', 
   const expired = [];
   const definite = [];
   let uncertain = 0;
+  const failed = [];
   await withTempDir('liveness-', async (tmp) => {
     for (let i = 0; i < rows.length; i += batchSize) {
       const file = join(tmp, `batch-${i}.txt`);
-      writeFileSync(file, `${rows.slice(i, i + batchSize).map((r) => r.url).join('\n')}\n`);
+      const urls = rows.slice(i, i + batchSize).map((r) => r.url);
+      writeFileSync(file, `${urls.join('\n')}\n`);
       const res = await runner(['check-liveness.mjs', '--no-fallback', '--no-record', '--file', file], { cwd: root });
-      for (const r of parseLiveness(res.stdout)) {
+      const found = parseLiveness(String(res?.stdout ?? ''));
+      const why = batchFailure(res, urls.length, found.length);
+      if (why) failed.push({ urls: urls.length, why });
+      for (const r of found) {
         if (r.status === 'expired') expired.push(r.url);
         if (r.status === 'uncertain') uncertain++;
         else definite.push({ url: r.url, date: today, status: r.status });
@@ -84,7 +100,7 @@ export async function sweep({ root, dataDir, config, limit, dryRun, today = '', 
   const verdicts = new Map(expired.map((url) => [url, { verdict: 'EXPIRED', score: '0.0', reason: 'liveness sweep: posting closed' }]));
   const counts = expired.length ? await applyTriageFile({ pipelineFile, verdicts, dryRun }) : null;
   if (!dryRun && today && definite.length) await appendTsv(checkedFile, CHECKED_HEADER, definite);
-  return { checked: rows.length, expired: expired.length, uncertain, counts };
+  return { checked: rows.length, expired: expired.length, uncertain, counts, failed };
 }
 
 
@@ -164,6 +180,12 @@ export async function main(argv = process.argv.slice(2), { say = console.log, ru
     }
     const res = await sweep({ root: paths.root, dataDir: paths.dataDir, config, limit: flags.limit, dryRun: flags.dryRun, today, skipDays: flags.skipDays ?? 0, ...(runner ? { runner } : {}) });
     say(JSON.stringify(res));
+    // A failed check is the last line and exit 1, so the daily run lists the step as failed and sweeps again next run.
+    if (res.failed.length) {
+      const missed = res.failed.reduce((n, f) => n + f.urls, 0);
+      say(`liveness sweep: FAILED: check-liveness failed on ${res.failed.length} batch(es), ${missed} of ${res.checked} URL(s) not checked (${res.failed[0].why}); ${res.expired} expired moved to Skipped from the batches that ran${flags.dryRun ? ' (dry run)' : ''}`);
+      return 1;
+    }
     say(`liveness sweep: ${res.checked} checked, ${res.expired} expired moved to Skipped, ${res.uncertain} uncertain left in Pending${flags.dryRun ? ' (dry run)' : ''}`);
     return 0;
   } catch (err) {

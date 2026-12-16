@@ -37,7 +37,7 @@ import { parsePipeline, sectionRows, serializePipeline } from '../lib/pipeline-m
 import { resolvePaths } from '../lib/paths.mjs';
 import { oneLine, stepErrorText } from '../lib/text.mjs';
 import { defaultRunner } from '../lib/upstream.mjs';
-import { effectiveLimits } from './budget.mjs';
+import { effectiveLimits, unconfirmedSubmitLines } from './budget.mjs';
 import { readActionLog } from '../lib/action-log.mjs';
 import { readRuns } from '../lib/run-ledger.mjs';
 import { sweepAddedSince } from '../lib/shared/board-proposals.mjs';
@@ -277,6 +277,8 @@ async function digestSummary({ root, dataDir, today, nowMs, config, limits, dueT
   try {
     const actions = await factOf(() => readActionLog(join(dataDir, 'action-log.tsv')));
     const fromActions = (fn) => (actions.error ? actions : fn(actions));
+    // A submit click never confirmed, blocked or dropped counts as sent with no Applied row; it is due until closed.
+    if (!actions.error) dueToday.push(...unconfirmedSubmitLines(actions, nowMs));
     const state = await factOf(() => outreachState(dataDir, nowMs));
     // Model triage runs only under scheduled-discovery-plus-triage; otherwise the found rows get a zero-model ranking.
     const lookAt = config?.automation === 'scheduled-discovery-plus-triage' ? null : await lookAtFact({ dataDir, config, today });

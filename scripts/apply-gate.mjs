@@ -59,7 +59,7 @@ import { addFinishYourself, clearFinishYourself, readBatch, setItemShot } from '
 import { resolvePaths } from '../lib/paths.mjs';
 import { isSensitive as isSensitiveField } from '../lib/profile-answers.mjs';
 import { writeAtomic } from '../lib/tsv.mjs';
-import { YES_NO_KEYS, attestsFact, commitsTo, firstWordOf, isProtectedQuestion, pickOption, yesNoOption } from '../lib/shared/form-answers.mjs';
+import { YES_NO_KEYS, attestsFact, comboPickFits, commitsTo, firstWordOf, isProtectedQuestion, yesNoOption } from '../lib/shared/form-answers.mjs';
 import { FIELDS_DIR, authorizationYesNo, formFieldsFile } from '../lib/ats-fields.mjs';
 import { formUrlOf, otherPostingForm } from '../lib/shared/form-url.mjs';
 import { readAddress } from '../lib/shared/page-read-form.mjs';
@@ -180,17 +180,20 @@ export function kept(planned, got) {
   const yesNo = YES_NO_KEYS.includes(planned.key) ? [planned.value, ...(options ? [] : [authorizationYesNo(planned.key, planned.value)])].map((v) => low(v)).find((v) => v === 'yes' || v === 'no') : null;
   if (yesNo && (kind === 'radio' || kind === 'combobox' || isChoice(kind) || isChoice(kindOf(got)) || kindOf(got) === 'radio')) {
     const picked = String(got.text || got.value || '');
-    if ((kindOf(got) !== 'radio' || got.checked) && firstWordOf(picked) === yesNo && (!options || low(yesNoOption(yesNo, options)) === low(picked))) return true;
+    // With no options known the picked option must be that plain yes or no with no condition added: a saved Yes never
+    // keeps "Yes, but I will require sponsorship".
+    if ((kindOf(got) !== 'radio' || got.checked) && firstWordOf(picked) === yesNo && (options ? low(yesNoOption(yesNo, options)) === low(picked) : comboPickFits(yesNo, picked, planned.label))) return true;
   }
   if (kind === 'radio' || kindOf(got) === 'radio') return Boolean(got.checked) && [low(got.text), low(got.value)].includes(low(planned.value));
   if (isChoice(kind) || isChoice(kindOf(got))) return [low(got.text), low(got.value)].includes(low(planned.value));
   // A react-select combobox lists its options only while its menu is open, so the form read found none and the plan
   // keeps the saved text ("US citizen", "decline") for the session to pick by. The page kept it when the picked option is
-  // the one that answer means: exact, a decline, a clear yes or no, or a work authorization read as Yes. Never a
-  // containment guess, which could take a different option than the full list would.
+  // the one that answer means: exact, a decline, a clear yes or no, or a work authorization read as Yes, with no condition
+  // the saved answer did not give (comboPickFits). Never a containment guess, which could take a different option than
+  // the full list would.
   if (kind === 'combobox' && !(Array.isArray(planned.options) && planned.options.length)) {
     const picked = squash(got.text) || squash(got.value);
-    return [planned.value, authorizationYesNo(planned.key, planned.value)].some((v) => v && pickOption(v, [picked], { strict: true }) !== null);
+    return [planned.value, authorizationYesNo(planned.key, planned.value)].some((v) => v && comboPickFits(v, picked, planned.label));
   }
   // A phone box that reformats the number as typed kept it when the digits are the same.
   if (kind === 'tel' || /phone|mobile/i.test(planned.label ?? '')) {
