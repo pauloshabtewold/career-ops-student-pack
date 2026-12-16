@@ -141,6 +141,8 @@ test('r9-5 a daily run that already finished ok today returns at once; a failed 
 test('r9-5 a daily run whose triage failed runs once more that day; the retry makes the day done', async (t) => {
   const r = makeRoot({ config: 'automation: scheduled-discovery-plus-triage\n' });
   t.after(r.cleanup);
+  // scheduledRun stamps its run rows with the real clock; pin it to TODAY (the test passed only on that date before).
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse(`${TODAY}T18:00:00Z`) });
   const started = [];
   const runner = (cmd, args) => {
     started.push(args[0]);

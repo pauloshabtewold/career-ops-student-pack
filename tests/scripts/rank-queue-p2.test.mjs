@@ -59,3 +59,11 @@ test('P2 the text output ends with the applications-per-day line', () => {
     r.cleanup();
   }
 });
+
+// 2026-12-16: a company that rejected the student in the last 90 days (a plain tracker Rejected row, not only an
+// after-apply reapply date) is held at rank time too, so a row triaged before the rejection came in is not picked.
+test('P2 a company that rejected the student within 90 days is held at rank time; a ghosted close or an older one is not', () => {
+  const apps = APPS([`| 1 | ${shiftDate(TODAY, -10)} | Alpha | Data Analyst | 4.0/5 | Rejected | rejection email |`, `| 2 | ${shiftDate(TODAY, -10)} | Beta | Intern | 4.0/5 | Rejected | ghosted: no reply 50 days |`, `| 3 | ${shiftDate(TODAY, -120)} | Gamma | Intern | 4.0/5 | Rejected | |`]);
+  const res = rank([row(1, 'Alpha', '4.9'), row(2, 'Beta', '4.8'), row(3, 'Gamma', '4.0')], { applicationsText: apps });
+  assert.deepEqual(nums(res).sort(), [2, 3]);
+});

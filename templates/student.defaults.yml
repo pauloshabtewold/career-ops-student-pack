@@ -138,7 +138,8 @@ browser:
 # followup_max_extra more, followup_gap_days apart, and one check-in draft on an Applied row with no reply
 # followup_first_days after it was sent (at most 3 a run); stale_days: days a status may sit before the row is closed as
 # Rejected (ghosted) (0 never closes it; an Interview or Offer row is only proposed, never closed); stale_max_per_run:
-# at most this many stale rows close a run, oldest first; the rest are proposed and close on later runs; 0 closes none;
+# at most this many stale rows close a run, oldest first; the rest are proposed and close on later runs; 0 (the default)
+# closes none, so every stale row waits for your `stale --accept`;
 # reapply_cooldown_days: wait after a rejection before applying there again. The daily run places an open OA's work
 # blocks (oa_hours) once per deadline.
 after_apply:
@@ -158,7 +159,7 @@ after_apply:
     Assessment: 21
     Interview: 30
     Offer: 30
-  stale_max_per_run: 3
+  stale_max_per_run: 0
   reapply_cooldown_days: 180
 # Anonymous daily counts (numbers only: no names, companies, text or ids) sent to the pack's metrics Worker so the pack can
 # improve. off, or the environment variable CAREER_OPS_METRICS=off, sends nothing. An empty url uses the pack's own Worker

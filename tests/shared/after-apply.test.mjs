@@ -8,6 +8,8 @@ import {
   addDays, afterApply, assessmentPhrase, bulkMail, emptyStore, followupDue, localParts, matchStories, oaReminders, parseDeadline,
   markQueued, proposeSlots, schedulingLink, slotLabel, staleRows, withAfterApplyActivity, workloadPlan, zonedMs,
 } from '../../lib/shared/after-apply.mjs';
+// Closing stale rows on silence is opt-in (default stale_max_per_run 0); these cases test the close path.
+const OPT_IN_CLOSE = { stale_max_per_run: 3 };
 // Calendar uids are '<id>@career-ops.local'; built here so the PII lint does not read them as email addresses.
 const uid = (id) => `${id}@career-ops.local`;
 
@@ -117,14 +119,14 @@ test('review 2: stale close-out skips rows with live after-apply items, uses the
     { num: '3', company: 'Oa Co', status: 'Assessment', lastDate: '2026-10-01', fromLog: true },
   ];
   assert.deepEqual(withAfterApplyActivity(tracker, store, '2026-12-12').map((r) => r.lastDate), ['2026-12-12', '2026-12-12', '2026-11-01']);
-  const due = afterApply('due', { store, nowMs: at, tz: TZ, tracker });
+  const due = afterApply('due', { settings: OPT_IN_CLOSE, store, nowMs: at, tz: TZ, tracker });
   assert.deepEqual(due.statusChanges.map((c) => c.num), ['3'], 'only the row with nothing live is closed');
-  const noLog = afterApply('due', { store: emptyStore(), nowMs: at, tz: TZ, tracker: [{ num: '9', company: 'Hand Co', status: 'Applied', lastDate: '2026-09-01', fromLog: false }] });
+  const noLog = afterApply('due', { settings: OPT_IN_CLOSE, store: emptyStore(), nowMs: at, tz: TZ, tracker: [{ num: '9', company: 'Hand Co', status: 'Applied', lastDate: '2026-09-01', fromLog: false }] });
   assert.deepEqual(noLog.statusChanges, [], 'a row with no status history is proposed, not changed');
   assert.match(noLog.lines.join('\n'), /stale: Hand Co looks stale \(Applied \d+ days\); proposed Rejected \(ghosted\), not changed: no status history/);
   // Round 7: a burst of stale rows is spread out, the oldest stale_max_per_run closing this run and the rest proposed.
   const many = Array.from({ length: 5 }, (_, i) => ({ num: String(20 + i), company: `Old ${i}`, status: 'Applied', lastDate: `2026-09-0${5 - i}`, fromLog: true }));
-  const mass = afterApply('due', { store: emptyStore(), nowMs: at, tz: TZ, tracker: many });
+  const mass = afterApply('due', { settings: OPT_IN_CLOSE, store: emptyStore(), nowMs: at, tz: TZ, tracker: many });
   assert.deepEqual(mass.statusChanges.map((c) => c.num), ['24', '23', '22'], 'the oldest stale_max_per_run rows close this run');
   assert.equal(mass.lines.filter((l) => /proposed Rejected \(ghosted\), not changed: 5 rows look stale at once \(limit 3 a run\)/.test(l)).length, 2);
 });
@@ -132,9 +134,9 @@ test('review 2: stale close-out skips rows with live after-apply items, uses the
 test('review 9: a follow-up is drafted once per step, not again every day', () => {
   let store = afterApply('interviewed', { store: emptyStore(), input: { company: 'Northwind Robotics', role: 'SWE Intern', date: '2026-12-09' }, nowMs: NOW, tz: TZ }).store;
   const tracker = [{ num: '7', company: 'Northwind Robotics', role: 'SWE Intern', status: 'Interview', lastDate: '2026-12-09', fromLog: true }];
-  const day1 = afterApply('due', { store, nowMs: zonedMs('2026-12-19', '08:00', TZ), tz: TZ, tracker });
+  const day1 = afterApply('due', { settings: OPT_IN_CLOSE, store, nowMs: zonedMs('2026-12-19', '08:00', TZ), tz: TZ, tracker });
   assert.equal(day1.drafts.filter((d) => /followup-1/.test(d.name)).length, 1);
-  const day2 = afterApply('due', { store: day1.store, nowMs: zonedMs('2026-12-20', '08:00', TZ), tz: TZ, tracker });
+  const day2 = afterApply('due', { settings: OPT_IN_CLOSE, store: day1.store, nowMs: zonedMs('2026-12-20', '08:00', TZ), tz: TZ, tracker });
   assert.equal(day2.drafts.filter((d) => /followup-1/.test(d.name)).length, 0);
   store = day2.store;
 });
@@ -225,11 +227,11 @@ test('afterApply interview writes a 1-day and 1-hour reminder event and the prep
   assert.match(done.drafts[0].name, /thank-you\.md$/);
   const later = zonedMs('2026-12-19', '08:00', TZ);
   const tracker = [{ num: '7', company: 'Northwind Robotics', role: 'SWE Intern', status: 'Interview', lastDate: '2026-12-09' }, { num: '8', company: 'Old Co', role: 'Analyst', status: 'Applied', lastDate: '2026-10-01', fromLog: true }];
-  const due = afterApply('due', { store: done.store, nowMs: later, tz: TZ, name: 'Riley', tracker });
+  const due = afterApply('due', { settings: OPT_IN_CLOSE, store: done.store, nowMs: later, tz: TZ, name: 'Riley', tracker });
   assert.ok(due.drafts.some((d) => /followup-1\.md$/.test(d.name)), due.lines.join('\n'));
   // PD-014: a stale Applied row closes as Rejected with a ghosted note.
   assert.deepEqual(due.statusChanges, [{ num: '8', status: 'Rejected', note: 'ghosted: no reply 79 days (Applied, limit 45)' }]);
-  const rejected = afterApply('due', { store: done.store, nowMs: later, tz: TZ, tracker: [{ ...tracker[0], status: 'Rejected' }] });
+  const rejected = afterApply('due', { settings: OPT_IN_CLOSE, store: done.store, nowMs: later, tz: TZ, tracker: [{ ...tracker[0], status: 'Rejected' }] });
   assert.ok(!rejected.drafts.length, 'no follow-up once the process moved on');
 });
 
@@ -335,7 +337,7 @@ test('M-003-S6 due writes one event per closing date, OA due, interview, thank-y
   store = afterApply('interviewed', { store, input: { company: 'Fabrikam', date: '2026-12-01' }, nowMs: zonedMs('2026-12-01', '15:00', TZ), tz: TZ, name: 'Riley' }).store;
   const tracker = [{ num: '9', company: 'Fabrikam', role: '', status: 'Interview', lastDate: '2026-12-01' }];
   const closings = [{ company: 'Tailspin Toys', role: 'Data Intern', date: '2026-12-20' }, { company: 'Tailspin Toys', role: 'Data Intern', date: '2026-12-20' }, { company: 'Old Co', date: '2026-11-01' }];
-  const due = afterApply('due', { store, nowMs: zonedMs('2026-12-01', '18:00', TZ), tz: TZ, name: 'Riley', tracker, closings });
+  const due = afterApply('due', { settings: OPT_IN_CLOSE, store, nowMs: zonedMs('2026-12-01', '18:00', TZ), tz: TZ, name: 'Riley', tracker, closings });
   const byUid = Object.fromEntries(due.events.map((e) => [e.uid, e]));
   // All-day alarms land at 9:00 (minutes before the 00:00 start): 2 days and 1 day before a closing.
   assert.deepEqual(byUid[uid('closing-tailspin-toys.data-intern-2026-12-20')], { uid: uid('closing-tailspin-toys.data-intern-2026-12-20'), title: 'Closes: Tailspin Toys, Data Intern', description: 'The posting closes on this day; apply before it does.', date: '2026-12-20', reminders: [2340, 900] });
@@ -369,7 +371,7 @@ test('M-003-S14 due prints today: lines for items due today, offer deadlines wit
   store = afterApply('offer', { store, input: { company: 'Globex', deadline: '2026-12-11' }, nowMs: NOW, tz: TZ }).store;
   // S9: Old Co closes as Discarded in this run, so it is not due today; New Co (no status history) stays a proposal.
   const tracker = [{ num: '4', company: 'Old Co', role: 'Analyst', status: 'Applied', lastDate: '2026-09-01', fromLog: true }, { num: '5', company: 'New Co', role: 'Analyst', status: 'Applied', lastDate: '2026-09-01', fromLog: false }];
-  const due = afterApply('due', { store, nowMs, tz: TZ, tracker, closings: [{ company: 'Tailspin Toys', role: 'Data Intern', date: today }], repliesWaiting: 2 });
+  const due = afterApply('due', { settings: OPT_IN_CLOSE, store, nowMs, tz: TZ, tracker, closings: [{ company: 'Tailspin Toys', role: 'Data Intern', date: today }], repliesWaiting: 2 });
   const lines = due.lines.filter((l) => l.startsWith('today: '));
   assert.deepEqual(lines, [
     'today: oa Contoso due today',

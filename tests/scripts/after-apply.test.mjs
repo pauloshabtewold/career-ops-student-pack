@@ -73,6 +73,8 @@ test('invite with a busy list drafts 3 slots signed with the first name; due clo
   assert.deepEqual(calls, []);
   assert.ok(noLog.lines.some((l) => /^stale: Contoso Analytics, Analyst Intern looks stale .*proposed Rejected \(ghosted\), not changed: no status history/.test(l)), noLog.lines.join('\n'));
   writeFileSync(join(s.data, 'status-log.tsv'), '2\t2026-09-01\tEvaluated\tApplied\tmanual\t\n');
+  // Closing on silence is opt-in.
+  writeFileSync(join(s.root, 'config', 'student.yml'), 'timezone: America/Los_Angeles\npresets: []\nafter_apply:\n  stale_max_per_run: 3\n');
   const due = await run(s, ['due'], { runner: async (argv, opts) => (calls.push({ argv, cwd: opts.cwd }), { code: 0 }) });
   // PD-014: a stale Applied row closes as Rejected with a ghosted note.
   assert.deepEqual(calls.map((c) => c.argv.slice(0, 4)), [['set-status.mjs', '--row', '2', 'Rejected']]);
@@ -85,11 +87,15 @@ test('invite with a busy list drafts 3 slots signed with the first name; due clo
 test('after_apply.stale_max_per_run in student.yml loads and is honoured; a negative value is refused', async (t) => {
   const s = setup(t);
   writeFileSync(join(s.data, 'status-log.tsv'), '2\t2026-09-01\tEvaluated\tApplied\tmanual\t\n');
-  writeFileSync(join(s.root, 'config', 'student.yml'), 'timezone: America/Los_Angeles\npresets: []\nafter_apply:\n  stale_max_per_run: 0\n');
   const { loadStudentConfig } = await import('../../lib/config.mjs');
-  assert.equal((await loadStudentConfig({ root: s.root })).after_apply.stale_max_per_run, 0);
-  const due = await run(s, ['due'], { runner: async () => assert.fail('over the per-run limit nothing is closed') });
-  assert.ok(due.lines.some((l) => /proposed Rejected \(ghosted\), not changed: 1 rows look stale at once \(limit 0 a run\)/.test(l)), due.lines.join('\n'));
+  assert.equal((await loadStudentConfig({ root: s.root })).after_apply.stale_max_per_run, 0, 'the default closes none');
+  const byDefault = await run(s, ['due'], { runner: async () => assert.fail('by default a stale row closes only on the student\'s word') });
+  assert.ok(byDefault.lines.some((l) => /not changed: stale rows close only on your word \(after_apply\.stale_max_per_run 0\); close it now with after-apply\.mjs stale --accept 2/.test(l)), byDefault.lines.join('\n'));
+  writeFileSync(join(s.root, 'config', 'student.yml'), 'timezone: America/Los_Angeles\npresets: []\nafter_apply:\n  stale_max_per_run: 1\n');
+  assert.equal((await loadStudentConfig({ root: s.root })).after_apply.stale_max_per_run, 1);
+  const calls = [];
+  await run(s, ['due'], { runner: async (argv) => (calls.push(argv), { code: 0 }) });
+  assert.deepEqual(calls.map((a) => a.slice(0, 4)), [['set-status.mjs', '--row', '2', 'Rejected']]);
   writeFileSync(join(s.root, 'config', 'student.yml'), 'timezone: America/Los_Angeles\npresets: []\nafter_apply:\n  stale_max_per_run: -1\n');
   await assert.rejects(loadStudentConfig({ root: s.root }), /stale_max_per_run/);
 });
