@@ -77,6 +77,7 @@ import { activeBullets, bankFromCv, cvEducation } from '../lib/shared/bullet-ban
 import { companyTitleKey, cycleStart, filterRows, freeRuleHint, inCycle, normName, parsePay, parseTracker, ruleHits, trackerIndex } from '../lib/shared/job-filters.mjs';
 import { NEUTRAL_FIT, PROMPT_VERSION, bankFingerprint, buildScorePrompt, readAnswer, scorePosting, trimJobText as trimSections } from '../lib/shared/job-score.mjs';
 import * as likelihood from '../lib/shared/likelihood.mjs';
+import { heldLine, namedUrl, overLimit, readRetries, recordAnswers, strikeUrls } from '../lib/shared/triage-retries.mjs';
 import { amazonJobId, amazonJobText, amazonSearchUrl } from '../lib/shared/amazon-jobs.mjs';
 import { reapplyHolds } from '../lib/shared/after-apply.mjs';
 import { readStore } from './rank-queue.mjs';
@@ -200,7 +201,8 @@ export function triageLinesFromReply(reply, { open = [], bankIds = [], bank = []
   lines.forEach((raw, i) => {
     const a = answers[i];
     if (!a) {
-      out.push(/^\s*REQS\b/i.test(raw) ? 'TRIAGE: unreadable REQS line' : raw);
+      // The url stays on the line, so the posting's own unreadable answer counts as a strike (triage-retries).
+      out.push(/^\s*REQS\b/i.test(raw) ? `TRIAGE: unreadable REQS line${namedUrl(raw) ? ` for ${namedUrl(raw)}` : ''}` : raw);
       return;
     }
     if (a.legacy && withReqs.has(a.url)) return;
@@ -721,8 +723,18 @@ async function finishChunk({ expired, open, lines, passed, ignored, guard, apply
   return { triaged: lines.length + expired.length, passed, ignored, guard, sent: open.length };
 }
 
+// Per-url count of unreadable answers (lib/shared/triage-retries.mjs); null without a data dir (no store to keep).
+const retriesFile = (dataDir) => (dataDir ? join(dataDir, 'triage-retries.json') : null);
+
 async function triageChunk({ chunk, configured, file, config, root, dataDir, packRoot, today, runner, platform, mayFetch, cache, recheck, levers, bank, source = 'scheduled' }) {
-  const { pre, open, expired, guard } = await prepareChunk({ chunk, config, root, dataDir, runner, mayFetch, cache, recheck, today, levers, bank });
+  const prepared = await prepareChunk({ chunk, config, root, dataDir, runner, mayFetch, cache, recheck, today, levers, bank });
+  const { pre, guard } = prepared;
+  // A posting whose answer was unreadable on UNREADABLE_LIMIT runs gets a held line (Flagged, for a person) and no call.
+  // A recheck row keeps its verdict and a row a person released from Flagged (guard=cleared) is sent again.
+  const retries = retriesFile(dataDir) ? readRetries(retriesFile(dataDir)) : {};
+  const held = (f) => !recheck?.has(f.row.url) && !guardCleared(f.row) && overLimit(retries, f.row.url);
+  const open = prepared.open.filter((f) => !held(f));
+  const expired = [...prepared.expired, ...prepared.open.filter(held).map((f) => heldLine(f.row.url, retries))];
   // A chunk of unchanged rechecks decides nothing, so apply-triage is not started for it.
   const apply = (lines) => (lines.length ? runApplyTriage({ lines, root, dataDir, packRoot, runner }) : null);
   if (!open.length) {
@@ -751,6 +763,14 @@ async function triageChunk({ chunk, configured, file, config, root, dataDir, pac
   }
   const kept = filterVerdicts(output, new Set(open.map((f) => f.row.url)));
   const { ignored } = kept;
+  // Strikes come from this first answer (a failed standard-tier re-check is the call's failure, not the posting's), only
+  // where the answer for that posting was bad (lib/shared/triage-retries.mjs strikeUrls); recheck rows never count.
+  if (retriesFile(dataDir)) {
+    const read = kept.lines.map((l) => VERDICT_RE.exec(l)?.[2]).filter(Boolean);
+    const unreadable = String(output).split('\n').map((l) => /^TRIAGE: unreadable REQS line for (\S+)$/.exec(l.trim())?.[1] ?? (VERDICT_RE.test(l.trim()) ? '' : namedUrl(l))).filter(Boolean);
+    const sent = open.map((f) => f.row.url).filter((u) => !recheck?.has(u));
+    recordAnswers(retriesFile(dataDir), { read, strikes: strikeUrls({ sent, read, unreadable, conflicts: kept.conflicts }), today });
+  }
   // Two lines for one url may be a line forged from another posting's text: counted with the flagged postings, left untriaged.
   guard.flagged += kept.conflicts.length;
   const scored = twoStep ? await finalScores({ lines: kept.lines, open, call }) : kept.lines;

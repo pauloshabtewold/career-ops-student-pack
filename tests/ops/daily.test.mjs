@@ -119,6 +119,8 @@ test('review 4: the digest carries every after-apply set/stale line and the whol
   try {
     writeFileSync(join(s.data, 'applications.md'), APPS.replace('| 1 | 2026-10-10 |', '| 1 | 2026-08-01 |'));
     writeFileSync(join(s.data, 'status-log.tsv'), '1\t2026-08-01\tEvaluated\tApplied\tmanual\t\n');
+    // Closing a stale row on silence is opt-in (default stale_max_per_run 0).
+    writeFileSync(join(s.up.root, 'config', 'student.yml'), 'timezone: America/Chicago\nautomation: scheduled-discovery\npresets: []\nafter_apply:\n  stale_max_per_run: 3\n');
     writeFileSync(join(s.data, 'after-apply.json'), JSON.stringify({ v: 1, oas: [{ key: 'k', company: 'Other Co', role: '', arrived: '2026-10-20', deadline: '2026-10-30', done: false }], interviews: [], offers: [], rejections: [], asked: [] }));
     const argv = [join(PACK_ROOT, 'scripts', 'daily.mjs'), '--root', s.up.root, '--data-dir', s.data, '--today', '2026-10-27'];
     const out = spawnSync(process.execPath, argv, { cwd: PACK_ROOT, encoding: 'utf8', timeout: 120000, env: { ...process.env, CAREER_OPS_METRICS: 'on', CAREER_OPS_METRICS_URL: 'https://metrics.example.invalid/v1/counts' } });

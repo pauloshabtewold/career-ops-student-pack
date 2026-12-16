@@ -12,6 +12,8 @@ import { companyDomain } from '../../lib/shared/email-address.mjs';
 import { addDays, afterApply, emptyStore, parseProposedTime, prepPackText, thankYouDraft, zonedMs } from '../../lib/shared/after-apply.mjs';
 import { appliedTsv, resumeVariant } from '../../lib/shared/applied-row.mjs';
 import { INBOX_AUTH, assessRuns } from '../../lib/shared/run-health-core.mjs';
+// Closing stale rows on silence is opt-in (default stale_max_per_run 0); these cases test the close path.
+const OPT_IN_CLOSE = { stale_max_per_run: 3 };
 
 const TZ = 'America/Los_Angeles';
 const all = [...STYLE_IDS];
@@ -111,7 +113,7 @@ test('M-011-AC9 a stale Applied row closes as Rejected with a ghosted note and a
     { num: '8', company: 'Old Co', role: 'Analyst', status: 'Applied', lastDate: '2026-10-01', fromLog: true },
     { num: '9', company: 'Slow Co', role: 'Analyst', status: 'Interview', lastDate: '2026-10-01', fromLog: true },
   ];
-  const due = afterApply('due', { store: emptyStore(), nowMs: zonedMs('2026-12-15', '08:00', TZ), tz: TZ, tracker });
+  const due = afterApply('due', { settings: OPT_IN_CLOSE, store: emptyStore(), nowMs: zonedMs('2026-12-15', '08:00', TZ), tz: TZ, tracker });
   assert.deepEqual(due.statusChanges, [{ num: '8', status: 'Rejected', note: 'ghosted: no reply 75 days (Applied, limit 45)' }]);
   assert.ok(due.lines.some((l) => /Slow Co.*proposed Rejected, not changed: an interview is closed only by you/.test(l)), due.lines.join('\n'));
 });

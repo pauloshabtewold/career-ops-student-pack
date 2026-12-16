@@ -508,7 +508,9 @@ export function rankQueue({ doc, config, today, actionRows = [], contactsText = 
   const index = trackerIndex(parseTracker(applicationsText), { today, keyOf, exempt: new Set(rules.caps.keys()), holdExempt: config.rank?.hold_exempt ?? [], reapply });
   const inProcess = index.inProcess;
   const reqHeld = (row) => Boolean(row.title && index.heldTitles?.get(`${keyOf(row.company)}|${normName(row.title)}`));
-  const cooling = (row) => Boolean(index.rejected.get(keyOf(row.company))?.reapply);
+  // The tracker's 90-day rejection hold and the reapply date both hold here: a row triaged before the rejection came in
+  // would otherwise still be picked.
+  const cooling = (row) => index.rejected.has(keyOf(row.company));
 
   const ctx = { closes, today, keyOf, rules, contacts, holdOnConnect, scoring, untriaged };
   const scored = [];

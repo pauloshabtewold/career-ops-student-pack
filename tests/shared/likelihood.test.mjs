@@ -102,3 +102,12 @@ test('a legacy fit stands in for coverage in fitScore with evidence unknown', ()
   assert.deepEqual(fitScore({ coverage: { value: 4, known: true, standIn: true }, evidence: UNKNOWN, level: UNKNOWN }), { value: 4, known: true });
   assert.equal(fitScore({ coverage: { value: 4, known: true, standIn: true }, evidence: UNKNOWN, level: part(2) }).value, round1((WEIGHTS.coverage * 4 + WEIGHTS.level * 2) / (WEIGHTS.coverage + WEIGHTS.level)));
 });
+
+// "university" alone is in nearly every degree line, so it no longer marks a posting early-career; a university hiring
+// program still does.
+test('earlyPart: a bare "university" in a degree line is not early-career; university grad, recruiting and recent grads are', () => {
+  assert.equal(likelihood.earlyPart({ title: 'Software Engineer', text: 'Bachelor degree from an accredited university.' }).value, 3);
+  assert.equal(likelihood.earlyPart({ title: 'Software Engineer, University Grad', text: '' }).value, 5);
+  assert.equal(likelihood.earlyPart({ title: 'Software Engineer', text: 'Part of our University Recruiting program.' }).value, 5);
+  assert.equal(likelihood.earlyPart({ title: 'Software Engineer', text: 'Recent graduates are welcome to apply.' }).value, 5);
+});
