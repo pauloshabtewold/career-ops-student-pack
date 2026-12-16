@@ -34,11 +34,12 @@ export const defaultRunner = async (argv, { cwd }) => runResult(process.execPath
 
 // check-liveness exits 1 both when a posting is expired or uncertain and when it crashed, so the exit code alone says
 // nothing: a batch failed when it exited non-zero with fewer verdict lines than URLs sent, or printed no verdict at all.
-// Its first stderr line (or the exit code) is the reason, so a crash never reads as "0 expired".
+// Its first stderr line, else the runner's error (a timeout or a spawn failure leaves stderr empty), or the exit code
+// alone is the reason, so a crash never reads as "0 expired".
 export function batchFailure(res, sent, found) {
   const code = res?.code ?? 0;
   if (found >= sent || (found > 0 && code === 0)) return null;
-  const why = String(res?.stderr ?? '').split('\n').map((l) => l.trim()).find(Boolean);
+  const why = String(res?.stderr || res?.error?.message || '').split('\n').map((l) => l.trim()).find(Boolean);
   return `exit ${code}${why ? `: ${why.slice(0, 200)}` : ''}`;
 }
 

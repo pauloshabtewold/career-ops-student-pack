@@ -75,7 +75,7 @@ import { loadBank } from '../lib/bank-store.mjs';
 import { appendDrops, keyOfFromConfig, prefsFromConfig } from '../lib/job-prefs.mjs';
 import { activeBullets, bankFromCv, cvEducation } from '../lib/shared/bullet-bank.mjs';
 import { companyTitleKey, cycleStart, filterRows, freeRuleHint, inCycle, normName, parsePay, parseTracker, ruleHits, trackerIndex } from '../lib/shared/job-filters.mjs';
-import { NEUTRAL_FIT, PROMPT_VERSION, bankFingerprint, buildScorePrompt, modelVerdict, readAnswer, scorePosting, trimJobText as trimSections } from '../lib/shared/job-score.mjs';
+import { NEUTRAL_FIT, PROMPT_VERSION, bankFingerprint, buildScorePrompt, cachedModelLine, modelVerdict, readAnswer, scorePosting, trimJobText as trimSections } from '../lib/shared/job-score.mjs';
 import * as likelihood from '../lib/shared/likelihood.mjs';
 import { heldLine, namedUrl, overLimit, readRetries, recordAnswers, strikeUrls } from '../lib/shared/triage-retries.mjs';
 import { amazonJobId, amazonJobText, amazonSearchUrl } from '../lib/shared/amazon-jobs.mjs';
@@ -577,7 +577,8 @@ export function preModel(open, { student, cache, t1On, t16On, recheck = new Set(
     const hint = freeRuleHint([...free.hints, ...risk.hits]);
     const cached = t1On && f.text ? cacheStatus(cache, f.row.url, cacheText(f.text, hint), bank) : { state: 'new' };
     if (cached.state === 'unchanged') {
-      if (!again) decided.push(releasedVerdict(withUrl(cached.verdict, f.row.url), f.row));
+      // A verdict cached before modelVerdict existed may be a model SKIP, EXPIRED or BROWSER; it is read as PASS too.
+      if (!again) decided.push(releasedVerdict(cachedModelLine(withUrl(cached.verdict, f.row.url)), f.row));
       continue;
     }
     if (risk.clear && t16On) {
