@@ -26,12 +26,16 @@ function queryFor(archetype, kind, override) {
 }
 
 // The saved searches the hourly fresh scan rotates through (lib/shared/search-rotation.mjs): linkedin_searches from the
-// config, else one per role archetype (at most 5), each for the first track kind and the first location.
+// config, else one per role archetype and track kind (at most 5 in all) for the first location. Each derived search
+// carries the experience level of its own track kind, so a new-grad track is not searched at the internship level.
 export function savedSearches({ config, archetypes }) {
-  const kind = config.tracks?.[0]?.kind ?? 'internship';
+  const kinds = [...new Set((config.tracks ?? []).map((t) => t.kind))];
+  const first = kinds[0] ?? 'internship';
   const given = (config.linkedin_searches ?? []).filter((s) => String(s ?? '').trim());
-  const list = given.length ? given : (archetypes.length ? archetypes : ['entry level']).map((a) => queryFor(a, kind));
-  return normalizeSearches(list, { location: config.locations?.[0] ?? '', level: LINKEDIN_LEVEL[kind] ?? 1 });
+  const list = given.length
+    ? given
+    : (archetypes.length ? archetypes : ['entry level']).flatMap((a) => (kinds.length ? kinds : [first]).map((kind) => ({ keywords: queryFor(a, kind), level: LINKEDIN_LEVEL[kind] ?? 1 })));
+  return normalizeSearches(list, { location: config.locations?.[0] ?? '', level: LINKEDIN_LEVEL[first] ?? 1 });
 }
 
 // The first saved search's past-hour URL, the one a fresh rotation reads first.

@@ -171,9 +171,14 @@ seed_employers:
   - name: "Vanguard"
     careers_url: https://vanguard.wd5.myworkdayjobs.com/vanguard_external
   - name: "Microsoft"
-    careers_url: https://microsoft.eightfold.ai/careers?domain=microsoft.com
+    careers_url: https://apply.careers.microsoft.com/careers?domain=microsoft.com
+    provider: eightfold
+    eightfold_host: apply.careers.microsoft.com
   - name: "Amazon"
-    careers_url: https://www.amazon.jobs
+    careers_url: https://www.amazon.jobs/en/
+    provider: amazon
+    amazon:
+      loc_query: "USA"
   - name: "Adobe"
     careers_url: https://adobe.wd5.myworkdayjobs.com/external_experienced
   - name: "Intuit"

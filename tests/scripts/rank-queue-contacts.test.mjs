@@ -20,8 +20,9 @@ function rank({ contactsText, rankCfg = {}, rows = pending() }) {
 const SN = { contacts_format: 'status-notes' };
 // Next plan M-002: the score is the interview likelihood, so the 4.5 fit blends with freshness (posted~3d) and, when the
 // contact state is readable, the network part.
-// 4.5 fit, freshness 5 at weight 0.1 and, for S10, the referral network part: both round to 4.6.
-const EXPECTED = 4.6;
+// PD-003: 4.5 fit (0.5), early 5 for the intern title (0.15) and freshness 5 (0.25); network weighs 0, so S10's
+// referral changes the tier, not the score: (2.25 + 0.75 + 1.25) / 0.9 = 4.7.
+const EXPECTED = 4.7;
 
 // M-003-S10
 // Rework phase 2: a referral is a tier in the shared ranker (it goes first) instead of points added to the score.

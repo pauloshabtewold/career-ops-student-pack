@@ -46,3 +46,13 @@ test('M-004 submit approval: empty or missing words are refused, with or without
     assert.match(submitApprovalRefusal(words), /no reply given/);
   }
 });
+
+test('r3 submit approval: a conditional go is refused even with --go (but, after, once, if, first)', () => {
+  for (const words of ['go ahead but change the salary first', 'submit after I check the letter', 'yes once the letter is fixed', 'Yes, once you fix the GPA', 'send it if the salary is right', 'submit unless the letter is too long', 'go ahead when I say so', 'fix the salary before you submit', 'change the school name first, then submit', 'submit it after lunch', 'submit, but swap the cover letter']) {
+    refusedQuoted(words, submitApprovalRefusal(words, GO), /puts a condition on the submit/);
+  }
+  // Unconditional go-aheads that only mention words near the pattern still pass.
+  for (const words of ['go ahead', 'no worries, go ahead', 'go ahead, no changes needed', 'yes submit', 'looks good, submit it']) {
+    assert.equal(submitApprovalRefusal(words, GO), null, words);
+  }
+});

@@ -89,7 +89,7 @@ test('SC-3 a skipped inbox pass makes the health line WARN and names why; a day 
 test('SC-5 an unknown preset id is one config problem line at session start; a shipped id is none', async () => {
   const bad = makeRoot({ config: 'onboarding:\n  complete: true\npresets: [software_cs]\n' });
   const good = makeRoot({ config: 'onboarding:\n  complete: true\npresets: [software-cs]\n' });
-  const start = (r) => sessionStart({ root: r.root, packRoot: PACK_ROOT, update: async () => ({ lines: [] }), refresh: () => ({}), t14On: false });
+  const start = (r) => sessionStart({ root: r.root, packRoot: PACK_ROOT, verify: () => ({ ok: true, restored: false }), update: async () => ({ lines: [] }), refresh: () => ({}), t14On: false });
   try {
     assert.match(presetProblem({ presets: ['software_cs'] }, PACK_ROOT), /^config presets: unknown preset "software_cs" \(no presets\/software_cs\.yml\); known: .*software-cs/);
     assert.equal(presetProblem({ presets: ['../templates/student.defaults'] }, PACK_ROOT) !== null, true, 'a path is no preset id');

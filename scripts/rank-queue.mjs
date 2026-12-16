@@ -24,7 +24,7 @@ import { parseArgs, runCli, isMain } from '../lib/args.mjs';
 import { ISO_DATE, createClock, isRealDate } from '../lib/clock.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { readActionLog } from '../lib/action-log.mjs';
-import { parsePipeline, sectionRows } from '../lib/pipeline-md.mjs';
+import { parsePipeline, postedSegment, sectionRows } from '../lib/pipeline-md.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { parseTsv } from '../lib/tsv.mjs';
 import { urlKey } from '../lib/url-key.mjs';
@@ -32,11 +32,22 @@ import { baseRate, replyRates } from '../lib/reply-rates.mjs';
 import { effectiveLimits } from './budget.mjs';
 import { load as loadJd } from '../lib/jd-store.mjs';
 import { keyOfFromConfig, prefsFromConfig } from '../lib/job-prefs.mjs';
-import { parsePay, parseTracker, trackerIndex } from '../lib/shared/job-filters.mjs';
+import { normName, parsePay, parseTracker, trackerIndex } from '../lib/shared/job-filters.mjs';
 import { dailyCountLine, likelyGhost, rankJobs } from '../lib/shared/job-rank.mjs';
 import { compScore, locationScore } from '../lib/shared/job-score.mjs';
-import { MIN_GROUP, freshnessPart, historyPart, isAggregator, likelihood, networkPart } from '../lib/shared/likelihood.mjs';
+import { MIN_GROUP, earlyPart, freshnessPart, historyPart, isAggregator, likelihood, networkPart } from '../lib/shared/likelihood.mjs';
 import { holdDecision } from '../lib/shared/outreach-plan.mjs';
+import { reapplyHolds } from '../lib/shared/after-apply.mjs';
+import { furthestStage, reachedStates } from '../lib/shared/outcome-stats.mjs';
+
+// The after-apply store (after-apply.json in the data dir), or null when it is missing or unreadable.
+export const readStore = (dataDir) => {
+  try {
+    return JSON.parse(readFileSync(join(dataDir, 'after-apply.json'), 'utf8'));
+  } catch {
+    return null;
+  }
+};
 
 // Used only when config.rank.weights is empty; a configured map replaces it, so unlisted factors weigh nothing. All but
 // triage are score points on the 0-5 triage scale: age is the boost for a posting 3 days old or less, ghost the penalty
@@ -71,7 +82,7 @@ const INVITE_CANCEL = /status:accepted|do-not-contact|do-not-ask|skipped/i;
 // A contact who declined or asked not to be contacted adds no referral, warm or pending state.
 const DECLINED = /status:declined|\bdeclined\b|do-not-contact/i;
 
-// contacts.tsv columns: date, company, name, stage (connect | accepted | referral-ask | referred | declined).
+// contacts.tsv columns: date, company, name, stage (connect | accepted | replied | referral-ask | referred | declined).
 function stageState(text, keyOf) {
   const state = new Map();
   for (const r of parseTsv(text).rows) {
@@ -79,7 +90,7 @@ function stageState(text, keyOf) {
     if (!key || r.stage === 'declined' || DECLINED.test(r.notes ?? '')) continue;
     const s = state.get(key) ?? freshState();
     if (r.stage === 'referred') s.referred = true;
-    if (r.stage === 'accepted') s.warm = true;
+    if (r.stage === 'accepted' || r.stage === 'replied') s.warm = true;
     if (r.stage === 'connect') s.connectOn = newer(s.connectOn, r.date);
     if (r.stage === 'referral-ask') s.askedOn = newer(s.askedOn, r.date);
     state.set(key, s);
@@ -119,7 +130,7 @@ function statusNotesState(text, keyOf, today) {
     if (DECLINED.test(notes)) continue;
     const s = state.get(key) ?? freshState();
     if (/status:referred/i.test(notes)) s.referred = true;
-    if (/status:(?:warm|accepted)/i.test(notes)) s.warm = true;
+    if (/status:(?:warm|accepted|replied)/i.test(notes)) s.warm = true;
     for (const m of notes.matchAll(/status:asked\s+(\d{2}-\d{2})/gi)) {
       const on = resolveMonthDay(m[1], today);
       if (on) s.askedOn = newer(s.askedOn, on);
@@ -167,14 +178,16 @@ function contactState(text, keyOf, { format = 'stage', today } = {}) {
   return format === 'status-notes' ? statusNotesState(text, keyOf, today) : { state: stageState(text, keyOf), missing: [] };
 }
 
-// Posting age in days from a posted~<N>d token, else from a posted=<date> or imported=<date> token. realPosted says
-// whether it came from the posting's own date: an import date says when the row arrived, not when the job was posted.
-function postingAge(notes, today) {
+// Posting age in days from a posted~<N>d token, else from a posted=<date> token or upstream scan.mjs's `| posted: <date>`
+// cell (segment), else an imported=<date> token. realPosted says whether it came from the posting's own date: an import
+// date says when the row arrived, not when the job was posted.
+export function postingAge(notes, today, segment = '') {
   for (const k of notes.keys()) {
     const m = /^posted~(\d+)d$/.exec(k);
     if (m) return { age: Number(m[1]), realPosted: true };
   }
   if (ISO_DATE.test(notes.get('posted') ?? '')) return { age: daysBetween(notes.get('posted'), today), realPosted: true };
+  if (ISO_DATE.test(segment ?? '')) return { age: daysBetween(segment, today), realPosted: true };
   const date = notes.get('imported');
   return { age: ISO_DATE.test(date ?? '') ? daysBetween(date, today) : null, realPosted: false };
 }
@@ -300,21 +313,41 @@ export function roleFamily(title) {
   return 'other';
 }
 
-// Tracker rows as reply-rate input: status, role family, and the src= and resume= tokens of the Notes column.
-export function trackerApps(applicationsText) {
-  return [...String(applicationsText ?? '').matchAll(/^\|\s*\d+\s*\|[^|]*\|[^|]*\|([^|]*)\|[^|]*\|([^|]*)\|[^|]*\|[^|]*\|([^|]*)\|/gm)].map((m) => ({
-    family: roleFamily(m[1]),
-    status: m[2].trim(),
-    source: /\bsrc=([^;\s]+)/.exec(m[3])?.[1] ?? '',
-    resume: /\bresume=([^;\s]+)/.exec(m[3])?.[1] ?? '',
+// The family split by track (personal lib/reply-rates.mjs trackFamily): a software title is software-intern,
+// software-new-grad or software (neither), so an internship's reply rate does not weigh a new-grad row; every other
+// family stays as roleFamily returns it.
+export function trackFamily(title) {
+  const family = roleFamily(title);
+  if (family !== 'software') return family;
+  const t = String(title ?? '');
+  if (/\b(intern|internship|co-?op)\b/i.test(t)) return 'software-intern';
+  return /\b(new[\s-]?grad(uate)?|graduate|entry[\s-]level|early[\s-]career|university grad)\b/i.test(t) ? 'software-new-grad' : 'software';
+}
+
+// Tracker rows as reply-rate input: status, the furthest stage the status ledger (data/status-log.tsv) knows, role
+// family and track (trackFamily), the tracker Date (date, read by the maturity window) and the src= and resume= tokens of
+// the Notes column.
+export function trackerApps(applicationsText, statusLogText = '') {
+  const reached = reachedStates(statusLogText);
+  return [...String(applicationsText ?? '').matchAll(/^\|\s*(\d+)\s*\|([^|]*)\|[^|]*\|([^|]*)\|[^|]*\|([^|]*)\|[^|]*\|[^|]*\|([^|]*)\|/gm)].map(([, num, date, title, status, notes]) => [title, status.trim(), notes, furthestStage(status, reached.get(num)), date.trim()]).map((m) => ({
+    date: m[4],
+    family: roleFamily(m[0]),
+    track: trackFamily(m[0]),
+    status: m[1],
+    stage: m[3],
+    source: /\bsrc=([^;\s]+)/.exec(m[2])?.[1] ?? '',
+    resume: /\bresume=([^;\s]+)/.exec(m[2])?.[1] ?? '',
   }));
 }
 
 // The history part's input for one row: the mean reply rate of its role family and source groups that have one (a group
-// under MIN_GROUP applications has none) against the student's base rate.
+// under MIN_GROUP applications has none) against the student's base rate. The row's track group (software-intern,
+// software-new-grad) stands in for its family once it has a rate, so intern and new-grad reply rates do not blend.
 export function historyInput(row, rates, base) {
   const src = row.notes?.get?.('src') ?? row.src ?? '';
-  const known = [rates?.family?.[roleFamily(row.title)], rates?.source?.[src]].filter((v) => typeof v === 'number');
+  const track = rates?.track?.[trackFamily(row.title)];
+  const family = typeof track === 'number' ? track : rates?.family?.[roleFamily(row.title)];
+  const known = [family, rates?.source?.[src]].filter((v) => typeof v === 'number');
   return known.length ? { rate: known.reduce((a, b) => a + b, 0) / known.length, baseRate: base ?? null, n: MIN_GROUP } : { rate: null, baseRate: base ?? null, n: 0 };
 }
 
@@ -325,27 +358,35 @@ export const tiebreakValue = ({ closesIn = null, pay = null, location = null }) 
 // The shared ranker's input for one row: the base score (weights.triage x the interview likelihood), the repo's own nudges
 // (marquee, metro and effort, in score points), the contact tier flags and the posting's real age. Closing soon, then pay
 // and location, win ties through tiebreak.
+// Score points a company with at least one 1st-degree LinkedIn connection gets. A connection that never accepted a
+// request from you or replied is not a warm contact, so it never lifts a row into the warm tier.
+export const CONNECTION_NUDGE = 0.2;
+
 function scoreRow({ row, triage, key, age, state, closesIn }, { weights, marquee, metroTests, connections, appliedBefore, easyHosts, rates, base, haveContacts, payTarget, locations, jdText }) {
   const why = [];
   if (closesIn !== null) why.push(closesIn === 0 ? 'closes today' : `closes in ${closesIn} day${closesIn === 1 ? '' : 's'}`);
   const inMetro = metroTests.some((test) => test(row.location)) ? 1 : 0;
-  const nudge = weights.marquee * (marquee.has(key) ? 1 : 0) + weights.metro * inMetro + weights.effort * effortFactor(row, easyHosts);
+  // A bare LinkedIn connection is a small nudge only: the warm tier is for contacts who accepted or replied.
+  const nudge = weights.marquee * (marquee.has(key) ? 1 : 0) + weights.metro * inMetro + weights.effort * effortFactor(row, easyHosts) + (connections.get(key) ? CONNECTION_NUDGE : 0);
   const ageDays = age.realPosted ? age.age : null;
   const reposts = Number(row.notes.get('reposts')) || 0;
   const referral = Boolean(state.referred);
-  const warm = Boolean(state.warm || connections.get(key));
+  const warm = Boolean(state.warm);
+  // The saved job text is read once: a new-grad role posted under a plain title says so in its text.
+  const text = jdText(row.url);
   const lh = likelihood({
-    fit: { value: triage, known: true },
+    fit: triage === null ? { value: null, known: false } : { value: triage, known: true },
+    early: earlyPart({ title: row.title, text }),
     freshness: freshnessPart({ ageDays, reposts, ghost: likelyGhost({ reposts, ageDays }), aggregator: isAggregator(row.url) }),
     network: haveContacts ? networkPart(referral ? 'referral' : warm ? 'warm' : 'none') : networkPart(null),
     history: historyPart(historyInput(row, rates, base)),
   });
-  const pay = payTarget ? compScore({ listedHourly: listedHourly(jdText(row.url)), targetHourly: payTarget }) : { known: false };
+  const pay = payTarget ? compScore({ listedHourly: listedHourly(text), targetHourly: payTarget }) : { known: false };
   const place = locationScore({ location: row.location, locations });
   const tiebreak = tiebreakValue({ closesIn, pay: pay.known ? pay.score : null, location: place.known ? place.score : null });
   // track goes into the fill plan, so the submit check passes --track and budget.mjs runs its other-track check.
   return {
-    url: row.url, company: row.company, title: row.title, location: row.location, triage, likelihood: lh.value, score: weights.triage * lh.value, nudge,
+    url: row.url, company: row.company, title: row.title, location: row.location, triage: triage ?? undefined, fitUnknown: /fit unknown/i.test(String(row.notes.get('reason') ?? '')), likelihood: lh.value, score: weights.triage * lh.value, nudge,
     ageDays, reposts, referral, warm,
     anomaly: [...row.notes.values()].some((v) => /\bANOMALY\b/.test(String(v))), whyExtra: why, tiebreak, closesIn, key, applied: appliedBefore.has(key), track: isIntern(row.title) ? 'intern' : 'fulltime', roleType: `${roleFamily(row.title)}-${isIntern(row.title) ? 'intern' : 'fulltime'}`,
   };
@@ -397,9 +438,9 @@ export function normalizeWeights(given = {}) {
 // Scoring inputs shared by every row: weights, hosts, marquee names, metro tests, connections, history, reply rates and the
 // tie-break inputs (pay target, locations, saved job text). haveContacts is false when neither contacts.tsv nor
 // Connections.csv has any text, so the network part is unknown rather than 'none'.
-function scoringContext({ config, keyOf, connectionsText, applicationsText, contactsText = '', jdText = () => '' }) {
+function scoringContext({ config, keyOf, connectionsText, applicationsText, statusLogText = '', contactsText = '', jdText = () => '', today }) {
   const given = config.rank?.weights ?? {};
-  const apps = trackerApps(applicationsText);
+  const apps = trackerApps(applicationsText, statusLogText);
   return {
     weights: normalizeWeights(given),
     easyHosts: (config.rank?.easy_apply_hosts ?? DEFAULT_EASY_HOSTS).map((h) => h.toLowerCase()),
@@ -407,8 +448,10 @@ function scoringContext({ config, keyOf, connectionsText, applicationsText, cont
     metroTests: metroTests(config.rank?.metros ?? [], config.rank?.metro_match ?? 'word'),
     connections: connectionCounts(connectionsText, keyOf),
     appliedBefore: new Set([...applicationsText.matchAll(/^\|\s*\d+\s*\|[^|]*\|\s*([^|]+?)\s*\|/gm)].map((m) => keyOf(m[1]))),
-    rates: replyRates(apps),
-    base: baseRate(apps),
+    // The history part reads the stage-weighted rate: an answer that reached an interview counts more than a reply.
+    // An unanswered application younger than MATURITY_DAYS is not counted yet (lib/reply-rates.mjs mature).
+    rates: replyRates(apps, { byStage: true, today }),
+    base: baseRate(apps, { byStage: true, today }),
     haveContacts: Boolean(String(contactsText).trim() || String(connectionsText).trim()),
     payTarget: Number(config.job_prefs?.target_hourly) > 0 ? Number(config.job_prefs.target_hourly) : null,
     locations: config.locations ?? [],
@@ -420,9 +463,11 @@ function scoringContext({ config, keyOf, connectionsText, applicationsText, cont
 // (reserved-slot, intern_only, one track, caps); a reserving row is itself evaluated normally. Blocked precedes holds
 // so a permanently blocked row is never reported as held and never looks like it will lift. Returns the scored row or the
 // name of the count it adds to.
-function rowOutcome(row, { closes, today, keyOf, rules, contacts, holdOnConnect, scoring }) {
-  const triage = Number(row.notes.get('triage'));
-  if (!row.notes.has('triage') || !Number.isFinite(triage)) return 'untriaged';
+function rowOutcome(row, { closes, today, keyOf, rules, contacts, holdOnConnect, scoring, untriaged = false }) {
+  const scored = row.notes.has('triage') && Number.isFinite(Number(row.notes.get('triage')));
+  if (!scored && !untriaged) return 'untriaged';
+  // An untriaged row (zero-model ranking) has no fit: its fit part drops out of the likelihood.
+  const triage = scored ? Number(row.notes.get('triage')) : null;
   // A passed close date ends the row before any other rule, so a closed posting is never reported as held or blocked.
   const closeOn = closeDate(row, closes);
   const left = closeOn ? daysBetween(today, closeOn) : null;
@@ -433,7 +478,7 @@ function rowOutcome(row, { closes, today, keyOf, rules, contacts, holdOnConnect,
   // hold=YYYY-MM-DD holds the row until that date passes; free text after the date is an annotation, any other shape is ignored. held also counts contact-state holds.
   const holdUntil = HOLD_DATE.exec(row.notes.get('hold') ?? '')?.[1];
   if (holdUntil && holdUntil > today) return 'held';
-  const age = postingAge(row.notes, today);
+  const age = postingAge(row.notes, today, postedSegment(row));
   const state = contacts.get(key) ?? {};
   return isHeld(state, age.age, today, holdOnConnect) ? 'held' : scoreRow({ row, triage, key, age, state, closesIn }, scoring);
 }
@@ -442,25 +487,37 @@ function rowOutcome(row, { closes, today, keyOf, rules, contacts, holdOnConnect,
 // submit_per_day ceiling.
 export const dailyCap = (config = {}) => Math.min(Number.isInteger(config.daily_target) ? config.daily_target : 10, effectiveLimits(config).values.submit_per_day);
 
-// jdText(url) returns the saved job text of a posting ('' when none), for the pay tie-break.
-export function rankQueue({ doc, config, today, actionRows = [], contactsText = '', connectionsText = '', applicationsText = '', sidecarText = '', n, spares = 0, jdText = () => '' }) {
+// jdText(url) returns the saved job text of a posting ('' when none), for the early-career part and the pay tie-break.
+// reapply: the after-apply store's reapply cooldowns ([{ company, role, until }], lib/shared/after-apply.mjs reapplyHolds),
+// held like a recent rejection.
+// untriaged true ranks the Pending rows no triage scored too (the zero-model ranking the digest shows while model triage
+// is off): their fit part drops out, and freshness, network, history and the nudges order them.
+export function rankQueue({ doc, config, today, actionRows = [], contactsText = '', connectionsText = '', applicationsText = '', statusLogText = '', sidecarText = '', n, spares = 0, jdText = () => '', reapply = [], untriaged = false }) {
   const { values: limits } = effectiveLimits(config);
   const pending = sectionRows(doc, 'Pending');
   const keyOf = keyOfFromConfig(config);
   const history = appliedHistory(applicationsText, keyOf);
   const { state: contacts, missing: contactsMissing } = contactState(contactsText, keyOf, { format: config.rank?.contacts_format, today });
   // A contacts file whose header lacks a needed column gives no contact state, so it counts as no contacts data.
-  const scoring = scoringContext({ config, keyOf, connectionsText, applicationsText, contactsText: contactsMissing.length ? '' : contactsText, jdText });
+  const scoring = scoringContext({ config, keyOf, connectionsText, applicationsText, statusLogText, contactsText: contactsMissing.length ? '' : contactsText, jdText, today });
   const closes = sidecarCloses(sidecarText);
   const holdOnConnect = config.rank?.hold_on_pending_connect !== false;
   const rules = blockRules({ config, pending, keyOf, history, submitted: submitCounts(actionRows, keyOf) });
-  // A company the student set an explicit cap for is governed by that cap, not by the in-process hold.
-  const inProcess = trackerIndex(parseTracker(applicationsText), { today, keyOf, exempt: new Set(rules.caps.keys()) }).inProcess;
+  // A company the student set an explicit cap for is governed by that cap, not by the in-process hold. A big employer
+  // (BIG_EMPLOYERS, plus rank.hold_exempt) is held per requisition: only rows with the same company and title.
+  const index = trackerIndex(parseTracker(applicationsText), { today, keyOf, exempt: new Set(rules.caps.keys()), holdExempt: config.rank?.hold_exempt ?? [], reapply });
+  const inProcess = index.inProcess;
+  const reqHeld = (row) => Boolean(row.title && index.heldTitles?.get(`${keyOf(row.company)}|${normName(row.title)}`));
+  const cooling = (row) => Boolean(index.rejected.get(keyOf(row.company))?.reapply);
 
-  const ctx = { closes, today, keyOf, rules, contacts, holdOnConnect, scoring };
+  const ctx = { closes, today, keyOf, rules, contacts, holdOnConnect, scoring, untriaged };
   const scored = [];
   const counts = { held: 0, blocked: 0, closed: 0, untriaged: 0 };
   for (const { row } of pending) {
+    if ((row.notes.has('triage') && reqHeld(row)) || cooling(row)) {
+      counts.held++;
+      continue;
+    }
     const out = rowOutcome(row, ctx);
     if (typeof out === 'string') counts[out]++;
     else scored.push(out);
@@ -476,11 +533,41 @@ export function rankQueue({ doc, config, today, actionRows = [], contactsText = 
     freshBoost: 0,
     ghostPenalty: 0,
     softPrefs: prefsFromConfig(config).soft,
+    // The role mix is opt-in: unset rank.role_mix leaves the picks to the score alone.
+    roleMix: config.rank?.role_mix ?? null,
   });
   // score is the adjusted rank value on the 0-5 triage scale; triage stays the 0-5 fit the fill plan and batch page read.
   const shape = ({ adjusted, nudge, whyExtra, tiebreak, ageDays, reposts, referral, warm, ghost, fresh, tier, rank, roleType, anomaly, ...r }) => ({ ...r, score: Math.round(adjusted * 10) / 10 });
   const picks = ranked.picks.map(shape);
   return { picks, spares: ranked.spares.map((r) => ({ ...shape(r), spare: true })), eligible: scored.length - ranked.held.length, held: counts.held, inProcess: ranked.held.filter((h) => !h.anomaly).length, review: ranked.held.filter((h) => h.anomaly).length, blocked: counts.blocked, closed: counts.closed, untriaged: counts.untriaged, contactsMissing };
+}
+
+// The rankQueue inputs read from the data folder.
+async function rankInputs(dataDir, today) {
+  const read = (name) => readIf(join(dataDir, name));
+  return {
+    doc: parsePipeline(read('pipeline.md')),
+    actionRows: await readActionLog(join(dataDir, 'action-log.tsv')),
+    contactsText: read('contacts.tsv'),
+    connectionsText: read('Connections.csv'),
+    applicationsText: read('applications.md'),
+    statusLogText: read('status-log.tsv'),
+    sidecarText: read('student-rows.tsv'),
+    jdText: (url) => loadJd(dataDir, url),
+    reapply: reapplyHolds(readStore(dataDir), today),
+  };
+}
+
+export const LOOK_AT_N = 10;
+
+/**
+ * lookAtLines({ dataDir, config, today, n }) -> the digest's zero-model top n while model triage is off: the Pending
+ * rows ranked with no triage fit (rankQueue untriaged), one line each with company, title, rank score, why and link.
+ * Ranking only: nothing is applied to and no row moves.
+ */
+export async function lookAtLines({ dataDir, config, today, n = LOOK_AT_N }) {
+  const res = rankQueue({ ...(await rankInputs(dataDir, today)), config, today, n, untriaged: true });
+  return res.picks.map((r, i) => `${i + 1}. ${r.company} | ${r.title} (rank ${r.score})${r.why ? ` [${r.why}]` : ''} ${r.url}`);
 }
 
 async function main() {
@@ -489,17 +576,10 @@ async function main() {
   const config = await loadStudentConfig({ root: paths.root });
   if (!config) throw new Error('config/student.yml is missing: start the personalization interview first');
   const today = createClock({ today: flags.today, timezone: config.timezone }).today();
-  const read = (name) => readIf(join(paths.dataDir, name));
   const res = rankQueue({
-    doc: parsePipeline(read('pipeline.md')),
+    ...(await rankInputs(paths.dataDir, today)),
     config,
     today,
-    actionRows: await readActionLog(join(paths.dataDir, 'action-log.tsv')),
-    contactsText: read('contacts.tsv'),
-    connectionsText: read('Connections.csv'),
-    applicationsText: read('applications.md'),
-    sidecarText: read('student-rows.tsv'),
-    jdText: (url) => loadJd(paths.dataDir, url),
     n: flags.n ?? dailyCap(config),
     spares: flags.spares ?? 0,
   });

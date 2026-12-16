@@ -36,7 +36,7 @@ const writeLog = (r, rows) => r.write('data/action-log.tsv', serializeTsv([...LO
 
 async function reply(r, argv, deps = {}) {
   const lines = [];
-  const code = await replyMain([...argv, '--root', r.root, '--data-dir', r.data, '--today', TODAY], { say: (l) => lines.push(l), nowFn: () => NOW, ...deps });
+  const code = await replyMain([...argv, '--root', r.root, '--data-dir', r.data, '--today', TODAY], { say: (l) => lines.push(l), nowFn: () => NOW, verify: false, ...deps });
   return { code, out: lines.join('\n') };
 }
 function inbox(r, list) {
@@ -171,7 +171,7 @@ test('fix 6: a person with a draft waiting for approval gets no second draft', a
     batches: { '2026-12-02-outreach-1': { kind: 'outreach', approved: null, items: [{ company: 'Co1 Example', target: 'Morgan Mock', action: 'connect' }] } },
   });
   try {
-    const res = await outreachDay({ paths, today: TODAY, deps: { queue, headless: async () => assert.fail('no call'), nowMs: NOW.getTime(), email: mx, lessons: '' }, say: () => {} });
+    const res = await outreachDay({ paths, today: TODAY, deps: { verify: false, queue, headless: async () => assert.fail('no call'), nowMs: NOW.getTime(), email: mx, lessons: '' }, say: () => {} });
     assert.equal(res.items.filter((it) => it.target === 'Morgan Mock').length, 0);
   } finally {
     r.cleanup();
@@ -234,7 +234,7 @@ test('NIT 4: the contact name and headline sit in a fence; a name over 80 charac
   const { r, paths } = dayRoot();
   try {
     writeFileSync(join(r.data, 'contacts.tsv'), serializeTsv(['date', 'company', 'name', 'stage'], [{ date: '2026-11-20', company: 'Co1 Example', name: `Avery ${'Long'.repeat(25)}`, stage: 'accepted' }]));
-    const res = await outreachDay({ paths, today: TODAY, deps: { queue, headless: async () => assert.fail('no call'), nowMs: NOW.getTime(), email: mx, lessons: '' }, say: () => {} });
+    const res = await outreachDay({ paths, today: TODAY, deps: { verify: false, queue, headless: async () => assert.fail('no call'), nowMs: NOW.getTime(), email: mx, lessons: '' }, say: () => {} });
     assert.match(res.flagged.map((f) => f.flags.join(' ')).join(' '), /over 80 characters/);
   } finally {
     r.cleanup();

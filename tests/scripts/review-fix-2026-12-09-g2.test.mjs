@@ -104,12 +104,13 @@ test('F-04 F-03 freeFilters: a cross-board twin of a triaged Pending or tracker 
     '| 1 | 2026-12-01 | Globex | Data Intern | 2.0/5 | SKIP | n | - | | https://job-boards.greenhouse.io/globex/jobs/5 |',
   ].join('\n'));
   const res = freeFilters({ config: {}, root, dataDir: data, today: '2026-12-09', left: 100, levers: undefined });
-  assert.deepEqual(res.keep.map((r) => r.url), [`${GH}/12`, 'https://jobs.lever.co/initrode/7']);
+  // freeFilters keeps pickOrder: equal dates go later file position first.
+  assert.deepEqual(res.keep.map((r) => r.url), ['https://jobs.lever.co/initrode/7', `${GH}/12`]);
   assert.deepEqual(res.failLines, [
-    `TRIAGE: FAIL | ${LEVER}/11 | 0.0 | duplicate of ${GH}/10`,
     'TRIAGE: FAIL | https://jobs.lever.co/globex/77 | 0.0 | duplicate of https://job-boards.greenhouse.io/globex/jobs/5',
+    `TRIAGE: FAIL | ${LEVER}/11 | 0.0 | duplicate of ${GH}/10`,
   ]);
-  assert.deepEqual(res.drops.filter((d) => d.rule === 'duplicate').map((d) => d.row.url), [`${LEVER}/11`, 'https://jobs.lever.co/globex/77']);
+  assert.deepEqual(res.drops.filter((d) => d.rule === 'duplicate').map((d) => d.row.url), ['https://jobs.lever.co/globex/77', `${LEVER}/11`]);
 });
 
 const UUID = '0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b';
@@ -173,6 +174,7 @@ test('QR2-1 two Workday requisitions whose slugs start with the same year or str
     '', '## Flagged', '', '## Skipped', '', '## Processed', '',
   ].join('\n'));
   const ff = freeFilters({ config: {}, root, dataDir: data, today: '2026-12-09', left: 100, levers: undefined });
-  assert.deepEqual(ff.keep.map((r) => r.url), [YEAR_B, STREET_B]);
+  // freeFilters keeps pickOrder: equal dates go later file position first.
+  assert.deepEqual(ff.keep.map((r) => r.url), [STREET_B, YEAR_B]);
   assert.deepEqual(ff.failLines, []);
 });

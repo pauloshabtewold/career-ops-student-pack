@@ -141,6 +141,8 @@ test('F-07 feedHealth: github-lists rows from upstream are not EMPTY, and a sile
   try {
     writeFileSync(join(r.data, 'feed-health.tsv'), `date\tfeed\trows\n${['2026-12-05', '2026-12-06', '2026-12-07'].flatMap((d) => [`${d}\tgithub-lists\t0`, `${d}\tbigtech-feed\t0`]).join('\n')}\n`);
     writeFileSync(join(r.data, 'scan-history.tsv'), `url\tfirst_seen\tportal\ttitle\tcompany\tstatus\tlocation\nhttps://boards.greenhouse.io/x/jobs/1\t${TODAY}\tplugin:github-lists\tData Intern\tExample Robotics\tadded\tRemote\n`);
+    // PD-037: a feed counts the rows still in Pending or Flagged after merge-post and the prefilter.
+    writeFileSync(join(r.data, 'pipeline.md'), '# Pipeline\n\n## Pending\n\n- [ ] https://boards.greenhouse.io/x/jobs/1 | Example Robotics | Data Intern\n');
     const lines = feedHealth({ dataDir: r.data, today: TODAY, results: ['github-lists', 'bigtech-feed', 'alert-mail'].map((name) => ({ name, ok: true })) });
     assert.ok(!lines.some((l) => /github-lists/.test(l)), lines.join('\n'));
     assert.ok(lines.some((l) => /^- bigtech-feed: EMPTY, no new rows in the last 4 runs; check by hand in the career-ops folder: node student\/scripts\/bigtech-feed\.mjs --dry-run$/.test(l)), lines.join('\n'));

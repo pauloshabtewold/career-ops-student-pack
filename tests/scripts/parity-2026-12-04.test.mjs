@@ -111,7 +111,9 @@ test('parity: scheduled.mjs --fresh runs the hourly job after the fresh scan', a
   const r = makeRoot();
   try {
     await freshRun({ root: r.root, packRoot: PACK_ROOT, passThrough: [], dataDir: r.data, runner: (cmd, args) => (calls.push(args[0]), ''), out: () => {}, sweep: () => null });
-    assert.deepEqual(calls.map((c) => c.split(/[\\/]/).pop()), ['fresh-scan.mjs', 'autopilot.mjs']);
+    // The hourly feeds (scheduled.mjs hourlyFeeds: the big-tech feed every 3 hours, then the merge and the title rules)
+    // come after the hourly job.
+    assert.deepEqual(calls.map((c) => c.split(/[\\/]/).pop()), ['fresh-scan.mjs', 'autopilot.mjs', 'bigtech-feed.mjs', 'merge-post.mjs', 'prefilter.mjs']);
   } finally {
     r.cleanup();
   }
@@ -154,7 +156,13 @@ test('parity: contact-search due searches queued companies with no contact, skip
   try {
     const reads = [];
     const out = [];
-    const readPage = async ({ url }) => (reads.push(url), { ok: true, output: ['Riley Sample • 2nd', 'University Recruiter'].join('\n') });
+    // PD-016 keeps only headlines naming the searched company as employer, so each page names the company it was read for.
+    const readPage = async ({ url }) => {
+      reads.push(url);
+      const company = queue.find((q) => url.includes(encodeURIComponent(q.company)))?.company ?? '';
+      // A recruiter and an engineer: both searched lanes are filled on page 1, so each company takes one read.
+      return { ok: true, output: ['Riley Sample • 2nd', `University Recruiter at ${company}`, 'Sam Sample • 2nd', `Software Engineer at ${company}`].join('\n') };
+    };
     const code = await contactMain(['due', '--root', r.root, '--data-dir', r.data, '--today', '2026-12-03'], { say: (l) => out.push(l), nowFn: () => new Date(nowMs), probe: PASS, readPage, queue: queue.slice(0, 5) });
     assert.equal(code, 0, out.join('\n'));
     assert.equal(reads.length, 3, 'three people searches an hour');
@@ -171,7 +179,7 @@ test('parity: contact-search due searches queued companies with no contact, skip
   }
 });
 
-test('parity: a 05:00 daily run does not search contacts; the first hourly run inside the LinkedIn window does, once a day', async () => {
+test('parity: a 05:00 daily run does not search contacts; every hourly run inside the LinkedIn window does while companies are due', async () => {
   const config = `chrome_in_schedule: "yes"\n${ACK_LINE}`;
   const at = (hhmm, day = '2026-12-03') => () => zonedInstant(day, 'America/Chicago', ...hhmm.split(':').map(Number));
   const r = makeRoot({ config });
@@ -196,9 +204,11 @@ test('parity: a 05:00 daily run does not search contacts; the first hourly run i
     assert.ok(ix('reply-watch.mjs', 'linkedin') < ix('contact-search.mjs', 'due'), 'after the reply watch');
     await hour('09:00');
     await hour('21:59');
-    assert.equal(searches(), 1, 'once a day');
+    assert.equal(searches(), 3, 'every hourly run inside the window while companies are due');
+    await hour('21:30');
+    assert.equal(searches(), 4, 'a fourth run the same day (round 7: no three-a-day cap)');
     await hour('08:30', '2026-12-04');
-    assert.equal(searches(), 2, 'again the next day');
+    assert.equal(searches(), 5, 'again the next day');
   } finally {
     r.cleanup();
   }

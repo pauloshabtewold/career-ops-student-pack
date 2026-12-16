@@ -91,7 +91,8 @@ test('M-008-S6 a preset assessment sender gets set-status Assessment with an OA 
   const s = setup();
   try {
     const m = msg('m-101', 'Assessments <no-reply@mail.assess.example.com>', 'Northwind Robotics: your online assessment', 'Please complete the coding assessment by 2026-11-02.');
-    const res = await run(s, [m]);
+    // Assessment needs the agent too (rule + sender + agent, like every other status).
+    const res = await run(s, [m], { classify: async () => 'assessment' });
     assert.equal(res.code, 0);
     assert.equal(res.statusCalls.length, 1);
     const argv = res.statusCalls[0].argv;
@@ -320,7 +321,7 @@ test('M-008-S11 the gmail-plugin backend runs plugins.mjs run gmail and says rep
   }
 });
 
-async function runWithStatusCode(s, messages, statusCode, classify = async () => 'reply') {
+async function runWithStatusCode(s, messages, statusCode, classify = async (m) => (/assessment/i.test(m.subject) ? 'assessment' : 'reply')) {
   const input = join(s.root, 'msgs.json');
   writeFileSync(input, JSON.stringify(messages));
   const lines = [];

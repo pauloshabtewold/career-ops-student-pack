@@ -12,7 +12,12 @@
 // The render goes to resume.draft.pdf; promoteResume moves it over resume.pdf only after its read passes (the CLI's
 // pdf.js read here, setup's and fill-plan's ATS check), so a failed build never leaves a new-looking resume.pdf that the
 // freshness gate (lib/ats-read.mjs staleness) would take as current.
+// Section order: --order, else the primary preset's (resume.skills_second puts Skills right after Education: resumeOrder),
+// else DEFAULT_ORDER.
+// --letter FILE --out FILE.pdf renders a cover letter text file to a PDF instead (renderLetter), framed by the
+// config/profile.yml name, contact line and today's date (letterHeader).
 // Usage: build-resume.mjs [--cv FILE] [--out DIR] [--order "Education,Experience,Projects,Skills"] [--html-only] [--root R]
+//        build-resume.mjs --letter FILE.txt --out FILE.pdf [--root R]
 // The PDF render launches a headless browser, so the configured browser-slot command (BROWSER_SLOT_CMD, else
 // config browser.slot_cmd) runs first; any non-zero exit means no render is spawned this time.
 // Exit 0 ok, 1 render or read failed, 2 usage, 4 waiting for a browser slot.
@@ -26,9 +31,48 @@ import { runResult } from '../lib/run.mjs';
 import { resolveSlotCommand, runSlotCommand } from '../lib/browser-slot.mjs';
 import { readReport, readResume } from '../lib/ats-read.mjs';
 import { letterHtml } from '../lib/shared/app-package.mjs';
+import * as yaml from 'js-yaml';
+import { createClock } from '../lib/clock.mjs';
+import { loadMerged } from '../lib/presets.mjs';
 
 const PACK_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 export const DEFAULT_ORDER = Object.freeze(['Education', 'Experience', 'Projects', 'Skills']);
+export const SKILLS_SECOND_ORDER = Object.freeze(['Education', 'Skills', 'Experience', 'Projects']);
+
+// The section order of the student's resume: SKILLS_SECOND_ORDER when the primary preset sets resume.skills_second
+// (software-cs), else DEFAULT_ORDER. A preset that cannot be read keeps DEFAULT_ORDER.
+export function resumeOrder(config, opts = {}) {
+  if (!config?.presets?.length) return DEFAULT_ORDER;
+  try {
+    return loadMerged(config.presets, opts)?.resume?.skills_second === true ? SKILLS_SECOND_ORDER : DEFAULT_ORDER;
+  } catch {
+    return DEFAULT_ORDER;
+  }
+}
+
+// "2026-12-15" as "December 15, 2026".
+const longDate = (day) => new Date(`${day}T12:00:00Z`).toLocaleDateString('en-US', { timeZone: 'UTC', year: 'numeric', month: 'long', day: 'numeric' });
+
+// The letter's header from config/profile.yml: the candidate's full name, email, phone, LinkedIn and GitHub (an empty
+// field is left out, never a placeholder) and today's date in the student's time zone. null without a name, so a
+// profile with no name renders the body only.
+export function letterHeader(root, { config = null, profile = null, today = null } = {}) {
+  let doc = profile;
+  if (!doc) {
+    const file = join(resolvePaths({ root }).configDir, 'profile.yml');
+    try {
+      doc = existsSync(file) ? yaml.load(readFileSync(file, 'utf8')) ?? {} : {};
+    } catch {
+      doc = {};
+    }
+  }
+  const candidate = doc?.candidate && typeof doc.candidate === 'object' ? doc.candidate : {};
+  const field = (v) => (typeof v === 'string' || typeof v === 'number' ? String(v).trim() : '');
+  const name = field(candidate.full_name);
+  if (!name) return null;
+  const day = today ?? createClock({ timezone: config?.timezone }).today();
+  return { name, email: field(candidate.email), phone: field(candidate.phone), links: [field(candidate.linkedin), field(candidate.github)].filter(Boolean), date: longDate(day) };
+}
 const TEMPLATE = join(PACK_ROOT, 'templates', 'resume', 'resume.template.html');
 
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -251,7 +295,8 @@ export function slotRefusal({ env = process.env, config = null, runSlot = runSlo
 // after the browser-slot gate passes; a refused slot returns code 4 (waiting) and spawns nothing. pdf is the draft
 // render (resume.draft.pdf) and final the resume.pdf it replaces once its read passes (promoteResume); a failed render
 // leaves no draft behind.
-export function buildResume({ root, cvFile, outDir, order = DEFAULT_ORDER, htmlOnly = false, runner, config = null, env = process.env, runSlot = runSlotCommand }) {
+export function buildResume({ root, cvFile, outDir, order = null, htmlOnly = false, runner, config = null, env = process.env, runSlot = runSlotCommand }) {
+  order = order ?? resumeOrder(config, { root });
   const cv = parseCv(readFileSync(cvFile, 'utf8'));
   mkdirSync(outDir, { recursive: true });
   const html = join(outDir, 'resume.html');
@@ -271,10 +316,10 @@ export function buildResume({ root, cvFile, outDir, order = DEFAULT_ORDER, htmlO
 // passed cover.mjs's fact gate, which also grounds the posting's company and role names; generate-pdf's cv gate reads
 // cv.md alone and would refuse those names, so it is skipped for the letter. The render goes to a side file and replaces
 // pdf only once it passed. Returns { code, pdf, error }: code 4 waiting for a browser slot, 1 a failed render.
-export function renderLetter({ root, letter, pdf, runner = runResult, config = null, env = process.env, runSlot = runSlotCommand }) {
+export function renderLetter({ root, letter, pdf, runner = runResult, config = null, env = process.env, runSlot = runSlotCommand, header = undefined }) {
   const html = pdf.replace(/\.pdf$/i, '') + '.html';
   mkdirSync(dirname(pdf), { recursive: true });
-  writeFileSync(html, letterHtml(readFileSync(letter, 'utf8')));
+  writeFileSync(html, letterHtml(readFileSync(letter, 'utf8'), header === undefined ? letterHeader(root, { config }) : header));
   const refused = slotRefusal({ env, config, runSlot });
   if (refused !== null) return { code: EXIT_WAIT, pdf: null, error: `waiting for a browser slot (hook exit ${refused}); run this again in a few minutes` };
   const draft = pdf.replace(/\.pdf$/i, '') + '.draft.pdf';
@@ -308,12 +353,19 @@ export function failureLine(text) {
 }
 
 async function main() {
-  const { flags } = parseArgs(process.argv.slice(2), { flags: { cv: 'string', out: 'string', order: 'string', 'html-only': 'boolean' } });
+  const { flags } = parseArgs(process.argv.slice(2), { flags: { cv: 'string', out: 'string', order: 'string', 'html-only': 'boolean', letter: 'string' } });
   const paths = resolvePaths({ root: flags.root, dataDir: flags.dataDir });
+  const config = await loadStudentConfig({ root: paths.root }).catch(() => null);
+  if (flags.letter) {
+    if (!flags.out || !/\.pdf$/i.test(flags.out)) throw new UsageError('--letter needs --out FILE.pdf');
+    if (!existsSync(flags.letter)) throw new UsageError(`no letter file at ${flags.letter}`);
+    const res = renderLetter({ root: paths.root, letter: flags.letter, pdf: flags.out, config });
+    console.log(res.code === 0 ? `build-resume: wrote ${res.pdf}` : res.code === EXIT_WAIT ? `build-resume: ${res.error}` : `build-resume: cover letter PDF render failed: ${res.error}`);
+    return res.code;
+  }
   const cvFile = flags.cv ?? join(paths.root, 'cv.md');
   if (!existsSync(cvFile)) throw new UsageError(`no cv file at ${cvFile}`);
-  const order = flags.order ? flags.order.split(',').map((s) => s.trim()).filter(Boolean) : DEFAULT_ORDER;
-  const config = await loadStudentConfig({ root: paths.root }).catch(() => null);
+  const order = flags.order ? flags.order.split(',').map((s) => s.trim()).filter(Boolean) : resumeOrder(config, { root: paths.root });
   const res = buildResume({ root: paths.root, cvFile, outDir: flags.out ?? join(paths.dataDir, 'resume'), order, htmlOnly: Boolean(flags.htmlOnly), config });
   if (res.code === EXIT_WAIT) console.log(`build-resume: ${res.error}`);
   else if (res.code !== 0) console.log(`build-resume: PDF render failed: ${res.error}`);

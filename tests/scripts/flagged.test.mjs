@@ -37,7 +37,8 @@ test('M-001-S20 resolve URL --employer-url U moves the row to Pending with U as 
   }
 });
 
-test('M-001-S20 list prints the Flagged rows oldest first with their age, and changes nothing', () => {
+// PD-017: Flagged lists newest first.
+test('M-001-S20 list prints the Flagged rows newest first with their age, and changes nothing', () => {
   const r = setup([
     line('https://jobs.example.com/b', 'Sample Labs', 'Lab Intern', 'Remote', 'flag=BROWSER; flagged=2026-12-05'),
     line('needs-url', 'Example Robotics', 'Data Intern', 'Remote', 'flag=needs-url; flagged=2026-12-01'),
@@ -47,8 +48,8 @@ test('M-001-S20 list prints the Flagged rows oldest first with their age, and ch
     const out = flaggedCli(r, ['list']);
     assert.equal(out.code, EXIT.ok);
     const lines = out.stdout.trim().split('\n');
-    assert.match(lines[0], /^- id [0-9a-f]{12} \| needs-url \| Example Robotics \| Data Intern \| needs-url \| flagged 2026-12-01 \(7 days\)$/);
-    assert.match(lines[1], /Sample Labs .* flagged 2026-12-05 \(3 days\)/);
+    assert.match(lines[0], /Sample Labs .* flagged 2026-12-05 \(3 days\)/);
+    assert.match(lines[1], /^- id [0-9a-f]{12} \| needs-url \| Example Robotics \| Data Intern \| needs-url \| flagged 2026-12-01 \(7 days\)$/);
     assert.match(lines[2], /2 row\(s\) waiting/);
     assert.equal(r.read('data/pipeline.md'), before);
   } finally {

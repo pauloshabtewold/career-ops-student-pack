@@ -39,11 +39,12 @@ import { appendTsv, readTsv } from '../lib/tsv.mjs';
 import { domainOf, patternOf } from '../lib/shared/email-address.mjs';
 import { emailNotBefore, jobIdOf, proposeTimes } from '../lib/shared/outreach-plan.mjs';
 import { assembleEmail, assembleLinkedIn, contactNameProblem, draftPrompt, parseDrafts, signature, toneOf } from '../lib/shared/outreach-text.mjs';
-import { bouncedAddress, handoffKit, interviewSource, linkedinNotification, newMessages, prepBrief, reactionTo, replyEvent } from '../lib/shared/reply-watch.mjs';
+import { bouncedAddress, handoffKit, interviewSource, linkedinAccepted, linkedinNotification, newMessages, prepBrief, reactionTo, replyEvent } from '../lib/shared/reply-watch.mjs';
 import { evaluate } from './budget.mjs';
-import { BOUNCES_FILE, splitName } from './email-address.mjs';
+import { BOUNCES_FILE, harvestInbox, harvestSamples, ownAddresses, splitName } from './email-address.mjs';
 import { guardSkip, linkedinGate } from './linkedin-guard.mjs';
 import { FOUND_FILE, appliedPostings, draftProblems, notAfterOf, readTemplates, recordStop, studentFacts } from './outreach-day.mjs';
+import { draftAgent, unsupportedFlag, verifierAgent, verifyClaims } from './outreach-drafts.mjs';
 import { outreachState } from './outreach-state.mjs';
 import { trackerCompanies } from './inbox.mjs';
 import { append as appendLedger, runSource, zeroRow } from '../lib/usage-ledger.mjs';
@@ -153,7 +154,16 @@ async function draftReply({ who, kind, posting, ctx }) {
     }
     const subject = who.channel === 'email' ? d.subject || `Re: ${posting.title || who.company}`.slice(0, 60) : '';
     flags = draftProblems({ ...job, kind: item.kind }, { ...d, subject }, ctx).filter((f) => !/first email carries no link/.test(f));
-    if (!flags.length) return { job, draft: { ...d, subject }, flags };
+    if (flags.length) continue;
+    // The claim check outreach-drafts runs (verifyClaims) on the text as sent; unsupported claims get the second
+    // attempt, a failed check holds the reply.
+    if (!ctx.verify) return { job, draft: { ...d, subject }, flags };
+    const text = who.channel === 'email' ? assembleEmail({ first: first(who.name), body: d.body, sign: ctx.sign }) : assembleLinkedIn({ first: first(who.name), body: d.body });
+    const body = String(d.body ?? '');
+    const res = await ctx.verify({ contact: { name: who.name, company: who.company }, title: posting.title, replyText: who.text, draft: text, frame: text.split('\n').filter((l) => l.trim() && !body.includes(l.trim())) });
+    if (res.flag) return { job, flags: [res.flag] };
+    if (!res.claims.length) return { job, draft: { ...d, subject }, flags: [] };
+    flags = [unsupportedFlag(res.claims)];
   }
   return { job, flags };
 }
@@ -164,6 +174,11 @@ export async function poll({ paths, config, today, now, input, messages: given =
     if (!existsSync(input)) throw new UsageError(`no such file ${input}`);
     messages = JSON.parse(readFileSync(input, 'utf8'));
     if (!Array.isArray(messages)) throw new UsageError('--input must hold a JSON list of messages');
+  }
+  // The session start reads this mark: replies were checked, so it does not ask again for REPLY_CHECK_HOURS.
+  if (!dryRun) {
+    mkdirSync(paths.dataDir, { recursive: true });
+    writeFileSync(join(paths.dataDir, REPLY_POLL_MARK), `${(now instanceof Date ? now : new Date()).getTime()}\n`);
   }
   const seen = readSeen(paths.dataDir);
   const fresh = newMessages(messages, seen);
@@ -178,7 +193,11 @@ export async function poll({ paths, config, today, now, input, messages: given =
   const { cv, digest, candidate, facts } = studentFacts({ ...paths, configDir: paths.configDir ?? join(paths.root, 'config') });
   const studentName = String(candidate.full_name ?? '').trim() || (/^#\s+([^:\n]+)/m.exec(cv)?.[1].trim() ?? '');
   const sign = signature({ name: studentName, school: config.outreach?.school ?? '', linkedin: config.outreach?.linkedin_url ?? '' });
-  const ctx = { facts, sources: [cv, digest, ...Object.values(candidate).map(String)].join('\n'), sign, student: { name: studentName, school: config.outreach?.school ?? '' }, templates: deps.templates ?? readTemplates(paths.dataDir), styles: deps.styles ?? readStyles(paths.dataDir), agent: config.agent ?? 'claude', dataDir: paths.dataDir, today, source: deps.source ?? runSource(), root: paths.root, headless: deps.headless ?? runHeadless };
+  const ctx = { facts, sources: [cv, digest, ...Object.values(candidate).map(String)].join('\n'), sign, student: { name: studentName, school: config.outreach?.school ?? '' }, templates: deps.templates ?? readTemplates(paths.dataDir), styles: deps.styles ?? readStyles(paths.dataDir), agent: deps.agent ?? draftAgent(config, (l) => say(l.replace(/^outreach-drafts:/, 'reply-watch:'))), dataDir: paths.dataDir, today, source: deps.source ?? runSource(), root: paths.root, headless: deps.headless ?? runHeadless };
+  // Every reply draft that passes the rails goes through the claim check outreach-drafts runs (verifyClaims, the drafting
+  // agent: Claude at Sonnet, else codex). With an injected runner (deps.headless) and no deps.verify the
+  // check still runs, through that runner; only an explicit deps.verify of false (or null) turns it off.
+  ctx.verify = deps.verify === false || deps.verify === null ? null : deps.verify ? deps.verify : (v) => verifyClaims({ ...v, cv, digest, agent: verifierAgent(ctx.agent, deps.resolveAgentPath), dataDir: paths.dataDir, root: paths.root, date: today, source: ctx.source, headless: ctx.headless });
   const applied = appliedPostings(paths.dataDir, actionRows);
   const appsFile = join(paths.dataDir, 'applications.md');
   const tracked = trackerCompanies(existsSync(appsFile) ? readFileSync(appsFile, 'utf8') : '');
@@ -188,6 +207,9 @@ export async function poll({ paths, config, today, now, input, messages: given =
   for (const m of fresh) {
     seen.add(m.key);
     const event = replyEvent(m);
+    // A real address in an inbox email (the sender line or a signature, next to a name, on an employer domain) is kept as
+    // a sample, so the domain's pattern can be learned without a manual sample.
+    if (event !== 'bounce' && m.channel !== 'linkedin' && !dryRun) await harvestSamples({ paths, text: `${m.from ?? ''}\n${m.text ?? ''}`, source: 'inbox', today, own: [candidate.email, config.outreach?.ping_address] });
     if (event === 'bounce') {
       const addr = bouncedAddress(m.text);
       if (addr && !dryRun) {
@@ -195,6 +217,12 @@ export async function poll({ paths, config, today, now, input, messages: given =
         await appendTsv(join(paths.dataDir, BOUNCES_FILE), ['date', 'email', 'domain', 'pattern'], [{ date: today, email: addr, domain: domainOf(addr), pattern: patternOf(addr, splitName(sentTo?.target)) ?? '' }]);
       }
       notes.push(`bounce from ${addr || 'an unknown address'}: not used again`);
+      continue;
+    }
+    // LinkedIn's "accepted your invitation" email records the accept the way the accepted-invitations page read does.
+    const accepted = linkedinAccepted(m);
+    if (accepted) {
+      if (!dryRun && (await recordAccepted(paths, [accepted], today))) notes.push(`${accepted.name} accepted your LinkedIn invitation (notification email)`);
       continue;
     }
     const who = matchContact(m, { actionRows, found });
@@ -280,7 +308,7 @@ export async function poll({ paths, config, today, now, input, messages: given =
   if (!dryRun) writeSeen(paths.dataDir, seen);
   for (const n of notes) say(`reply-watch: ${n}`);
   const ids = !dryRun && items.length ? writeBatches(paths.dataDir, { date: today, kind: 'outreach', items }) : [];
-  if (items.length) await ping({ dataDir: paths.dataDir, config, kind: 'reply', line: `${items.length} outreach repl${items.length === 1 ? 'y' : 'ies'} drafted in ${ids.join(', ')}`, count: items.length, fetchFn: deps.fetchFn, env: deps.env, now });
+  if (items.length) await ping({ dataDir: paths.dataDir, root: paths.root, config, kind: 'reply', line: `${items.length} outreach repl${items.length === 1 ? 'y' : 'ies'} drafted in ${ids.join(', ')}`, count: items.length, fetchFn: deps.fetchFn, env: deps.env, now });
   say(`reply-watch: ${fresh.length} new message(s), ${replies} from outreach contacts, ${items.length} draft(s)${ids.length ? ` in ${ids.join(', ')}` : ''}`);
   return { new: fresh.length, replies, drafts: items.length, ids, notes };
 }
@@ -362,9 +390,28 @@ const SENT_WINDOW_DAYS = 30;
 // The Gmail search for outreach replies: conversations from an address an outreach email went to in the last 30 days,
 // and delivery-failure mail, from the last 3 days. '' when no outreach email went out, so nothing is read.
 export function replyQuery(actionRows, nowMs) {
-  const since = nowMs - SENT_WINDOW_DAYS * 86400000;
-  const addrs = [...new Set(actionRows.filter((r) => r.action === 'gmail.send' && detailValue(r.detail, 'followup') !== '1' && (r.ms ?? Date.parse(r.ts)) >= since).map((r) => String(detailValue(r.detail, 'email') ?? '').toLowerCase()).filter((a) => /^[^\s@()"]+@[^\s@()"]+\.[a-z]{2,}$/i.test(a)))];
+  const addrs = outreachAddresses(actionRows, nowMs);
   return addrs.length ? `newer_than:3d from:(${[...addrs, 'mailer-daemon', 'postmaster'].join(' OR ')})` : '';
+}
+
+// The addresses an outreach email (a follow-up aside) went to in the last SENT_WINDOW_DAYS days, lowercase, once each.
+export function outreachAddresses(actionRows, nowMs) {
+  const since = nowMs - SENT_WINDOW_DAYS * 86400000;
+  return [...new Set(actionRows.filter((r) => r.action === 'gmail.send' && detailValue(r.detail, 'followup') !== '1' && (r.ms ?? Date.parse(r.ts)) >= since).map((r) => String(detailValue(r.detail, 'email') ?? '').toLowerCase()).filter((a) => /^[^\s@()"]+@[^\s@()"]+\.[a-z]{2,}$/i.test(a)))];
+}
+
+/**
+ * inboxReplies(messages, actionRows, now) -> the daily inbox pass's messages ({ id, from, subject, snippet, excerpt,
+ * date }) that are the poll's to read, as poll messages: mail from an address an outreach email went to
+ * (outreachAddresses), and LinkedIn's new-message and invitation-accepted notification emails (linkedinNotification,
+ * linkedinAccepted). The text is the excerpt the pass copied from the body, else the snippet. Reading them here lets
+ * replies get drafts and accepts move to the opener every day without the Chrome read; nothing is sent.
+ */
+export function inboxReplies(messages, actionRows, now = new Date()) {
+  const addrs = new Set(outreachAddresses(actionRows, now.getTime()));
+  const asMail = (m) => ({ from: String(m?.from ?? ''), subject: String(m?.subject ?? ''), text: String(m?.excerpt || m?.snippet || '') });
+  const picked = (messages ?? []).filter((m) => m?.id && (linkedinNotification(asMail(m)) || linkedinAccepted(asMail(m)) || addrs.has(emailIn(m.from))));
+  return replyMessages(picked.map((m) => ({ id: m.id, date: m.date, ...asMail(m), text: asMail(m).text || String(m.subject ?? '') })), now);
 }
 
 // readGmail messages as poll messages: the Gmail message id is the key, so the same message has the same key on every
@@ -381,6 +428,23 @@ export function replyMessages(messages, now = new Date()) {
 
 // Replies and bounces by email, read through readGmail, then the same poll (one drafting call per new reply from an
 // outreach contact; drafts go into a batch, nothing is sent here).
+// The reply mail this read already holds goes through the inbox harvester too (scripts/email-address.mjs harvestInbox:
+// address pattern samples and recruiting role inboxes from mail on a company's own domain), so address learning does not
+// wait for the inbox pass. The companies are the tracker's and those an outreach email went to. No network call; a
+// failed harvest is one line and the poll goes on.
+export const REPLY_POLL_MARK = '.reply-watch-last-poll';
+export async function harvestReplies({ paths, config, messages, actionRows = [], today, say = () => {} }) {
+  try {
+    const apps = join(paths.dataDir, 'applications.md');
+    const tracked = existsSync(apps) ? trackerCompanies(readFileSync(apps, 'utf8')).map((c) => c.name) : [];
+    const companies = [...new Set([...tracked, ...actionRows.filter((r) => r.action === 'gmail.send' && r.company).map((r) => r.company)])];
+    return await harvestInbox({ paths, messages: messages.filter((m) => m.channel !== 'linkedin'), companies, today, own: ownAddresses(paths, config ?? {}) });
+  } catch (err) {
+    say(`reply-watch: address harvest skipped (${String(err?.message ?? err).split('\n')[0]})`);
+    return 0;
+  }
+}
+
 async function cmdGmail({ paths, config, now, today, deps, say }) {
   const actionRows = await readActionLog(join(paths.dataDir, 'action-log.tsv'));
   const query = replyQuery(actionRows, now.getTime());
@@ -399,6 +463,7 @@ async function cmdGmail({ paths, config, now, today, deps, say }) {
   }
   const messages = replyMessages(res.messages ?? [], now);
   say(`reply-watch: ${messages.length} Gmail message(s) read`);
+  await harvestReplies({ paths, config, messages, actionRows, today, say });
   // One ledger row per Gmail read (no model call here; drafting calls write their own rows).
   await appendLedger(paths.dataDir, zeroRow({ date: today, step: 'gmail-read', feature: 'M7', rows: messages.length }));
   await poll({ paths, config, today, now, messages, deps, say });

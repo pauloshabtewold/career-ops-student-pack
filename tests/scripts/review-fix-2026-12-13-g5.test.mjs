@@ -71,7 +71,7 @@ test('RS-2 an open answer naming a posting title with an en or em dash is drafte
   const q = { id: 'q1', label: 'Why this role?', kind: 'open', shape: answerShape({ words: 85 }) };
   for (const role of [`Data Intern ${EN} Summer 2026`, `Data Intern ${EM} Summer 2026`]) {
     const text = `I want the ${role} role because I built a Python scheduling tool for the shop and wrote SQL reports for the store teams every week. That work taught me to check each result with the people who use it, and to keep the tool small enough that anyone on the team can fix it. I would bring the same care to the data work on your team, and I would ask early when a number looks wrong.`;
-    const res = await draftAnswers({ cv: CV, ties: [], candidate: { full_name: 'Casey Placeholder' } }, { needs: { questions: [q] }, draft: { answers: new Map([['q1', { text }]]) }, counter: { calls: 2 }, jobText: POSTING, row: { company: 'Initrode' }, role, facts: [] });
+    const res = await draftAnswers({ cv: CV, ties: [], candidate: { full_name: 'Casey Placeholder' } }, { needs: { questions: [q] }, draft: { answers: new Map([['q1', { text }]]) }, counter: { calls: 2, answerRepairs: 1 }, jobText: POSTING, row: { company: 'Initrode' }, role, facts: [] });
     assert.ok(res.answers.has('q1'), `${role}: ${res.notes.join('|')}`);
     assert.match(res.answers.get('q1'), /the Data Intern, Summer 2026 role/);
   }

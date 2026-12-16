@@ -44,7 +44,8 @@ test('M-004-S2-osdr a follow-up becomes due 8 days after a logged submit and app
   assert.equal(dueNow.length, 1, 'one follow-up for the application, even with its apply.pending row');
   assert.ok(JSON.stringify(dueNow).includes(ACME), 'the follow-up names the application company');
   assert.equal(followupsDue(submitted(5), NOW).length, 0, 'day 5 is too early');
-  assert.equal(followupsDue(submitted(11), NOW).length, 0, 'day 11 is past the 7 to 10 day window');
+  assert.equal(followupsDue(submitted(11), NOW)[0]?.late, true, 'day 11 is past the 7 to 10 day window, so the follow-up is still due but late');
+  assert.equal(followupsDue(submitted(22), NOW).length, 0, 'day 22 is past the 21 day limit');
   const both = followupsDue([...submitted(8), ...submitted(9, { company: GLOBEX, target: 'ex-role-2', item: 2 })], NOW);
   assert.equal(both.length, 2, 'each due application gets its own follow-up');
 

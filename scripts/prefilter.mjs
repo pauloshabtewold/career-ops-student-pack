@@ -15,6 +15,9 @@ import { effectiveTitleRules, loadMerged } from '../lib/presets.mjs';
 import { INTERN_TITLE, NEWGRAD_TITLE } from '../lib/title-patterns.mjs';
 import { anyDealbreaker, locationMismatch } from '../lib/jd-rules.mjs';
 import { LEAD_TITLE, LEVEL_II_TITLE, LEVEL_III_TITLE, MANAGER_TITLE, STAFF_TITLE, unrankedTitle } from '../lib/shared/job-filters.mjs';
+import { TITLE_LEVEL_RULE } from '../lib/shared/false-drop.mjs';
+import { appendDrops } from '../lib/job-prefs.mjs';
+import { createClock } from '../lib/clock.mjs';
 
 // The title's level words, split by how sure they are. An explicit top-level word (Senior, Sr., Principal, Director,
 // Head of, Staff before an engineering title, VP, Chief) is clear: the row fails here with no model call. Every other
@@ -72,6 +75,17 @@ export function titleLevel(title) {
   return null;
 }
 
+// Rows from a curated early-career list (github-lists: every source is an internship, co-op or new-grad list) need no
+// early-career wording in the title.
+const LIST_SRC = /^github(?::|-lists?$)/i;
+
+// The unclear hint for a title the preset's early_career pattern does not match, or null: { rule, reason, clear: false }.
+// daily-triage freeRuleSplit sends it to the model with the posting; it never drops the row.
+export function earlyCareerHint(row, pattern) {
+  if (!pattern || !row?.title || LIST_SRC.test(row.notes?.get?.('src') ?? '')) return null;
+  return new RegExp(pattern, 'i').test(row.title) ? null : { rule: 'title level', reason: 'no early-career wording in the title', clear: false };
+}
+
 function namesOnlyOutOfCycleTerm(title, cycle) {
   const found = [...title.matchAll(TERM_RE)].map((m) => `${m[1].toLowerCase() === 'autumn' ? 'fall' : m[1].toLowerCase()} ${m[2]}`);
   if (!found.length || !cycle?.terms?.length) return false;
@@ -79,7 +93,40 @@ function namesOnlyOutOfCycleTerm(title, cycle) {
   return !found.some((t) => want.has(t));
 }
 
-const anyMatch = (patterns, text) => (patterns ?? []).some((p) => new RegExp(p, 'i').test(text));
+// A title that names engineering work: with one of these role words, a preset exclude word ("Software Engineer,
+// Recruiting Platform", "Salesforce Developer") is a hint for the model, never a drop. "software" alone is not one:
+// "Software Sales Intern" and "Account Executive, Software" name the employer's field, not the work.
+export const ENGINEERING_TITLE = /\b(engineer(s|ing)?|developer|swe|sde|programmer)\b/i;
+// A preset exclude pattern matches at the start of a word, so a stem keeps working ("pharmac": Pharmacy, recruit:
+// Recruiter) while a word inside another word never matches ("hr" in "Chrome"). A start-of-word hit inside a longer
+// name ("sales" in Salesforce) next to an engineering word is only a hint (excludeHint).
+export function excludeMatch(patterns, title) {
+  for (const p of patterns ?? []) {
+    const m = new RegExp(`(?<![A-Za-z0-9])(?:${p})`, 'i').exec(String(title ?? ''));
+    if (m) return m[0];
+  }
+  return null;
+}
+
+// Every exclude hit in the title, one per pattern that matches (same word-start rule as excludeMatch).
+function excludeHits(patterns, title) {
+  return (patterns ?? []).map((p) => new RegExp(`(?<![A-Za-z0-9])(?:${p})`, 'i').exec(String(title ?? ''))?.[0]).filter(Boolean);
+}
+
+// Whether a field exclude drops the title: some exclude pattern matches, and either the title names no engineering word
+// or a matched exclude phrase itself contains one (a preset's "sales engineer" drops "Sales Engineer").
+export function fieldExcludeDrops(patterns, title) {
+  const hits = excludeHits(patterns, title);
+  return hits.length > 0 && (hits.some((h) => ENGINEERING_TITLE.test(h)) || !ENGINEERING_TITLE.test(String(title ?? '')));
+}
+
+// The unclear hint for a title that names a preset exclude word next to an engineering word, or null:
+// { rule, reason, clear: false }. daily-triage freeRuleSplit sends it to the model with the posting. A title the field
+// exclude drops (fieldExcludeDrops) gets no hint.
+export function excludeHint(row, patterns) {
+  const hit = excludeMatch(patterns, row?.title);
+  return hit && ENGINEERING_TITLE.test(row.title) && !fieldExcludeDrops(patterns, row.title) ? { rule: 'title exclude', reason: `title names "${hit}" (an excluded word) next to an engineering word`, clear: false } : null;
+}
 
 // A full-time new-grad title is only for a student who has a new-grad track; one that names a year names the
 // graduating class, which must be a year in the cycle.
@@ -91,7 +138,9 @@ function newGradMismatch(title, config, cycle) {
   return null;
 }
 
-export function prefilter({ pipelineText, applicationsText = '', preset: merged, config, cycle }) {
+// drops, when given, collects the title drops ({ row, rule: TITLE_LEVEL_RULE, reason }: a clear level word or an excluded
+// title word), which main logs to filter-drops.tsv so the weekly false-drop sample can re-judge them.
+export function prefilter({ pipelineText, applicationsText = '', preset: merged, config, cycle, drops = null }) {
   const doc = parsePipeline(pipelineText);
   const appliedIds = new Map();
   for (const line of applicationsText.split('\n')) {
@@ -117,14 +166,26 @@ export function prefilter({ pipelineText, applicationsText = '', preset: merged,
     if (dupOfApplied) reason = `already applied (${dupOfApplied}) under another URL`;
     else if (dupOfRow) reason = `duplicate of ${dupOfRow} (same job id)`;
     const level = titleLevel(title);
-    if (!reason && level?.clear) reason = level.reason;
+    if (!reason && level?.clear) {
+      reason = level.reason;
+      drops?.push({ row, rule: TITLE_LEVEL_RULE, reason });
+    }
     if (!reason) reason = newGradMismatch(title, config, cycle);
-    // effectiveTitleRules leaves out the clearance and citizenship excludes for a student who is a US citizen.
-    if (!reason && anyMatch(rules.exclude, title)) reason = 'excluded title';
+    // effectiveTitleRules leaves out the clearance and citizenship excludes for a student who is a US citizen. An exclude
+    // word next to an engineering word stays for triage as a hint (excludeHint).
+    // Eligibility excludes (exclude_unless_citizen: clearance, citizenship) always drop; a field exclude does not when
+    // the title also names engineering work, unless the exclude phrase itself names it (fieldExcludeDrops).
+    const field = merged?.title_rules?.exclude ?? [];
+    const eligibility = rules.exclude.filter((p) => !field.includes(p));
+    if (!reason && (excludeMatch(eligibility, title) || fieldExcludeDrops(field, title))) {
+      reason = 'excluded title';
+      drops?.push({ row, rule: TITLE_LEVEL_RULE, reason });
+    }
     if (!reason && anyDealbreaker(config?.dealbreakers, `${title} ${row.company} ${row.location} ${(row.extra ?? []).join(' ')}`)) reason = 'dealbreaker';
     // Row data only: a remote-only student with an on-site posting is a job-text matter and stays with triage.
     if (!reason && locationMismatch(row.location, '', config?.locations ?? []) === 'location') reason = 'location not in your list';
-    if (!reason && merged?.early_career && !new RegExp(merged.early_career, 'i').test(title)) reason = 'not an early-career title';
+    // A title with no early-career wording (a plain "Software Engineer") is not dropped here: triage sends it to the model
+    // with the hint earlyCareerHint gives, since startups and new-grad lists post new-grad roles under plain titles.
     if (!reason && namesOnlyOutOfCycleTerm(title, cycle)) reason = 'term not in cycle';
     if (reason) lines.push(`TRIAGE: FAIL | ${url} | 0.0/5 | Title pre-filter: ${reason} (${title.replace(/[|;]/g, ',').replace(/\(/g, '[').replace(/\)/g, ']').slice(0, 80)})`);
   }
@@ -159,13 +220,16 @@ async function main() {
   const config = await loadStudentConfig({ root: paths.root });
   if (!config) throw new Error('config/student.yml is missing: start the personalization interview first');
   const read = (name) => (existsSync(join(paths.dataDir, name)) ? readFileSync(join(paths.dataDir, name), 'utf8') : '');
+  const drops = [];
   const lines = prefilter({
     pipelineText: read('pipeline.md'),
     applicationsText: read('applications.md'),
     preset: loadMerged(config.presets),
     config,
     cycle: readCycle(join(paths.dataDir, 'student-cycle.json')),
+    drops,
   });
+  if (drops.length) await appendDrops(paths.dataDir, flags.today ?? createClock({ timezone: config.timezone }).today(), drops);
   if (lines.length) console.log(lines.join('\n'));
   return 0;
 }

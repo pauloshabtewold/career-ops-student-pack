@@ -56,14 +56,14 @@ test('P2 free filters: an applied posting fails with its reason, an in-process c
 });
 
 // M-002 (PD-051): a TRIAGE-only PASS line is a legacy answer whose 4.0 fit stands in for coverage; with the level part
-// the call passes (1 year asked of a student with none: 5 - 1.5 = 3.5) the score is (0.35 x 4.0 + 0.20 x 3.5) / 0.55 =
-// 3.8, and pay and location no longer blend into the score or the reason. A FAIL line stays as written.
+// the call passes (1 year asked of a student with none: 5 - 1.5 = 3.5) the score is (0.3 x 4.0 + 0.1 x 3.5) / 0.4 =
+// 3.9, and pay and location no longer blend into the score or the reason. A FAIL line stays as written.
 test('P2 triageLinesFromReply: a legacy PASS line scores its fit with the level part, no pay or location blend; FAIL keeps its reason', () => {
   const open = [{ row: { url: jobUrl(1), location: 'Remote' }, text: 'Build dashboards.' }, { row: { url: jobUrl(2), location: 'Remote' }, text: 'x' }];
   const prefs = prefsFromConfig({ locations: ['Remote'], job_prefs: { target_hourly: 40 } }).score;
   const convert = (lines, level = null) => triageLinesFromReply(lines.join('\n'), { open, scorePrefs: prefs, level }).split('\n');
   const out = convert(['TRIAGE: PASS | https://example.com/jobs/1 | 4.0/5 | SQL match; pay ~$25/hr', 'TRIAGE: FAIL | https://example.com/jobs/2 | 1.0/5 | needs an RN license'], { ownYears: 0, requiredYears: 1 });
-  assert.equal(out[0], 'TRIAGE: PASS | https://example.com/jobs/1 | 3.8/5 | SQL match');
+  assert.equal(out[0], 'TRIAGE: PASS | https://example.com/jobs/1 | 3.9/5 | SQL match');
   assert.equal(out[1], 'TRIAGE: FAIL | https://example.com/jobs/2 | 1.0/5 | needs an RN license');
   assert.equal(convert([out[1].replace('FAIL', 'PASS').replace('1.0/5', '4.0/5')])[0], 'TRIAGE: PASS | https://example.com/jobs/2 | 4.0/5 | needs an RN license', 'no level facts: exactly the fit');
 });

@@ -109,8 +109,9 @@ test('QR1A-3 needs-url alert rows are one job only when their extid or, failing 
         r.write('data/pipeline.staging.md', `${row}\n`);
         stats.push((await mergePost({ dataDir: r.data, today: `2026-12-1${i}`, fetchFn: async () => { throw new Error('no network'); } })).stats);
       }
-      // needs-url rows are not http rows, so the Flagged lines are read as cells.
-      return { stats, cities: sectionText(r.read('data/pipeline.md'), 'Flagged').split('\n').filter((l) => l.includes('needs-url')).map((l) => l.split(' | ')[3]) };
+      // Round 6: a job-alert row with no employer posting waits in Pending (needs-url:<key>), no longer in Flagged; its
+      // lines are read as cells.
+      return { stats, cities: sectionText(r.read('data/pipeline.md'), 'Pending').split('\n').filter((l) => l.includes('needs-url')).map((l) => l.split(' | ')[3]) };
     } finally {
       r.cleanup();
     }

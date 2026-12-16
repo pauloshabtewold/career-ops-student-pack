@@ -313,15 +313,17 @@ test('M-002-S8 skipped reads appear as read items with their reason, and a read 
 });
 
 // CI-M-001-065 / M-001-S20
-test('M-001-S20 browser-queue lists at most 5 flagged items, oldest first, each naming flagged.mjs resolve and drop', async () => {
+// PD-017, changed in round 5: the browser queue lists the Flagged rows nearest expiry first (oldest flagged= day), 5 per
+// session, the number modes/browser-queue.md works.
+test('M-001-S20 browser-queue lists at most 5 flagged items, nearest expiry first, each naming flagged.mjs resolve and drop', async () => {
   const r = setup({ apply: false, outreach: false, config: '' });
   try {
-    const flaggedLines = Array.from({ length: 7 }, (_, i) => `- [ ] https://jobs.example.com/listing/${i + 1} | Example Org ${i + 1} | Data Intern | Remote | note: flag=needs-url`);
+    const flaggedLines = Array.from({ length: 12 }, (_, i) => `- [ ] https://jobs.example.com/listing/${i + 1} | Example Org ${i + 1} | Data Intern | Remote | note: flag=needs-url; flagged=2026-12-${String(i + 1).padStart(2, '0')}`);
     writeFileSync(join(r.data, 'pipeline.md'), ['# Pipeline', '', '## Pending', '', '## Flagged', ...flaggedLines, '', '## Skipped', '', '## Processed', ''].join('\n'));
     const { flaggedItems } = await import('../../scripts/browser-queue.mjs');
     const items = flaggedItems(r.data);
     assert.equal(items.length, 5);
-    assert.deepEqual(items.map((x) => x.target.split(' | ')[0]), [1, 2, 3, 4, 5].map((n) => `flagged: Example Org ${n}`));
+    assert.deepEqual(items.map((x) => x.target.split(' | ')[0]), Array.from({ length: 5 }, (_, k) => `flagged: Example Org ${k + 1}`));
     for (const it of items) {
       assert.equal(it.kind, 'read');
       assert.match(it.id, /^flagged:[0-9a-f]{12}$/);

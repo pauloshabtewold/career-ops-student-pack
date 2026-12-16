@@ -568,14 +568,15 @@ const AGENCY_TABLE = [
 const yr = (min, max) => ({ min, max, unit: 'year', hourly: false });
 const hr = (min, max) => ({ min, max, unit: 'hour', hourly: true });
 const TARGET = '$120K - $140K';
+// A range starting above TARGET is answered with its midpoint (PD-011).
 const SALARY_TABLE = [
   ['The base salary range for this role is $90,000 - $110,000 plus equity.', yr(90000, 110000), '$110,000'],
   ['Compensation: $120,000 - $150,000 + bonus + equity', yr(120000, 150000), TARGET],
-  ['The hourly rate for this internship is $40 - $50 per hour, with a housing stipend', hr(40, 50), TARGET],
+  ['The hourly rate for this internship is $40 - $50 per hour, with a housing stipend', hr(40, 50), '$50/hr'], // r3: an hourly posting's box gets hours, never the annual target
   ['The salary range is $85,000-$95,000/yr and eligible for relocation assistance', yr(85000, 95000), '$95,000'],
-  ['Pay: $25 - $32 per hour plus a housing stipend', hr(25, 32), TARGET],
+  ['Pay: $25 - $32 per hour plus a housing stipend', hr(25, 32), '$32/hr'], // r3: an hourly posting's box gets hours, never the annual target
   ['Base salary: $90,000 - $110,000. Sign-on bonus (paid after 90 days): $10,000 - $20,000', yr(90000, 110000), '$110,000'],
-  ['Base salary: $150,000 - $170,000, plus equity', yr(150000, 170000), '$150,000'],
+  ['Base salary: $150,000 - $170,000, plus equity', yr(150000, 170000), '$160,000'],
   ['$1,000 - $2,000 signing bonus. Base salary: $120,000 - $150,000', yr(120000, 150000), TARGET],
   ['Salary range: $90,000 - $110,000 (excluding bonus and equity).', yr(90000, 110000), '$110,000'],
   ['Base salary: $90,000 - $110,000, bonus eligible.', yr(90000, 110000), '$110,000'],
@@ -590,7 +591,7 @@ const SALARY_TABLE = [
   ['Base salary: $90,000 - $110,000 (relocation assistance available)', yr(90000, 110000), '$110,000'],
   ['Base pay: $95,000 - $115,000, eligible for annual bonus.', yr(95000, 115000), '$115,000'],
   ['Annual salary $90,000 - $105,000 (sign-on bonus available)', yr(90000, 105000), '$105,000'],
-  ['Compensation: $150,000 - $165,000, bonus-eligible.', yr(150000, 165000), '$150,000'],
+  ['Compensation: $150,000 - $165,000, bonus-eligible.', yr(150000, 165000), '$157,500'],
   ['Salary range: $85,000 - $100,000 (stipend not included)', yr(85000, 100000), '$100,000'],
   ['Base salary $100,000 - $118,000; eligible for equity.', yr(100000, 118000), '$118,000'],
   // qr-fu (FU-15) and fresh: a note that says offered, provided, target, potential or up to, or states its own
@@ -603,7 +604,7 @@ const SALARY_TABLE = [
   ['Salary range: $90,000 - $110,000, relocation offered', yr(90000, 110000), '$110,000'],
   ['Salary range: $95,000 - $105,000 (relocation offered)', yr(95000, 105000), '$105,000'],
   ['Base pay: $90,000 - $108,000, 15% target bonus', yr(90000, 108000), '$108,000'],
-  ['Salary: $150,000 - $170,000, annual bonus of up to 20%', yr(150000, 170000), '$150,000'],
+  ['Salary: $150,000 - $170,000, annual bonus of up to 20%', yr(150000, 170000), '$160,000'],
   ['Base salary: $90,000 - $110,000 (equity potential)', yr(90000, 110000), '$110,000'],
   ['Salary: $90,000 - $110,000 (bonus potential up to 10%)', yr(90000, 110000), '$110,000'],
   ['Base salary: $100,000 - $115,000 (relocation provided for out-of-state hires)', yr(100000, 115000), '$115,000'],
@@ -614,8 +615,8 @@ const SALARY_TABLE = [
   ['Annual learning budget of $10,000 - $15,000 per year. Salary: $95,000 - $115,000.', yr(95000, 115000), '$115,000'],
   ['Tuition assistance of $10,000 - $20,000 per year. The base pay range is $90,000 - $110,000.', yr(90000, 110000), '$110,000'],
   ['On-target commission of $20,000 - $40,000 per year. Base salary: $90,000 - $110,000.', yr(90000, 110000), '$110,000'],
-  ['Interns receive housing support of $2,000 - $3,000 per month. Pay: $40 - $50 per hour.', hr(40, 50), TARGET],
-  ['Overtime pay: $60 - $70 per hour. Base pay: $40 - $50 per hour.', hr(40, 50), TARGET],
+  ['Interns receive housing support of $2,000 - $3,000 per month. Pay: $40 - $50 per hour.', hr(40, 50), '$50/hr'], // r3: an hourly posting's box gets hours, never the annual target
+  ['Overtime pay: $60 - $70 per hour. Base pay: $40 - $50 per hour.', hr(40, 50), '$50/hr'], // r3: an hourly posting's box gets hours, never the annual target
   ['Budget Analyst salary: $90,000 - $110,000.', yr(90000, 110000), '$110,000'],
   ['Housing Coordinator pay: $90,000 - $110,000 per year.', yr(90000, 110000), '$110,000'],
   ['Base salary: $90,000 - $110,000 plus commission.', yr(90000, 110000), '$110,000'],
@@ -628,17 +629,17 @@ const SALARY_TABLE = [
   // r8 (AP-1): on-call pay, a shift differential, a retention award, an incentive and OTE are never base pay, even ahead of
   // the base range; a clause naming the base salary after a comma is the range's label. Job titles with those words
   // ("On-call Technician", "Data Retention Specialist", "Incentive Compensation Analyst") keep their base range.
-  ['Shift differential of $2 - $4 per hour applies to night shifts. Hourly pay: $25 - $30 per hour.', hr(25, 30), TARGET],
-  ['On-call pay of $50 - $80 per hour. Intern hourly rate: $30 - $40 per hour.', hr(30, 40), TARGET],
+  ['Shift differential of $2 - $4 per hour applies to night shifts. Hourly pay: $25 - $30 per hour.', hr(25, 30), '$30/hr'], // r3: an hourly posting's box gets hours, never the annual target
+  ['On-call pay of $50 - $80 per hour. Intern hourly rate: $30 - $40 per hour.', hr(30, 40), '$40/hr'], // r3: an hourly posting's box gets hours, never the annual target
   ['Retention award of $20,000 - $30,000 per year for two years. Salary range: $90,000 - $110,000.', yr(90000, 110000), '$110,000'],
   ['Year-end incentive of $10,000 - $25,000 per year. Base salary $100,000 - $115,000.', yr(100000, 115000), '$115,000'],
   ['OTE of $150,000 - $180,000 per year (50/50 split). Base salary $75,000 - $90,000.', yr(75000, 90000), '$90,000'],
   ['Annual car allowance aside, the base salary is $100,000 - $115,000.', yr(100000, 115000), '$115,000'],
-  ['On-call Technician pay: $25 - $30 per hour.', hr(25, 30), TARGET],
+  ['On-call Technician pay: $25 - $30 per hour.', hr(25, 30), '$30/hr'], // r3: an hourly posting's box gets hours, never the annual target
   ['Data Retention Specialist salary: $90,000 - $110,000.', yr(90000, 110000), '$110,000'],
   ['Incentive Compensation Analyst salary: $90,000 - $110,000.', yr(90000, 110000), '$110,000'],
   ['Base salary: $90,000 - $110,000, incentive eligible.', yr(90000, 110000), '$110,000'],
-  ['Pay: $20 - $25 per hour plus shift differential.', hr(20, 25), TARGET],
+  ['Pay: $20 - $25 per hour plus shift differential.', hr(20, 25), '$25/hr'], // r3: an hourly posting's box gets hours, never the annual target
   ...[
     'Sign-on bonus (paid after 90 days): $10,000 - $20,000',
     'Annual bonus, $10,000 - $20,000 depending on performance',

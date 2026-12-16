@@ -38,7 +38,7 @@ import { loadMerged } from '../lib/presets.mjs';
 import { LOG_HEADER, appendAction, readActionLog, detailValue } from '../lib/action-log.mjs';
 import { withLock } from '../lib/dir-lock.mjs';
 import { readBatch } from '../lib/batch-file.mjs';
-import { FOLLOWUP_MAX_DAYS, FOLLOWUP_MIN_DAYS, closedStage, contactRecords, isAppFollowup, isMessage, isNudge, lower, withPendingSends } from '../lib/outreach-state.mjs';
+import { FOLLOWUP_MAX_DAYS, FOLLOWUP_MIN_DAYS, contactRecords, holdsCompany, isAppFollowup, isMessage, isNudge, lower, releaseDaysOf, withPendingSends } from '../lib/outreach-state.mjs';
 import { appendTsv, escapeCell, readTsv } from '../lib/tsv.mjs';
 import { companyKey } from '../lib/company-key.mjs';
 import { ackGiven, guardMode, guardRefusal } from '../lib/shared/linkedin-guard.mjs';
@@ -356,12 +356,13 @@ function hygieneRefusal(ctx, action) {
 }
 
 // A contact is active from the first send on either channel, or a contacts.tsv connect row, until closedStage() from
-// lib/outreach-state.mjs ends them. Each contact is built from their contacts.tsv rows and action-log rows together, so an
+// lib/outreach-state.mjs ends them or their invite has been pending outreach.invite_release_days (holdsCompany with
+// releaseDaysOf(config), the value outreach-day's planner reads too). Each contact is built from their contacts.tsv rows and action-log rows together, so an
 // invite or accept recorded only in the sheet counts here too.
 // The limit counts per channel: an email contact never holds the company's LinkedIn slot, and the reverse. A contacts.tsv
 // connect row is a LinkedIn contact.
 const channelOf = (action) => (action === 'gmail.send' ? 'email' : 'linkedin');
-function activeCompanyRefusal({ action, args, L, rows, contacts, nowMs, refuse, interviewer }) {
+function activeCompanyRefusal({ action, args, config, L, rows, contacts, nowMs, refuse, interviewer }) {
   if (!args.company || interviewer) return null;
   const atCompany = (r) => lower(r.company) === lower(args.company);
   const channel = channelOf(action);
@@ -371,7 +372,7 @@ function activeCompanyRefusal({ action, args, L, rows, contacts, nowMs, refuse, 
   const others = [...new Map(names.filter(Boolean).map((t) => [lower(t), t])).entries()].filter(([k]) => k !== lower(args.target)).map(([, t]) => t);
   const open = (t) => {
     const [contact] = contactRecords(personSheet(contacts, t, args.company), personRows(rows, t, args.company));
-    return contact && !closedStage(contact, nowMs, { inviteWithdrawDays: L.invite_withdraw_days, nudgeAfterDays: L.nudge_min_days });
+    return contact && holdsCompany(contact, nowMs, { inviteWithdrawDays: L.invite_withdraw_days, nudgeAfterDays: L.nudge_min_days, releaseDays: releaseDaysOf(config) });
   };
   const active = others.filter(open);
   return active.length >= L.contacts_active_per_company ? refuse(`${args.company} already has an active contact (${active[0]}) on ${channel}; one per channel at a time`, { unlogged: true }) : null;
@@ -697,10 +698,13 @@ function submitRows(rows, args) {
   return rows.filter((r) => r.action === 'apply.submit' || (r.action === 'apply.pending' && !released.has(r) && !logged.has(itemKey(r)) && itemKey(r) !== current));
 }
 
+// One employer under any spelling ("Example Robotics, Inc." and "example robotics"): companyKey, else the trimmed name.
+const employerKey = (name) => companyKey(name) || String(name ?? '').trim().toLowerCase();
+
 function submitRules({ rows, args, config, L, session, nowMs, isToday, cap, refuse }) {
   const submits = submitRows(rows, args);
-  const company = (args.company ?? '').toLowerCase();
-  const sameCompany = submits.filter((r) => (r.company ?? '').toLowerCase() === company);
+  const company = employerKey(args.company);
+  const sameCompany = submits.filter((r) => employerKey(r.company) === company);
   if (args.batch > L.batch_size) return refuse(`batch of ${args.batch} exceeds ${L.batch_size}`);
   // The score is recorded, never a gate: scores only rank until outcomes calibrate them (rework phase 2).
   if (!args.recheck && typeof args.score !== 'number') return refuse('score missing; pass --score');
@@ -716,14 +720,14 @@ function submitRules({ rows, args, config, L, session, nowMs, isToday, cap, refu
     }
   }
   for (const p of config.employer_policies ?? []) {
-    if ((p.company ?? '').toLowerCase() !== company) continue;
+    if (employerKey(p.company) !== company) continue;
     const used = sameCompany.filter((r) => r.ms > nowMs - p.period_days * DAY_MS).length;
     if (used >= p.max) return refuse(`employer policy allows ${p.max} per ${p.period_days} days at ${p.company}`);
   }
   if (args.track && sameCompany.length) {
     const track = sameTrack(args.track);
     const existing = [...new Set(sameCompany.map((r) => detailValue(r.detail, 'track')).filter(Boolean))];
-    const confirmed = rows.some((r) => r.action === 'apply.track-confirm' && (r.company ?? '').toLowerCase() === company && sameTrack(detailValue(r.detail, 'track')) === track);
+    const confirmed = rows.some((r) => r.action === 'apply.track-confirm' && employerKey(r.company) === company && sameTrack(detailValue(r.detail, 'track')) === track);
     if (existing.length && !existing.some((t) => sameTrack(t) === track) && !confirmed) {
       return { status: 'needs-user', reason: `${args.company} already has track ${existing.join(', ')}; I'll record ${args.company} as ${args.track}, approve? Type: confirm ${args.company} track ${args.track} (then budget.mjs log apply.track-confirm --company "${args.company}" --track ${args.track})`, remaining: null, earliest: null };
     }
@@ -1060,8 +1064,8 @@ function logPending(env) {
   const check = (rows) => {
     const ctx = makeContext({ action: 'apply.submit', args: argsFrom(flags, true), history: rows, config, session, now: clock.now() });
     const today = submitRows(ctx.rows, ctx.args).filter(ctx.isToday);
-    const company = String(flags.company ?? '').toLowerCase();
-    const sameCompany = today.filter((r) => (r.company ?? '').toLowerCase() === company);
+    const company = employerKey(flags.company);
+    const sameCompany = today.filter((r) => employerKey(r.company) === company);
     const easy = today.filter((r) => r.action === 'apply.pending' && detailValue(r.detail, 'kind') === 'apply.easy_apply');
     return (
       ctx.cap(ctx.L.submit_per_day, today.length, 'submits today') ||

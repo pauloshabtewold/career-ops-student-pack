@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 // Weekly full ATS sweep: upstream scan-ats-full.mjs reads every public board it can list (Greenhouse, Lever, Ashby,
 // Workday and the rest) for fresh postings that match the portals.yml title and location filters, which takes hours.
-// It runs as a dry run with --json, so it writes nothing to the pipeline; this script turns its matches into board
+// It runs as a dry run with --json; this script stages its matching postings (src=ats-sweep) in
+// data/pipeline.staging.md, where merge-post dedupes, blacklists and admits them like any feed's rows, and turns the
+// matches into board
 // proposals (lib/shared/board-proposals.mjs: boards not in portals.yml, most matches first), audits them with upstream
 // audit-portals.mjs --file on a proposals-only portals file, and writes data/board-proposals.md. With config
 // ats_sweep.auto_add (default true) the boards that pass the audit with 2 or more matches go into portals.yml on their
@@ -18,7 +20,7 @@
 // Usage: ats-sweep.mjs [--since N] [--ats LIST] [--limit N] [--root R] [--data-dir D] [--today YYYY-MM-DD]
 // Exit 0 after a report (also when the sweep failed: the report says so), 2 usage, 3 another sweep holds the lock.
 import { spawn } from 'node:child_process';
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as yaml from 'js-yaml';
 import { UsageError, isMain, parseArgs, runCli } from '../lib/args.mjs';
@@ -64,6 +66,30 @@ export function sweepResult(stdout) {
 }
 
 // Enabled and disabled tracked_companies both count as tracked: a board the student switched off is not new to them.
+const cell = (v) => String(v ?? '').replace(/[|\n\r]+/g, ' ').trim();
+
+/**
+ * The sweep's matching postings as staging rows: scan-ats-full already applied the portals.yml title, location and age
+ * filters; titleOk (the senior-title check the proposals use) drops the rest. Zero matches leave the file unchanged.
+ * Returns the lines appended.
+ */
+export function stageMatches({ dataDir, offers = [], today, titleOk = null }) {
+  const rows = offers
+    .filter((o) => /^https:\/\//.test(String(o?.url ?? '')) && o.company && o.title && (!titleOk || titleOk(String(o.title))))
+    .map((o) => `- [ ] ${o.url} | ${cell(o.company)} | ${cell(o.title)} | ${cell(o.location) || 'unknown'} | note: src=ats-sweep; imported=${today}`);
+  if (!rows.length) return [];
+  mkdirSync(dataDir, { recursive: true });
+  appendFileSync(join(dataDir, 'pipeline.staging.md'), `${rows.join('\n')}\n`);
+  return rows;
+}
+
+// Look-alike suggestions on a supported board (data/lookalike-boards.txt from lookalike.mjs) as audit-only proposals:
+// no matches, so they are reported with their audit and never auto-added.
+export function lookalikeProposals(dataDir, tracked = []) {
+  const have = new Set(tracked.map((c) => c.name.toLowerCase()));
+  return readIf(join(dataDir, 'lookalike-boards.txt')).split('\n').map((l) => l.split('\t')).filter(([company, url]) => company && /^https:\/\//.test(url ?? '') && !have.has(company.toLowerCase())).map(([company, careers_url]) => ({ company, careers_url, matches: 0, samples: [], source: 'lookalike' }));
+}
+
 export function trackedCompanies(portalsText) {
   const doc = String(portalsText ?? '').trim() ? yaml.load(portalsText) : {};
   return (Array.isArray(doc?.tracked_companies) ? doc.tracked_companies : []).filter((c) => c && typeof c.name === 'string');
@@ -193,6 +219,10 @@ export async function runSweep({ paths, today, runner = runResult, since = 7, at
     const blocked = blacklistNames(blacklistText);
     const blockedDomains = blacklistDomains(blacklistText);
     let proposals = sweep ? proposeBoards({ offers: sweep.offers ?? [], tracked: trackedCompanies(portalsText), blocked, blockedDomains, titleOk }) : [];
+    const known = new Set(proposals.map((p) => p.company.toLowerCase()));
+    proposals.push(...lookalikeProposals(paths.dataDir, trackedCompanies(portalsText)).filter((p) => !known.has(p.company.toLowerCase()) && !blocked.some((b) => b.toLowerCase() === p.company.toLowerCase())));
+    const staged = sweep ? stageMatches({ dataDir: paths.dataDir, offers: sweep.offers ?? [], today, titleOk }) : [];
+    if (staged.length) say(`ats-sweep: ${staged.length} matching posting(s) staged for merge-post (src=ats-sweep)`);
     let auditNote = '';
     if (proposals.length) {
       const auditFile = join(paths.dataDir, AUDIT_FILE);

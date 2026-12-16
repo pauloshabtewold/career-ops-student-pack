@@ -124,8 +124,13 @@ test('M-002-S21 compat-hash --write rewrites only budgetSha256, keeping key orde
 // item counts as used) moved it again (was 987e6e1c8901f5aa...).
 // Quality review 2026-12-15 qr-1b (QR1B-2: log linkedin.connected records a person already connected when their
 // connection request is closed, with no accepted request) moved it again (was 1ba7dd4706876473...).
+// Round-2 review fix 2026-12-15 (the one-active-contact check uses holdsCompany with outreach.invite_release_days, as the
+// planner does) moved it again (was 5e3361183bed3469...); dropping the then-unused closedStage import moved it once
+// more (was 75c811747e6c5485...).
+// Round-4 resume/apply fix 2026-12-15 (the per-company cap, employer policies and track confirms match the company by
+// companyKey, so a spelling variant shares one count) moved it again (was 1fa81d17a5371799...).
 test('M-001-S13-vuak keep: scripts/budget.mjs and compat.json budgetSha256 stay byte-identical', () => {
-  const PINNED = '5e3361183bed3469d0950d97688fd712f59dd091a088f7a7961733ebfe1ab2a3';
+  const PINNED = 'e1e229ea7edd4056f573dd659b75e1d66ef2ee9bfd6f50cc7b656ed20e7dcb9e';
   assert.equal(sha(join(PACK_ROOT, 'scripts', 'budget.mjs')), PINNED);
   assert.equal(JSON.parse(readFileSync(join(PACK_ROOT, 'compat.json'), 'utf8')).budgetSha256, PINNED);
 });

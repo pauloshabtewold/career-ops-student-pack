@@ -121,11 +121,12 @@ test('review 2: stale close-out skips rows with live after-apply items, uses the
   assert.deepEqual(due.statusChanges.map((c) => c.num), ['3'], 'only the row with nothing live is closed');
   const noLog = afterApply('due', { store: emptyStore(), nowMs: at, tz: TZ, tracker: [{ num: '9', company: 'Hand Co', status: 'Applied', lastDate: '2026-09-01', fromLog: false }] });
   assert.deepEqual(noLog.statusChanges, [], 'a row with no status history is proposed, not changed');
-  assert.match(noLog.lines.join('\n'), /stale: Hand Co looks stale \(Applied \d+ days\); proposed Discarded, not changed: no status history/);
-  const many = Array.from({ length: 5 }, (_, i) => ({ num: String(20 + i), company: `Old ${i}`, status: 'Applied', lastDate: '2026-09-01', fromLog: true }));
+  assert.match(noLog.lines.join('\n'), /stale: Hand Co looks stale \(Applied \d+ days\); proposed Rejected \(ghosted\), not changed: no status history/);
+  // Round 7: a burst of stale rows is spread out, the oldest stale_max_per_run closing this run and the rest proposed.
+  const many = Array.from({ length: 5 }, (_, i) => ({ num: String(20 + i), company: `Old ${i}`, status: 'Applied', lastDate: `2026-09-0${5 - i}`, fromLog: true }));
   const mass = afterApply('due', { store: emptyStore(), nowMs: at, tz: TZ, tracker: many });
-  assert.deepEqual(mass.statusChanges, [], 'more than stale_max_per_run rows at once are all proposals');
-  assert.equal(mass.lines.filter((l) => /proposed Discarded, not changed: 5 rows look stale at once \(limit 3 a run\)/.test(l)).length, 5);
+  assert.deepEqual(mass.statusChanges.map((c) => c.num), ['24', '23', '22'], 'the oldest stale_max_per_run rows close this run');
+  assert.equal(mass.lines.filter((l) => /proposed Rejected \(ghosted\), not changed: 5 rows look stale at once \(limit 3 a run\)/.test(l)).length, 2);
 });
 
 test('review 9: a follow-up is drafted once per step, not again every day', () => {
@@ -226,7 +227,8 @@ test('afterApply interview writes a 1-day and 1-hour reminder event and the prep
   const tracker = [{ num: '7', company: 'Northwind Robotics', role: 'SWE Intern', status: 'Interview', lastDate: '2026-12-09' }, { num: '8', company: 'Old Co', role: 'Analyst', status: 'Applied', lastDate: '2026-10-01', fromLog: true }];
   const due = afterApply('due', { store: done.store, nowMs: later, tz: TZ, name: 'Riley', tracker });
   assert.ok(due.drafts.some((d) => /followup-1\.md$/.test(d.name)), due.lines.join('\n'));
-  assert.deepEqual(due.statusChanges, [{ num: '8', status: 'Discarded', note: 'closed as stale: Applied for 79 days (limit 45); prior status Applied' }]);
+  // PD-014: a stale Applied row closes as Rejected with a ghosted note.
+  assert.deepEqual(due.statusChanges, [{ num: '8', status: 'Rejected', note: 'ghosted: no reply 79 days (Applied, limit 45)' }]);
   const rejected = afterApply('due', { store: done.store, nowMs: later, tz: TZ, tracker: [{ ...tracker[0], status: 'Rejected' }] });
   assert.ok(!rejected.drafts.length, 'no follow-up once the process moved on');
 });
@@ -355,7 +357,8 @@ test('M-003-S7 the same due on the same day yields the same uids, so the repo re
   const store = afterApply('oa', { store: emptyStore(), input: { company: 'Contoso', deadline: '2026-12-12', received: '2026-12-03' }, nowMs: NOW, tz: TZ }).store;
   const run = () => afterApply('due', { store, nowMs: NOW, tz: TZ, closings: [{ company: 'Tailspin Toys', date: '2026-12-20' }] }).events.map((e) => e.uid).sort();
   assert.deepEqual(run(), run());
-  assert.deepEqual(run(), [uid('closing-tailspin-toys-2026-12-20'), uid('oa.contoso')]);
+  // The open OA's work block is placed by the daily due too (once per deadline; this store was never saved back).
+  assert.deepEqual(run(), [uid('closing-tailspin-toys-2026-12-20'), uid('oa-block.contoso'), uid('oa.contoso')]);
 });
 
 test('M-003-S14 due prints today: lines for items due today, offer deadlines within 3 days, stale rows and replies waiting', () => {
@@ -373,9 +376,10 @@ test('M-003-S14 due prints today: lines for items due today, offer deadlines wit
     'today: interview Northwind Robotics at 10:00',
     'today: offer Globex decide by 2026-12-11 (2 day(s))',
     'today: closing Tailspin Toys Data Intern closes today',
-    'today: stale New Co Applied 99 days',
     'today: replies 2',
   ]);
+  // A stale row left as a proposal is a weekly line, not a due-today item (rating v2, stale close-outs).
+  assert.ok(due.lines.some((l) => /^stale: New Co, Analyst looks stale \(Applied 99 days\)/.test(l)), due.lines.join('\n'));
   assert.deepEqual(due.statusChanges.map((c) => c.num), ['4']);
   const quiet = afterApply('due', { store: emptyStore(), nowMs, tz: TZ });
   assert.deepEqual(quiet.lines, ['after-apply: nothing due today']);

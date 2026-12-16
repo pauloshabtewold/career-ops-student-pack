@@ -130,7 +130,8 @@ test('M-003-S7 one_track_per_company true blocks the other track, false lists bo
   assert.deepEqual(on.urls, [jobUrl(2)]);
   assert.match(on.header, BLOCKED(1));
   const off = run({ config: cfg('  one_track_per_company: false\n'), pending, apps });
-  assert.deepEqual(off.urls, [jobUrl(1), jobUrl(2)]);
+  // PD-003's early-career part scores the co-op title 5 and the plain title 3, so the co-op row ranks first.
+  assert.deepEqual(off.urls, [jobUrl(2), jobUrl(1)]);
 });
 
 // M-003-S8

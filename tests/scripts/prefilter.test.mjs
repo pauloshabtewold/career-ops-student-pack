@@ -30,8 +30,10 @@ test('M-004-S4 emits one TRIAGE FAIL line per exclude, dealbreaker, above-entry,
   }));
   // QRF-6 (2026-12-15, owner decision): a PhD title is an unclear title level now, so jobUrl(6) gets no FAIL line here
   // and goes to triage with the hint; it was 5 lines with jobUrl(6).
-  assert.equal(lines.length, 4);
-  assert.deepEqual([...failed.keys()].sort(), [jobUrl(1), jobUrl(2), jobUrl(3), jobUrl(7)].sort());
+  // Round 2 (2026-12-15): a title with no early-career wording is a triage hint, not a drop, so plain "Software Engineer"
+  // (jobUrl(7)) gets no FAIL line either; it was 4 lines with jobUrl(7).
+  assert.equal(lines.length, 3);
+  assert.deepEqual([...failed.keys()].sort(), [jobUrl(1), jobUrl(2), jobUrl(3)].sort());
   assert.deepEqual(titleLevel('PhD Research Scientist Intern'), { reason: 'PhD role', clear: false });
   assert.equal(failed.get(jobUrl(1)), 'Sales Development Intern');
   assert.equal(failed.get(jobUrl(3)), 'Senior Software Engineer');

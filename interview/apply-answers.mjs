@@ -348,10 +348,23 @@ function applicationAnswers(answers) {
   };
 }
 
+// The optional pay target from Part C as upstream's compensation.target_range, one part per track the student named
+// ("$45/hr (internship); $130,000 base (new grad)"), so form-answers.mjs salaryAnswer picks the part for the job's track.
+// Null when the student gave neither figure.
+export function compensationTarget(answers) {
+  const comp = answers?.compensation ?? {};
+  const parts = [
+    ...(comp.intern_hourly ? [`$${comp.intern_hourly}/hr (internship)`] : []),
+    ...(comp.newgrad_annual ? [`$${Number(comp.newgrad_annual).toLocaleString('en-US')} base (new grad)`] : []),
+  ];
+  return parts.length ? parts.join('; ') : null;
+}
+
 // config/profile.yml is written whole when it is missing. Once it exists the student may have edited it, so only its
 // application_answers block is replaced, with the old keys kept under the new answers and every other byte unchanged.
 function writeProfile({ answers, profileText, out }) {
   const full = applicationAnswers(answers);
+  const target = compensationTarget(answers);
   if (profileText === null) {
     const id = answers.identity;
     out(
@@ -360,14 +373,22 @@ function writeProfile({ answers, profileText, out }) {
         candidate: { full_name: id.name, email: id.email, phone: id.phone ?? '', location: id.location ?? answers.locations[0], linkedin: id.linkedin ?? '', github: id.github ?? '' },
         target_roles: { primary: answers.archetypes, archetypes: answers.archetypes.map((a, i) => ({ name: a, level: 'Entry', fit: i === 0 ? 'primary' : 'secondary' })) },
         application_answers: full,
+        ...(target ? { compensation: { target_range: target, currency: 'USD' } } : {}),
       }),
     );
     return [];
   }
   const { eeo, ...rest } = full;
   const patch = isMap(eeo) ? { ...rest, eeo } : rest;
-  out('config/profile.yml', mergeProfileAnswers(profileText, patch));
-  return [`config/profile.yml kept; application_answers updated (${Object.keys(rest).length + (isMap(eeo) ? Object.keys(eeo).length : 0)} keys)`];
+  const merged = mergeProfileAnswers(profileText, patch);
+  // An existing compensation block is the student's own and stays; the answer is appended only when there is none.
+  const addComp = target && !/^compensation:/m.test(merged);
+  const eol = merged.includes('\r\n') ? '\r\n' : '\n';
+  const compBlock = addComp ? yaml.dump({ compensation: { target_range: target, currency: 'USD' } }).trimEnd().split('\n').join(eol) : '';
+  out('config/profile.yml', addComp ? `${merged}${merged.endsWith('\n') ? '' : eol}${compBlock}${eol}` : merged);
+  const notes = [`config/profile.yml kept; application_answers updated (${Object.keys(rest).length + (isMap(eeo) ? Object.keys(eeo).length : 0)} keys)`];
+  if (target && !addComp) notes.push('config/profile.yml already has a compensation block, so the pay target from the interview was not written');
+  return notes;
 }
 
 // portals.yml: marked blocks inside whatever the student already has.

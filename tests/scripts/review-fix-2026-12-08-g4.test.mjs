@@ -47,7 +47,7 @@ async function dayWithZone(timezone) {
     r.write('cv.md', CV);
     writeFileSync(join(r.data, FOUND_FILE), serializeTsv(FOUND_HEADER, [{ found: TODAY, company: 'Co1 Example', name: 'Riley Sample', headline: 'University Recruiter at Co1 Example', degree: '2', mutual: '3', email: 'riley.sample@co1.example.com', email_source: 'posting', profile_url: '', timezone, source: 'linkedin' }]));
     const paths = { root: r.root, dataDir: r.data, configDir: join(r.root, 'config'), packRoot: '' };
-    const res = await outreachDay({ paths, today: TODAY, deps: { queue: QUEUE, headless: introHeadless, nowMs: NOW, email: mx, lessons: '' }, say: () => {} });
+    const res = await outreachDay({ paths, today: TODAY, deps: { verify: false, queue: QUEUE, headless: introHeadless, nowMs: NOW, email: mx, lessons: '' }, say: () => {} });
     return res.items.find((it) => it.target === 'Riley Sample');
   } finally {
     r.cleanup();
@@ -173,7 +173,7 @@ test('OUT-02 a reply that brings the referral bar is left to the outreach round,
     const input = join(r.root, 'inbox.json');
     writeFileSync(input, JSON.stringify([{ id: 'li-1', ts: '2026-12-03T14:00:00Z', channel: 'linkedin', from: 'Jordan Fixture', subject: '', text: 'Good question. The team mostly works in Python and ships every week.' }]));
     const lines = [];
-    const code = await replyWatchMain(['poll', '--input', input, '--root', r.root, '--data-dir', r.data, '--today', '2026-12-03'], { say: (l) => lines.push(String(l)), nowFn: () => new Date('2026-12-03T15:00:00Z'), headless: async () => assert.fail('no reply is drafted') });
+    const code = await replyWatchMain(['poll', '--input', input, '--root', r.root, '--data-dir', r.data, '--today', '2026-12-03'], { verify: false, say: (l) => lines.push(String(l)), nowFn: () => new Date('2026-12-03T15:00:00Z'), headless: async () => assert.fail('no reply is drafted') });
     assert.equal(code, 0, lines.join('\n'));
     assert.match(lines.join('\n'), /Jordan Fixture at Example Robotics: outreach-state recommends the referral ask now/);
     assert.equal(r.exists('data/batches/2026-12-03-outreach-1.json'), false, 'no no-ask reply waits for approval');

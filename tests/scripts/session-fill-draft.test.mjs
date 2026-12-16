@@ -28,6 +28,8 @@ const planWith = (field) => (dir) => {
 };
 const runner = (texts, calls) => async (opts) => {
   calls.push(opts.step);
+  // PD-033: the fresh-context reviewer reads each session draft; the stub finds nothing.
+  if (opts.step === 'review') return { text: 'VERDICT: CLEAN', usage: null, model: 'sonnet' };
   const text = texts.shift() ?? '';
   return { text: JSON.stringify({ answers: [{ id: 'q1', text, company_fact: FACT, tie: TIE }] }), usage: null, model: 'sonnet' };
 };
@@ -51,7 +53,7 @@ test('M-002-S39 normal: a why-us box is drafted at 100-150 words with no limit a
     assert.ok(n >= 100 && n <= 150, `${n} words`);
     assert.ok(!r.read().unknown.includes(WHY));
     assert.ok(r.read().session.fields.includes(WHY));
-    assert.deepEqual(calls, ['write']);
+    assert.deepEqual(calls, ['write', 'review']);
   } finally {
     r.cleanup();
   }
@@ -68,17 +70,29 @@ test('M-002-S39 normal: a why-us box is drafted at 100-150 words with no limit a
 });
 
 // M-002-S40
-test('M-002-S40 error: no personal tie, a flagged draft and a cap with 1 call left each exit 4 with no draft text in the plan', async () => {
+// The personal tie is optional (checkAnswer): a student with none on file still gets a why-us draft, built from the
+// company fact and a resume contribution, and nothing about a tie is invented.
+test('M-002-S40 a why-us with no personal tie on file is drafted without one', async () => {
   const noTie = setup({ selector: '#why', label: WHY, type: 'textarea' }, false);
   try {
     const calls = [];
-    assert.equal(await noTie.run(draft, { headless: runner([answer(75)], calls), usageCapStatus: cap(0) }), 4);
-    assert.equal(noTie.read().fields.find((f) => f.selector === '#why').value, undefined);
-    assert.ok(noTie.read().unknown.includes(WHY));
-    assert.deepEqual(calls, [], 'a why-us with no tie makes no call');
+    const text = `${COMPANY} builds ${FACT}. I would bring the Python scheduling tool work I did for 3 teams to your dispatch team. ${words(80)}.`;
+    const tieless = async (opts) => {
+      calls.push(opts.step);
+      if (opts.step === 'review') return { text: 'VERDICT: CLEAN', usage: null, model: 'sonnet' };
+      return { text: JSON.stringify({ answers: [{ id: 'q1', text, company_fact: FACT, tie: '' }] }), usage: null, model: 'sonnet' };
+    };
+    assert.equal(await noTie.run(draft, { headless: tieless, usageCapStatus: cap(0) }), 0, noTie.lines.join('\n'));
+    const field = noTie.read().fields.find((f) => f.selector === '#why');
+    assert.equal(field.source, 'drafted');
+    assert.ok(!noTie.read().unknown.includes(WHY));
+    assert.deepEqual(calls, ['write', 'review']);
   } finally {
     noTie.cleanup();
   }
+});
+
+test('M-002-S40 error: a flagged draft and a cap with 1 call left each exit 4 with no draft text in the plan', async () => {
   const flagged = setup({ selector: '#why', label: WHY, type: 'textarea' });
   try {
     assert.equal(await flagged.run(draft, { headless: runner(['Too short.', 'Still short.'], []), usageCapStatus: cap(0) }), 4);

@@ -184,7 +184,10 @@ seed_employers:
   - name: "Brunswick"
     careers_url: https://jobs.ashbyhq.com/brunswick
   - name: "Amazon"
-    careers_url: https://www.amazon.jobs
+    careers_url: https://www.amazon.jobs/en/
+    provider: amazon
+    amazon:
+      loc_query: "USA"
   - name: "Walmart"
     careers_url: https://careers.walmart.com
     watch_only: true

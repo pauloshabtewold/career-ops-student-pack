@@ -110,6 +110,10 @@ export function buildPlist({ nodePath, root, time, agent = 'claude', agentPath =
     '    <key>Minute</key>',
     `    <integer>${t.minute}</integer>`,
     '  </dict>',
+    // launchd skips a calendar slot the Mac slept or was off through; RunAtLoad runs the job at the next login instead.
+    // scheduled.mjs returns at once when a daily run already finished ok today, so a load the same day does no second run.
+    '  <key>RunAtLoad</key>',
+    '  <true/>',
     '  <key>StandardOutPath</key>',
     `  <string>${xml(posix.join(logs, 'student-daily.out.log'))}</string>`,
     '  <key>StandardErrorPath</key>',
@@ -139,8 +143,9 @@ export function buildTaskScript({ nodePath, root, time, agent = 'claude', agentP
   ].join('\n');
 }
 
-// The hourly fresh-scan job: same node and folder as the daily job, every hour, no agent flags (the scan uses no model).
-export function buildFreshPlist({ nodePath, root }) {
+// The hourly fresh-scan job: same node and folder as the daily job, every hour. The scan uses no model, but the hourly
+// triage after it does, so the agent path found at install goes in as on the daily job (launchd's PATH is bare).
+export function buildFreshPlist({ nodePath, root, agent = 'claude', agentPath = null }) {
   const logs = posix.join(root, 'data', 'logs');
   const scheduled = posix.join(root, 'student', 'scripts', 'scheduled.mjs');
   return [
@@ -157,11 +162,14 @@ export function buildFreshPlist({ nodePath, root }) {
     '    <string>--fresh</string>',
     '    <string>--log-file</string>',
     `    <string>${xml(posix.join(logs, 'student-fresh.log'))}</string>`,
+    ...(agentPath ? ['    <string>--agent</string>', `    <string>${agent}</string>`, '    <string>--agent-path</string>', `    <string>${xml(agentPath)}</string>`] : []),
     '  </array>',
     '  <key>WorkingDirectory</key>',
     `  <string>${xml(root)}</string>`,
     '  <key>StartInterval</key>',
     `  <integer>${FRESH_INTERVAL_S}</integer>`,
+    '  <key>RunAtLoad</key>',
+    '  <true/>',
     '  <key>StandardOutPath</key>',
     `  <string>${xml(posix.join(logs, 'student-fresh.out.log'))}</string>`,
     '  <key>StandardErrorPath</key>',
@@ -181,12 +189,13 @@ export const HOURLY_CREATED = 'HOURLY_TASK_CREATED';
 // Windows task script for the hourly fresh scan. The node command goes into a short data\fresh-scan.cmd wrapper, so /TR
 // stays under schtasks' 261-character limit on a long OneDrive path; --% hands /TR to schtasks verbatim so the quotes
 // survive Windows PowerShell's argument passing. Set-ScheduledTask then gives it the daily task's battery settings.
-export function buildFreshTaskScript({ nodePath, root }) {
+export function buildFreshTaskScript({ nodePath, root, agent = 'claude', agentPath = null }) {
   const logs = win32.join(root, 'data', 'logs');
   const scheduled = win32.join(root, 'student', 'scripts', 'scheduled.mjs');
   const wrapper = win32.join(root, 'data', 'fresh-scan.cmd');
   // In a .cmd file a percent sign starts a variable, so a literal one is doubled.
-  const cmdLine = `@"${nodePath}" "${scheduled}" --fresh --log-file "${win32.join(logs, 'student-fresh.log')}"`.replace(/%/g, '%%');
+  const agentArg = agentPath ? ` --agent ${agent} --agent-path "${agentPath}"` : '';
+  const cmdLine = `@"${nodePath}" "${scheduled}" --fresh --log-file "${win32.join(logs, 'student-fresh.log')}"${agentArg}`.replace(/%/g, '%%');
   const tr = `\\"${wrapper}\\"`;
   if (tr.length > TR_MAX) throw new Error(`the hourly task command is ${tr.length} characters, over the ${TR_MAX} schtasks allows; move career-ops to a shorter folder path`);
   return [
@@ -290,7 +299,7 @@ function macCommand(command, { nodePath, root, time, dryRun, agent, agentPath, a
     const xmlText = buildPlist({ nodePath, root, time, agent, agentPath });
     for (const line of triageNotes({ automation, agent, agentPath })) console.log(line);
     const fresh = freshPlistPath();
-    const freshXml = buildFreshPlist({ nodePath, root });
+    const freshXml = buildFreshPlist({ nodePath, root, agent, agentPath });
     if (dryRun) {
       console.log(xmlText);
       console.log(freshXml);
@@ -336,7 +345,7 @@ function winCommand(command, { nodePath, root, time, dryRun, agent, agentPath, a
     let freshScript = null;
     let freshRefusal = '';
     try {
-      freshScript = buildFreshTaskScript({ nodePath, root });
+      freshScript = buildFreshTaskScript({ nodePath, root, agent, agentPath });
     } catch (err) {
       freshRefusal = err.message;
     }

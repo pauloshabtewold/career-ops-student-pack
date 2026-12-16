@@ -125,8 +125,9 @@ test('review 4: the digest carries every after-apply set/stale line and the whol
     assert.equal(out.status, 0, out.stderr);
     const digest = readFileSync(join(s.data, 'digest', 'student-2026-10-27.md'), 'utf8');
     assert.match(digest, /- after-apply: .*reminder: Other Co OA due 2026-10-30 \(3 days left\)|- after-apply: ok \(reminder: Other Co OA due 2026-10-30/);
-    assert.match(digest, /stale: Example Robotics, Data Intern closed as Discarded \(Applied 87 days\)/);
-    assert.match(digest, /set: #1 Discarded/);
+    // PD-014: a stale Applied row closes as Rejected (ghosted).
+    assert.match(digest, /stale: Example Robotics, Data Intern closed as Rejected, ghosted \(Applied 87 days\)/);
+    assert.match(digest, /set: #1 Rejected/);
     for (const part of ['Metrics notice: once a day', 'No names, companies, job titles, links', 'metrics.mjs off` or CAREER_OPS_METRICS=off', 'Sending starts on the next run.']) assert.ok(digest.includes(part), `${part}\n${digest}`);
     assert.ok(existsSync(join(s.data, 'metrics', 'notice-shown')));
     assert.equal(existsSync(join(s.data, 'metrics', 'last-sent')), false, 'nothing is sent on the run that shows the notice');

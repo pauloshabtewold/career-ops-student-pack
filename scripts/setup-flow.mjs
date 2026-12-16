@@ -9,8 +9,18 @@
 // with the Next/Type/Why block.
 // A sign-in the student skipped (interview Part A allows "skip" for each; recorded as skipped in
 // data/interview-answers.json, or later with --skip-signin) counts as settled, so setup can still complete.
+// Once the schedule step is done it asks, once, for the class timetable; --classes "Mon Wed 10:00-11:15; Tue Thu 1-2:30pm"
+// seeds after_apply.interview_days, interview_hours and oa_hours around it (lib/shared/after-apply.mjs
+// scheduleFromClasses), only for the keys config/student.yml does not set yet.
+// Once the schedule is installed it also asks, once, whether the student wants phone alerts (optional): --push-url
+// https://ntfy.sh/<topic> puts the URL in .env as CAREER_OPS_PUSH_URL (never in config/student.yml, which names only the
+// variable) and turns outreach.ping to push, so OA and invite alerts, failed runs and a daily run missing for 30 hours
+// reach the phone as counts only.
+// The schedule step depends only on install and interview, never on the browser extension, sign-ins or resume check.
+// Once a job is installed it offers once, default no, to turn on mailbox.schedule; --mailbox-schedule on|off records the
+// answer, and mail is never read by the schedule without that on.
 // Usage: setup-flow.mjs [--browser-ready] [--signed-in LinkedIn,Gmail,Handshake] [--skip-signin Handshake] [--slot-cmd CMD]
-//        [--root R] [--data-dir D] [--today D]
+//        [--classes "TIMETABLE"] [--push-url https://...] [--mailbox-schedule on|off] [--root R] [--data-dir D] [--today D]
 // Exit 0 always; the block says what is next.
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -23,11 +33,14 @@ import { loadStudentConfig, writeConfigKey } from '../lib/config.mjs';
 import { isOn, readOverrides } from '../lib/levers.mjs';
 import { SIGN_IN_SITES, guidedFooter, nextStep } from '../lib/next-step.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
-import { matchQuestion, normalize, readProfileAnswers } from '../lib/profile-answers.mjs';
+import { cvAnswers, matchQuestion, normalize, readProfileAnswers } from '../lib/profile-answers.mjs';
 import { bankFromCv } from '../lib/shared/bullet-bank.mjs';
 import { fillCheck } from '../lib/shared/fill-check.mjs';
 import { append, zeroRow } from '../lib/usage-ledger.mjs';
 import { LINKEDIN_ACK_LINE, ackGiven } from '../lib/shared/linkedin-guard.mjs';
+import { scheduleFromClasses } from '../lib/shared/after-apply.mjs';
+import { pushSetUp } from '../lib/outreach-ping.mjs';
+import * as yaml from 'js-yaml';
 
 export const STATE_FILE = 'setup-state.json';
 export const CACHE_FILE = '.profile-cache.json';
@@ -126,7 +139,186 @@ function skippedInInterview(dataDir) {
   }
 }
 
+// Whether the interview recorded an automation choice (data/interview-answers.json automation). A student who never
+// answered still has the shipped 'manual' default, which runs no daily finding at all.
+function interviewChoseAutomation(dataDir) {
+  return Boolean(interviewAnswers(dataDir).automation);
+}
+
+// data/interview-answers.json, or {} when it is missing or unreadable.
+function interviewAnswers(dataDir) {
+  try {
+    return JSON.parse(readFileSync(join(dataDir, 'interview-answers.json'), 'utf8')) ?? {};
+  } catch {
+    return {};
+  }
+}
+
+// The finding gates a student may leave closed: each keeps one source of new postings off until the student opens it.
+export const FINDING_GATES = Object.freeze([
+  { name: 'Gmail alert reading', closed: (c) => c?.mailbox?.schedule !== 'on', how: 'say "settings" and set mailbox.schedule to on' },
+  { name: 'LinkedIn job search', closed: (c) => !ackGiven(c?.outreach?.linkedin_risk_ack), how: 'read the LinkedIn risk notice and acknowledge it (node student/scripts/linkedin-guard.mjs ack)' },
+]);
+
+/**
+ * findingGatesAsk({ config, root, today, say }) -> whether it asked. One question naming each closed gate and how to open
+ * it, then finding_gates_asked=<today>; nothing when every gate is open or the question was asked before. It never
+ * opens a gate: that stays the student's answer.
+ */
+export function findingGatesAsk({ config, root, today, say, except = [] }) {
+  const closed = FINDING_GATES.filter((g) => g.closed(config) && !except.includes(g.name));
+  if (!config || !closed.length || config.finding_gates_asked) return false;
+  say(`setup: ${closed.length} way(s) of finding jobs are off. Open any? ${closed.map((g) => `${g.name}: ${g.how}`).join('; ')}. I ask this once.`);
+  writeConfigKey({ root }, 'finding_gates_asked', today);
+  return true;
+}
+
+/**
+ * mailboxAsk({ config, root, dataDir, today, say }) -> whether it offered. One plain offer, default no, to turn on
+ * mailbox.schedule so the scheduled runs read job-alert mail, then mailbox_schedule_asked=<today>; nothing when it is
+ * already on or was offered before, when the mail path is not the connector (saveMailboxSchedule would refuse a yes), or
+ * when the interview already recorded an inbox_schedule answer (data/interview-answers.json). It never turns the
+ * schedule on: only the student's answer (--mailbox-schedule on) does.
+ */
+export function mailboxAsk({ config, root, dataDir, today, say }) {
+  if (!config || config.mailbox?.schedule === 'on' || config.mailbox_schedule_asked) return false;
+  if ((config.mailbox?.backend ?? 'connector') !== 'connector') return false;
+  if (dataDir && interviewAnswers(dataDir).inbox_schedule !== undefined) return false;
+  say('setup: read your job-alert mail on a schedule? Off unless you say yes; with it on, the daily and hourly runs read job-alert emails in your Gmail with read-only tools and add those jobs to your queue. Type: node student/scripts/setup-flow.mjs --mailbox-schedule on (or off to keep it off)');
+  writeConfigKey({ root }, 'mailbox_schedule_asked', today);
+  return true;
+}
+
+/**
+ * saveMailboxSchedule({ root, config, value, today, say }) -> true when saved. Records the student's answer to the
+ * mailbox offer: off keeps mail unread by the schedule; on is refused while automation is manual or the mail path is
+ * not the connector, the same conditions as inboxSchedule in interview/apply-answers.mjs.
+ */
+export function saveMailboxSchedule({ root, config, value, today, say }) {
+  const v = String(value ?? '').trim().toLowerCase();
+  if (v !== 'on' && v !== 'off') {
+    say('setup: --mailbox-schedule takes on or off; nothing saved');
+    return false;
+  }
+  if (v === 'on' && (config.automation ?? 'manual') === 'manual') {
+    say('setup: mailbox.schedule stays off: automation is manual, so nothing would start the scheduled mail read');
+    return false;
+  }
+  if (v === 'on' && (config.mailbox?.backend ?? 'connector') !== 'connector') {
+    say(`setup: mailbox.schedule stays off: the mail path is ${config.mailbox.backend} and the scheduled read uses the Gmail connector`);
+    return false;
+  }
+  writeConfigKey({ root }, 'mailbox.schedule', v);
+  writeConfigKey({ root }, 'mailbox_schedule_asked', today);
+  say(v === 'on' ? 'setup: mailbox.schedule is on: the scheduled runs read job-alert mail with Gmail read tools only (the hourly read also waits for the Gmail read check)' : 'setup: mailbox.schedule is off: the schedule never reads your mail; say "check my inbox" in a session to read it');
+  return true;
+}
+
 // Default steps. Imported on use so session-start, which reads only the state helpers, loads none of them.
+/**
+ * schoolAsk({ config, root, state, today, say }) -> whether it asked. One optional question for the alumni lane of the
+ * LinkedIn contact search, proposing the school cv.md's Education names, then state.school_asked=<today> (setup-state.json),
+ * so a skip is never asked again. Nothing when outreach.school is set or the question was asked before. The answer is
+ * saved with settings.mjs set school; nothing is written here but the asked date.
+ */
+export function schoolAsk({ config, root, state, today, say }) {
+  if (!config || String(config.outreach?.school ?? '').trim() || state.school_asked) return false;
+  const proposed = cvAnswers(root).school ?? '';
+  say(`setup: school for alumni search, optional: say it or skip${proposed ? ` (your resume names ${proposed})` : ''}. Type: node student/scripts/settings.mjs set school "<school>"`);
+  state.school_asked = today;
+  return true;
+}
+
+// The after_apply keys the student's own config/student.yml sets (a default never counts as set).
+function ownAfterApply(root) {
+  try {
+    const file = join(resolvePaths({ root }).configDir, 'student.yml');
+    const doc = existsSync(file) ? yaml.load(readFileSync(file, 'utf8')) : null;
+    return doc?.after_apply && typeof doc.after_apply === 'object' ? doc.after_apply : {};
+  } catch {
+    return {};
+  }
+}
+const CLASS_KEYS = ['interview_days', 'interview_hours', 'oa_hours'];
+
+/**
+ * seedClassSchedule({ root, text, say }) -> the keys written. Reads the timetable with scheduleFromClasses and writes each
+ * of after_apply.interview_days, interview_hours and oa_hours the student's config does not set yet; a key already set
+ * is kept (settings changes it).
+ */
+export function seedClassSchedule({ root, text, say }) {
+  const plan = scheduleFromClasses(text);
+  if (!plan) {
+    say('setup: no day with a class time found; write it like "Mon Wed 10:00-11:15; Tue Thu 1-2:30pm"');
+    return [];
+  }
+  const own = ownAfterApply(root);
+  const written = [];
+  for (const key of CLASS_KEYS) {
+    if (!plan[key] || own[key] !== undefined) continue;
+    writeConfigKey({ root }, `after_apply.${key}`, plan[key]);
+    written.push(`${key} ${plan[key].join(', ')}`);
+  }
+  say(written.length ? `setup: from your ${plan.classes} class time(s): ${written.join('; ')}` : 'setup: your interview and OA hours are already set, or no free window was found; nothing changed');
+  return written;
+}
+
+/**
+ * classScheduleAsk({ config, root, state, today, say }) -> whether it asked. One optional question for the class
+ * timetable, so interview slots and OA blocks avoid classes, then state.classes_asked=<today>; nothing when the student's
+ * config already sets interview_hours and oa_hours or the question was asked before.
+ */
+export function classScheduleAsk({ config, root, state, today, say }) {
+  if (!config || state.classes_asked) return false;
+  const own = ownAfterApply(root);
+  if (own.interview_hours !== undefined && own.oa_hours !== undefined) return false;
+  say('setup: when are your classes? Interview times and OA work blocks are then offered around them; optional, say them or skip. Type: node student/scripts/setup-flow.mjs --classes "Mon Wed 10:00-11:15; Tue Thu 1-2:30pm"');
+  state.classes_asked = today;
+  return true;
+}
+
+// The environment variable that holds the push URL, in the career-ops folder's .env (lib/outreach-ping.mjs reads it there
+// when the scheduled job's environment does not carry it).
+export const PUSH_ENV = 'CAREER_OPS_PUSH_URL';
+
+/**
+ * pushAsk({ config, state, today, say }) -> whether it asked. One optional question for a phone push URL once a schedule
+ * runs, then state.push_asked=<today>; nothing when push is already set up, automation is manual or it was asked before.
+ */
+export function pushAsk({ config, state, today, say }) {
+  if (!config || state.push_asked || pushSetUp(config) || config.automation === 'manual') return false;
+  say(`setup: phone alerts (optional): a short push when an online assessment or an interview invite arrives, a scheduled run fails, or no daily run has happened for 30 hours; it carries counts only, never a name or a company. Install the free ntfy app, subscribe to a topic name only you know, then type: node student/scripts/setup-flow.mjs --push-url https://ntfy.sh/<your-topic>. Or skip it and read the digest instead.`);
+  state.push_asked = today;
+  return true;
+}
+
+/**
+ * savePushUrl({ root, url, say }) -> true when saved. An https URL goes into <root>/.env as CAREER_OPS_PUSH_URL (an
+ * existing line is replaced, other lines kept); config/student.yml gets only the variable's name
+ * (outreach.ping_push_url_env) and outreach.ping: push. Anything else is refused with a line.
+ */
+export function savePushUrl({ root, url, say }) {
+  const text = String(url ?? '').trim();
+  let ok = false;
+  try {
+    ok = new URL(text).protocol === 'https:' && !/\s/.test(text);
+  } catch {
+    ok = false;
+  }
+  if (!ok) {
+    say('setup: the push URL must be one https address, such as https://ntfy.sh/<your-topic>; nothing saved');
+    return false;
+  }
+  const envFile = join(root, '.env');
+  const before = (existsSync(envFile) ? readFileSync(envFile, 'utf8') : '').replace(/\s+$/, '');
+  const kept = before ? before.split('\n').filter((l) => !new RegExp(`^\\s*(?:export\\s+)?${PUSH_ENV}\\s*=`).test(l)) : [];
+  writeFileSync(envFile, `${[...kept, `${PUSH_ENV}=${text}`].join('\n')}\n`, { mode: 0o600 });
+  writeConfigKey({ root }, 'outreach.ping_push_url_env', PUSH_ENV);
+  writeConfigKey({ root }, 'outreach.ping', 'push');
+  say(`setup: phone alerts on; the URL is in .env as ${PUSH_ENV} (config/student.yml names only the variable), and every push carries counts only`);
+  return true;
+}
+
 function defaultDeps({ paths, config }) {
   return {
     buildResume: async ({ cvFile, outDir }) => (await import('./build-resume.mjs')).buildResume({ root: paths.root, cvFile, outDir, config }),
@@ -197,6 +389,10 @@ export async function setupFlow({ paths: given, flags = {}, today, deps = {} }) 
     writeConfigKey({ root: paths.root }, 'browser.slot_cmd', slot);
     say('setup: browser slot command saved to config/student.yml');
   }
+  if (config && String(flags.classes ?? '').trim()) seedClassSchedule({ root: paths.root, text: flags.classes, say });
+  if (config && String(flags.pushUrl ?? '').trim() && savePushUrl({ root: paths.root, url: flags.pushUrl, say })) config = await loadStudentConfig({ root: paths.root });
+  else if (!config && String(flags.pushUrl ?? '').trim()) say('setup: the push URL was not saved: config/student.yml does not exist yet; finish setup, then run it again with --push-url');
+  if (config && String(flags.mailboxSchedule ?? '').trim() && saveMailboxSchedule({ root: paths.root, config, value: flags.mailboxSchedule, today, say })) config = await loadStudentConfig({ root: paths.root });
 
   // New pack permissions merge into an existing .claude/settings.local.json, keeping every entry the student has there
   // (setup.mjs writes a missing file).
@@ -247,27 +443,45 @@ export async function setupFlow({ paths: given, flags = {}, today, deps = {} }) 
     // Sign-ins are the student's, in their own Chrome: recorded from --signed-in (or skipped), never attempted.
     ['signins', async () => SIGN_IN_SITES.every((s) => settled(state.signins[s]))],
     ['schedule', async () => {
+      // Discovery reads public boards with zero model calls, so a student who never chose gets it instead of nothing;
+      // an explicit interview answer (manual included) is never changed.
+      if (config && config.automation === 'manual' && !interviewChoseAutomation(paths.dataDir)) {
+        writeConfigKey({ root: paths.root }, 'automation', 'scheduled-discovery');
+        config = { ...config, automation: 'scheduled-discovery' };
+        say('setup: automation set to scheduled-discovery (daily job finding, no model calls); say "automation manual" to turn it off');
+      }
       const res = await d.schedule({ root: paths.root });
       if (res?.code !== 0) {
         // A manual student installs no job (interview Part D step 3), so a missing job is the expected end state; without
         // this, setup never completes and every session start repeats the SETUP line.
         if (config?.automation !== 'manual') return false;
         say('setup: automation is manual, so no schedule is installed; runs happen when you ask in a session');
+        classScheduleAsk({ config, root: paths.root, state, today, say });
         return true;
       }
       const reach = await recordChromeReach(paths.root);
       if (reach) say(reach);
+      // The Gmail gate has its own offer, so the finding-gates question names only the others.
+      mailboxAsk({ config, root: paths.root, dataDir: paths.dataDir, today, say });
+      findingGatesAsk({ config, root: paths.root, today, say, except: ['Gmail alert reading'] });
+      schoolAsk({ config, root: paths.root, state, today, say });
+      classScheduleAsk({ config, root: paths.root, state, today, say });
+      pushAsk({ config, state, today, say });
       return true;
     }],
   ];
-  // Steps after the first one not done are not re-run; they keep the result saved by an earlier run.
+  // Steps after the first one not done are not re-run; they keep the result saved by an earlier run. The schedule step
+  // is its own: zero-model discovery needs no browser, sign-in or resume, so it runs once install and interview are done,
+  // whatever the steps before it returned, and its result stops nothing.
+  const ownNeeds = { schedule: ['installed', 'interview'] };
   let stopped = false;
   for (const [name, run] of steps) {
     if (name !== 'signins') state[name] = Boolean(state[name]);
-    if (stopped) continue;
+    const needs = ownNeeds[name];
+    if (needs ? !needs.every((n) => state[n]) : stopped) continue;
     const done = await run();
     if (name !== 'signins') state[name] = done;
-    stopped = !done;
+    if (!needs) stopped = !done;
   }
   writeState(paths.dataDir, state);
 
@@ -288,7 +502,7 @@ export async function setupFlow({ paths: given, flags = {}, today, deps = {} }) 
 }
 
 async function main() {
-  const { flags } = parseArgs(process.argv.slice(2), { flags: { 'browser-ready': 'boolean', 'signed-in': 'string', 'skip-signin': 'string', 'slot-cmd': 'string' } });
+  const { flags } = parseArgs(process.argv.slice(2), { flags: { 'browser-ready': 'boolean', 'signed-in': 'string', 'skip-signin': 'string', 'slot-cmd': 'string', classes: 'string', 'push-url': 'string', 'mailbox-schedule': 'string' } });
   const paths = resolvePaths({ root: flags.root, dataDir: flags.dataDir });
   const today = createClock({ today: flags.today }).today();
   await setupFlow({ paths, flags, today });

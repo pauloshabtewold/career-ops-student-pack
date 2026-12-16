@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { buildReviewPrompt, callReviewer } from '../../scripts/review-app.mjs';
+import { buildReviewPrompt, callReviewer, runReview } from '../../scripts/review-app.mjs';
 import { makeRoot, runScript, PACK_ROOT } from '../helpers/script-harness.mjs';
 
 const INPUT = { cv: 'CV-MARKER Sam Example built Example Project 1.', posting: 'POSTING-MARKER data analyst intern', resume: 'RESUME-MARKER Built Example Project 1', cover: 'COVER-MARKER I enjoy data', answers: 'ANSWERS-MARKER led onboarding' };
@@ -167,4 +167,12 @@ test('M-002-S9 normal: a premium run passes --model sonnet (never opus) and call
   const calls = [];
   callReviewer({ agent: 'claude', agentPath: '/bin/claude', prompt: 'P', premium: true, packRoot: PACK_ROOT, runner: (cmd, argv, opts) => (calls.push({ argv, opts }), 'VERDICT: CLEAN'), platform: 'linux' });
   assert.equal(calls[0].argv[calls[0].argv.indexOf('--model') + 1], 'sonnet');
+});
+
+test('runReview with an injected runner needs no installed agent; without one a missing agent is an error', async () => {
+  const paths = { packRoot: '/tmp', dataDir: '/tmp' };
+  const none = () => null;
+  const ok = await runReview({ cv: 'x', posting: 'y', paths, deps: { resolveAgentPath: none, headless: async () => ({ text: 'VERDICT: CLEAN' }) } });
+  assert.equal(ok.verdict, 'CLEAN');
+  await assert.rejects(runReview({ cv: 'x', posting: 'y', paths, deps: { resolveAgentPath: none } }), /claude was not found/);
 });

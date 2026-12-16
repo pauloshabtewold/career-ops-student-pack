@@ -26,7 +26,7 @@ function setup(config = '') {
 }
 async function run(r, argv, deps = {}) {
   const lines = [];
-  const code = await main([...argv, '--root', r.root, '--data-dir', r.data, '--today', '2026-12-03'], { say: (l) => lines.push(l), nowFn: () => new Date('2026-12-03T15:00:00Z'), ...deps });
+  const code = await main([...argv, '--root', r.root, '--data-dir', r.data, '--today', '2026-12-03'], { say: (l) => lines.push(l), nowFn: () => new Date('2026-12-03T15:00:00Z'), verify: false, ...deps });
   return { code, out: lines.join('\n') };
 }
 function writeInput(r, list) {

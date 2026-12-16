@@ -53,7 +53,9 @@ test('M-007-fix2-N2-1g a row with no job text is kept out as "no job text" with 
     assert.deepEqual(readBatch(dataDir, res.ids[0]).items.map((i) => i.link), [WITH]);
     assert.ok(said.some((l) => l.includes('Example Labs') && /flagged: no job text/.test(l)), said.join('\n'));
     assert.equal(built.length, 1, 'only the row with job text was rendered');
-    assert.deepEqual(steps, ['review'], 'a CV with no bank bullets gets no tailoring call; the default reviewer reads the one batched row');
+    assert.deepEqual(steps.filter((s) => s !== 'cover'), ['review'], 'a CV with no bank bullets gets no tailoring call; the default reviewer reads the one batched row');
+    // With no form read, the batched row still gets its own letter call (and at most one repair).
+    assert.ok(steps.filter((s) => s === 'cover').length <= 2, steps.join(','));
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

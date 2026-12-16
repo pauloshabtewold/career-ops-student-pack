@@ -6,7 +6,7 @@
 // lists and orders work and gates LinkedIn page reads: it never clicks, fills, submits or sends. Each item names the
 // gate that does the work (modes/run.md, modes/browser-queue.md). A LinkedIn read spends its budget at begin, before the
 // page opens, and done ingests only a page captured under a live single-use token.
-// Usage: browser-queue.mjs list [--json] | begin <item-id> | done <item-id> --token T --page FILE | script
+// Usage: browser-queue.mjs list [--json] | begin <item-id> | done <item-id> --token T --page FILE | script [jobs]
 //        [--root R] [--data-dir D] [--today YYYY-MM-DD]
 // Exit 0 ok, 2 usage, 3 refused, 4 wait (a budget limit; the line names the earliest time).
 import { createHash, randomBytes } from 'node:crypto';
@@ -28,13 +28,16 @@ import { parsePipeline } from '../lib/pipeline-md.mjs';
 import { readTsv } from '../lib/tsv.mjs';
 import { NOTHING_WAITING, TOKEN_TTL_MS, linkedinAction, listableSkip, orderItems, renderQueue } from '../lib/shared/browser-queue.mjs';
 import { ackGiven, guardMode, guardRefusal } from '../lib/shared/linkedin-guard.mjs';
-import { CAPTURE_SCRIPT, parseCapture, readOutputFromCapture } from '../lib/shared/page-capture.mjs';
+import { CAPTURE_SCRIPT, LINKEDIN_JOBS_CAPTURE_SCRIPT, parseCapture, readOutputFromCapture } from '../lib/shared/page-capture.mjs';
 import { formUrlOf } from '../lib/shared/form-url.mjs';
 import { blockedApply, blockedWaitingLine, linkKey, submittedLinks, unsubmittedApply } from './autopilot.mjs';
 import { CEILINGS, approvedItem, evaluate } from './budget.mjs';
-import { dueCompanies, peopleSearchUrl } from './contact-search.mjs';
+import { companyIdFor, dueCompanies, outreachSchool } from './contact-search.mjs';
+import { laneSearch } from '../lib/shared/outreach-plan.mjs';
 import { FOUND_FILE, loadQueue } from './outreach-day.mjs';
-import { flaggedRows, rowId } from './flagged.mjs';
+import { EXPIRE_DAYS, LAST_CHANCE_DAYS, flaggedRows, pendingLookupRows, rowId } from './flagged.mjs';
+import { likelyGhost } from '../lib/shared/job-rank.mjs';
+import { earlyPart, freshnessPart, likelihood } from '../lib/shared/likelihood.mjs';
 import { replyQuery } from './reply-watch.mjs';
 
 export const EXIT = Object.freeze({ ok: 0, usage: 2, refused: 3, wait: 4 });
@@ -142,22 +145,78 @@ function formRows(dataDir) {
 const linkedinInUse = (config, rows) => Boolean(String(config.outreach?.linkedin_risk_ack ?? '').trim()) || rows.some((r) => String(r.action).startsWith('linkedin.'));
 
 // Flagged rows listed per run: each one is a careers-page lookup or a page read, so a session works a few at a time and
-// the rest wait for the next session (or expire to Skipped after 14 days, scripts/flagged.mjs).
+// the rest wait for the next session (or expire to Skipped after 14 days, scripts/flagged.mjs). Five, the number the
+// mode works in a session (modes/browser-queue.md), best first by the zero-model rank (flaggedRank), and among rows of
+// one rank nearest expiry first: the oldest flagged= day is the next row lost to Skipped.
 export const FLAGGED_MAX = 5;
+
+const DAY_MS = 86400000;
+const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
+/**
+ * flaggedRank(row, today) -> the zero-model rank of a Flagged row (it has no triage fit): the shared likelihood over the
+ * parts known without a model call, early-career wording and freshness (age from posted=, reposts, a likely ghost), the
+ * same parts and weights rank-queue uses. The aggregator cut is left out: nearly every Flagged row is on an aggregator
+ * or has no URL, which is why it waits for its employer posting. 0 when none is known.
+ */
+export function flaggedRank(row, today) {
+  const posted = row.notes.get('posted') ?? '';
+  const ageDays = ISO_DAY.test(posted) && ISO_DAY.test(today ?? '') ? Math.max(0, Math.round((Date.parse(`${today}T00:00:00Z`) - Date.parse(`${posted}T00:00:00Z`)) / DAY_MS)) : null;
+  const reposts = Number(row.notes.get('reposts')) || 0;
+  return likelihood({ early: earlyPart({ title: row.title }), freshness: freshnessPart({ ageDays, reposts, ghost: likelyGhost({ reposts, ageDays }) }) }).value ?? 0;
+}
+// The row nearest expiry (the oldest flagged= day) in its last LAST_CHANCE_DAYS days before it goes to Skipped, which
+// keeps the last of the FLAGGED_MAX slots when the rank left it out: ranks rarely tie, so the nearest-expiry tie-break
+// alone would let a lower-ranked row expire without ever being shown.
+function lastChanceRow(rows, today) {
+  if (!ISO_DAY.test(today ?? '')) return null;
+  const age = (day) => Math.floor((Date.parse(`${today}T00:00:00Z`) - Date.parse(`${day}T00:00:00Z`)) / DAY_MS);
+  const days = rows.map((x) => ({ x, day: x.row.notes.get('flagged') ?? '' })).filter(({ day }) => ISO_DAY.test(day) && age(day) >= EXPIRE_DAYS - LAST_CHANCE_DAYS && age(day) <= EXPIRE_DAYS);
+  return days.sort((a, b) => a.day.localeCompare(b.day))[0]?.x ?? null;
+}
 
 // The command names the row by its id (flagged.mjs rowId), never by its URL: that URL came from alert mail or an
 // aggregator and does not go into a command line. The employer URL and the reason go in single quotes.
 const flaggedGate = (id) => `find this posting on the employer's own careers page, or read the page once through the read gate (modes/browser-queue.md, Flagged rows); then node student/scripts/flagged.mjs resolve --id ${id} --employer-url '<employer posting URL>', or node student/scripts/flagged.mjs drop --id ${id} --reason '<why>'`;
 
-// Up to FLAGGED_MAX 'flagged:' items, oldest rows first (the order they sit in the Flagged section).
-export function flaggedItems(dataDir) {
+// Up to FLAGGED_MAX 'flagged:' items, highest flaggedRank first; a tie goes nearest expiry first: the oldest flagged= day
+// first (a row with no day has its 14 days start at the next expire run, so it sorts last).
+export function flaggedItems(dataDir, today = new Date().toISOString().slice(0, 10)) {
   const file = join(dataDir, 'pipeline.md');
   if (!existsSync(file)) return [];
-  return flaggedRows(parsePipeline(readFileSync(file, 'utf8'))).slice(0, FLAGGED_MAX).map(({ row }) => ({
+  const day = ({ row }) => row.notes.get('flagged') ?? '';
+  const rank = new Map();
+  const rankOf = (x) => {
+    if (!rank.has(x)) rank.set(x, flaggedRank(x.row, today));
+    return rank.get(x);
+  };
+  const rows = flaggedRows(parsePipeline(readFileSync(file, 'utf8'))).sort((a, b) => rankOf(b) - rankOf(a) || (!day(a) - !day(b)) || day(a).localeCompare(day(b)));
+  const shown = rows.slice(0, FLAGGED_MAX);
+  const last = lastChanceRow(rows, today);
+  if (last && shown.length === FLAGGED_MAX && !shown.includes(last)) shown[FLAGGED_MAX - 1] = last;
+  return shown.map(({ row }) => ({
     id: `flagged:${rowId(row)}`,
     kind: 'read',
     target: `flagged: ${row.company} | ${row.title} (${row.notes.get('flag') ?? 'needs-url'}) ${row.url}`,
     gate: flaggedGate(rowId(row)),
+  }));
+}
+
+// Pending job-alert rows still waiting for their employer posting (flagged.mjs pendingLookupRows), listed per run beside
+// the Flagged rows: the daily lookup missed them, and each expires to Skipped 14 days after its flagged= day. Nearest
+// expiry first (the oldest flagged= day; a row with no day yet sorts last).
+export const ALERT_WAITING_MAX = 3;
+const alertGate = (id) => `find this posting on the employer's own careers page (modes/browser-queue.md, Flagged rows; a job alert names no link); then node student/scripts/flagged.mjs resolve --id ${id} --employer-url '<employer posting URL>', or node student/scripts/flagged.mjs drop --id ${id} --reason '<why>'`;
+
+export function waitingAlertItems(dataDir) {
+  const file = join(dataDir, 'pipeline.md');
+  if (!existsSync(file)) return [];
+  const day = ({ row }) => (ISO_DAY.test(row.notes.get('flagged') ?? '') ? row.notes.get('flagged') : '');
+  const rows = pendingLookupRows(parsePipeline(readFileSync(file, 'utf8'))).sort((a, b) => (!day(a) - !day(b)) || day(a).localeCompare(day(b)));
+  return rows.slice(0, ALERT_WAITING_MAX).map(({ row }) => ({
+    id: `alert:${rowId(row)}`,
+    kind: 'read',
+    target: `waiting alert: ${row.company} | ${row.title}${day({ row }) ? ` (waiting since ${day({ row })})` : ''}`,
+    gate: alertGate(rowId(row)),
   }));
 }
 
@@ -187,11 +246,14 @@ export async function collect({ paths, config, deps = {} }) {
     const { rows: found } = await readTsv(join(paths.dataDir, FOUND_FILE));
     const { rows: contactRows } = await readTsv(join(paths.dataDir, 'contacts.tsv'));
     const queue = deps.queue ?? (await loadQueue({ paths, config, today: deps.today, actionRows: rows, n: config.outreach?.warm_to ?? 50 }).catch(() => []));
+    // The lane search (university recruiter OR software engineer OR the school) with the company facet once its id is
+    // known, the same URL the scheduled contact search reads.
+    const school = outreachSchool(config, paths.root);
     for (const company of dueCompanies({ queue, found, contactRows, actionRows: rows, nowMs: now.getTime() })) {
-      items.push(linkedinItem({ id: `contacts:${company}`, kind: 'read', target: `contact search: ${company}`, url: peopleSearchUrl(company), args: { target: 'contact-search', company }, ctx, windowed: true }));
+      items.push(linkedinItem({ id: `contacts:${company}`, kind: 'read', target: `contact search: ${company}`, url: laneSearch(company, { school, companyId: companyIdFor(paths.dataDir, company) }), args: { target: 'contact-search', company }, ctx, windowed: true }));
     }
   }
-  items.push(...flaggedItems(paths.dataDir));
+  items.push(...flaggedItems(paths.dataDir, now.toISOString().slice(0, 10)), ...waitingAlertItems(paths.dataDir));
   for (const s of readSkips(paths)) {
     if (!s?.id || listed.has(s.id) || items.some((i) => i.id === s.id) || String(s.id).startsWith('form:') || !listableSkip(s)) continue;
     const id = String(s.id);
@@ -251,7 +313,8 @@ async function cmdBegin({ paths, config, positionals, deps, say }) {
   });
   say(`url: ${url}`);
   say(`token: ${token}`);
-  say('capture: run the output of browser-queue.mjs script in the page with javascript_tool and save the result to a file');
+  // A job-search page renders its cards as the list scrolls, so its capture script scrolls the list first.
+  say(`capture: run the output of browser-queue.mjs script${id === 'linkedin-fresh' ? ' jobs' : ''} in the page with javascript_tool and save the result to a file`);
   return EXIT.ok;
 }
 
@@ -306,12 +369,15 @@ async function cmdDone({ paths, config, positionals, flags, deps, say }) {
     say(`LinkedIn showed a ${res.state} page; LinkedIn work is ${res.mode}`);
     return EXIT.refused;
   }
-  say(`browser-queue: ${id} done (${Object.entries(res).filter(([k]) => !['mode', 'state'].includes(k)).map(([k, v]) => `${k} ${v}`).join(', ') || 'ok'})`);
+  // A job-search capture counts its cards, so a read that yields few is visible here.
+  const counted = capture.cards === undefined ? res : { ...res, cards: capture.cards };
+  say(`browser-queue: ${id} done (${Object.entries(counted).filter(([k]) => !['mode', 'state'].includes(k)).map(([k, v]) => `${k} ${v}`).join(', ') || 'ok'})`);
   return EXIT.ok;
 }
 
-async function cmdScript({ say }) {
-  say(CAPTURE_SCRIPT);
+// `script` prints the page capture script; `script jobs` the LinkedIn job-search one, which scrolls the results first.
+async function cmdScript({ positionals = [], say }) {
+  say(positionals[0] === 'jobs' ? LINKEDIN_JOBS_CAPTURE_SCRIPT : CAPTURE_SCRIPT);
   return EXIT.ok;
 }
 
@@ -326,7 +392,7 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     return EXIT.refused;
   }
   const { command, positionals: rest, flags } = parseArgs(argv, { flags: { token: 'string', page: 'string' } });
-  if (!Object.hasOwn(COMMANDS, command ?? '')) throw new UsageError('usage: browser-queue.mjs list [--json] | begin <item-id> | done <item-id> --token T --page FILE | script');
+  if (!Object.hasOwn(COMMANDS, command ?? '')) throw new UsageError('usage: browser-queue.mjs list [--json] | begin <item-id> | done <item-id> --token T --page FILE | script [jobs]');
   const paths = resolvePaths({ root: flags.root, dataDir: flags.dataDir });
   const config = await loadConfig(paths);
   return COMMANDS[command]({ paths, config, positionals: rest, flags, deps: { ...deps, ...(flags.today ? { today: flags.today } : {}) }, say });

@@ -88,8 +88,9 @@ test('freeFilters: last-cycle rows pass on any board; this-cycle and undated row
   ]));
   writeFileSync(join(data, 'applications.md'), TRACKER);
   const res = freeFilters({ config: {}, root, dataDir: data, today: TODAY, left: 100, levers: undefined });
-  assert.deepEqual(res.keep.map((r) => r.url), [`${LEVER}/1`, `${LEVER}/2`]);
-  assert.deepEqual(res.failLines.map((l) => l.split(' | ')[1]), [`${LEVER}/3`, `${LEVER}/4`]);
+  // freeFilters keeps pickOrder: equal dates go later file position first.
+  assert.deepEqual(res.keep.map((r) => r.url), [`${LEVER}/2`, `${LEVER}/1`]);
+  assert.deepEqual(res.failLines.map((l) => l.split(' | ')[1]), [`${LEVER}/4`, `${LEVER}/3`]);
   // The last-cycle Rejected row's own posting is still that application.
   writeFileSync(join(data, 'pipeline.md'), pipe([staged(`${GH}/101`, 'Data Intern')]));
   const same = freeFilters({ config: {}, root, dataDir: data, today: TODAY, left: 100, levers: undefined });

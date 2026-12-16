@@ -32,14 +32,15 @@ test('M-001-S2-gprg: with only short-call active it gets 80 to 90 percent and th
   for (const s of all.filter((x) => x !== 'short-call')) assert.ok(counts[s] > 20, `${s} still explored: ${counts[s]}`);
 });
 
-test('M-001-S3-gprg: at day 21 a style at 1 of 15 is dropped against a leader at 6 of 15; 4 of 15 stays; a tie keeps both', () => {
-  const r = narrowStyles({ stats: statsOf([{ exposed: 15, replied: 6 }, { exposed: 15, replied: 1 }, { exposed: 15, replied: 4 }, { exposed: 15, replied: 3 }]), active: all, all, days: 21 });
+// PD-013: a style is eligible for narrowing at 30 contacts (STYLE_MIN_CONTACTS).
+test('M-001-S3-gprg: at day 21 a style at 2 of 30 is dropped against a leader at 12 of 30; 9 of 30 stays; a tie keeps both', () => {
+  const r = narrowStyles({ stats: statsOf([{ exposed: 30, replied: 12 }, { exposed: 30, replied: 2 }, { exposed: 30, replied: 9 }, { exposed: 30, replied: 6 }]), active: all, all, days: 21 });
   assert.equal(r.metric, 'reply');
   assert.equal(r.leader, 'warm-direct');
   assert.ok(r.dropped.includes('short-call'));
   assert.ok(r.active.includes('warm-direct') && r.active.includes('long-rapport'));
   assert.ok(wilsonUpper(4, 15) >= 0.4 && wilsonUpper(1, 15) < 0.4);
-  const tie = narrowStyles({ stats: statsOf([{ exposed: 15, replied: 2 }, { exposed: 15, replied: 6 }, { exposed: 15, replied: 6 }, { exposed: 15, replied: 1 }]), active: all, all, days: 21 });
+  const tie = narrowStyles({ stats: statsOf([{ exposed: 30, replied: 4 }, { exposed: 30, replied: 12 }, { exposed: 30, replied: 12 }, { exposed: 30, replied: 2 }]), active: all, all, days: 21 });
   assert.equal(tie.leader, 'short-call', 'the earlier style in STYLE_IDS leads a tie');
   assert.ok(tie.active.includes('short-call') && tie.active.includes('long-rapport'));
   assert.deepEqual(tie.dropped, ['warm-direct', 'common-ground']);
@@ -61,44 +62,44 @@ test('M-001-S4-gprg: draftPrompt adds one style block after the templates for th
   assert.ok(!p.slice(at, p.indexOf('Drafts to write:')).includes('- id 2:'));
 });
 
-test('M-001-S5-gprg: narrowing waits before day 21 or before any style has 15 exposed contacts', () => {
-  const full = statsOf(all.map(() => ({ exposed: 15, replied: 3 })));
-  full['warm-direct'].replied = 9;
+test('M-001-S5-gprg: narrowing waits before day 21 or before any style has 30 exposed contacts', () => {
+  const full = statsOf(all.map(() => ({ exposed: 30, replied: 6 })));
+  full['warm-direct'].replied = 18;
   const early = narrowStyles({ stats: full, active: all, all, days: 20 });
   assert.deepEqual(early.active, [...all]);
   assert.equal(early.metric, null);
   assert.deepEqual(early.needs, Object.fromEntries(all.map((s) => [s, 0])));
   assert.equal(early.daysLeft, 1);
   assert.equal(narrowStyles({ stats: full, active: all, all, days: STYLE_MIN_DAYS }).metric, 'reply', 'day 21 narrows');
-  const thin = narrowStyles({ stats: statsOf([{ exposed: 14 }, { exposed: 10 }, { exposed: 5 }, { exposed: 0 }]), active: all, all, days: 21 });
+  const thin = narrowStyles({ stats: statsOf([{ exposed: 29 }, { exposed: 25 }, { exposed: 20 }, { exposed: 15 }]), active: all, all, days: 21 });
   assert.equal(thin.metric, null);
   assert.deepEqual(thin.active, [...all]);
   assert.deepEqual(thin.needs, { 'warm-direct': 1, 'short-call': 5, 'long-rapport': 10, 'common-ground': 15 });
-  // 14 is not eligible and keeps its state (here: dropped earlier); 15 is eligible.
-  const edge = narrowStyles({ stats: statsOf([{ exposed: 15, replied: 9 }, { exposed: 14, replied: 0 }, { exposed: 15, replied: 1 }, { exposed: 30, replied: 12 }]), active: ['warm-direct', 'long-rapport', 'common-ground'], all, days: 21 });
-  assert.ok(!edge.active.includes('short-call'), 'a style at 14 keeps its dropped state');
-  assert.ok(edge.dropped.includes('long-rapport'), 'a style at 15 is eligible');
+  // 29 is not eligible and keeps its state (here: dropped earlier); 30 is eligible.
+  const edge = narrowStyles({ stats: statsOf([{ exposed: 30, replied: 18 }, { exposed: 29, replied: 0 }, { exposed: 30, replied: 2 }, { exposed: 60, replied: 24 }]), active: ['warm-direct', 'long-rapport', 'common-ground'], all, days: 21 });
+  assert.ok(!edge.active.includes('short-call'), 'a style at 29 keeps its dropped state');
+  assert.ok(edge.dropped.includes('long-rapport'), 'a style at 30 is eligible');
   assert.ok(!edge.dropped.includes('short-call'));
-  assert.equal(STYLE_MIN_CONTACTS, 15);
+  assert.equal(STYLE_MIN_CONTACTS, 30);
 });
 
-test('M-001-S6-gprg: referral rate needs 15 mature contacts per eligible style and 3 referrals per style; else reply rate', () => {
-  const base = (matureReferred) => statsOf(matureReferred.map((m) => ({ exposed: 20, replied: 10, mature: 15, matureReferred: m })));
+test('M-001-S6-gprg: referral rate needs 30 mature contacts per eligible style and 3 referrals per style; else reply rate', () => {
+  const base = (matureReferred) => statsOf(matureReferred.map((m) => ({ exposed: 40, replied: 20, mature: 30, matureReferred: m })));
   assert.equal(narrowStyles({ stats: base([3, 3, 3, 3]), active: all, all, days: 30 }).metric, 'referral');
   assert.equal(narrowStyles({ stats: base([6, 0, 3, 3]), active: all, all, days: 30 }).metric, 'referral', 'the sum decides, exactly 3 per style');
   assert.equal(narrowStyles({ stats: base([3, 3, 3, 2]), active: all, all, days: 30 }).metric, 'reply', 'one fewer falls back to reply');
   // Same quality, different referral bar: long-rapport's recent contacts are not mature yet, so referral rate is not used.
   const pace = statsOf([
-    { exposed: 20, replied: 10, mature: 15, matureReferred: 6 },
-    { exposed: 20, replied: 10, mature: 15, matureReferred: 6 },
-    { exposed: 20, replied: 10, mature: 8, matureReferred: 1 },
-    { exposed: 20, replied: 10, mature: 15, matureReferred: 6 },
+    { exposed: 40, replied: 20, mature: 30, matureReferred: 6 },
+    { exposed: 40, replied: 20, mature: 30, matureReferred: 6 },
+    { exposed: 40, replied: 20, mature: 16, matureReferred: 1 },
+    { exposed: 40, replied: 20, mature: 30, matureReferred: 6 },
   ]);
   const r = narrowStyles({ stats: pace, active: all, all, days: 30 });
   assert.equal(r.metric, 'reply');
   assert.ok(r.active.includes('long-rapport'));
-  // A style under 15 exposed keeps its given state, active or dropped.
-  const mixed = statsOf([{ exposed: 20, replied: 10 }, { exposed: 3, replied: 0 }, { exposed: 4, replied: 0 }, { exposed: 20, replied: 9 }]);
+  // A style under 30 exposed keeps its given state, active or dropped.
+  const mixed = statsOf([{ exposed: 40, replied: 20 }, { exposed: 3, replied: 0 }, { exposed: 4, replied: 0 }, { exposed: 40, replied: 18 }]);
   const m = narrowStyles({ stats: mixed, active: ['warm-direct', 'short-call', 'common-ground'], all, days: 30 });
   assert.ok(m.active.includes('short-call') && !m.active.includes('long-rapport'));
 });
@@ -128,7 +129,7 @@ test('M-001-S8-gprg: unknown styles and kinds give no guidance; empty or unknown
     assert.ok(all.includes(assignStyle(k, { all })));
   }
   assert.throws(() => assignStyle('name-1|co-1', { active: all, all: [] }));
-  const withGhost = { ...statsOf(all.map(() => ({ exposed: 15, replied: 3 }))), 'retired-style': { exposed: 99, replied: 99 } };
+  const withGhost = { ...statsOf(all.map(() => ({ exposed: 30, replied: 6 }))), 'retired-style': { exposed: 99, replied: 99 } };
   const r = narrowStyles({ stats: withGhost, active: all, all, days: 21 });
   assert.ok(!r.active.includes('retired-style') && r.leader !== 'retired-style');
   assert.deepEqual(r.active, [...all]);

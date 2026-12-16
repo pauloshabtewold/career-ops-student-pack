@@ -150,10 +150,19 @@ export function isPackageResume(pdf) {
   }
 }
 
-// pdf and html are file paths; config carries resume_variants. notes collects non-blocking lines (read warnings).
+// One page, the student default, when no resume variant is configured.
+export const DEFAULT_PAGE_LIMIT = 1;
+
+// pdf and html are file paths; config carries resume_variants. notes collects non-blocking lines (read warnings). With
+// no resume_variants (the shipped default is []) every check still runs on a one-page limit, the stale-package refusal
+// included, and only the variant's graduation date is not checked (notes says so); a variant name that is not in a
+// non-empty list is still exit 2.
 export async function checkResume({ pdf, html, variant, config, cv, root, readers, notes = [] }) {
-  const spec = (config.resume_variants ?? []).find((v) => v.name === variant);
-  if (!spec) return { code: 2, problems: [`unknown resume variant ${variant}`] };
+  const variants = config.resume_variants ?? [];
+  const spec = variants.find((v) => v.name === variant) ?? null;
+  if (!spec && variants.length) return { code: 2, problems: [`unknown resume variant ${variant}`] };
+  if (!spec) notes.push('note: no resume_variants in config/student.yml, so no variant graduation date was checked');
+  const pageLimit = spec?.page_limit ?? DEFAULT_PAGE_LIMIT;
   const problems = [];
   let pdfkit = null;
   const pkg = isPackageResume(pdf);
@@ -161,7 +170,7 @@ export async function checkResume({ pdf, html, variant, config, cv, root, reader
   const buffer = readFileSync(pdf);
   const source = readFileSync(html, 'utf8');
   const pages = countPdfPages(buffer);
-  if (pages > spec.page_limit) problems.push(`PDF has ${pages} pages, limit is ${spec.page_limit}`);
+  if (pages > pageLimit) problems.push(`PDF has ${pages} pages, limit is ${pageLimit}`);
   try {
     const text = await extractPdfText(buffer);
     problems.push(...textLayerProblems(text, sourceContacts(source), sourceWords(source)));
@@ -176,21 +185,23 @@ export async function checkResume({ pdf, html, variant, config, cv, root, reader
   } catch (err) {
     problems.push(`PDF text layer could not be read: ${err.message}`);
   }
-  if (!mentionsGraduation(source, spec.graduation)) problems.push(`source does not show graduation ${spec.graduation} for variant ${variant}`);
+  if (spec && !mentionsGraduation(source, spec.graduation)) problems.push(`source does not show graduation ${spec.graduation} for variant ${variant}`);
   return { code: problems.length ? 1 : 0, problems, pages, ...(pdfkit ? { pdfkit } : {}) };
 }
 
 async function main() {
   const { flags } = parseArgs(process.argv.slice(2), { flags: { pdf: 'string', html: 'string', variant: 'string', cv: 'string' } });
-  if (!flags.pdf || !flags.html || !flags.variant) throw new UsageError('usage: check-resume.mjs --pdf FILE --html FILE --variant NAME [--cv FILE]');
+  if (!flags.pdf || !flags.html) throw new UsageError('usage: check-resume.mjs --pdf FILE --html FILE [--variant NAME] [--cv FILE]');
   for (const f of [flags.pdf, flags.html]) if (!existsSync(f)) throw new UsageError(`no such file ${f}`);
   const { root } = resolvePaths({ root: flags.root });
   const config = await loadStudentConfig({ root });
   if (!config) throw new UsageError('config/student.yml is missing');
+  // --variant is needed only when resume_variants lists some; with none every other check runs (checkResume).
+  if (!flags.variant && (config.resume_variants ?? []).length) throw new UsageError('usage: check-resume.mjs --pdf FILE --html FILE --variant NAME [--cv FILE] (config/student.yml lists resume_variants)');
   const notes = [];
   const res = await checkResume({ pdf: flags.pdf, html: flags.html, variant: flags.variant, config, cv: flags.cv, root, notes });
   for (const n of notes) console.log(n);
-  if (res.code === 0) console.log(`check-resume: OK ${flags.variant} (${res.pages} page${res.pages === 1 ? '' : 's'}${res.pdfkit ? `, ${res.pdfkit}` : ''})`);
+  if (res.code === 0) console.log(`check-resume: OK ${flags.variant ?? 'no variant'} (${res.pages} page${res.pages === 1 ? '' : 's'}${res.pdfkit ? `, ${res.pdfkit}` : ''})`);
   else for (const p of res.problems) console.log(`check-resume: ${p}`);
   return res.code;
 }

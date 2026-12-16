@@ -12,14 +12,15 @@ const UNKNOWN = { value: null, known: false };
 const round1 = (n) => Math.round(n * 10) / 10;
 
 // M-002-S1
-test('M-002-S1 normal: all six parts known give the WEIGHTS-weighted mean on 0-5, rounded to one decimal', () => {
-  assert.deepEqual({ ...WEIGHTS }, { coverage: 0.35, evidence: 0.15, level: 0.2, freshness: 0.1, network: 0.1, history: 0.1 });
+// PD-003 weights: early-career wording is its own part, freshness weighs 0.25 and network 0.
+test('M-002-S1 normal: all seven parts known give the WEIGHTS-weighted mean on 0-5, rounded to one decimal', () => {
+  assert.deepEqual({ ...WEIGHTS }, { coverage: 0.3, evidence: 0.1, level: 0.1, early: 0.15, freshness: 0.25, history: 0.1, network: 0 });
   assert.ok(Object.isFrozen(WEIGHTS));
-  const values = { coverage: 4, evidence: 3, level: 5, freshness: 2, network: 3.5, history: 1 };
+  const values = { coverage: 4, evidence: 3, level: 5, early: 5, freshness: 2, network: 3.5, history: 1 };
   const parts = Object.fromEntries(Object.entries(values).map(([k, v]) => [k, part(v)]));
   const expected = round1(Object.entries(values).reduce((n, [k, v]) => n + WEIGHTS[k] * v, 0));
   assert.deepEqual(likelihood.likelihood(parts), { value: expected, known: true });
-  assert.equal(expected, 3.5);
+  assert.equal(expected, 3.4);
   const top = Object.fromEntries(Object.keys(values).map((k) => [k, part(5)]));
   assert.equal(likelihood.likelihood(top).value, 5);
 });
@@ -47,9 +48,10 @@ test('M-002-S2 edge: met or partly without an id in the active bank counts missi
 test('M-002-S3 edge: parts with no data drop out and the rest renormalize on 0-5', () => {
   assert.deepEqual(networkPart(null), UNKNOWN, 'no contacts file');
   assert.deepEqual(historyPart({ rate: 0.4, baseRate: 0.2, n: 4 }), UNKNOWN, 'fewer than 5 applications in the group');
-  assert.deepEqual(freshnessPart({ ageDays: null }), UNKNOWN, 'no posted date');
+  assert.deepEqual(freshnessPart({ ageDays: null }), { value: 3, known: true }, 'no posted date scores the fixed unknown-age value (PD-003)');
   const parts = { coverage: part(4), evidence: part(2), level: part(5), freshness: freshnessPart({ ageDays: null }), network: networkPart(null), history: historyPart({ rate: 0.4, baseRate: 0.2, n: 4 }) };
-  assert.equal(likelihood.likelihood(parts).value, round1((0.35 * 4 + 0.15 * 2 + 0.2 * 5) / 0.7));
+  const W = WEIGHTS;
+  assert.equal(likelihood.likelihood(parts).value, round1((W.coverage * 4 + W.evidence * 2 + W.level * 5 + W.freshness * 3) / (W.coverage + W.evidence + W.level + W.freshness)));
   assert.equal(likelihood.likelihood({ coverage: part(5), network: networkPart(null) }).value, 5, 'one known part is that part');
   assert.deepEqual(historyPart({ rate: 0.4, baseRate: 0.2, n: 5 }), { value: 5, known: true });
   assert.deepEqual(networkPart('referral'), { value: 5, known: true });
@@ -59,7 +61,8 @@ test('M-002-S3 edge: parts with no data drop out and the rest renormalize on 0-5
 
 test('the cached fit stands for coverage, evidence and level at rank time with their summed weight', () => {
   const lh = likelihood.likelihood({ fit: part(4), freshness: part(5), network: networkPart(null), history: historyPart({}) });
-  assert.equal(lh.value, round1((0.7 * 4 + 0.1 * 5) / 0.8));
+  const fitWeight = WEIGHTS.coverage + WEIGHTS.evidence + WEIGHTS.level;
+  assert.equal(lh.value, round1((fitWeight * 4 + WEIGHTS.freshness * 5) / (fitWeight + WEIGHTS.freshness)));
 });
 
 test('evidence reads numbers, shipped results and recency of the cited bullets; level reads years, degree and title', () => {
@@ -97,5 +100,5 @@ test('M-002-S20 edge: reqs [] or no bank leave coverage and evidence unknown; wi
 
 test('a legacy fit stands in for coverage in fitScore with evidence unknown', () => {
   assert.deepEqual(fitScore({ coverage: { value: 4, known: true, standIn: true }, evidence: UNKNOWN, level: UNKNOWN }), { value: 4, known: true });
-  assert.equal(fitScore({ coverage: { value: 4, known: true, standIn: true }, evidence: UNKNOWN, level: part(2) }).value, round1((0.35 * 4 + 0.2 * 2) / 0.55));
+  assert.equal(fitScore({ coverage: { value: 4, known: true, standIn: true }, evidence: UNKNOWN, level: part(2) }).value, round1((WEIGHTS.coverage * 4 + WEIGHTS.level * 2) / (WEIGHTS.coverage + WEIGHTS.level)));
 });

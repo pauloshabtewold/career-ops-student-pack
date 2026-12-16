@@ -207,6 +207,8 @@ test('DIF-102 feed health gives EMPTY after three empty runs next to the empty-c
     const empty = feedHealth({ dataDir: r.data, today: '2026-12-07', results: [{ name: 'scan', ok: true }] });
     assert.ok(empty.some((l) => /^- scan: EMPTY, no new rows in the last 3 runs/.test(l)), empty.join('\n'));
     writeFileSync(join(r.data, 'scan-history.tsv'), 'url\tfirst_seen\tportal\ttitle\tcompany\tstatus\nhttps://example.com/j/1\t2026-12-08\tx\tData &amp; AI Intern\tnull\tadded\nhttps://example.com/j/2\t2026-12-08\tx\tIntern\tFixture Co\tadded\n');
+    // PD-037: a feed counts the rows still in Pending or Flagged after merge-post and the prefilter.
+    writeFileSync(join(r.data, 'pipeline.md'), '# Pipeline\n\n## Pending\n\n- [ ] https://example.com/j/1 | null | Data &amp; AI Intern\n- [ ] https://example.com/j/2 | Fixture Co | Intern\n');
     const rows = feedHealth({ dataDir: r.data, today: '2026-12-08', results: [{ name: 'scan', ok: true }] });
     assert.ok(rows.includes('- scan: 1 new row(s) with an empty or null company'), rows.join('\n'));
     assert.ok(rows.includes('- scan: 1 new row(s) with HTML entities or tags in the title'), rows.join('\n'));

@@ -1,5 +1,10 @@
 id: software-cs
 name: "Software engineering, computer science"
+# Software resumes lead with the toolset: Skills right after Education. github_link: when config/profile.yml names a
+# GitHub URL, the resume check expects a GitHub link on the contact line too.
+resume:
+  skills_second: true
+  github_link: true
 coverage:
   level: automated
   note: "Automated: the community internship and new-grad lists for software, data, ML and product roles are read daily, plus the company boards below. The Hacker News \"Who is hiring\" thread and Built In ship as disabled seeds until a maintainer checks their robots.txt and that they read without a sign-in."
@@ -28,7 +33,7 @@ title_rules:
     - "marketing"
     - "nurse"
     - "clinical"
-early_career: "\\b(intern(ship)?|co-?op|new ?grad(uate)?|early[- ]career|entry[- ]level|university|campus|junior|associate|engineer i|software engineer i)\\b"
+early_career: "\\b(intern(ship)?|co-?op|new ?grad(uate)?s?|grad(uate)?s?|recent grad(uate)?s?|university grad(uate)?s?|early[- ]career|early[- ]talent|entry[- ]level|university|campus|junior|associate|associate software engineer|rotational|(engineer|developer|sde|software engineer)\\s*(i|1))\\b"
 recruiting_calendar:
   rollover_month: 7
   lead_months: 12
@@ -322,6 +327,85 @@ seed_employers:
       categories: ["dev-engineering"]
       queries: ["software engineer intern", "new grad software engineer"]
     unverified: true
+  # Big early-career employers (Workday boards, read with an early-career search by lib/ats-boards.mjs and scan.mjs).
+  - name: "Nvidia"
+    careers_url: https://nvidia.wd5.myworkdayjobs.com/NVIDIAExternalCareerSite
+  - name: "Salesforce"
+    careers_url: https://salesforce.wd12.myworkdayjobs.com/External_Career_Site
+  - name: "Intel"
+    careers_url: https://intel.wd1.myworkdayjobs.com/External
+  - name: "Adobe"
+    careers_url: https://adobe.wd5.myworkdayjobs.com/external_experienced
+  - name: "Capital One"
+    careers_url: https://capitalone.wd12.myworkdayjobs.com/Capital_One
+  - name: "Workday"
+    careers_url: https://workday.wd5.myworkdayjobs.com/Workday
+  - name: "Mastercard"
+    careers_url: https://mastercard.wd1.myworkdayjobs.com/CorporateCareers
+  - name: "Boeing"
+    careers_url: https://boeing.wd1.myworkdayjobs.com/EXTERNAL_CAREERS
+  - name: "Dell"
+    careers_url: https://dell.wd1.myworkdayjobs.com/External
+  - name: "HP"
+    careers_url: https://hp.wd5.myworkdayjobs.com/ExternalCareerSite
+  - name: "CrowdStrike"
+    careers_url: https://crowdstrike.wd5.myworkdayjobs.com/crowdstrikecareers
+  - name: "PayPal"
+    careers_url: https://paypal.wd1.myworkdayjobs.com/jobs
+  - name: "Target"
+    careers_url: https://target.wd5.myworkdayjobs.com/targetcareers
+  - name: "Disney"
+    careers_url: https://disney.wd5.myworkdayjobs.com/disneycareer
+  # More big early-career employers, on the same Workday and Eightfold boards the other presets list for them.
+  - name: "Cisco"
+    careers_url: https://cisco.wd5.myworkdayjobs.com/Cisco_Careers
+  - name: "Visa"
+    careers_url: https://visa.wd5.myworkdayjobs.com/Visa
+  - name: "Micron"
+    careers_url: https://micron.wd1.myworkdayjobs.com/External
+  - name: "Applied Materials"
+    careers_url: https://amat.wd1.myworkdayjobs.com/External
+  - name: "KLA"
+    careers_url: https://kla.wd1.myworkdayjobs.com/Search
+  - name: "Broadcom"
+    careers_url: https://broadcom.wd1.myworkdayjobs.com/External_Career
+  - name: "Analog Devices"
+    careers_url: https://analogdevices.wd1.myworkdayjobs.com/External
+  - name: "Autodesk"
+    careers_url: https://autodesk.wd1.myworkdayjobs.com/Ext
+  - name: "Qualcomm"
+    careers_url: https://qualcomm.eightfold.ai/careers?domain=qualcomm.com
+  - name: "Lockheed Martin"
+    careers_url: https://lockheedmartin.eightfold.ai/careers?domain=lockheedmartin.com
+  - name: "Northrop Grumman"
+    careers_url: https://ngc.wd1.myworkdayjobs.com/Northrop_Grumman_External_Site
+  - name: "RTX"
+    careers_url: https://globalhr.wd5.myworkdayjobs.com/REC_RTX_Ext_Gateway
+  - name: "Wells Fargo"
+    careers_url: https://wf.wd1.myworkdayjobs.com/WellsFargoJobs
+  - name: "Zillow"
+    careers_url: https://zillow.wd5.myworkdayjobs.com/Zillow_Group_External
+  # Big early-career employers on upstream providers, each with its provider config (the entries the personal
+  # bigtech-boards block uses): Amazon's search API, Microsoft's Eightfold board at apply.careers.microsoft.com (the
+  # older microsoft.eightfold.ai host no longer lists its jobs), and Google's results page.
+  - name: "Google"
+    careers_url: https://www.google.com/about/careers/applications/jobs/results/
+    provider: google
+    google:
+      location: "United States"
+      queries: ["software engineer intern", "software engineering intern", "new grad software engineer", "university graduate software engineer"]
+  - name: "Amazon"
+    careers_url: https://www.amazon.jobs/en/
+    provider: amazon
+    amazon:
+      loc_query: "USA"
+  - name: "Microsoft"
+    careers_url: https://apply.careers.microsoft.com/careers?domain=microsoft.com
+    provider: eightfold
+    eightfold_host: apply.careers.microsoft.com
+  - name: "IBM"
+    careers_url: https://www.ibm.com/careers
+    provider: ibm
 assessment_domains:
   - "hackerrank.com"
   - "codesignal.com"

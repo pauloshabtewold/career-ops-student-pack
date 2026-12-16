@@ -36,14 +36,28 @@ export function rawUrl(source) {
 // timeoutMs keeps one request from running past the host budget; upstream reads no other abort option.
 const isFinalStatus = (status) => status >= 400 && status < 500 && status !== 429;
 export async function fetchListText(ctx, url, sleep, deadline = Infinity) {
+  return (await fetchList(ctx, url, sleep, deadline)).text;
+}
+
+// A conditional GET: validators { etag, last_modified } from the list's last full read go out as If-None-Match and
+// If-Modified-Since, and a 304 answer (a status, or a thrown error with status 304 from a ctx.fetch that throws on any
+// non-2xx) returns { notModified: true } with no body read. Otherwise { text, etag, lastModified } of the answer.
+const header = (res, name) => String(res?.headers?.get?.(name) ?? '');
+export async function fetchList(ctx, url, sleep, deadline = Infinity, validators = null) {
+  const conditional = {
+    ...(validators?.etag ? { 'If-None-Match': validators.etag } : {}),
+    ...(validators?.last_modified ? { 'If-Modified-Since': validators.last_modified } : {}),
+  };
   let lastError = new Error('no attempt made');
   for (let attempt = 1; attempt <= LIMITS.max_attempts; attempt++) {
     try {
-      const res = await ctx.fetch(url, { headers: { 'User-Agent': 'career-ops-student-pack' }, timeoutMs: Math.max(500, deadline - Date.now()), maxBytes: LIMITS.max_list_bytes });
-      if (res.ok) return await res.text();
+      const res = await ctx.fetch(url, { headers: { 'User-Agent': 'career-ops-student-pack', ...conditional }, timeoutMs: Math.max(500, deadline - Date.now()), maxBytes: LIMITS.max_list_bytes });
+      if (res.status === 304) return { notModified: true };
+      if (res.ok) return { text: await res.text(), etag: header(res, 'etag'), lastModified: header(res, 'last-modified') };
       lastError = new Error(`HTTP ${res.status}`);
       if (isFinalStatus(res.status)) break;
     } catch (err) {
+      if (err?.status === 304) return { notModified: true };
       lastError = err;
       if (isFinalStatus(err?.status)) break;
     }
@@ -57,9 +71,25 @@ export async function fetchListText(ctx, url, sleep, deadline = Infinity) {
   throw lastError;
 }
 
+// A list whose rows were all taken in a full read earlier today (last_ingest today) is asked for again conditionally,
+// so an hourly read of an unchanged list costs one 304 and no parse. The first read of a day is always a full one, so
+// a changed cycle, filter or a deferred row is read again at least daily.
+export const conditionalValidators = (source, today) =>
+  source.last_ingest === today && (source.etag || source.last_modified) ? { etag: source.etag ?? '', last_modified: source.last_modified ?? '' } : null;
+
 async function fetchSource(ctx, source, stat, env) {
   try {
-    const text = await fetchListText(ctx, rawUrl(source), env.sleep, env.deadline);
+    const got = await fetchList(ctx, rawUrl(source), env.sleep, env.deadline, conditionalValidators(source, env.today));
+    if (got.notModified) {
+      source.last_read = env.today;
+      ctx.log?.(`github-lists: ${source.name} unchanged (304)`);
+      return { notModified: true };
+    }
+    const { text } = got;
+    if (got.etag) source.etag = got.etag;
+    else delete source.etag;
+    if (got.lastModified) source.last_modified = got.lastModified;
+    else delete source.last_modified;
     const hash = createHash('sha256').update(text).digest('hex');
     const parsed = parseSource(text, { format: source.format, kind: source.kind, field_map: source.field_map, today: env.today });
     return { hash, parsed };
@@ -94,7 +124,7 @@ function collectUnique(resolved, source, stat, env, acc) {
 async function ingestSource(ctx, source, env, acc, capResolve = false) {
   const stat = { date: env.today, name: source.name, fetched: 0, eligible: 0, unique_new: 0, parse_errors: 0, failed: 0, deferred: 0, already_queued: 0 };
   const fetched = await fetchSource(ctx, source, stat, env);
-  if (!fetched) return stat;
+  if (!fetched || fetched.notModified) return stat;
   const { hash, parsed } = fetched;
   source.failed_parses = 0;
   // A read that worked ends the failed state, so a last_attempt dated by an older release (UTC) cannot keep the list in the retry group.

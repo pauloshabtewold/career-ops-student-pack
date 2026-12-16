@@ -14,14 +14,16 @@ import { createClock } from '../lib/clock.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { companyKey } from '../lib/company-key.mjs';
 import { readStyles } from '../lib/outreach-lessons.mjs';
-import { contactRecords, followupsDue, lastChannel, lower, nextAction, oneActivePerCompany, weeklySentBy, withPendingSends } from '../lib/outreach-state.mjs';
+import { INVITE_RELEASE_DAYS, contactRecords, followupsDue, sourcedFollowupAddress, lastChannel, lower, nextAction, oneActivePerCompany, releaseDaysOf, staleInvites, weeklySentBy, withPendingSends } from '../lib/outreach-state.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { parsePipeline, sectionRows } from '../lib/pipeline-md.mjs';
 import { archiveMessage } from '../lib/thread-archive.mjs';
 // A cycle (outreach-drafts reads outreachState); each side reads the other only inside functions.
-import { followupAddress } from './outreach-drafts.mjs';
+import { followupAddress, sourcedAddressInputs } from './outreach-drafts.mjs';
 import { parseTsv } from '../lib/tsv.mjs';
 import { OUTREACH_STYLES } from '../lib/shared/outreach-text.mjs';
+import { parseTracker } from '../lib/shared/job-filters.mjs';
+import { appliedOpenPostings } from '../lib/shared/outreach-plan.mjs';
 
 const readIf = (f) => (existsSync(f) ? readFileSync(f, 'utf8') : '');
 
@@ -30,22 +32,30 @@ const readIf = (f) => (existsSync(f) ? readFileSync(f, 'utf8') : '');
 // most one opener per company, none while another contact there is active), the application follow-ups due and the
 // weekly sent counts. A contact follow-up carries the channel (and address) of the contact's last message. Each due entry
 // carries the contact's conversation style ('' when none), and a styled contact's referral bar is its style's.
-// styles (readStyles of the data folder by default) lets a test pass the ledger.
-export async function outreachState(dataDir, now, { styles = readStyles(dataDir) } = {}) {
+// styles (readStyles of the data folder by default) lets a test pass the ledger. releaseDays is
+// outreach.invite_release_days (releaseDaysOf); a caller holding the config passes it.
+export async function outreachState(dataDir, now, { styles = readStyles(dataDir), releaseDays = INVITE_RELEASE_DAYS } = {}) {
   // A Date or epoch milliseconds.
   const nowMs = Number(now);
   // An unconfirmed gmail.pending counts as its email, so a contact with a pending first email gets no second opener.
   const actions = withPendingSends(await readActionLog(join(dataDir, 'action-log.tsv')));
   const contacts = contactRecords(parseTsv(readIf(join(dataDir, 'contacts.tsv'))).rows, actions);
-  const openPostings = new Set(sectionRows(parsePipeline(readIf(join(dataDir, 'pipeline.md')) || '# Pipeline\n'), 'Pending').flatMap(({ row }) => [lower(row.company), companyKey(String(row.company ?? ''))]).filter(Boolean));
+  // Open postings: the Pending rows, plus applied postings still open (appliedOpenPostings), so a referral ask that
+  // becomes ready after the application left Pending can still name the job.
+  const pending = sectionRows(parsePipeline(readIf(join(dataDir, 'pipeline.md')) || '# Pipeline\n'), 'Pending');
+  const applied = appliedOpen(dataDir, nowMs).map((row) => ({ row }));
+  const openPostings = new Set([...pending, ...applied].flatMap(({ row }) => [lower(row.company), companyKey(String(row.company ?? ''))]).filter(Boolean));
   const styleOf = (c) => styles.get(`${lower(c.name)}|${lower(c.company)}`)?.style ?? '';
   const all = contacts
     .map((c) => ({ name: c.name, company: c.company, style: styleOf(c), ...nextAction(c, { nowMs, openPostings, referralAfter: OUTREACH_STYLES[styleOf(c)]?.referralAfter }) }))
     .filter((d) => !['stop', 'wait'].includes(d.action))
     // A follow-up and a referral ask go out on the channel of the contact's last message (lib/outreach-state.mjs lastChannel).
     .map((d) => (d.action === 'follow-up' || d.action === 'referral-ask' ? { ...d, ...lastChannel(actions, d.name, d.company) } : d));
-  return { due: oneActivePerCompany(all, contacts, nowMs), followups: followupsDue(actions, nowMs), weekly: weeklySentBy(actions, nowMs) };
+  return { due: oneActivePerCompany(all, contacts, nowMs, { releaseDays }), followups: followupsDue(actions, nowMs), weekly: weeklySentBy(actions, nowMs), pendingInvites: staleInvites(contacts, nowMs).length };
 }
+
+/** appliedOpen(dataDir, nowMs) -> the data/applications.md rows a referral ask may still name (appliedOpenPostings). */
+export const appliedOpen = (dataDir, nowMs) => appliedOpenPostings(parseTracker(readIf(join(dataDir, 'applications.md'))), { today: new Date(Number(nowMs)).toISOString().slice(0, 10) });
 
 function archive(paths, flags) {
   if (!flags.target || !flags.company || !flags.direction || !flags.textFile) throw new UsageError('archive needs --target, --company, --direction sent|received and --text-file');
@@ -60,7 +70,7 @@ export const addressPrompt = (company) => `follow up with ${company} at <email>`
 
 // One line per application follow-up due: the address it goes to, or "needs an address" with the words that give one.
 export function followupLine(f) {
-  return f.email ? `application follow-up\t${f.company}\t${f.target}\tto ${f.email}` : `needs an address\t${f.company}\t${f.target}\tsay "${addressPrompt(f.company)}"`;
+  return f.email ? `application follow-up${f.late ? ' (late)' : ''}\t${f.company}\t${f.target}\tto ${f.email}` : `needs an address\t${f.company}\t${f.target}\tsay "${addressPrompt(f.company)}"`;
 }
 
 async function main() {
@@ -72,14 +82,15 @@ async function main() {
   if (command === 'archive') return archive(paths, flags);
   const config = await loadStudentConfig({ root: paths.root }).catch(() => null);
   const nowMs = createClock({ today: flags.today, timezone: config?.timezone }).now().getTime();
-  const st = await outreachState(paths.dataDir, nowMs);
+  const st = await outreachState(paths.dataDir, nowMs, { releaseDays: releaseDaysOf(config) });
   if (command === 'weekly') {
     const w = st.weekly;
     console.log(flags.json ? JSON.stringify(w) : `outreach this week: ${w.total} sent (connects ${w.connects}, messages ${w.messages}, emails ${w.emails})`);
     return 0;
   }
   const records = { actionRows: await readActionLog(join(paths.dataDir, 'action-log.tsv')), contactRows: parseTsv(readIf(join(paths.dataDir, 'contacts.tsv'))).rows, nowMs };
-  const followups = st.followups.map((f) => ({ ...f, email: followupAddress(f, records) }));
+  const sourced = await sourcedAddressInputs(paths.dataDir);
+  const followups = st.followups.map((f) => ({ ...f, email: followupAddress(f, records) || sourcedFollowupAddress(f, sourced) }));
   if (command === 'followups') {
     if (flags.json) console.log(JSON.stringify(followups));
     else if (!followups.length) console.log('outreach: no application follow-up due');

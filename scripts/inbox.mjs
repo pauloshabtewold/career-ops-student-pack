@@ -22,6 +22,17 @@
 // company's domain, the mail names the row's role exactly, the row is at Applied, no outcome mail from the company is in
 // the same read, and the agent classifier answers `reply` (OD-09). Without --classify-outcomes no agent runs, so a reply
 // stays a proposal.
+// Every proposal that carries a status is also kept in data/inbox-proposals.json (lib/shared/inbox-proposals.mjs) until
+// the student answers it, and after-apply due lists the open ones in every digest. `inbox.mjs accept ID [--row N]`
+// applies one through set-status.mjs and, for a rejection, runs the after-apply rejected hook (drafts only); `inbox.mjs
+// dismiss ID` closes it unchanged. A rejection relayed by a known ATS (lib/outcome-rules.mjs REJECTION_RELAYS) sets
+// Rejected only when the sender's display name or the subject names the tracked company, exactly one tracker row matches
+// and the agent agrees. A message may carry an `excerpt` (the inbox pass's copy of about 1,000 characters of the body
+// around its outcome or deadline wording); it follows the snippet, so the rules and the deadline parser read it. A date
+// and time in later mail about an invited interview becomes a pending interview the student confirms in one word
+// (after-apply.mjs confirm); nothing is booked before that. Assessment senders are the shared OA_VENDOR_DOMAINS plus the
+// preset's assessment_domains.
+import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { UsageError, parseArgs, runCli, isMain } from '../lib/args.mjs';
@@ -31,7 +42,7 @@ import { HANDSHAKE_SEARCH_URL, handshakeIdsIn, resolveMessageLinks } from '../li
 import { classifyMail, compact, squash } from '../lib/mail-classify.mjs';
 import { runHeadless } from '../lib/headless.mjs';
 import { isOn, readOverrides } from '../lib/levers.mjs';
-import { companyInText, decideOutcome, domainMatches, phraseClass, plainReply } from '../lib/outcome-rules.mjs';
+import { companyDomains, companyInText, decideOutcome, domainMatches, phraseClass, plainReply, relayHint, relaySender } from '../lib/outcome-rules.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { politeFetch } from '../lib/robots.mjs';
 import { runResult } from '../lib/run.mjs';
@@ -39,11 +50,15 @@ import { loadMerged } from '../lib/presets.mjs';
 import { findAtEmployer } from '../plugins/github-lists/_resolve.mjs';
 import { effectiveLimits } from './budget.mjs';
 import { runAfterApply } from './after-apply.mjs';
+import { OA_VENDOR_DOMAINS, ghostClosed, parseProposedTime } from '../lib/shared/after-apply.mjs';
+import { PROPOSALS_FILE, addProposals, readProposals, resolveProposal, writeProposals } from '../lib/shared/inbox-proposals.mjs';
 
 const BACKENDS = ['connector', 'paste', 'gmail-plugin'];
 // One alert body is a few kilobytes; the caps keep a malformed message from holding a large text in memory.
 const ALERT_TEXT_CHARS = 60000;
 const ALERT_ANCHORS = 200;
+// The inbox pass's body excerpt around outcome or deadline wording.
+export const EXCERPT_CHARS = 1000;
 const DAY_MS = 86400000;
 const HOUR_MS = 3600000;
 // A session read reaches back this far at most, like the inbox pass's STUCK_DAYS, so a student without the scheduled
@@ -96,6 +111,17 @@ function pasteMessages(text) {
   return out;
 }
 
+// The snippet, then the excerpt when it adds text: one string the classifier, the outcome rules and the deadline parser
+// read. A text this long is never taken as a plain reply (lib/outcome-rules.mjs cutOff).
+const withExcerpt = (m) => {
+  const snippet = squash(m.snippet);
+  const excerpt = squash(m.excerpt).slice(0, EXCERPT_CHARS);
+  return excerpt && !snippet.includes(excerpt) ? `${snippet} \u2026 ${excerpt}` : snippet;
+};
+
+// The shared OA vendors plus the preset's own assessment senders, lower case, once each.
+export const assessmentSenders = (preset = []) => [...new Set([...OA_VENDOR_DOMAINS, ...(preset ?? [])].map((d) => String(d).toLowerCase().trim()).filter(Boolean))];
+
 // Both input paths end in the same shape so one classifier serves them.
 export function normalize(backend, payload) {
   let raw;
@@ -106,7 +132,7 @@ export function normalize(backend, payload) {
     id: squash(m.id),
     from: squash(m.from),
     subject: squash(m.subject),
-    snippet: squash(m.snippet),
+    snippet: withExcerpt(m),
     date: isoDate(m.date),
     ...(Array.isArray(m.jobs) ? { jobs: m.jobs.filter((j) => j && typeof j === 'object') } : {}),
     ...(Array.isArray(m.links) ? { links: m.links.filter((l) => typeof l === 'string').map((l) => l.trim()) } : {}),
@@ -116,15 +142,18 @@ export function normalize(backend, payload) {
   }));
 }
 
-// Tracked companies of applications.md, [{ name, rows }]; reply-watch reads the same list to leave a tracked company's
-// interview invite to this step (OU-6).
+// Tracked companies of applications.md, [{ name, rows, domains }]; reply-watch reads the same list to leave a tracked
+// company's interview invite to this step (OU-6). domains are the employer domains the rows' URLs name
+// (lib/outcome-rules.mjs companyDomains: never an ATS, job board or relay), so mail from a brand domain matches the
+// company in classifyMail and domainMatches without the name having to equal the domain.
 export function trackerCompanies(text) {
   const byName = new Map();
   for (const raw of text.split('\n')) {
     const cells = raw.trim().replace(/^\||\|$/g, '').split('|').map((c) => c.trim());
     if (raw.trim().startsWith('|') && /^\d+$/.test(cells[0]) && cells[2]) {
-      const entry = byName.get(cells[2]) ?? { name: cells[2], rows: [] };
-      entry.rows.push({ num: cells[0], role: cells[3] ?? '', status: cells[5] ?? '' });
+      const entry = byName.get(cells[2]) ?? { name: cells[2], rows: [], domains: [] };
+      entry.rows.push({ num: cells[0], role: cells[3] ?? '', status: cells[5] ?? '', notes: cells[8] ?? '' });
+      for (const d of companyDomains(raw)) if (!entry.domains.includes(d)) entry.domains.push(d);
       byName.set(cells[2], entry);
     }
   }
@@ -142,9 +171,12 @@ const PROPOSAL_TEXT = {
   conflict: 'conflicting mail on the same day; check by hand',
   assessment: 'assessment sender but no tracker company found; check by hand',
   held: 'status is already past this step; check by hand',
+  ghosted: 'this row was closed after no reply (ghosted); the mail may reopen it, accept to set the new status',
   ambiguous: 'more than one open application here and the mail names none of their roles alone; check by hand',
   outcomeConflict: 'conflicting outcome mail from this company on the same day; check by hand',
   offer: 'looks like an offer; consider Offer',
+  assessmentUnagreed: 'assessment mail without the rule, sender and agent agreeing; check by hand',
+  relayRows: 'ATS-relayed rejection and more than one tracker row could match; check by hand (looks like Rejected)',
 };
 const UPGRADABLE = /^(evaluated|applied|responded)?$/i;
 const REPLY_FROM = /^applied$/i;
@@ -183,6 +215,11 @@ function conflictChecker(results) {
   return (m, c) => AUTO_KINDS.includes(c.kind) && c.company && (outcomes.get(keyOf(m, c))?.size ?? 0) > 1;
 }
 
+const assessmentAgreed = async (m, company, env) => {
+  const decision = await decideOutcome({ id: m.id, from: m.from, subject: m.subject, snippet: m.snippet, date: m.date }, company, { t7On: env.t7On, classify: env.classify, assessmentDomains: env.assessmentDomains });
+  return decision.status === 'Assessment';
+};
+
 async function applyStatus({ m, c }, env) {
   const { companies, flags, runner, paths, out } = env;
   const entry = companies.find((x) => x.name === c.company);
@@ -193,11 +230,18 @@ async function applyStatus({ m, c }, env) {
   const status = 'Assessment';
   // An OA gets its deadline, reminders and calendar entry whether its status is set or only proposed.
   if (c.company) out.followups.push({ command: 'oa', company: c.company, role: row?.role ?? '', text: `${m.subject} ${m.snippet}`, received: m.date, vendor: c.note });
-  if (picked.ambiguous) out.proposed.push(`- ${m.id} ${c.company}: ${PROPOSAL_TEXT.ambiguous} (looks like ${status})`);
-  else if (!row) out.proposed.push(`- ${m.id} ${PROPOSAL_TEXT.assessment}`);
+  if (picked.ambiguous) {
+    out.proposed.push(`- ${m.id} ${c.company}: ${PROPOSAL_TEXT.ambiguous} (looks like ${status})`);
+    keep(out, { company: c.company, status, reason: PROPOSAL_TEXT.ambiguous, mail: m.id });
+  } else if (!row) out.proposed.push(`- ${m.id} ${PROPOSAL_TEXT.assessment}`);
   else if (!UPGRADABLE.test(row.status)) out.proposed.push(`- ${m.id} ${c.company}: ${PROPOSAL_TEXT.held}`);
   else if (flags.proposeOnly || flags.dryRun) out.proposed.push(`- ${m.id} ${c.company}: set ${status}`);
-  else {
+  else if (!(await assessmentAgreed(m, entry ?? c.company, env))) {
+    // The same three-way rule as every other status: the OA phrase rule, the sender (the company, or an OA vendor whose
+    // mail names it) and the agent class must agree; without the agent (no --classify-outcomes) it stays a proposal.
+    keep(out, { company: c.company, role: row.role, num: row.num, status, reason: PROPOSAL_TEXT.assessmentUnagreed, mail: m.id });
+    propose(m, c.company, `${PROPOSAL_TEXT.assessmentUnagreed} (looks like ${status})`, out);
+  } else {
     const args = ['set-status.mjs', '--row', String(row.num), status, '--note', c.note];
     const res = await runner(args, { cwd: paths.root });
     if (res.code !== 0) out.failedIds.add(m.id);
@@ -219,7 +263,10 @@ async function applyReply({ m, c }, env) {
   const picked = outcomeRow(entry?.rows ?? [], m);
   const { row } = picked;
   const mail = { id: m.id, from: m.from, subject: m.subject, snippet: m.snippet, ...(m.text ? { text: m.text } : {}) };
-  const hold = (why) => propose(m, c.company, `${why}; check by hand (looks like Responded)`, out);
+  const hold = (why) => {
+    keep(out, { company: c.company, role: row?.role, num: picked.ambiguous ? '' : row?.num, status: 'Responded', reason: why, mail: m.id });
+    return propose(m, c.company, `${why}; check by hand (looks like Responded)`, out);
+  };
   if (picked.ambiguous) return hold('more than one open application here and the mail names none of their roles alone');
   if (!row) return hold('no tracker row found');
   if (env.outcomeCompanies.has(compact(c.company))) return hold('outcome mail from this company in the same read');
@@ -337,12 +384,22 @@ export function agentClassifier({ agent = 'claude', agentPath, runner, dataDir, 
 // Outcome-candidate mail: a rejection or interview mail from a tracked company, offer wording from one, and outcome
 // wording from another sender that names a tracked company (an ATS relay, a no-sender list row), which can only be a
 // proposal, with or without a classifier, so it is never dropped silently.
+// ATS-relayed mail (REJECTION_RELAYS) with rejection-like wording no phrase rule matched is a candidate too, read with the
+// sender's display name ("Acme Hiring Team" at a greenhouse-mail.io address); it can only become a proposal.
 function outcomeCandidate({ m, c }, env) {
   const text = `${m.subject} ${m.snippet}`;
   if (c.company && (OUTCOME_KINDS.includes(c.kind) || (c.kind !== 'assessment' && phraseClass(text) === 'offer'))) return c.company;
-  if (c.kind !== 'ignore' || !phraseClass(text)) return null;
-  return companyInText(text, env.companies)?.name ?? null;
+  if (c.kind !== 'ignore') return null;
+  if (phraseClass(text)) return companyInText(text, env.companies)?.name ?? null;
+  if (!relayHint(m, text)) return null;
+  return companyInText(`${String(m.from ?? '').replace(/<[^>]*>/g, ' ')} ${text}`, env.companies)?.name ?? null;
 }
+
+// ATS-relayed mail with rejection wording that names no tracked company: listed for the student, never dropped silently.
+const unmatchedRelayRejection = ({ m, c }) => {
+  const text = `${m.subject} ${m.snippet}`;
+  return c.kind === 'ignore' && !c.alert && relaySender(m.from) && (phraseClass(text) === 'rejection' || relayHint(m, text));
+};
 
 // Company and day keys with more than one outcome class among the batch's outcome-candidate mail (by phrase rule or the
 // classifier's kind), so an interview invite and a rejection on the same day both stay proposals.
@@ -464,20 +521,49 @@ function propose(m, company, text, out) {
   out.notices.push(`${company}: mail needs a look, see the digest`);
 }
 
+// A proposal with a status, kept in data/inbox-proposals.json until the student accepts or dismisses it.
+function keep(out, { company, role = '', num = '', status, reason, mail }) {
+  if (company && status) out.kept.push({ company, role: role ?? '', num: num ?? '', status, reason, mail: mail ?? '' });
+}
+
 // Sets an outcome status through set-status with the prior status in the note, or lists a proposal. The row's status is
 // updated after each applied change, so a later mail in the same run reads the status it really has.
 async function applyOutcome({ m, c }, company, env) {
   const { companies, flags, runner, paths, out } = env;
   const entry = companies.find((x) => x.name === company);
-  const decision = await decideOutcome({ id: m.id, from: m.from, subject: m.subject, snippet: m.snippet, date: m.date }, company, { t7On: env.t7On, classify: env.classify });
+  const decision = await decideOutcome({ id: m.id, from: m.from, subject: m.subject, snippet: m.snippet, date: m.date }, entry ?? company, { t7On: env.t7On, classify: env.classify });
   const picked = outcomeRow(entry?.rows ?? [], m);
-  if (decision.status && picked.ambiguous) return propose(m, company, `${PROPOSAL_TEXT.ambiguous} (looks like ${decision.status})`, out);
-  if (decision.status && env.outcomeConflicted(m, company)) return propose(m, company, PROPOSAL_TEXT.outcomeConflict, out);
+  const looks = decision.status ?? decision.proposal;
+  const kept = (reason) => keep(out, { company, role: picked.row?.role, num: picked.ambiguous ? '' : picked.row?.num, status: looks, reason, mail: m.id });
+  if (decision.status && picked.ambiguous) {
+    kept(PROPOSAL_TEXT.ambiguous);
+    return propose(m, company, `${PROPOSAL_TEXT.ambiguous} (looks like ${decision.status})`, out);
+  }
+  if (decision.status && env.outcomeConflicted(m, company)) {
+    kept(PROPOSAL_TEXT.outcomeConflict);
+    return propose(m, company, PROPOSAL_TEXT.outcomeConflict, out);
+  }
   const { row } = picked;
-  if (decision.status && row && PAST[decision.status]?.test(row.status)) return propose(m, company, `${PROPOSAL_TEXT.held} (status ${row.status}, mail looks like ${decision.status})`, out);
+  if (decision.status && row && PAST[decision.status]?.test(row.status)) {
+    // A row closed after no reply (Rejected with a ghosted: note) was never rejected: a later OA, invite or offer is kept
+    // as a proposal the student accepts, with its reminders or reply draft; a real rejection stays held.
+    if (decision.status !== 'Rejected' && ghostClosed(row.status, row.notes)) {
+      kept(PROPOSAL_TEXT.ghosted);
+      const hook = { Assessment: 'oa', Interview: 'invite' }[decision.status];
+      if (hook && !flags.dryRun) out.followups.push({ command: hook, company, role: row.role, text: `${m.subject} ${m.snippet}`, received: m.date });
+      return propose(m, company, `${PROPOSAL_TEXT.ghosted} (mail looks like ${decision.status})`, out);
+    }
+    return propose(m, company, `${PROPOSAL_TEXT.held} (status ${row.status}, mail looks like ${decision.status})`, out);
+  }
+  // An ATS-relayed rejection sets only when exactly one row is in play: the one the mail names, or the only open one.
+  if (decision.by === 'relay' && !(picked.named || (entry?.rows ?? []).filter((r) => !CLOSED.test(r.status)).length === 1)) {
+    kept(PROPOSAL_TEXT.relayRows);
+    return propose(m, company, PROPOSAL_TEXT.relayRows, out);
+  }
   if (!decision.status || !row || flags.proposeOnly || flags.dryRun) {
     const kind = decision.kind ?? c.kind;
     const status = decision.status ?? decision.proposal;
+    if (!flags.dryRun) kept(decision.by === 'bulk' ? 'bulk mail (newsletter or talent community); never set on its own' : `mail ${PROPOSAL_TEXT[kind] ?? 'needs a look'}`);
     // An unclear invite still gets its reply drafted (a draft only); the status waits for the student. Bulk mail (a
     // newsletter or talent community) gets no draft: it is not an invite.
     if (kind === 'interview' && decision.by !== 'bulk' && !flags.dryRun) out.followups.push({ command: 'invite', company, role: picked.row?.role ?? '', text: `${m.subject} ${m.snippet}`, received: m.date });
@@ -501,9 +587,18 @@ async function applyOutcome({ m, c }, company, env) {
 async function handleResult(item, env) {
   const { m, c } = item;
   const { out } = env;
+  // An explicit date and time in mail from a tracked company: after-apply interview-time turns it into a pending
+  // interview when one is invited (a no-op otherwise). An invite hook reads the time itself.
+  const timed = c.company && !['suspicious', 'alert'].includes(c.kind) && parseProposedTime(`${m.subject} ${m.snippet}`, 'UTC');
+  const before = out.followups.length;
   const outcomeCompany = c.kind === 'suspicious' || c.kind === 'alert' ? null : outcomeCandidate(item, env);
   if (outcomeCompany) {
     await applyOutcome(item, outcomeCompany, env);
+    if (timed && !out.followups.slice(before).some((f) => f.command === 'invite')) out.followups.push({ command: 'interview-time', company: outcomeCompany, role: '', text: `${m.subject} ${m.snippet}`, received: m.date });
+    return;
+  }
+  if (unmatchedRelayRejection(item)) {
+    propose(m, '?', 'ATS-relayed mail with rejection wording names no tracked company; check by hand', out);
     return;
   }
   if (c.kind === 'suspicious') {
@@ -523,6 +618,20 @@ async function handleResult(item, env) {
     out.proposed.push(`- ${m.id} ${c.company}: ${PROPOSAL_TEXT[c.kind]}`);
     out.notices.push(`${c.company}: mail needs a look, see the digest`);
   }
+  if (timed && !out.followups.slice(before).some((f) => f.command === 'invite')) out.followups.push({ command: 'interview-time', company: c.company, role: '', text: `${m.subject} ${m.snippet}`, received: m.date });
+}
+
+// The OA and interview-invite events of one read, as push ids (the hashed company and role), whether the status was set
+// or only proposed: every OA and every invite the step acts on is an after-apply oa or invite follow-up. The inbox pass
+// pushes their counts at once, so an OA does not wait for the next digest.
+export function urgentEvents(followups) {
+  const out = { oa: [], invite: [] };
+  for (const f of followups ?? []) {
+    if (!(f.command in out)) continue;
+    const id = createHash('sha256').update(`${String(f.company).toLowerCase()}|${String(f.role ?? '').toLowerCase()}`).digest('hex').slice(0, 16);
+    if (!out[f.command].includes(id)) out[f.command].push(id);
+  }
+  return out;
 }
 
 // OA deadlines and reminders, interview reply drafts, offer deadlines and rejection drafts (scripts/after-apply.mjs).
@@ -555,13 +664,56 @@ function persist({ paths, flags, out, fresh, seenFile }) {
   if (done.length) appendFileSync(seenFile, `${done.map((m) => m.id).join('\n')}\n`);
 }
 
+/**
+ * accept or dismiss one open proposal (data/inbox-proposals.json). accept sets its status through set-status.mjs (the
+ * proposal's row, else --row) and, for Rejected, runs the after-apply rejected hook (drafts only). Returns 0 done, 3 when
+ * set-status failed (the proposal stays open); an unknown id or a missing row is a usage error.
+ */
+export async function resolveCommand({ paths, command, id, row, today, runner, print, deps = {} }) {
+  const file = join(paths.dataDir, PROPOSALS_FILE);
+  const list = readProposals(file);
+  const open = list.find((p) => p.id === id && p.state === 'open');
+  if (!open) throw new UsageError(`no open proposal ${id}; the digest lists the open ones`);
+  if (command === 'dismiss') {
+    writeProposals(file, resolveProposal(list, id, 'dismissed', today).list);
+    print(`proposal ${id} dismissed: ${open.company} stays as it is`);
+    return 0;
+  }
+  const num = row ?? open.num;
+  if (!/^\d+$/.test(String(num ?? ''))) throw new UsageError(`proposal ${id} names no tracker row; pass --row N`);
+  const appsFile = join(paths.dataDir, 'applications.md');
+  const prior = trackerCompanies(existsSync(appsFile) ? readFileSync(appsFile, 'utf8') : '').flatMap((c) => c.rows).find((r) => r.num === String(num))?.status || 'none';
+  const res = await runner(['set-status.mjs', '--row', String(num), open.status, '--note', `prior status ${prior}; accepted inbox proposal ${id}`], { cwd: paths.root });
+  if (res.code !== 0) {
+    print(`proposal ${id}: set-status failed (exit ${res.code}); ${open.company} not changed, the proposal stays open`);
+    return 3;
+  }
+  writeProposals(file, resolveProposal(readProposals(file), id, 'accepted', today, { num: String(num) }).list);
+  print(`- ${open.company}: ${open.status} (was ${prior}); proposal ${id} accepted`);
+  if (open.status === 'Rejected') {
+    try {
+      const after = await runAfterApply('rejected', { company: open.company, role: open.role || '', num: String(num) }, { root: paths.root, dataDir: paths.dataDir, today, nowMs: deps.now?.(), runner, say: () => {} });
+      for (const l of after.lines) print(`- ${l}`);
+    } catch (err) {
+      print(`- after-apply rejected for ${open.company} failed: ${String(err.message).split('\n')[0]}`);
+    }
+  }
+  return 0;
+}
+
 // Returns the exit code and the counts the scheduled inbox pass puts in its digest line.
 export async function runInbox(argv, deps = {}) {
-  const { flags } = parseArgs(argv, { flags: { backend: 'string', input: 'string', file: 'string', 'propose-only': 'boolean', resolve: 'boolean', 'classify-outcomes': 'boolean', since: 'int', window: 'boolean' } });
+  const { command, positionals, flags } = parseArgs(argv, { flags: { backend: 'string', input: 'string', file: 'string', 'propose-only': 'boolean', resolve: 'boolean', 'classify-outcomes': 'boolean', since: 'int', window: 'boolean', row: 'int' } });
   const print = deps.out ?? ((l) => console.log(l));
   const runner = deps.runner ?? defaultRunner;
   const paths = resolvePaths({ root: flags.root, dataDir: flags.dataDir });
   const config = await loadStudentConfig({ root: paths.root });
+  if (command === 'accept' || command === 'dismiss') {
+    if (!positionals[0]) throw new UsageError(`usage: inbox.mjs ${command} ID [--row N]`);
+    const today = createClock({ today: flags.today, timezone: config?.timezone }).today();
+    return { code: await resolveCommand({ paths, command, id: positionals[0], row: flags.row, today, runner, print, deps }), counts: null };
+  }
+  if (command !== null) throw new UsageError(`unknown command ${command}`);
   const backend = flags.backend ?? config?.mailbox?.backend ?? 'connector';
   if (!BACKENDS.includes(backend)) throw new UsageError(`--backend must be one of: ${BACKENDS.join(', ')}`);
 
@@ -587,7 +739,7 @@ export async function runInbox(argv, deps = {}) {
   const cutoff = session ? sessionWindowStart(paths.dataDir, clock.now().getTime(), limits.inbox_lookback_days) : Math.min(lookback, flags.since * 1000);
   const seenFile = join(paths.dataDir, '.student-inbox-seen');
   const seen = new Set(existsSync(seenFile) ? readFileSync(seenFile, 'utf8').split('\n').map((l) => l.trim()).filter(Boolean) : []);
-  const assessmentDomains = deps.assessmentDomains ?? loadMerged(config?.presets ?? [])?.assessment_domains ?? [];
+  const assessmentDomains = deps.assessmentDomains ?? assessmentSenders(loadMerged(config?.presets ?? [])?.assessment_domains ?? []);
   const appsFile = join(paths.dataDir, 'applications.md');
   const companies = trackerCompanies(existsSync(appsFile) ? readFileSync(appsFile, 'utf8') : '');
   const ctx = { assessmentDomains, companies };
@@ -611,12 +763,12 @@ export async function runInbox(argv, deps = {}) {
     const resolve = !flags.dryRun && (deps.now?.() ?? Date.now()) < trackDeadline;
     results.push({ m, c: classifyMail(resolve ? await resolveMessageLinks(m, { fetchFn: deps.trackFetch ?? globalThis.fetch, deadline: trackDeadline, now: () => deps.now?.() ?? Date.now() }) : m, ctx) });
   }
-  const out = { applied: [], proposed: [], suspicious: [], stagingRows: [], notices: [], followups: [], afterLines: [], failedIds: new Set(), counts: { alerts: 0, employer: 0, handshake: 0, needUrl: 0, checkUrl: 0 } };
+  const out = { applied: [], proposed: [], suspicious: [], stagingRows: [], notices: [], followups: [], afterLines: [], kept: [], failedIds: new Set(), counts: { alerts: 0, employer: 0, handshake: 0, needUrl: 0, checkUrl: 0 } };
   const now = deps.now ?? Date.now;
   const classify = deps.classify ?? (flags.classifyOutcomes ? agentClassifier({ agent: config?.agent ?? 'claude', dataDir: paths.dataDir, today: clock.today(), deadline: now() + CLASSIFY_DEADLINE_MS, now }) : null);
   const t7On = deps.t7On ?? isOn('T7', { overrides: readOverrides(paths.root) });
   out.unstagedAlerts = new Set(results.filter(({ c }) => c.kind === 'ignore' && c.alert).map(({ m }) => m.id));
-  const env = { companies, flags, runner, paths, out, clock, classify, t7On, conflicted: conflictChecker(results), lookup: createLookup({ flags, deps, limits }) };
+  const env = { companies, flags, runner, paths, out, clock, classify, t7On, assessmentDomains, conflicted: conflictChecker(results), lookup: createLookup({ flags, deps, limits }) };
   env.outcomeConflicted = outcomeConflicts(results, env);
   env.outcomeCompanies = outcomeCompanySet(results, env);
   for (const item of results) await handleResult(item, env);
@@ -631,6 +783,12 @@ export async function runInbox(argv, deps = {}) {
   for (const n of out.notices.slice(0, limits.notifications_per_run)) print(`notice: ${n}`);
 
   if (!flags.dryRun) persist({ paths, flags, out, fresh, seenFile });
+  if (!flags.dryRun && out.kept.length) {
+    const file = join(paths.dataDir, PROPOSALS_FILE);
+    const { list, added } = addProposals(readProposals(file), out.kept, clock.today());
+    if (added.length) writeProposals(file, list);
+    for (const p of added) print(`proposal kept: ${p.id} ${p.company} ${p.status}; accept with inbox.mjs accept ${p.id}${p.num ? '' : ' --row N'}, or dismiss ${p.id}`);
+  }
   // A session read that handled everything moves its own window to the newest mail it read (never past now): mail the
   // search had not returned yet, or dated before a pinned --today, stays inside the next window. A failed status update
   // keeps the window, so the next read reaches this mail again.
@@ -639,7 +797,7 @@ export async function runInbox(argv, deps = {}) {
   if (older) print(`inbox: ${older} message(s) dated before ${new Date(cutoff).toISOString().slice(0, 10)} skipped as older than the read window; read them yourself if they matter`);
   print(`inbox: ${fresh.length} read, ${out.proposed.length} proposal(s), ${out.applied.length} set`);
   // unstaged: alert-site mail that gave no job and stays unseen for alert-mail; the inbox pass skips it on a cap day.
-  return { code: 0, counts: { messages: fresh.length, ...counts, applied: out.applied.length, proposed: out.proposed.length, suspicious: out.suspicious.length, failed: out.failedIds.size }, unstaged: [...out.unstagedAlerts] };
+  return { code: 0, counts: { messages: fresh.length, ...counts, applied: out.applied.length, proposed: out.proposed.length, suspicious: out.suspicious.length, failed: out.failedIds.size }, unstaged: [...out.unstagedAlerts], urgent: flags.dryRun || flags.proposeOnly ? { oa: [], invite: [] } : urgentEvents(out.followups) };
 }
 
 export async function main(argv, deps = {}) {

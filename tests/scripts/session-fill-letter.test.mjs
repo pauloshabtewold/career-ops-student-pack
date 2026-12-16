@@ -35,7 +35,7 @@ const stubRender = (renders, result = null) => async (opts) => {
   writeFileSync(opts.pdf, `%PDF-1.4\n${readFileSync(opts.letter, 'utf8')}`);
   return { code: 0, pdf: opts.pdf, error: null };
 };
-const deps = (calls, opts = {}) => ({ writeCover: stubCover(calls, opts.text, opts.extra), renderLetter: stubRender(opts.renders ?? [], opts.render), usageCapStatus: async () => ({ calls: opts.used ?? 0, stop: false, cap: { callsPerDay: 10 } }), ensureBaseLetter: () => ({ text: 'base' }) });
+const deps = (calls, opts = {}) => ({ writeCover: stubCover(calls, opts.text, opts.extra), renderLetter: stubRender(opts.renders ?? [], opts.render), usageCapStatus: async () => ({ calls: opts.used ?? 0, stop: false, cap: { callsPerDay: 10 } }), ensureBaseLetter: () => ({ text: 'base' }), runReview: async () => ({ verdict: 'CLEAN', reply: 'VERDICT: CLEAN', flagged: [] }) });
 const letter = ['letter', '--batch-id', BATCH, '--item', '1', '--today', '2026-12-07'];
 
 // M-002-S19

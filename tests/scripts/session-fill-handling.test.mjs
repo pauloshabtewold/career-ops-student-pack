@@ -140,7 +140,9 @@ test('a saved exact answer wins over handling on a mapped or reworded label; han
   assert.equal(by.mapped.value, 'August 2027', 'the canonical start_date answer wins on a mapped label');
   assert.equal(by.exact.value, 'Austin', 'the saved exact answer wins');
   assert.deepEqual([by.reworded.value, by.reworded.source], ['May 2027', 'handling start_date']);
-  assert.deepEqual([by.reworded2.value, by.reworded2.source], ['Any listed location', 'handling location_preference']);
+  // PD-009/PD-048: "Which office would you prefer?" maps to the canonical desired_location key, which the saved office
+  // answer covers, so the saved answer wins there too.
+  assert.deepEqual([by.reworded2.value, by.reworded2.source], ['Austin', 'saved:desired_location']);
 });
 
 test('leftovers reports an ask entry as ask, and a how-did-you-hear question lists only the heard_about rule', async () => {

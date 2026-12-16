@@ -71,13 +71,14 @@ test('invite with a busy list drafts 3 slots signed with the first name; due clo
   const calls = [];
   const noLog = await run(s, ['due'], { runner: async (argv) => (calls.push({ argv }), { code: 0 }) });
   assert.deepEqual(calls, []);
-  assert.ok(noLog.lines.some((l) => /^stale: Contoso Analytics, Analyst Intern looks stale .*proposed Discarded, not changed: no status history/.test(l)), noLog.lines.join('\n'));
+  assert.ok(noLog.lines.some((l) => /^stale: Contoso Analytics, Analyst Intern looks stale .*proposed Rejected \(ghosted\), not changed: no status history/.test(l)), noLog.lines.join('\n'));
   writeFileSync(join(s.data, 'status-log.tsv'), '2\t2026-09-01\tEvaluated\tApplied\tmanual\t\n');
   const due = await run(s, ['due'], { runner: async (argv, opts) => (calls.push({ argv, cwd: opts.cwd }), { code: 0 }) });
-  assert.deepEqual(calls.map((c) => c.argv.slice(0, 4)), [['set-status.mjs', '--row', '2', 'Discarded']]);
+  // PD-014: a stale Applied row closes as Rejected with a ghosted note.
+  assert.deepEqual(calls.map((c) => c.argv.slice(0, 4)), [['set-status.mjs', '--row', '2', 'Rejected']]);
   assert.equal(calls[0].cwd, s.root);
-  assert.match(calls[0].argv.join(' '), /closed as stale: Applied for 93 days \(limit 45\); prior status Applied/);
-  assert.ok(due.lines.includes('notice: #2 marked Discarded (stale)'), due.lines.join('\n'));
+  assert.match(calls[0].argv.join(' '), /--note ghosted: no reply 93 days \(Applied, limit 45\)/);
+  assert.ok(due.lines.includes('notice: #2 marked Rejected (stale)'), due.lines.join('\n'));
 });
 
 // after_apply.stale_max_per_run (re-review NIT): the schema accepts it, a set value is honoured, a negative one is refused.
@@ -88,7 +89,7 @@ test('after_apply.stale_max_per_run in student.yml loads and is honoured; a nega
   const { loadStudentConfig } = await import('../../lib/config.mjs');
   assert.equal((await loadStudentConfig({ root: s.root })).after_apply.stale_max_per_run, 0);
   const due = await run(s, ['due'], { runner: async () => assert.fail('over the per-run limit nothing is closed') });
-  assert.ok(due.lines.some((l) => /proposed Discarded, not changed: 1 rows look stale at once \(limit 0 a run\)/.test(l)), due.lines.join('\n'));
+  assert.ok(due.lines.some((l) => /proposed Rejected \(ghosted\), not changed: 1 rows look stale at once \(limit 0 a run\)/.test(l)), due.lines.join('\n'));
   writeFileSync(join(s.root, 'config', 'student.yml'), 'timezone: America/Los_Angeles\npresets: []\nafter_apply:\n  stale_max_per_run: -1\n');
   await assert.rejects(loadStudentConfig({ root: s.root }), /stale_max_per_run/);
 });
@@ -216,10 +217,11 @@ test('M-003-S7 due twice on one day leaves one pending.json entry per uid; an ev
   const pending = () => JSON.parse(readFileSync(join(s.data, 'calendar', 'pending.json'), 'utf8'));
   const uids = pending().map((e) => e.iCalUID);
   assert.equal(uids.length, new Set(uids).size, uids.join(', '));
-  assert.deepEqual(uids.sort(), [uid('closing-tailspin-toys.data-intern-2026-12-15'), uid('oa.northwind-robotics.software-engineer-intern')]);
+  // The first due also placed the open OA's work block (the workload plan); the second due did not place it again.
+  assert.deepEqual(uids.sort(), [uid('closing-tailspin-toys.data-intern-2026-12-15'), uid('oa-block.northwind-robotics.software-engineer-intern'), uid('oa.northwind-robotics.software-engineer-intern')]);
   await run(s, ['calendar', '--mark-added', uid('closing-tailspin-toys.data-intern-2026-12-15')]);
   await run(s, ['due']);
-  assert.deepEqual(pending().map((e) => e.iCalUID), [uid('oa.northwind-robotics.software-engineer-intern')]);
+  assert.deepEqual(pending().map((e) => e.iCalUID).sort(), [uid('oa-block.northwind-robotics.software-engineer-intern'), uid('oa.northwind-robotics.software-engineer-intern')]);
   // A changed closing date is a new uid and is offered again.
   writeFileSync(join(s.data, 'applications.md'), `${APPS.trimEnd()}\n| 4 | 2026-11-30 | Tailspin Toys | Data Intern | 4.1/5 | Evaluated | no | none | closes=2026-12-17 |\n`);
   await run(s, ['due']);

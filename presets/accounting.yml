@@ -159,9 +159,14 @@ seed_employers:
   - name: "The Home Depot"
     careers_url: https://homedepot.wd5.myworkdayjobs.com/CareerDepot
   - name: "Amazon"
-    careers_url: https://www.amazon.jobs
+    careers_url: https://www.amazon.jobs/en/
+    provider: amazon
+    amazon:
+      loc_query: "USA"
   - name: "Microsoft"
-    careers_url: https://microsoft.eightfold.ai/careers?domain=microsoft.com
+    careers_url: https://apply.careers.microsoft.com/careers?domain=microsoft.com
+    provider: eightfold
+    eightfold_host: apply.careers.microsoft.com
   - name: "Ford Motor Company"
     careers_url: https://efds.fa.em5.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1
   - name: "General Motors"

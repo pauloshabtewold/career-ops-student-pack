@@ -32,7 +32,8 @@ test('M-002-S4 --dry-run prints the planned steps and leaves no lock, snapshot, 
     const r = daily(s, '2026-10-27', ['--dry-run']);
     assert.equal(r.status, 0, r.stderr);
     for (const step of ['snapshot', 'github-lists', 'scan', 'merge-post', 'prefilter']) assert.match(r.stdout, new RegExp(step), `plans ${step}`);
-    assert.doesNotMatch(r.stdout, /liveness|audit-portals/, 'no Sunday or monthly steps on a mid-month Tuesday');
+    // liveness-top is the daily API-only check of the best Pending rows (round 6); the weekly sweep and lookalike stay Sunday-only.
+    assert.doesNotMatch(r.stdout, /liveness(?!-top)|lookalike|audit-portals/, 'no Sunday or monthly steps on a mid-month Tuesday');
     assert.deepEqual(readdirSync(s.data).sort(), before);
     for (const name of ['.snapshots', 'digest', 'run-log.md', '.student-daily.lock']) assert.equal(existsSync(join(s.data, name)), false, name);
     assert.deepEqual(s.up.calls(), [], 'no upstream script ran');

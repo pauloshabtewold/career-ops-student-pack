@@ -36,13 +36,14 @@ test('schedule parity: the table compares exactly the cadences it names, and eve
   assert.throws(() => stepsFor('other', 'daily'), /unknown repo other/);
 });
 
-test('schedule parity: daily pack names equal daily.mjs plannedSteps plus the children scheduledRun starts after it', async () => {
+test('schedule parity: daily pack names equal daily.mjs plannedSteps plus the children scheduledRun starts around it', async () => {
   const r = makeRoot({ config: CONFIG });
   try {
     const children = [];
     const runner = (cmd, args) => (children.push(basename(String(args[0]))), '');
     await scheduledRun({ root: r.root, packRoot: PACK_ROOT, passThrough: [], dataDir: r.data, agent: 'claude', agentPath: '/opt/sample/bin/claude', runner, out: () => {} });
-    assert.equal(children[0], 'daily.mjs', 'the wrapper starts daily.mjs first');
+    // With mailbox.schedule on the inbox pass goes first, as in the personal run, then daily.mjs.
+    assert.deepEqual(children.slice(0, 2), ['inbox-pass.mjs', 'daily.mjs'], 'the wrapper starts the inbox pass, then daily.mjs');
     // daily.mjs is the runner wrapper whose own steps plannedSteps lists, so it is not a step itself.
     const real = new Set([...WEEKDAY, ...children.filter((c) => c !== 'daily.mjs')]);
     assert.deepEqual(sorted(stepsFor('pack', 'daily')), sorted(real));
@@ -61,8 +62,10 @@ test('schedule parity: hourly pack names equal the hourly entry children and the
   try {
     const children = [];
     let sweeps = 0;
+    // The read gate open for Gmail (a pass probe with its gmail task), so the hourly job-alert read is in the real list.
+    r.write('data/read-probe.json', JSON.stringify({ result: 'pass', tasks: { gmail: { result: 'pass' } } }));
     await freshRun({ root: r.root, packRoot: PACK_ROOT, passThrough: [], dataDir: r.data, runner: (cmd, args) => (children.push(basename(String(args[0]))), ''), out: () => {}, sweep: () => (sweeps++, null) });
-    assert.deepEqual(children, ['fresh-scan.mjs', 'autopilot.mjs']);
+    assert.deepEqual(children, ['fresh-scan.mjs', 'autopilot.mjs', 'alert-mail.mjs', 'bigtech-feed.mjs', 'merge-post.mjs', 'prefilter.mjs']);
     // autopilot.mjs --hourly is the wrapper of the hourly job; its steps are the names its lines start with when every
     // condition holds (the read gate open with a passing preflight, the LinkedIn acknowledgement given, inside the
     // LinkedIn window).

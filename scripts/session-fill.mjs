@@ -5,8 +5,14 @@
 // on the form. It never types, clicks or submits: the session types, and the submit gate owns the per-item OK and the
 // click. Every write that changes a value marks plan.session (changed, at, field labels) and drops any earlier
 // plan.session.commit, so a form the session changed is shown to the student again before it goes.
-// Usage: session-fill.mjs leftovers --batch-id ID [--item N] [--json]
+// Usage: session-fill.mjs leftovers --batch-id ID [--item N] [--merged] [--json]
 //        session-fill.mjs answer --batch-id ID --item N --field SELECTOR --value V --source S [--label L] [--kind K]
+//        session-fill.mjs answer --batch-id ID --all-items --label L --value V --source S
+//   leftovers --merged lists each blank required question once for the whole batch, grouped by its canonical key
+//   (shared canonicalQuestionKey, else its normalized label), with the items that hold it; protected, trap and
+//   per-application questions (why-us, open, a handling category) stay per item. answer --all-items records one answer
+//   into every item holding that question's group, each through answer's own checks. A saved:<key> source whose saved
+//   question asks something else than the field (shared savedKeyFits) is refused (exit 3).
 //        session-fill.mjs save --question Q --value V [--url URL]
 //        session-fill.mjs rule <category> <value> --yes [--question Q] | rules
 //        session-fill.mjs handle <category> (--value V | --how H) --yes
@@ -31,8 +37,10 @@
 //   the why-us and open answers through fill-plan's drafting and checks.
 //        session-fill.mjs read-script [--batch-id ID --item N] | import-read --read FILE (--url URL | --batch-id ID --item N) [--yes]
 //        session-fill.mjs page-script <batchId> <item> | change <batchId> <item> --label Q --value V [--save exact | --save rule --category C --yes | --save handle --category C --yes]
-//   page-script prints the code-first in-page fill of the plan's values (text, textarea, select, radio, checkbox; the
-//   only click is on a checkbox or radio input whose state must change, never a file or a picker); change applies a new answer the user gave to the plan, and with --save to the saved
+//   page-script prints the code-first in-page fill of the plan's values (text, textarea, select, radio, checkbox, and an
+//   ARIA combobox or listbox picker, which is clicked only on an option equal to the plan value; the only other click is
+//   on a checkbox or radio input whose state must change, never a file); fill-summary <batchId> <item> --read FILE prints
+//   what that script's JSON result filled and left, a picker with no equal option as 'left for you: <label>'; change applies a new answer the user gave to the plan, and with --save to the saved
 //   answer or rule.
 //   read-script prints the page script the session runs in the user's Chrome to read the open form (read only);
 //   import-read saves its JSON output as the posting's form read, which fill-plan builds the plan's fields from; a plan
@@ -61,7 +69,7 @@ import { resolvePaths } from '../lib/paths.mjs';
 import { writeAtomic } from '../lib/tsv.mjs';
 import * as answerRules from '../lib/shared/answer-rules.mjs';
 import { commonPhrases } from '../lib/shared/application-writing.mjs';
-import { addMatches, eeoKey, isProtectedQuestion, questionKind, readLimit, resumeFileName } from '../lib/shared/form-answers.mjs';
+import { addMatches, eeoKey, groupKeyOf, isProtectedQuestion, mergeLeftovers, questionKind, readLimit, resumeFileName, savedKeyRefusal } from '../lib/shared/form-answers.mjs';
 import { coverFileName } from '../lib/shared/app-package.mjs';
 import { EXIT_WAIT, renderLetter } from './build-resume.mjs';
 import { canReuseProtected } from '../lib/shared/protected-answer.mjs';
@@ -71,6 +79,7 @@ import { formReadFromPage, pageFillScript, pageReadFormScript } from '../lib/sha
 import { checkSessionAnswer, markSession, parseSource } from '../lib/shared/session-answer.mjs';
 import { remainingCalls } from '../lib/shared/usage-cap.mjs';
 import { ensureBaseLetter, personalTies, writeCover, writingRules } from './cover.mjs';
+import { runReview } from './review-app.mjs';
 import { namesCompany, planFieldsFromRead, previousLetters, referralFor, sessionDraft } from './fill-plan.mjs';
 
 const { HANDLING_CATEGORIES, RULE_CATEGORIES, handlingCategoryOf, readHandling, readRules, ruleAnswer, ruleCategoryOf, ruleProblems } = answerRules;
@@ -234,6 +243,7 @@ function leftovers({ paths, flags, say, deps }) {
     }
     out.push({ item, company: got.plan.company, role: got.plan.role, ...leftoversOf(got.plan, rules, handling, decide) });
   }
+  if (flags.merged) return mergedLeftovers({ out, batchId: flags.batchId, json: flags.json, decide, say });
   if (flags.json) {
     say(JSON.stringify(decide ? out : { notice: NO_SAVE_DECISION, items: out }));
     return EXIT.ok;
@@ -252,6 +262,61 @@ function leftovers({ paths, flags, say, deps }) {
     if (it.cover) say(`  cover letter: ${JSON.stringify(it.cover.label)} (${it.cover.kind}, ${it.cover.required ? 'required' : 'optional'}): session-fill.mjs letter --batch-id ${flags.batchId} --item ${it.item}`);
   }
   return EXIT.ok;
+}
+
+function mergedLeftovers({ out, batchId, json, decide, say }) {
+  const merged = mergeLeftovers(out);
+  if (json) {
+    say(JSON.stringify(decide ? merged : { notice: NO_SAVE_DECISION, ...merged }));
+    return EXIT.ok;
+  }
+  if (!decide) say(`session-fill: ${NO_SAVE_DECISION}`);
+  say('session-fill: ask the student each question below once for the whole batch; per-application questions are listed per item');
+  for (const g of merged.groups) {
+    const opts = g.options?.length ? `; options: ${g.options.map((o) => JSON.stringify(o)).join(', ')}` : '';
+    say(`  ${JSON.stringify(g.label)}: ${g.kind}${opts}; items ${g.items.join(', ')}: one answer with session-fill.mjs answer --batch-id ${batchId} --all-items --input <file> --source user`);
+  }
+  for (const it of merged.perItem) {
+    say(`item ${it.item} (${flat(it.company)} | ${flat(it.role)}): ${it.rows.length} question(s) for this application only${it.cover ? ', 1 cover letter' : ''}`);
+    for (const r of it.rows) say(`  ${JSON.stringify(r.label)}${r.selector ? ` [${r.selector}]` : ''}: ${r.kind}${r.flag ? `; ${r.flag}` : ''}${r.handling ? `; handling ${r.handling}` : ''}; answer: ${OFFER_TEXT[r.offer]}`);
+    if (it.cover) say(`  cover letter: ${JSON.stringify(it.cover.label)}: session-fill.mjs letter --batch-id ${batchId} --item ${it.item}`);
+  }
+  return EXIT.ok;
+}
+
+// answer --all-items: the one answer goes into each item's blank required field of the same group, through answerItem
+// (its grounding check per item); a user answer is saved at most once. Exit 1 when no item holds that question, else the
+// highest exit of the items.
+async function answerAllItems({ paths, flags, config, deps = {}, now, say }) {
+  for (const k of ['batchId', 'label', 'value', 'source']) if (flags[k] === undefined) throw new UsageError(`answer --all-items needs --batch-id, --label, --value and --source (missing --${k.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)})`);
+  const batch = readBatch(paths.dataDir, flags.batchId);
+  if (!batch) {
+    say(`session-fill: no batch ${flags.batchId}`);
+    return EXIT.missing;
+  }
+  const answers = readProfileAnswers(paths.root) ?? {};
+  const key = groupKeyOf({ label: flags.label, kind: flags.kind ?? 'text', offer: 'saved' });
+  if (!key) {
+    say(`session-fill: ${JSON.stringify(flat(flags.label))} is answered per application; answer it with --item N`);
+    return EXIT.usage;
+  }
+  let code = EXIT.ok;
+  let done = 0;
+  for (let item = 1; item <= batch.items.length; item += 1) {
+    const got = loadItem(paths, flags.batchId, item);
+    if (!got) continue;
+    const { rows } = leftoversOf(got.plan, readRules(answers), readHandling(answers), saveDecisionOf(deps));
+    for (const r of rows.filter((x) => x.selector && groupKeyOf(x) === key)) {
+      const res = await answerItem({ paths, flags: { ...flags, allItems: false, item, field: r.selector, label: undefined, saved: flags.saved || done > 0 }, config, deps, now, say });
+      code = Math.max(code, res);
+      done += 1;
+    }
+  }
+  if (!done) {
+    say(`session-fill: no item of ${flags.batchId} has a blank required field asking ${JSON.stringify(flat(flags.label))}`);
+    return EXIT.missing;
+  }
+  return code;
 }
 
 // The fixed handling answer that grounds a session value: only for a field of that category, never salary (the session
@@ -330,6 +395,11 @@ export function answerItem({ paths, flags, config, deps = {}, now = () => new Da
     return EXIT.usage;
   }
   const field = index >= 0 ? plan.fields[index] : { selector: flags.field, label: flat(flags.label), type: flags.kind ?? 'text' };
+  const misfit = savedKeyRefusal(field.label, parseSource(flags.source), 'the student');
+  if (misfit) {
+    say(`session-fill: item ${flags.item} (${flat(plan.company)}): ${misfit}`);
+    return EXIT.refused;
+  }
   const res = checkAnswer({ paths, config }, plan, field, flags.value, flags.source);
   if (!res.ok) {
     say(`session-fill: item ${flags.item} (${flat(plan.company)}): ${res.reason}`);
@@ -464,8 +534,12 @@ function listRules({ paths, say }) {
   return EXIT.ok;
 }
 
-// A letter needs its writing call and one repair call.
+// A letter needs its writing call and one repair call, then the fresh-context review of the letter.
 const LETTER_CALLS = 2;
+const LETTER_REVIEW_CALLS = 1;
+// cv.md with the student's personal ties appended, so the reviewer reads a tie the letter used as stated (fill-plan's
+// review does the same).
+const withTies = (cv, ties = []) => (ties.length ? `${cv.trimEnd()}\n\n## Personal ties (stated by the student in config/profile.yml)\n${ties.map((t) => `- ${t}`).join('\n')}\n` : cv);
 
 // Holds an item: the label stays in plan.unknown with the reason as a note, nothing is attached, exit 4.
 function hold({ file, plan, item, label, what, reason, say }) {
@@ -480,7 +554,9 @@ function hold({ file, plan, item, label, what, reason, say }) {
  * cover slot (a file upload, required or optional, or a cover text box) holds none, through cover.mjs writeCover with
  * the arguments fill-plan passes, so the same fact gate and repair apply. A file slot gets First_Last_cover_letter.pdf
  * in the item's package folder, rendered from the letter text (build-resume.mjs renderLetter); a text box gets the text.
- * A letter whose PDF cannot be rendered is held, never uploaded as text. The letter text is never printed.
+ * Before it enters the plan the letter goes through review-app runReview (fresh context, no tools, Sonnet), as at
+ * prepare; a REVISE verdict or a failed review call holds the slot. A letter whose PDF cannot be rendered is held, never
+ * uploaded as text. The letter text is never printed.
  */
 export async function letterItem({ paths, batchId, item, today, deps = {}, now = () => new Date().toISOString(), say }) {
   const got = loadItem(paths, batchId, item);
@@ -504,16 +580,17 @@ export async function letterItem({ paths, batchId, item, today, deps = {}, now =
   const posting = cleanJobText(loadJd(paths.dataDir, plan.url)).trim();
   if (!posting) return held('no posting text for the letter');
   const left = remainingCalls(await (deps.usageCapStatus ?? usageCapStatus)({ dataDir: paths.dataDir, root: paths.root, date: today }));
-  if (left < LETTER_CALLS) return held(`usage cap: ${left} call(s) left today`);
+  if (left < LETTER_CALLS + LETTER_REVIEW_CALLS) return held(`usage cap: ${left} call(s) left today`);
   const config = (await loadStudentConfig({ root: paths.root })) ?? {};
   const profile = readProfileDoc(paths);
   const cv = readCv(paths);
   const presets = config.presets ?? [];
   const textBox = slot.slot !== 'cover';
+  const ties = personalTies(paths.root, cv);
   const res = await (deps.writeCover ?? writeCover)({
     cv, posting, answers: readProfileAnswers(paths.root) ?? {}, company: plan.company, role: plan.role, presets, signature: profile.candidate?.full_name ?? '', dataDir: paths.dataDir, date: today,
     agent: config.agent ?? 'claude', headless: deps.headless ?? runHeadless, baseLetter: (deps.ensureBaseLetter ?? ensureBaseLetter)({ dataDir: paths.dataDir, presets, cv, today }).text,
-    ties: personalTies(paths.root, cv), avoid: commonPhrases(previousLetters(paths.dataDir, null)), limit: textBox ? readLimit(slot) : {}, callsLeft: LETTER_CALLS,
+    ties, avoid: commonPhrases(previousLetters(paths.dataDir, null)), limit: textBox ? readLimit(slot) : {}, callsLeft: LETTER_CALLS,
     url: plan.url ?? plan.link ?? '', rules: writingRules(paths.root),
   });
   const path = typeof res === 'string' ? res : res?.path ?? null;
@@ -522,6 +599,14 @@ export async function letterItem({ paths, batchId, item, today, deps = {}, now =
   const letter = readFileSync(path, 'utf8').trim();
   const max = readLimit(slot).chars;
   if (textBox && max && letter.length > max) return held(`letter longer than the box limit of ${max} characters`);
+  // The fresh-context reviewer reads the letter before it enters the plan, as at prepare: any finding holds the slot.
+  let rev;
+  try {
+    rev = await (deps.runReview ?? runReview)({ cv: withTies(cv, ties), posting: posting.slice(0, 6000), cover: letter, coverOnly: true, config, paths, deps: { headless: deps.headless } });
+  } catch (err) {
+    return held(`the fresh-context review failed (${flat(err.message, 200)})`);
+  }
+  if (rev?.verdict !== 'CLEAN') return held('the fresh-context review returned REVISE for the letter; write it yourself or run session-fill letter again');
   backupOnce(file);
   let next;
   if (textBox) {
@@ -590,13 +675,16 @@ export function resumeItem({ paths, batchId, item, now = () => new Date().toISOS
 const resume = ({ paths, flags, now, say }) => resumeItem({ paths, batchId: flags.batchId, item: flags.item, now, say });
 
 // The why-us and open answers need the writing call and one repair call.
-const DRAFT_CALLS = 2;
+// Two writing calls and the fresh-context review of what they drafted.
+const DRAFT_CALLS = 3;
 
 /**
  * draftItem({ paths, batchId, item, today, deps, now, say }) -> exit code. Drafts the unanswered why-us and open boxes of
  * an approved plan through fill-plan sessionDraft; each passing answer is recorded with source drafted. A failed check,
  * no posting text or a usage-cap hold leaves the box empty and in plan.unknown with the reason, exit 4; draft text that
- * did not pass is never written.
+ * did not pass is never written. Every draft goes through review-app runReview (fresh context, no tools) before it is
+ * recorded: a draft the reviewer flags is held the same way and the clean drafts are recorded; a REVISE verdict that
+ * names no draft, or a failed review call, holds every box.
  */
 export async function draftItem({ paths, batchId, item, today, deps = {}, now = () => new Date().toISOString(), say }) {
   const got = loadItem(paths, batchId, item);
@@ -626,7 +714,22 @@ export async function draftItem({ paths, batchId, item, today, deps = {}, now = 
   const cv = readCv(paths);
   const res = await (deps.sessionDraft ?? sessionDraft)(plan, { cv, ties: personalTies(paths.root, cv), candidate: readProfileDoc(paths).candidate ?? {}, jobText: jobText.slice(0, 6000), headless: deps.headless ?? runHeadless, agent: config.agent ?? 'claude', dataDir: paths.dataDir, date: today });
   if (res.held) return holdAll(open, res.held);
-  const passed = res.answers.filter((a) => a.text);
+  const drafted = res.answers.filter((a) => a.text);
+  // The fresh-context reviewer reads every draft before it enters the plan: a draft it flags is left for the student and
+  // the clean ones are kept; a REVISE that names no draft, or a failed review call, holds them all.
+  const flaggedByReview = [];
+  if (drafted.length) {
+    let rev;
+    try {
+      rev = await (deps.runReview ?? runReview)({ cv, posting: jobText.slice(0, 6000), drafts: drafted.map((a, i) => ({ id: `a${i + 1}`, label: a.label, text: a.text })), config, paths, deps: { headless: deps.headless } });
+    } catch (err) {
+      return holdAll(open, `the fresh-context review failed (${flat(err.message, 200)})`);
+    }
+    const flagged = (rev.flagged ?? []).filter((l) => drafted.some((a) => a.label === l));
+    if (rev.verdict !== 'CLEAN' && !flagged.length) return holdAll(open, 'the fresh-context review returned REVISE');
+    flaggedByReview.push(...flagged);
+  }
+  const passed = drafted.filter((a) => !flaggedByReview.includes(a.label));
   let next = plan;
   if (passed.length) {
     backupOnce(file);
@@ -637,9 +740,9 @@ export async function draftItem({ paths, batchId, item, today, deps = {}, now = 
     for (const a of passed) next = withNote(dropUnknown(next, a.label), `drafted in the session: ${JSON.stringify(a.label)}${a.source?.company_fact ? ` (company fact: ${flat(a.source.company_fact, 120)}${a.source.tie ? `; tie: ${flat(a.source.tie, 120)}` : ''})` : ''}`);
     next = markSession(next, passed.map((a) => a.label), now());
   }
-  const failed = [...res.answers.filter((a) => !a.text).map((a) => a.label), ...res.noTie];
+  const failed = [...res.answers.filter((a) => !a.text).map((a) => a.label), ...res.noTie, ...flaggedByReview];
   for (const label of failed) {
-    const why = res.noTie.includes(label) ? 'needs a personal tie (personal_ties in config/profile.yml) or your own answer' : 'the draft did not pass the checks';
+    const why = res.noTie.includes(label) ? 'needs a personal tie (personal_ties in config/profile.yml) or your own answer' : flaggedByReview.includes(label) ? 'the fresh-context review returned REVISE for it; answer it yourself' : 'the draft did not pass the checks';
     next = withNote(addUnknown(next, label), `draft not written for ${JSON.stringify(label)}: ${why}`);
   }
   if (next === plan) return EXIT.ok;
@@ -674,7 +777,30 @@ function pageScript({ paths, flags, positionals, say }) {
     return EXIT.missing;
   }
   const fields = (got.plan.fields ?? []).filter((f) => f.selector && !empty(f.value) && f.key !== SENSITIVE_KEY && !(Boolean(f.slot) || String(f.kind ?? f.type ?? '').toLowerCase() === 'file' || /^upload\./.test(String(f.key ?? ''))));
-  say(pageFillScript(fields));
+  // A saved authorization ("US citizen") is read as its Yes for a dropdown whose options say yes or no at length.
+  say(pageFillScript(fields.map((f) => ({ ...f, yesNo: authorizationYesNo(f.key, f.value) ?? undefined }))));
+  return EXIT.ok;
+}
+
+// The fill script's result ({ filled: [labels], skipped: [{ label, reason }] }) as the fill summary the session shows.
+function fillSummary({ paths, flags, positionals, say }) {
+  const { batchId, item } = itemOf(flags, positionals);
+  if (!batchId || !Number.isInteger(item) || !flags.read) throw new UsageError('fill-summary needs <batchId> <item> --read FILE');
+  if (!loadItem(paths, batchId, item)) {
+    say(`session-fill: no plan for item ${item} of ${batchId}`);
+    return EXIT.missing;
+  }
+  let res;
+  try {
+    res = JSON.parse(readFileSync(flags.read, 'utf8'));
+  } catch (err) {
+    say(`session-fill: ${flags.read} is not the fill script's JSON result (${err.code ?? err.name})`);
+    return EXIT.usage;
+  }
+  const filled = Array.isArray(res?.filled) ? res.filled : [];
+  const skipped = Array.isArray(res?.skipped) ? res.skipped.filter((x) => x && typeof x === 'object') : [];
+  say(`session-fill: item ${item}: ${filled.length} field(s) filled by the script, ${skipped.length} left`);
+  for (const x of skipped) say(x.reason === 'picker-no-match' ? `left for you: ${flat(x.label)}` : `skipped: ${flat(x.label)} (${flat(x.reason, 120)})`);
   return EXIT.ok;
 }
 
@@ -778,7 +904,40 @@ async function importRead({ paths, flags, say, now }) {
   writeAtomic(file, `${JSON.stringify({ ats: atsOf(read.url || url), url, ...(read.url && read.url !== url ? { pageUrl: read.url } : {}), form: read.form, submit: read.submit, ...(read.submitText ? { submitText: read.submitText } : {}), fields: read.fields }, null, 2)}\n`);
   say(`session-fill: saved the page read of ${read.fields.length} field(s) as the form read of ${url}${read.submit ? '' : ' (no submit button found)'}; fill-plan builds the plan's fields from it; a plan already in a batch is filled in the session from the page (session-fill.mjs answer)`);
   if (planned && !(planned.plan.fields ?? []).length && read.fields.length) await fieldsIntoPlan({ paths, planned, read, item: flags.item, at: now(), say });
+  else if (planned && read.fields.length) await laterPageIntoPlan({ paths, planned, read, item: flags.item, at: now(), say });
   return EXIT.ok;
+}
+
+// The key a plan field is held by: its selector, else its label.
+const fieldKeyOf = (f) => f.selector ?? (f.label ? `label:${f.label}` : null);
+
+// A later page of a multi-page form (Workday or iCIMS step 2+) read into a plan that already holds the earlier pages'
+// fields: each field of this read whose selector the plan does not hold is added, answered by code as fill-plan would
+// (saved answers, rules, handling), and its unanswered labels join unknown. The fields the plan already holds keep their
+// values, so nothing answered earlier is changed.
+async function laterPageIntoPlan({ paths, planned, read, item, at, say }) {
+  const { file, plan } = planned;
+  const got = await planFieldsFromRead({ paths, plan, read });
+  const held = new Set((plan.fields ?? []).map(fieldKeyOf).filter(Boolean));
+  const added = got.fields.filter((f) => !held.has(fieldKeyOf(f)));
+  if (!added.length) {
+    say(`session-fill: item ${item} (${flat(plan.company)}): the plan already holds every field of this read`);
+    return;
+  }
+  backupOnce(file);
+  const addedLabels = new Set(added.map((f) => f.label).filter(Boolean));
+  const answered = added.filter((f) => !f.slot && !empty(f.value)).map((f) => f.label || f.selector);
+  const heldUploads = new Set((plan.uploads ?? []).map((u) => u.selector));
+  const next = markSession({
+    ...plan,
+    fields: [...(plan.fields ?? []), ...added],
+    unknown: [...new Set([...(plan.unknown ?? []), ...got.unknown.filter((l) => addedLabels.has(l))])],
+    blocked: [...new Set([...(plan.blocked ?? []), ...got.blocked])],
+    uploads: [...(plan.uploads ?? []), ...got.uploads.filter((u) => !heldUploads.has(u.selector))],
+    notes: [...new Set([...(plan.notes ?? []), ...got.notes])],
+  }, answered, at);
+  writePlan(file, next);
+  say(`session-fill: item ${item} (${flat(plan.company)}): added the ${added.length} new field(s) of this page to the plan, ${answered.length} answered by code; run leftovers for the rest, then page-script`);
 }
 
 // A plan built before its form was read gets the read's fields, answered by code as fill-plan would, so letter finds the
@@ -794,8 +953,8 @@ async function fieldsIntoPlan({ paths, planned, read, item, at, say }) {
   say(`session-fill: item ${item} (${flat(plan.company)}): the plan now holds the ${got.fields.length} field(s) of this read, ${answered.length} answered by code; run letter for a cover slot, draft for why-us boxes, then page-script`);
 }
 
-export const HANDLERS = { leftovers, answer: answerItem, save: saveAnswer, rule: saveRule, handle: saveHandling, rules: listRules, letter, resume, draft, 'read-script': readScript, 'import-read': importRead, 'page-script': pageScript, change: changeAnswer };
-export const FLAGS = { how: 'string', 'batch-id': 'string', item: 'int', field: 'string', value: 'string', source: 'string', label: 'string', kind: 'string', question: 'string', url: 'string', yes: 'boolean', read: 'string', save: 'string', category: 'string', input: 'string' };
+export const HANDLERS = { leftovers, answer: (ctx) => (ctx.flags.allItems ? answerAllItems(ctx) : answerItem(ctx)), save: saveAnswer, rule: saveRule, handle: saveHandling, rules: listRules, letter, resume, draft, 'read-script': readScript, 'import-read': importRead, 'page-script': pageScript, 'fill-summary': fillSummary, change: changeAnswer };
+export const FLAGS = { how: 'string', 'batch-id': 'string', item: 'int', field: 'string', value: 'string', source: 'string', label: 'string', kind: 'string', question: 'string', url: 'string', yes: 'boolean', read: 'string', save: 'string', category: 'string', input: 'string', merged: 'boolean', 'all-items': 'boolean' };
 
 const INPUT_KEYS = ['label', 'question', 'value', 'field', 'how'];
 const INPUT_COMMANDS = ['answer', 'save', 'rule', 'handle', 'change'];

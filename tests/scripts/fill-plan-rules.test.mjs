@@ -134,3 +134,13 @@ test('M-002-S37 edge: the demographic consent box is ticked by rule while gender
   }
   assert.deepEqual(res.unknown, ['Gender', 'Race', 'Are you a protected veteran?', 'Do you have a disability?']);
 });
+
+test('internOf: the plan track decides, and a plan with no track falls back to the role title', async () => {
+  const { internOf } = await import('../../scripts/fill-plan.mjs');
+  assert.equal(internOf('internship', 'Software Engineer'), true);
+  assert.equal(internOf('new grad', 'Software Engineer Intern'), false);
+  assert.equal(internOf(undefined, 'Software Engineering Intern, Summer 2027'), true);
+  assert.equal(internOf(undefined, 'Software Engineer, New Grad'), false);
+  assert.equal(internOf(undefined, 'Software Engineer I'), undefined, 'a title naming no track leaves it unknown');
+  assert.equal(internOf(undefined, undefined), undefined);
+});

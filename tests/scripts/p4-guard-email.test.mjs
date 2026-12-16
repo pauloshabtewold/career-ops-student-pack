@@ -122,3 +122,21 @@ test('email-address: a sourced address is used; a pattern needs two real samples
     r.cleanup();
   }
 });
+
+test('R3 fix: the resolve command marks an address built from one sample, and only then', async () => {
+  const r = makeRoot();
+  try {
+    const lines = [];
+    const say = (l) => lines.push(String(l));
+    assert.equal(await emailMain(['sample', '--email', 'jordan.fixture@example.com', '--name', 'Jordan Fixture', '--source', 'posting', '--root', r.root, '--data-dir', r.data], { say }), 0);
+    lines.length = 0;
+    assert.equal(await emailMain(['resolve', '--name', 'Riley Sample', '--domain', 'example.com', '--root', r.root, '--data-dir', r.data], { say, resolveMx: mxYes, env: {} }), 0);
+    assert.equal(lines.at(-1), 'email-address: riley.sample@example.com (pattern, pattern first.last, pattern from 1 sample)');
+    assert.equal(await emailMain(['sample', '--email', 'casey.stub@example.com', '--name', 'Casey Stub', '--source', 'posting', '--root', r.root, '--data-dir', r.data], { say }), 0);
+    lines.length = 0;
+    assert.equal(await emailMain(['resolve', '--name', 'Riley Sample', '--domain', 'example.com', '--root', r.root, '--data-dir', r.data], { say, resolveMx: mxYes, env: {} }), 0);
+    assert.equal(lines.at(-1), 'email-address: riley.sample@example.com (pattern, pattern first.last)');
+  } finally {
+    r.cleanup();
+  }
+});

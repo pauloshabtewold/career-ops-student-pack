@@ -160,7 +160,8 @@ test('OU-5 an interviewer saved at "Acme Inc" and found at "Acme" gets no cold c
   const nowMs = Date.parse('2026-12-03T14:00:00Z');
   const contactRows = [{ date: '2026-11-20', company: 'Acme Inc', name: 'Dana Example', stage: 'interviewer', type: 'interviewer', role: '' }];
   const queue = [{ company: 'Acme', title: 'Software Engineering Intern', url: 'https://boards.greenhouse.io/acme/jobs/4000001' }];
-  const person = (name) => ({ found: '2026-12-01', company: 'Acme', name, headline: 'Engineer', degree: '2', mutual: '0', email: '', email_source: '', profile_url: '', timezone: '', source: 'web' });
+  // A software engineer headline: a bare "Engineer" is no engineer lane since ENGINEER names software roles only.
+  const person = (name) => ({ found: '2026-12-01', company: 'Acme', name, headline: 'Software Engineer', degree: '2', mutual: '0', email: '', email_source: '', profile_url: '', timezone: '', source: 'web' });
   const plan = (found) => planDay({ queue, found, records: contactRecords(contactRows, []), contactRows, config: { daily_target: 2 }, nowMs, limits: { connect: 4, message: 10, email: 10 } });
   assert.deepEqual(plan([person('Dana Example')]).jobs.map((j) => [j.contact?.name, j.kind]), []);
   assert.deepEqual(plan([person('Pat Example')]).jobs.map((j) => [j.contact?.name, j.kind]), [['Pat Example', 'connect']]);
@@ -182,7 +183,7 @@ async function poll(r, message, today) {
     calls.push(prompt);
     return { text: JSON.stringify({ drafts: [{ id: '1', subject: 'Re: hello', body: 'Thank you for the note. Tuesday afternoon works well for me, and I am glad to hear more about the team.' }] }) };
   };
-  const code = await replyWatch(['poll', '--input', input, '--root', r.root, '--data-dir', r.data, '--today', today], { say: (l) => lines.push(l), nowFn: () => new Date(`${today}T15:00:00Z`), headless });
+  const code = await replyWatch(['poll', '--input', input, '--root', r.root, '--data-dir', r.data, '--today', today], { verify: false, say: (l) => lines.push(l), nowFn: () => new Date(`${today}T15:00:00Z`), headless });
   return { code, text: lines.join('\n'), calls };
 }
 

@@ -53,7 +53,8 @@ test('M-002-S1-osdr setup-flow on a fresh fixture install builds the resume and 
     const state = readSetupState(r.dataDir);
     assert.ok(state.resume, JSON.stringify(state));
     for (const site of ['LinkedIn', 'Gmail', 'Handshake']) assert.ok(!state.signins?.[site], `${site} sign-in is left to the student`);
-    assert.equal(rec.schedule.length, 0, 'the flow stops at the sign-in step, before the schedule');
+    // Round 7: the schedule step no longer waits on sign-ins; it is checked once install and interview are done.
+    assert.equal(rec.schedule.length, 1, 'the schedule step runs although the sign-ins are not done');
 
     const lines = rec.lines.flatMap((l) => l.split('\n')).filter((l) => l.trim());
     const next = lines.filter((l) => l.startsWith('Next:'));

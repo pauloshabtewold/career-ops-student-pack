@@ -146,7 +146,8 @@ async function mergeTwice(first, second) {
       r.write('data/pipeline.staging.md', `${row}\n`);
       stats.push((await mergePost({ dataDir: r.data, today: `2026-12-1${i}`, fetchFn: async () => { throw new Error('no network'); } })).stats);
     }
-    return { stats, flagged: sectionText(r.read('data/pipeline.md'), 'Flagged').split('\n').filter((l) => l.includes('needs-url')).length };
+    // Round 6: a job-alert row with no employer posting waits in Pending (needs-url:<key>), no longer in Flagged.
+    return { stats, flagged: sectionText(r.read('data/pipeline.md'), 'Pending').split('\n').filter((l) => l.includes('needs-url')).length };
   } finally {
     r.cleanup();
   }

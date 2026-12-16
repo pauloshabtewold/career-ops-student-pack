@@ -47,7 +47,8 @@ test('W-027-C2 the window is today through today+7; day 8 and a far date do not 
 test('W-027-C3 the deadline never beats a higher score and comes before the triage tie-break', () => {
   const { picks } = run([row(1, 'A Co', '4.5'), row(2, 'B Co', '4.5', 'closes=2026-10-28')]);
   assert.deepEqual(urls(picks), [jobUrl(2), jobUrl(1)]);
-  const higher = run([row(3, 'C Co', '4.6'), row(4, 'D Co', '4.5', 'closes=2026-10-28')]);
+  // Under PD-003 weights fits 4.6 and 4.5 both round to likelihood 4.2, so the higher row is 4.8 (likelihood 4.3).
+  const higher = run([row(3, 'C Co', '4.8'), row(4, 'D Co', '4.5', 'closes=2026-10-28')]);
   assert.deepEqual(urls(higher.picks), [jobUrl(3), jobUrl(4)]);
 });
 

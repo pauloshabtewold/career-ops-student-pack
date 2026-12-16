@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PACK_ROOT, makeRoot } from '../helpers/script-harness.mjs';
-import { main, parsePeople, webQueries } from '../../scripts/contact-search.mjs';
+import { DUE_READS_PER_DAY, main, parsePeople, webQueries } from '../../scripts/contact-search.mjs';
 
 const FIX = join(PACK_ROOT, 'tests', 'fixtures', 'linkedin-guard');
 const ACK = 'outreach:\n  linkedin_risk_ack: "2026-12-07"\n  school: "State University"\n';
@@ -28,9 +28,11 @@ test('a saved people-search page: people in the lanes, ranked, kept in contacts-
   try {
     const res = await cli(r, ['search', '--company', 'Example Robotics', '--file', join(FIX, 'people-search.html')]);
     assert.equal(res.code, 0, res.out);
-    assert.match(res.out, /4 people read at Example Robotics, 3 in the outreach lanes/);
+    // A senior engineer is kept as the last engineer lane (round 3), so all four are in a lane, the senior one last.
+    assert.match(res.out, /4 people read at Example Robotics, 4 in the outreach lanes/);
     assert.match(res.out, /1\. Riley Sample \| university-recruiter/);
     assert.match(res.out, /2\. Jordan Fixture \| alumni-engineer/);
+    assert.match(res.out, /4\. Casey Stub \| senior-engineer/);
     const saved = r.read('data/contacts-found.tsv');
     assert.match(saved, /Morgan Mock/);
     assert.match(saved, /riley-sample-ex/);
@@ -75,10 +77,12 @@ test('a scheduled due search needs the acknowledgement, logs before the read, an
   const r = makeRoot({ config: `${OPEN}${ACK}` });
   try {
     const urls = [];
+    // PD-016 keeps only headlines naming the searched company as employer, so each page names the company it was read for.
     const readPage = async ({ url }) => {
       assert.match(r.read('data/action-log.tsv'), /linkedin\.contact_search/, 'logged before the read');
       urls.push(url);
-      return { ok: true, output: LIVE };
+      const company = queue.find((q) => url.includes(encodeURIComponent(q.company)))?.company ?? 'Example Robotics';
+      return { ok: true, output: LIVE.replaceAll('Example Robotics', company) };
     };
     const res = await cli(r, ['due'], { probe: PASS, queue, readPage });
     assert.equal(res.code, 0, res.out);
@@ -114,6 +118,26 @@ test('parsePeople reads live result text; web queries and add cover the fallback
     assert.equal((await cli(r, ['add', '--company', 'Example Robotics', '--name', 'Riley Sample', '--headline', 'Campus Recruiter', '--email', 'riley@example.com', '--email-source', 'company-page'])).code, 0);
     assert.match(r.read('data/contacts-found.tsv'), /riley@example.com\tcompany-page/);
     await assert.rejects(cli(r, ['add', '--company', 'Example Robotics', '--name', 'Jordan Fixture', '--headline', 'Engineer', '--email', 'jordan@example.com']), /email-source/);
+  } finally {
+    r.cleanup();
+  }
+});
+
+test('a scheduled due search stops at the daily ceiling of people-search reads', async () => {
+  const queue = ['Alpha Co', 'Beta Co'].map((company) => ({ company }));
+  const r = makeRoot({ config: `${OPEN}${ACK}` });
+  try {
+    const earlier = Array.from({ length: DUE_READS_PER_DAY - 1 }, (_, i) => `2026-12-03\tEarlier Co ${i}\t1`);
+    r.write('data/contact-search-reads.tsv', ['date\tcompany\tpage', '2026-12-02\tYesterday Co\t1', ...earlier, ''].join('\n'));
+    const urls = [];
+    const readPage = async ({ url }) => (urls.push(url), { ok: true, output: LIVE.replaceAll('Example Robotics', 'Alpha Co') });
+    const res = await cli(r, ['due'], { probe: PASS, queue, readPage });
+    assert.equal(res.code, 0, res.out);
+    assert.equal(urls.length, 1, 'one read reaches the ceiling');
+    assert.match(res.out, new RegExp(`${DUE_READS_PER_DAY} people-search reads today, the daily ceiling`));
+    const again = await cli(r, ['due'], { probe: PASS, queue: [{ company: 'Gamma Co' }], readPage: async () => assert.fail('no read past the ceiling') });
+    assert.equal(again.code, 0, again.out);
+    assert.match(again.out, /the daily ceiling for scheduled searches/);
   } finally {
     r.cleanup();
   }

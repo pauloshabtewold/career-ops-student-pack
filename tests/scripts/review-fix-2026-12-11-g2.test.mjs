@@ -48,7 +48,9 @@ test('PD-3 upstreamAdmit: with the pack beside upstream, a row its prefilter rul
   assert.equal(why[0], null, JSON.stringify(why));
   // QRF-6 (2026-12-15, owner decision): level II is an unclear title level now, so it no longer drops the row (it was
   // /level II/); this preset's early-career rule still does. A senior title (row 5, added) is still dropped as a level.
-  assert.match(why[1], /not an early-career title/);
+  // Round 2 (2026-12-15): no early-career wording is a triage hint now, so level II reaches triage too (it was
+  // /not an early-career title/).
+  assert.equal(why[1], null, JSON.stringify(why));
   assert.match(why[5], /above entry level/);
   assert.match(why[2], /term not in cycle/);
   assert.match(why[3], /dealbreaker/);

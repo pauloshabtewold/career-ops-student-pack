@@ -23,10 +23,19 @@
 // Usage: after-apply.mjs <command> [--company C] [--role R] [--text FILE] [--deadline YYYY-MM-DD] [--received ISO]
 //        [--at YYYY-MM-DDTHH:MM] [--minutes N] [--contact NAME] [--interviewer 'NAME[:ROLE]']... [--note 'NAME: line']...
 //        [--busy FILE] [--date YYYY-MM-DD] [--mark-added UID] [--mark-removed UID] [--replies-waiting N] [--root R] [--data-dir D] [--today D]
-//   commands: oa, oa-done, plan, invite, interview, interviewed, followup-sent, offer, rejected, due, calendar
-// Exit 0 ok, 2 usage.
+//   commands: oa, oa-done, plan, invite, interview, interviewed, followup-sent, offer, rejected, due, calendar,
+//   interview-time (an explicit time in later mail about an invited interview becomes a pending interview), confirm
+//   [--id ID | --company C] (the student's one-word OK on a pending interview: runs interview --at for it), stale
+//   [--accept <tracker#|all>] (lists the stale rows; --accept closes one, or every one but interviews and offers, as
+//   Rejected through set-status.mjs, only on the user's own word naming the row: --scheduled or an unattended run is
+//   refused, exit 3).
+// due closes at most after_apply.stale_max_per_run stale rows a run, the oldest first, and proposes the rest.
+// due also lists the open inbox proposals (data/inbox-proposals.json), so they stay in every digest until answered.
+// The prep pack gets the posting's top requirements (its archived text and the triage cache's missing list), the round
+// type read from the invite and the cached research note (scripts/research-cache.mjs) for the company.
+// Exit 0 ok, 2 usage, 3 refused.
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import * as yaml from 'js-yaml';
 import { UsageError, parseArgs, runCli, isMain } from '../lib/args.mjs';
@@ -42,11 +51,15 @@ import { withLock } from '../lib/dir-lock.mjs';
 import { parsePipeline, sectionRows } from '../lib/pipeline-md.mjs';
 import { parseTsv, writeAtomic, writeTsvAtomic } from '../lib/tsv.mjs';
 import { urlKey } from '../lib/url-key.mjs';
-import { afterApply, emptyStore, localParts, markQueued, matchStories, zonedMs } from '../lib/shared/after-apply.mjs';
+import { afterApply, busyState, emptyStore, localParts, markQueued, matchStories, postingRefOf, postingRequirements, postingSkills, researchStubFilled, researchStubName, staleAcceptRefusal, verdictMissing, zonedMs } from '../lib/shared/after-apply.mjs';
+import { proposalLines, readProposals, PROPOSALS_FILE } from '../lib/shared/inbox-proposals.mjs';
+import { BIG_EMPLOYERS } from '../lib/shared/job-filters.mjs';
+import { loadCache } from '../lib/triage-cache.mjs';
+import { DEFAULT_CACHE_DAYS, createCache } from './research-cache.mjs';
 import { calendarEvent, toIcs } from '../lib/shared/calendar-ics.mjs';
 import { queueInterviewerItems } from './outreach-drafts.mjs';
 
-export const COMMANDS = ['oa', 'oa-done', 'plan', 'invite', 'interview', 'interviewed', 'followup-sent', 'offer', 'rejected', 'due', 'calendar'];
+export const COMMANDS = ['oa', 'oa-done', 'plan', 'invite', 'interview', 'interviewed', 'followup-sent', 'offer', 'rejected', 'due', 'calendar', 'interview-time', 'confirm', 'stale'];
 export const STORE_FILE = 'after-apply.json';
 const readJson = (file, fallback) => {
   try {
@@ -61,9 +74,13 @@ const same = (a, b) => companyKey(String(a ?? '')) === companyKey(String(b ?? ''
 // Tracker rows with their last activity: the row date, or the latest status-log transition for that row (fromLog true).
 export function trackerRows(dataDir) {
   const lastByNum = new Map();
+  const appliedByNum = new Map();
   for (const line of readIf(join(dataDir, 'status-log.tsv')).split('\n')) {
-    const [num, date] = line.split('\t');
+    const [num, date, , to] = line.split('\t');
     if (/^\d+$/.test(num ?? '') && /^\d{4}-\d{2}-\d{2}/.test(date ?? '') && date.slice(0, 10) > (lastByNum.get(num) ?? '')) lastByNum.set(num, date.slice(0, 10));
+    // The ledger's latest move to Applied is the application date; the Date column of a row set to Applied by hand is
+    // the evaluation date, so a check-in never states it.
+    if (/^\d+$/.test(num ?? '') && /^\d{4}-\d{2}-\d{2}/.test(date ?? '') && /^applied$/i.test(String(to ?? '').trim()) && date.slice(0, 10) > (appliedByNum.get(num) ?? '')) appliedByNum.set(num, date.slice(0, 10));
   }
   const rows = [];
   for (const raw of readIf(join(dataDir, 'applications.md')).split('\n')) {
@@ -71,7 +88,7 @@ export function trackerRows(dataDir) {
     if (!raw.trim().startsWith('|') || !/^\d+$/.test(c[0])) continue;
     const date = /^\d{4}-\d{2}-\d{2}$/.test(c[1]) ? c[1] : '';
     const last = [date, lastByNum.get(c[0]) ?? ''].sort().at(-1);
-    rows.push({ num: c[0], date, company: c[2] ?? '', role: c[3] ?? '', score: c[4] ?? '', status: c[5] ?? '', notes: c[8] ?? '', lastDate: last, fromLog: lastByNum.has(c[0]) });
+    rows.push({ num: c[0], date, company: c[2] ?? '', role: c[3] ?? '', score: c[4] ?? '', status: c[5] ?? '', notes: c[8] ?? '', lastDate: last, fromLog: lastByNum.has(c[0]), appliedOn: appliedByNum.get(c[0]) ?? '', posting: postingRefOf(c.slice(2)) });
   }
   return rows;
 }
@@ -107,6 +124,14 @@ export async function closingInputs(dataDir, tracker) {
 // Thank-yous the approved send path recorded: gmail.send rows (logged by mail-send.mjs done after the send) whose batch
 // item is an interviewer thanks item. -> [{ company, role, target, at, round }] for afterApply's thanksSent, which counts
 // a send only for its own round.
+// Companies with an application submitted through the apply flow (apply.submit or apply.easy_apply): the outreach
+// follow-up (lib/outreach-state.mjs followupsDue) drafts their follow-up onto the approval batch, so the after-apply
+// check-in leaves them alone.
+export async function submittedCompanies(dataDir) {
+  const rows = await readActionLog(join(dataDir, 'action-log.tsv')).catch(() => []);
+  return [...new Set(rows.filter((r) => (r.action === 'apply.submit' || r.action === 'apply.easy_apply') && r.company).map((r) => r.company))];
+}
+
 export async function thanksSentFrom(dataDir) {
   const rows = await readActionLog(join(dataDir, 'action-log.tsv')).catch(() => []);
   const out = [];
@@ -175,21 +200,160 @@ function sentPlan(dataDir, company, role) {
   return plans.at(-1) ?? null;
 }
 
-function prepInputs(paths, config, company, role, today) {
+// The gaps triage noted for a tracker row (its notes' missing=a / b list), for the prep pack.
+export const gapsOf = (notes) => {
+  const m = /\bmissing=([^;|]+)/i.exec(String(notes ?? ''));
+  return m ? m[1].split(/\s+\/\s+|,\s*/).map((g) => g.trim()).filter(Boolean) : [];
+};
+
+// The research note for the company from the research cache (data/research/<cache key>.md, scripts/research-cache.mjs),
+// with its age against research_cache_days; null when none is stored or the name gives no cache key.
+function researchNote(paths, config, company, today) {
+  try {
+    const res = createCache({ dir: join(paths.dataDir, 'research'), today, limit: config?.research_cache_days ?? DEFAULT_CACHE_DAYS }).get(company);
+    return res.state === 'miss' ? null : { file: res.file, fresh: res.state === 'fresh' };
+  } catch (err) {
+    if (err instanceof UsageError) return null;
+    throw err;
+  }
+}
+
+// The cached triage verdict line for a posting url ('' when none).
+async function cachedVerdict(dataDir, url) {
+  try {
+    return (await loadCache(dataDir)).get(urlKey(url) ?? url)?.verdict ?? '';
+  } catch {
+    return '';
+  }
+}
+
+// The saved posting for the prep pack: the fill plan's url, else (a role applied outside a batch) the tracker row's jd=
+// note token or its posting url, each looked up in the job-text store (data/jds/). No fetch: a posting never saved
+// stays unknown. -> { file, url } with file null when no saved text exists.
+function postingFile(dataDir, plan, row) {
+  const keyed = (url) => (url ? join(dataDir, 'jds', jdFileName(url)) : null);
+  const candidates = [[keyed(plan?.url), plan?.url], [row?.posting?.jd ? join(dataDir, 'jds', row.posting.jd) : null, row?.posting?.url], [keyed(row?.posting?.url), row?.posting?.url]];
+  const hit = candidates.find(([file]) => file && existsSync(file) && readIf(file).trim());
+  return hit ? { file: hit[0], url: hit[1] ?? '' } : { file: null, url: plan?.url ?? row?.posting?.url ?? '' };
+}
+
+async function prepInputs(paths, config, company, role, today, row = null) {
   const plan = sentPlan(paths.dataDir, company, role);
-  const jdFile = plan?.url ? join(paths.dataDir, 'jds', jdFileName(plan.url)) : null;
-  const research = join(paths.dataDir, 'research', `${companyKey(company)}.md`);
-  const researchText = readIf(research);
-  const fetched = /fetched[:=]\s*(\d{4}-\d{2}-\d{2})/i.exec(researchText)?.[1];
-  const maxDays = config?.research_cache_days ?? 30;
+  const { file: jdFile, url } = postingFile(paths.dataDir, plan, row);
+  const postingText = jdFile ? readIf(jdFile) : '';
+  const missing = url ? verdictMissing(await cachedVerdict(paths.dataDir, url)) : [];
+  const note = researchNote(paths, config, company, today);
+  const intel = intelNote(paths.root, company);
+  // The research stub written at the invite (data/prep/research-<company>.md) once the student has written in it.
+  const stub = join(paths.dataDir, 'prep', researchStubName(company));
+  const filledStub = existsSync(stub) && researchStubFilled(readIf(stub)) ? stub : null;
+  const gaps = gapsOf(row?.notes);
+  const requirements = postingRequirements(postingText, missing.length ? missing : gaps, 5, { cv: readIf(join(paths.root, 'cv.md')) });
   return {
     resume: plan?.resume ?? null,
     cover: plan?.cover ?? null,
-    posting: jdFile && existsSync(jdFile) ? jdFile : null,
-    research: researchText ? research : null,
-    researchFresh: fetched ? (Date.parse(today) - Date.parse(fetched)) / 86400000 <= maxDays : undefined,
-    stories: matchStories(readIf(join(paths.root, 'interview-prep', 'story-bank.md')), jdFile ? readIf(jdFile) : ''),
+    posting: jdFile,
+    postingUrl: url,
+    research: note?.file ?? intel ?? filledStub,
+    researchFresh: note ? note.fresh : undefined,
+    // With no saved posting the stories are matched against the role title and the gaps triage noted; the posting's
+    // required skills weigh double (shared matchStories).
+    stories: matchStories(readIf(join(paths.root, 'interview-prep', 'story-bank.md')), postingText || [role, ...gaps].join(' '), 3, { requirements: requirements.map((r) => r.text) }),
+    gaps,
+    requirements,
+    // The languages and topics the posting names, for the prep pack's coding-practice block (shared postingSkills).
+    skills: postingSkills(postingText),
   };
+}
+
+// An interview-prep note file (<company>-<role>.md) belongs to the company whose key equals the key of a leading run of
+// its name's words: 'box-data-intern' is Box's, 'boxed-data-intern' is not ("Box" must not pick it).
+const ownsPrepNote = (file, key) => {
+  const words = file.replace(/\.md$/, '').split(/[-_\s]+/).filter(Boolean);
+  return Boolean(key) && words.some((_, i) => companyKey(words.slice(0, i + 1).join(' ')) === key);
+};
+
+// The company intel note the interview-prep mode writes (interview-prep/<company>-<role>.md), when no research note is
+// cached: the personal prep pack's fallback.
+function intelNote(root, company) {
+  const dir = join(root, 'interview-prep');
+  const key = companyKey(String(company ?? ''));
+  if (!key || !existsSync(dir)) return null;
+  const f = readdirSync(dir).find((n) => n.endsWith('.md') && n !== 'story-bank.md' && ownsPrepNote(n, key));
+  return f ? join(dir, f) : null;
+}
+
+// ---- story bank seed ----
+
+const SEED_SECTIONS = /experience|project|leadership|employment|\bwork\b|activit|research|volunteer/i;
+const SEED_MAX = 8;
+const SEED_STOP = new Set('built wrote made created helped worked using with from that this have into over using used about their them they your were been also more most than then when what which while across within through including for and the our'.split(' '));
+const seedTerms = (text) => [...new Set(String(text).toLowerCase().split(/[^a-z0-9+#]+/).filter((w) => w.length >= 4 && !SEED_STOP.has(w) && !/^\d+$/.test(w)))].slice(0, 4);
+
+/**
+ * seedStoryBank(cvText, today) -> the text of a draft interview-prep/story-bank.md from the resume bullets under the
+ * experience, project and leadership sections of cv.md, at most SEED_MAX stories, in the entry format of upstream
+ * templates/story-bank.template.md; '' when cv.md has no such bullet. Each story's Action line is one bullet as cv.md
+ * writes it, so every figure in it is cv.md's own, and it carries **Provenance:** source: cv.md. Situation, Task and
+ * Result are left for the student to write.
+ */
+export function seedStoryBank(cvText, today = '') {
+  const stories = [];
+  let section = '';
+  let place = '';
+  for (const raw of String(cvText ?? '').split(/\r?\n/)) {
+    const line = raw.trim();
+    const h2 = /^##\s+(.+)$/.exec(line);
+    if (h2) {
+      section = h2[1].replace(/[*_[\]{}]|\.smallcaps/g, '').trim();
+      place = '';
+      continue;
+    }
+    const h3 = /^###\s+(.+)$/.exec(line);
+    if (h3) {
+      place = h3[1].replace(/[*_]/g, '').trim();
+      continue;
+    }
+    const bullet = /^[-*\u2022]\s+(.+)$/.exec(line);
+    if (!bullet || !SEED_SECTIONS.test(section) || stories.length >= SEED_MAX) continue;
+    const text = bullet[1].replace(/\s+/g, ' ').trim();
+    if (text.length < 20) continue;
+    const theme = /project/i.test(section) ? 'Project' : /leadership|activit|volunteer/i.test(section) ? 'Leadership' : 'Experience';
+    const head = text.split(' ').slice(0, 8).join(' ').replace(/[.,;:]+$/, '');
+    stories.push([
+      `### [${theme}] ${place ? `${place}: ` : ''}${head}${text.split(' ').length > 8 ? '...' : ''}`,
+      `**Source:** cv.md, ${section}${place ? `, ${place}` : ''}`,
+      '**S (Situation):** Draft: the setting, in your own words.',
+      '**T (Task):** Draft: what you were responsible for.',
+      `**A (Action):** ${text}`,
+      '**R (Result):** Draft: what changed, with figures only if they are in cv.md.',
+      '**Provenance:** source: cv.md',
+      `**Best for questions about:** ${seedTerms(text).join(', ') || theme.toLowerCase()}`,
+    ].join('\n'));
+  }
+  if (!stories.length) return '';
+  return [
+    '# Story Bank: drafts seeded from cv.md',
+    '',
+    `Seeded${today ? ` on ${today}` : ''} from your resume bullets so the interview prep pack can match stories to a posting. Each Action line is a bullet exactly as cv.md writes it. Fill in the Situation, Task and Result in your own words, with figures only from cv.md, and delete a story you would not tell.`,
+    '',
+    '## Stories',
+    '',
+    stories.join('\n\n'),
+    '',
+  ].join('\n');
+}
+
+// Writes interview-prep/story-bank.md from cv.md when no story bank exists yet, so the prep pack has stories to match.
+// Returns the line to say, or '' when nothing was written.
+function seedStoryBankIfMissing(root, today) {
+  const file = join(root, 'interview-prep', 'story-bank.md');
+  if (existsSync(file)) return '';
+  const text = seedStoryBank(readIf(join(root, 'cv.md')), today);
+  if (!text) return '';
+  writeAtomic(file, text);
+  const n = (text.match(/^### /gm) ?? []).length;
+  return `story bank: ${n} draft stories seeded from cv.md into interview-prep/story-bank.md; fill in each Situation, Task and Result in your own words`;
 }
 
 const firstName = (root) => {
@@ -218,18 +382,41 @@ export async function runAfterApply(command, input, opts = {}) {
   const say = opts.say ?? console.log;
   const runner = opts.runner ?? defaultRunner;
   const storeFile = join(paths.dataDir, STORE_FILE);
+  if (command === 'confirm') {
+    // The one-word OK on a pending interview time read from mail: the interview command for it, which also clears it.
+    const pending = (readJson(storeFile, emptyStore()).pendingInterviews ?? []).filter((p) => (input.id ? p.id === input.id : !input.company || same(p.company, input.company)));
+    if (pending.length !== 1) {
+      const line = pending.length ? `confirm: ${pending.length} pending interviews; name one with --id (${pending.map((p) => p.id).join(', ')})` : 'confirm: no pending interview to confirm';
+      say(line);
+      return { lines: [line], drafts: [], events: [], prep: null, statusChanges: [], contacts: [], requests: [], written: [], notices: [], queued: null };
+    }
+    const p = pending[0];
+    return runAfterApply('interview', { ...input, id: undefined, company: p.company, role: p.role || input.role, at: p.at, minutes: input.minutes ?? p.minutes }, { ...opts, config, nowMs });
+  }
   const busyFile = opts.busyFile ?? join(paths.dataDir, 'calendar', 'busy.json');
-  const busy = readJson(busyFile, null);
+  // Checked against the calendar only while the saved busy list is under a day old (shared busyState).
+  const busy = busyState(readJson(busyFile, null), { fileMs: existsSync(busyFile) ? statSync(busyFile).mtimeMs : NaN, nowMs });
   const tracker = trackerRows(paths.dataDir);
   const row = input.company ? tracker.filter((r) => same(r.company, input.company)).at(-1) : null;
   const filled = { ...input, num: input.num ?? row?.num ?? null, role: input.role ?? row?.role ?? '' };
-  if (command === 'interview') filled.prep = prepInputs(paths, config, filled.company, filled.role, clock.today());
+  const seeded = command === 'interview' || command === 'invite' ? seedStoryBankIfMissing(paths.root, clock.today()) : '';
+  if (command === 'interview' || command === 'invite') {
+    // The research stub's facts: the company's tracker rows and the contacts saved there.
+    const companyRows = tracker.filter((r) => same(r.company, filled.company)).map((r) => ({ num: r.num, date: r.date, role: r.role, status: r.status }));
+    const contacts = parseTsv(readIf(join(paths.dataDir, 'contacts.tsv'))).rows.filter((c) => c.name && same(c.company, filled.company)).map((c) => ({ name: c.name, type: c.type ?? '' }));
+    filled.prep = { ...(await prepInputs(paths, config, filled.company, filled.role, clock.today(), row)), companyRows, contacts };
+  }
   const closings = command === 'due' ? await closingInputs(paths.dataDir, tracker) : [];
   const thanksSent = command === 'due' ? await thanksSentFrom(paths.dataDir) : [];
-  const res = afterApply(command, { store: readJson(storeFile, emptyStore()), input: filled, settings: config?.after_apply ?? {}, nowMs, tz, name: firstName(paths.root), busy: Array.isArray(busy) ? busy : [], busyKnown: Array.isArray(busy), tracker, closings, repliesWaiting: opts.repliesWaiting, thanksSent });
+  const checkinCovered = command === 'due' ? await submittedCompanies(paths.dataDir) : [];
+  const res = afterApply(command, { store: readJson(storeFile, emptyStore()), input: filled, settings: config?.after_apply ?? {}, nowMs, tz, name: firstName(paths.root), busy: busy.busy, busyKnown: busy.known, tracker, closings, repliesWaiting: opts.repliesWaiting, thanksSent, checkinCovered, bigEmployers: BIG_EMPLOYERS });
   const written = [];
   const notices = [];
+  if (seeded) res.lines.push(seeded);
   const today = clock.today();
+  // An invite or later mail that names an explicit date and time leaves a pending interview in the store (shared
+  // afterApply); it is booked only when the student confirms it. due lists the open inbox proposals as well.
+  if (command === 'due') res.lines.push(...proposalLines(readProposals(join(paths.dataDir, PROPOSALS_FILE)), 'node scripts/inbox.mjs'));
   if (res.contacts.length) {
     const added = await upsertInterviewerContacts(paths.dataDir, res.contacts, today);
     res.lines.push(`contacts: ${res.contacts.length} interviewer(s) in data/contacts.tsv (${added} new)`);
@@ -254,6 +441,12 @@ export async function runAfterApply(command, input, opts = {}) {
     writeAtomic(file, res.prep.text);
     written.push(file);
   }
+  // The research stub is written once: a file already there (the student's own notes) is never replaced.
+  if (res.research && !existsSync(join(paths.dataDir, 'prep', res.research.name))) {
+    const file = join(paths.dataDir, 'prep', res.research.name);
+    writeAtomic(file, res.research.text);
+    written.push(file);
+  }
   // due runs every day: its calendar files are summed up in one line instead of one line per file.
   const calendarFiles = res.events.length || command === 'due' ? writeCalendar(paths.dataDir, res.events, nowMs, { prune: command === 'due', today, tz }) : [];
   if (command === 'due') {
@@ -272,6 +465,7 @@ export async function runAfterApply(command, input, opts = {}) {
   for (const l of res.lines) {
     say(l);
     if (/^ask: /.test(l)) notices.push(l.slice(5));
+    else if (/^debrief: /.test(l)) notices.push(l);
   }
   for (const f of written) say(`wrote ${f}`);
   return { ...res, written, notices, queued };
@@ -411,7 +605,7 @@ export function takeRepeated(argv, name) {
 export async function main(argv = process.argv.slice(2), deps = {}) {
   const iv = takeRepeated(argv, 'interviewer');
   const nt = takeRepeated(iv.rest, 'note');
-  const { command, flags } = parseArgs(nt.rest, { flags: { company: 'string', role: 'string', text: 'string', deadline: 'string', received: 'string', at: 'string', minutes: 'int', contact: 'string', busy: 'string', date: 'string', 'mark-added': 'string', 'mark-removed': 'string', 'replies-waiting': 'int', interviewer: 'string', note: 'string' } });
+  const { command, flags } = parseArgs(nt.rest, { flags: { company: 'string', role: 'string', text: 'string', deadline: 'string', received: 'string', at: 'string', minutes: 'int', contact: 'string', busy: 'string', date: 'string', 'mark-added': 'string', 'mark-removed': 'string', 'replies-waiting': 'int', interviewer: 'string', note: 'string', id: 'string', accept: 'string', scheduled: 'boolean' } });
   if (!COMMANDS.includes(command)) throw new UsageError(`usage: after-apply.mjs <${COMMANDS.join('|')}> [flags]`);
   const paths = resolvePaths({ root: flags.root, dataDir: flags.dataDir });
   const say = deps.say ?? console.log;
@@ -420,13 +614,21 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     calendarCommand(paths.dataDir, flags, say, config?.timezone || createClock({ timezone: config?.timezone }).timeZone);
     return 0;
   }
-  const needsCompany = !['plan', 'due'].includes(command);
+  const needsCompany = !['plan', 'due', 'confirm', 'stale'].includes(command);
+  if (flags.accept !== undefined && (command !== 'stale' || !/^(all|\d+)$/.test(String(flags.accept).trim()))) throw new UsageError('--accept goes with stale and takes a tracker # or all');
   if (needsCompany && !flags.company) throw new UsageError(`${command} needs --company`);
   if (flags.text && !existsSync(flags.text)) throw new UsageError(`no text file ${flags.text}`);
   if (flags.deadline && !/^\d{4}-\d{2}-\d{2}$/.test(flags.deadline)) throw new UsageError('--deadline must be YYYY-MM-DD');
   if ((iv.values.length || nt.values.length) && !['invite', 'interview', 'interviewed'].includes(command)) throw new UsageError('--interviewer and --note go with invite, interview or interviewed');
   if (iv.values.some((v) => !String(v).split(':')[0].trim())) throw new UsageError("--interviewer needs a name: 'NAME' or 'NAME:ROLE'");
-  const input = { company: flags.company, role: flags.role, text: flags.text ? readFileSync(flags.text, 'utf8') : '', deadline: flags.deadline, received: flags.received, at: flags.at, minutes: flags.minutes, contact: flags.contact, interviewers: iv.values, notes: nt.values, date: flags.date };
+  if (command === 'stale' && flags.accept !== undefined) {
+    const refused = staleAcceptRefusal(flags, deps.env ?? process.env);
+    if (refused) {
+      say(`after-apply: ${refused}`);
+      return 3;
+    }
+  }
+  const input = { company: flags.company, role: flags.role, text: flags.text ? readFileSync(flags.text, 'utf8') : '', deadline: flags.deadline, received: flags.received, at: flags.at, minutes: flags.minutes, contact: flags.contact, interviewers: iv.values, notes: nt.values, date: flags.date, id: flags.id, accept: flags.accept };
   try {
     const res = await runAfterApply(command, input, { root: flags.root, dataDir: flags.dataDir, today: flags.today, busyFile: flags.busy, runner: deps.runner, say, nowMs: deps.nowMs, config: deps.config, repliesWaiting: flags.repliesWaiting });
     for (const n of res.notices) say(`notice: ${n}`);

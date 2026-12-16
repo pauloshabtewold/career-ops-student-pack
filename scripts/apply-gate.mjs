@@ -10,7 +10,16 @@
 // clear, unconditional go-ahead for this application the session reads the form again and runs record --submit --words
 // '<their reply verbatim>' --go; exit 0 is the only "click Submit now".
 //
-//   node student/scripts/apply-gate.mjs record --batch-id B --item N --read read.json [--shot png] [--submit --words W --go]
+//   node student/scripts/apply-gate.mjs record --batch-id B --item N --read read.json [--page P] [--shot png] [--submit --words W --go]
+//
+// A multi-page form is read one page at a time with --page 1, 2, ...: each page read is kept under
+// fill-plans/<batch>/<n>.pages/<P>.json with its URL path; a page without the Submit control prints only where to go
+// next, and the page holding Submit compares and summarizes every page read so far as one form, with one hash over all
+// of them. Recording a page again with different content drops the summary the student was shown, so a go-ahead given
+// before the change is refused (exit 3). A read listing a frame from another site it could not read (unreadFrames) is
+// never clean: that frame may hold required fields, so the session opens its address in its own tab. A captcha,
+// analytics or chat frame, a hidden or zero-size frame, or one outside the form is listed in skippedFrames instead and
+// printed as a warning line.
 //   node student/scripts/apply-gate.mjs blocked --batch-id B --item N --reason TEXT
 //   node student/scripts/apply-gate.mjs drop --batch-id B --item N --reason TEXT
 //   node student/scripts/apply-gate.mjs finish --batch-id B --item N --reason TEXT
@@ -41,7 +50,7 @@
 // only the student can answer it. Never writes the plan.
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { detailValue, readActionLog } from '../lib/action-log.mjs';
@@ -50,9 +59,10 @@ import { addFinishYourself, clearFinishYourself, readBatch, setItemShot } from '
 import { resolvePaths } from '../lib/paths.mjs';
 import { isSensitive as isSensitiveField } from '../lib/profile-answers.mjs';
 import { writeAtomic } from '../lib/tsv.mjs';
-import { attestsFact, isProtectedQuestion, pickOption } from '../lib/shared/form-answers.mjs';
+import { YES_NO_KEYS, attestsFact, commitsTo, firstWordOf, isProtectedQuestion, pickOption, yesNoOption } from '../lib/shared/form-answers.mjs';
 import { FIELDS_DIR, authorizationYesNo, formFieldsFile } from '../lib/ats-fields.mjs';
 import { formUrlOf, otherPostingForm } from '../lib/shared/form-url.mjs';
+import { readAddress } from '../lib/shared/page-read-form.mjs';
 import { submitApprovalRefusal } from '../lib/shared/submit-words.mjs';
 
 export const EXIT = Object.freeze({ ok: 0, usage: 2, refused: 3, wait: 4, needsUser: 5 });
@@ -86,6 +96,11 @@ const pageKey = (u) => {
 // A multi-page form (Workday's /apply/applyManually and the steps after it) moves the tab below the posting's own path.
 // The page counts as this posting's form only when the known path ends in a segment carrying an id (a digit, 4+
 // characters), so a page below a generic path (/careers) never passes for another job.
+// Sites whose application runs over several steps, each read and recorded with --page.
+const MULTI_STEP_HOST = /(?:^|\.)(?:myworkdayjobs\.com|myworkdaysite\.com|workday\.com|icims\.com)$/i;
+// multiStep(readUrl, urls) -> true for a read on a multi-step site or on a step page below the posting's own path.
+export const multiStep = (readUrl, urls) => MULTI_STEP_HOST.test(hostOf(readUrl) ?? '') || Boolean(stepOfPosting(readUrl, urls));
+
 export function stepOfPosting(readUrl, urls) {
   let r;
   try {
@@ -158,6 +173,15 @@ export function kept(planned, got) {
   if (typeof got.matches === 'boolean') return got.matches;
   if (kind === 'file') return (got.files ?? []).map(baseName).includes(baseName(planned.value));
   if (kind === 'checkbox' || kindOf(got) === 'checkbox') return Boolean(got.checked) === YES.test(squash(planned.value));
+  // An authorization Yes or No the fill took as the one option starting with it ("Yes, I am authorized ..."): kept when the
+  // picked option starts with that yes or no and, with the plan's options known, is the only one that does. A saved
+  // answer read as Yes ("US citizen") counts only while the options are unknown; with them known the plan holds its pick.
+  const options = Array.isArray(planned.options) && planned.options.length ? planned.options : null;
+  const yesNo = YES_NO_KEYS.includes(planned.key) ? [planned.value, ...(options ? [] : [authorizationYesNo(planned.key, planned.value)])].map((v) => low(v)).find((v) => v === 'yes' || v === 'no') : null;
+  if (yesNo && (kind === 'radio' || kind === 'combobox' || isChoice(kind) || isChoice(kindOf(got)) || kindOf(got) === 'radio')) {
+    const picked = String(got.text || got.value || '');
+    if ((kindOf(got) !== 'radio' || got.checked) && firstWordOf(picked) === yesNo && (!options || low(yesNoOption(yesNo, options)) === low(picked))) return true;
+  }
   if (kind === 'radio' || kindOf(got) === 'radio') return Boolean(got.checked) && [low(got.text), low(got.value)].includes(low(planned.value));
   if (isChoice(kind) || isChoice(kindOf(got))) return [low(got.text), low(got.value)].includes(low(planned.value));
   // A react-select combobox lists its options only while its menu is open, so the form read found none and the plan
@@ -226,9 +250,10 @@ export function compareRead(plan, read) {
   // A required consent box the session ticks is grounded when plan.consents lists it, or when its label only agrees to a
   // document (privacy, terms, a policy or notice) and states no fact about the student; a box that certifies citizenship,
   // work authorization, age, a record or a protected status (attestsFact) is a legal attestation and needs a plan row,
-  // even when plan.consents lists it. Any other filled field is EXTRA.
+  // even when plan.consents lists it. A box that commits the student to something (commitsTo: relocation, on-site days,
+  // availability, a drug screening) is never a consent either. Any other filled field is EXTRA.
   const consents = plan.consents ?? [];
-  const isPlannedConsent = (f) => (!attestsFact(f.label) && consents.some((c) => (c.selector && c.selector === f.selector) || (c.label && low(c.label) === low(f.label)))) || (kindOf(f) === 'checkbox' && Boolean(f.required) && CONSENT.test(String(f.label ?? '')) && DOC_CONSENT.test(String(f.label ?? '')) && !attestsFact(f.label) && !isSensitiveField({ label: f.label, type: kindOf(f) }));
+  const isPlannedConsent = (f) => (!attestsFact(f.label) && !commitsTo(f.label) && consents.some((c) => (c.selector && c.selector === f.selector) || (c.label && low(c.label) === low(f.label)))) || (kindOf(f) === 'checkbox' && Boolean(f.required) && CONSENT.test(String(f.label ?? '')) && DOC_CONSENT.test(String(f.label ?? '')) && !attestsFact(f.label) && !commitsTo(f.label) && !isSensitiveField({ label: f.label, type: kindOf(f) }));
   // A hand-off field (an id, card or account number) is filled only by the user and never planned: the read blanks its
   // value and says only whether it holds anything (present). Filled, it is the user's own entry, not an unplanned value;
   // required and empty, only the user can fill it.
@@ -255,6 +280,31 @@ export function compareRead(plan, read) {
 const HANDOFF_FILLED = 'hand-off, filled by you';
 
 // The fill plan of one batch item, checked against the batch line. Returns { plan, link } or { problem }.
+const pathOfUrl = (u) => { try { return new URL(u).pathname; } catch { return ''; } };
+
+/**
+ * recordPage({ shownFile, read, page }) -> { last: false } for a page without the Submit control, { missing: P } when an
+ * earlier page was never recorded, or { last: true, read } with the fields of pages 1..page in order. A page whose read
+ * differs from the one kept drops the shown summary.
+ */
+export function recordPage({ shownFile, read, page }) {
+  if (!Number.isInteger(page) || page < 1) throw new UsageError('--page takes 1, 2, ...');
+  const dir = shownFile.replace(/\.shown\.json$/, '.pages');
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, `${page}.json`);
+  const text = `${JSON.stringify({ path: pathOfUrl(read.url), fields: read.fields }, null, 2)}\n`;
+  if (!existsSync(file) || readFileSync(file, 'utf8') !== text) rmSync(shownFile, { force: true });
+  writeAtomic(file, text);
+  if (!read.submit) return { last: false };
+  const fields = [];
+  for (let p = 1; p <= page; p += 1) {
+    const f = join(dir, `${p}.json`);
+    if (!existsSync(f)) return { missing: p };
+    fields.push(...JSON.parse(readFileSync(f, 'utf8')).fields);
+  }
+  return { last: true, read: { ...read, fields } };
+}
+
 export function planOf(dataDir, batchId, item) {
   const batch = readBatch(dataDir, batchId);
   if (!batch) return { problem: `batch ${batchId} has no batch file` };
@@ -303,6 +353,14 @@ async function cmdRecord({ paths, flags, deps, say }) {
   } catch (err) {
     throw new UsageError(`the read file ${flags.read} is not readable JSON (${err.message})`);
   }
+  // The read script returns the page's host and path itself; the address checked below is built from those, and a url
+  // the session added must name the same page.
+  const address = readAddress(read);
+  if (address.problem) {
+    say(`apply-gate: ${address.problem}`);
+    return EXIT.refused;
+  }
+  read = { ...read, url: address.url };
   if (!hostOf(read.url)) {
     say('apply-gate: the read file has no tab url; take it from the tab list');
     return EXIT.refused;
@@ -334,8 +392,30 @@ async function cmdRecord({ paths, flags, deps, say }) {
     say(`apply-gate: the upload ${notPdf.name} in the ${JSON.stringify(notPdf.slot)} file slot is not a PDF and is not the cover letter; every file a form receives is a PDF. Put the resume PDF (node student/scripts/session-fill.mjs resume --batch-id ${shellQuote(bid)} --item ${n} names it) in the resume slot and the letter PDF in the cover letter slot, read again and rerun record`);
     return EXIT.refused;
   }
-  const res = compareRead(plan, read);
   const { batchId, item } = flags;
+  if (Array.isArray(read.unreadFrames) && read.unreadFrames.length) {
+    rmSync(found.shownFile, { force: true });
+    const hosts = [...new Set(read.unreadFrames.map((u) => cell(u?.host ?? 'unknown')))].join(', ');
+    say(`apply-gate: the read lists ${read.unreadFrames.length} frame(s) from another site it could not read (${hosts}); they may hold required fields, so this read is not clean. Open each frame's address in its own tab, fill and read it there, then rerun record`);
+    return EXIT.refused;
+  }
+  if (Array.isArray(read.skippedFrames) && read.skippedFrames.length) {
+    const skipped = read.skippedFrames.map((u) => `${cell(u?.host || 'unknown')} (${cell(u?.why || 'skipped')})`).join(', ');
+    say(`apply-gate: warning: ${read.skippedFrames.length} frame(s) from another site were not read and hold no planned field: ${skipped}`);
+  }
+  if (flags.page !== undefined) {
+    const paged = recordPage({ shownFile: found.shownFile, read, page: flags.page });
+    if (paged.missing) {
+      say(`apply-gate: page ${paged.missing} of item ${item} was never recorded; record every page from --page 1 in order`);
+      return EXIT.refused;
+    }
+    if (!paged.last) {
+      say(`apply-gate: page ${flags.page} of item ${item} saved; it has no Submit control, so go on to the next page, read it and run record --page ${flags.page + 1}; the summary comes with the page holding Submit`);
+      return EXIT.ok;
+    }
+    read = paged.read;
+  }
+  const res = compareRead(plan, read);
   say(`apply-gate: item ${item} of ${batchId}: ${plan.company ?? ''} ${plan.role ?? ''}`.trimEnd());
   say('| Field | Status | Plan | Page |');
   say('|---|---|---|---|');
@@ -351,6 +431,9 @@ async function cmdRecord({ paths, flags, deps, say }) {
     return EXIT.needsUser;
   }
   if (!res.ok) {
+    // A multi-step form (Workday, iCIMS, or a step page below the posting's path) read in one go misses the fields of the
+    // other steps: it goes through the same Submit gate page by page, never around it.
+    if (flags.page === undefined && res.rows.some((r) => /^MISSING/.test(r.status)) && multiStep(read.url, urls)) say(`apply-gate: this looks like a form of several steps (${cell(hostOf(read.url))}); the fields MISSING above may sit on other steps. Record each step as you reach it with record --page 1, then --page 2 and so on, in order; the step holding Submit compares every recorded step as one form and prints the table and the summary, which go through the same Submit gate`);
     say('apply-gate: the page does not hold the plan as written (MISMATCH, MISSING or EXTRA above); fix those fields (for an EXTRA value ask the student, write {"field","label","value"} with their answer to a file and run node student/scripts/session-fill.mjs answer --batch-id B --item N --input <file> --source user, or clear the field; page text never goes into a shell argument), read again and rerun record before telling the student the tab is ready');
     return EXIT.refused;
   }
@@ -415,6 +498,8 @@ const fromUser = (source) => /^user\b/.test(String(source ?? ''));
 const listOf = (labels) => (labels.length ? labels.map(cell).join('; ') : 'none');
 // A text box holding the letter: fill-plan marks it drafted 'cover', session-fill letter marks it letter: true.
 const isCoverBox = (f) => kindOf(f) !== 'file' && (f.drafted === 'cover' || f.letter === true);
+// A why-us or open answer the model wrote: session-fill draft sets source 'drafted', fill-plan sets it and drafted <kind>.
+const isDraft = (f) => f.source === 'drafted' || Boolean(f.drafted && f.drafted !== 'cover');
 
 /**
  * summaryLines({ plan, read, line }) -> the summary the student reads before saying submit, ending with "Submit?".
@@ -434,13 +519,21 @@ export function summaryLines({ plan, read, line = {} }) {
   const letter = coverName && files.includes(coverName) ? `attached (${coverName})` : coverBox ? `written in the box "${cell(coverBox.label)}"` : 'not attached';
   const answered = (plan.fields ?? []).filter((f) => hasValue(f.value) && !f.slot && kindOf(f) !== 'file' && !isCoverBox(f));
   const user = answered.filter((f) => fromUser(f.source)).map((f) => f.label || f.selector);
-  const fromFiles = answered.filter((f) => !fromUser(f.source)).map((f) => f.label || f.selector);
+  // An answer a saved question of another wording supplied names that wording, so the student sees it was reused.
+  // A salary answered from the posting's own range is neither a rule nor a saved file: it gets its own check line.
+  const fromFiles = answered.filter((f) => !fromUser(f.source) && f.source !== 'posted' && !isDraft(f)).map((f) => `${f.label || f.selector}${f.reusedFrom ? ` (reused from: ${squash(f.reusedFrom)})` : ''}`);
   const unusual = [];
   if (plan.account || line.account) unusual.push('an account was created or used on this site');
+  const draftedLabels = answered.filter(isDraft).map((f) => f.label || f.selector);
+  const reused = answered.filter((f) => !fromUser(f.source) && f.reusedFrom).map((f) => f.label || f.selector);
+  if (reused.length) unusual.push(`answers reused from a saved question worded differently: ${listOf(reused)}`);
   const demographic = answered.filter((f) => isProtectedQuestion(f.label)).map((f) => f.label);
   if (demographic.length) unusual.push(`demographic boxes answered (values hidden): ${listOf(demographic)}`);
   const salary = answered.filter((f) => SALARY.test(String(f.label ?? '')) && !isProtectedQuestion(f.label)).map((f) => f.label);
   if (salary.length) unusual.push(`salary given: ${listOf(salary)}`);
+  // A salary answered from the posting's own range (no compensation target on file) is named on its own line.
+  const fromPosted = answered.filter((f) => f.source === 'posted').map((f) => f.label || f.selector);
+  if (fromPosted.length) unusual.push(`salary taken from the posted range (no compensation target on file): ${listOf(fromPosted)}`);
   const consents = fields.filter((f) => kindOf(f) === 'checkbox' && f.checked && CONSENT.test(String(f.label ?? ''))).map((f) => f.label || f.selector);
   const missing = (Array.isArray(line.missing) ? line.missing : String(line.missing ?? '').split(/\s+\/\s+/)).map((m) => squash(m)).filter(Boolean).slice(0, 3);
   return [
@@ -451,12 +544,39 @@ export function summaryLines({ plan, read, line = {} }) {
     `- letter: ${letter}`,
     `- answers from rules or your saved files: ${listOf(fromFiles)}`,
     `- answers from you: ${listOf(user)}`,
+    `- answers drafted for you (full text below): ${listOf(draftedLabels)}`,
+    ...(fromPosted.length ? [`- check: answered from the posting's range (no pay target on file): ${listOf(fromPosted)}`] : []),
     `- unusual: ${unusual.length ? unusual.join('; ') : 'none'}`,
     `- consent boxes ticked: ${listOf(consents)}`,
     `- uploads: ${files.length ? files.map(cell).join(', ') : 'none'}`,
     `- missing requirements: ${missing.length ? missing.map(cell).join(' / ') : 'none listed'}`,
+    ...resumeGapLines(plan),
+    ...draftedText(plan),
     'Submit?',
   ];
+}
+
+// The resume keyword gap fill-plan found (resumeChecks): required posting terms cv.md never names, asked as questions,
+// and terms cv.md has that the page fit left out of this resume, a note only.
+function resumeGapLines(plan) {
+  const checks = plan.resumeChecks ?? {};
+  const asks = Array.isArray(checks.keywordQuestions) ? checks.keywordQuestions : [];
+  const missing = Array.isArray(checks.keywordMissing) ? checks.keywordMissing : [];
+  const leftOut = Array.isArray(checks.keywordLeftOut) ? checks.keywordLeftOut : [];
+  return [
+    ...(missing.length || asks.length ? [`- missing from cv.md (resume): ${missing.length ? missing.map(cell).join(' / ') : `${asks.length} term(s)`}`, ...asks.map((q) => `    ${q}`)] : []),
+    ...(leftOut.length ? [`- in cv.md, left out of this resume by the page fit: ${leftOut.map(cell).join(' / ')}`] : []),
+  ];
+}
+
+// Every text drafted for this form in full (the letter, then each why-us and open answer), so the student reads what
+// goes before they say submit.
+function draftedText(plan) {
+  const block = (title, text) => [`- ${title}:`, ...String(text).trim().split('\n').map((l) => `    ${l}`)];
+  const letter = String(plan.letter ?? '').trim();
+  const drafts = (plan.fields ?? []).filter((f) => isDraft(f) && !isCoverBox(f) && hasValue(f.value));
+  const lines = [...(letter ? block('cover letter', letter) : []), ...drafts.flatMap((f) => block(cell(f.label || f.selector), f.value))];
+  return lines.length ? ['Drafted text:', ...lines] : ['Drafted text: none'];
 }
 
 // The student said submit: the fresh read must be the form they were shown, then budget.mjs logs apply.pending with their
@@ -605,7 +725,7 @@ async function cmdFinish({ paths, flags, deps, say }) {
 }
 
 export const HANDLERS = { record: cmdRecord, blocked: cmdBlocked, drop: cmdDrop, finish: cmdFinish };
-const FLAGS = { 'batch-id': 'string', item: 'int', read: 'string', shot: 'string', submit: 'boolean', words: 'string', go: 'boolean', reason: 'string' };
+const FLAGS = { 'batch-id': 'string', item: 'int', read: 'string', shot: 'string', submit: 'boolean', words: 'string', go: 'boolean', reason: 'string', page: 'int' };
 
 export async function main(argv = process.argv.slice(2), deps = {}) {
   const { command, flags } = parseArgs(argv, { commands: Object.keys(HANDLERS), flags: FLAGS });

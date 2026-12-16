@@ -30,7 +30,8 @@
 // pending and done. Interviewer contacts never get the cold connect or opener outreach-state would propose.
 // An application follow-up reaches a batch only with an address the student sees: an email logged on the application's
 // apply rows, else a recruiter or hiring contact at the company in contacts.tsv (role and email columns) who has not
-// declined. A follow-up with neither is left out and listed under "needs an address"; --followup-to supplies one.
+// declined. A follow-up with neither goes as a LinkedIn message to a contact at the company who accepted the invite
+// (followupContact, draft only, approved like any item, and only while the outreach switch is on); one with none of these is left out and listed under "needs an address"; --followup-to supplies one.
 // Usage: outreach-drafts.mjs [--replies FILE] [--root R] [--data-dir D] [--today YYYY-MM-DD]
 //        outreach-drafts.mjs --followup-to <application url or company> <email>
 //   --replies: JSON [{ name, company, text, channel?, email?, subject? }] of incoming replies read from LinkedIn or Gmail.
@@ -49,19 +50,20 @@ import { COMMON_WORDS } from '../lib/common-words.mjs';
 import { createClock } from '../lib/clock.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { MID, runHeadless } from '../lib/headless.mjs';
+import { resolveAgentPath } from '../lib/agent.mjs';
 import { isOn, leverOpts } from '../lib/levers.mjs';
 import { guidedFooter } from '../lib/next-step.mjs';
 import { readActiveStyles, readLessons, readStyles, recordStyles } from '../lib/outreach-lessons.mjs';
-import { closedStage, contactRecords, interviewerSet, isInterviewer, isAppFollowup, lower, readInterviewStore } from '../lib/outreach-state.mjs';
+import { closedStage, contactRecords, interviewerSet, sourcedFollowupAddress, inviteAccepted, isInterviewer, isAppFollowup, lower, readInterviewStore, releaseDaysOf } from '../lib/outreach-state.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { SECTION_ORDER, formatNotes, parsePipeline, sectionRows } from '../lib/pipeline-md.mjs';
 import { archiveMessage } from '../lib/thread-archive.mjs';
 import { readTsv } from '../lib/tsv.mjs';
 import { append as appendLedger, ledgerRow, read as readLedger, runSource, zeroRow } from '../lib/usage-ledger.mjs';
 import { approvedItem, effectiveLimits, outreachRefusal, withLinkedInPending } from './budget.mjs';
-import { outreachState } from './outreach-state.mjs';
+import { appliedOpen, outreachState } from './outreach-state.mjs';
 import { jobIdOf, pickStyle } from '../lib/shared/outreach-plan.mjs';
-import { REFERRAL_ASK_EMAIL_INSTRUCTION, REFERRAL_ASK_INSTRUCTION, REPLY_ASK_PROBLEM, STYLE_IDS, checkEmail, hasFirstMessageAsk, hasReplyAsk, referralAskCheck, referralAskFrame, styleGuidance } from '../lib/shared/outreach-text.mjs';
+import { REFERRAL_ASK_EMAIL_INSTRUCTION, REFERRAL_ASK_INSTRUCTION, REPLY_ASK_PROBLEM, STYLE_IDS, checkEmail, hasFirstMessageAsk, hasReplyAsk, referralAskCheck, referralAskFrame, verifierFlags, styleGuidance } from '../lib/shared/outreach-text.mjs';
 import { companyKey } from '../lib/company-key.mjs';
 
 // T5 (off until its A/B verdict): a code-written base sentence per contact type opens a warm opener's body and the model
@@ -136,7 +138,7 @@ export function plainTitle(title) {
 
 // The value of each placeholder for one job; '' when the job has none (a person draft has no {title}).
 export function placeholderValues(job) {
-  const first = job.action !== 'application-follow-up' ? String(job.contact?.name ?? '').trim().split(/\s+/)[0] : '';
+  const first = job.action !== 'application-follow-up' || job.channel !== 'email' ? String(job.contact?.name ?? '').trim().split(/\s+/)[0] : '';
   const date = isoParts(job.application?.submitted);
   return {
     first_name: first,
@@ -206,7 +208,7 @@ export function draftPrompt({ action, channel = 'linkedin', cv, digest = '', con
     `Task: ${ask}`,
     ...(guidance ? [`Style: ${guidance}`] : []),
     ...fenced([
-      ['CONTACT', data('CONTACT', 'Who the message goes to'), `Contact: ${contact.name} at ${contact.company}`],
+      ['CONTACT', data('CONTACT', 'Who the message goes to'), contactLines(contact).join('\n')],
       ...(replyText ? [['MESSAGE', data('MESSAGE', 'Their message'), replyText]] : []),
       ...(application ? [['APPLICATION', data('APPLICATION', 'The application'), `Application: ${title ? `${title} at ` : ''}${application.company}`]] : []),
       ...postingFence({ action, contact, jobId, postingTitle, data }),
@@ -214,9 +216,47 @@ export function draftPrompt({ action, channel = 'linkedin', cv, digest = '', con
   ].join('\n');
 }
 
-// A referral ask names the open posting it is for: its job id when known, else its title, else the company.
+// The contact block: name and company, then what is known about the person (headline, lane, one profile line), each
+// only when known. These are outside text, so they stay inside the fence.
+const PROFILE_LINE_MAX = 200;
+function contactLines(contact) {
+  const one = (t) => String(t ?? '').replace(/\s+/g, ' ').trim();
+  return [
+    `Contact: ${contact.name} at ${contact.company}`,
+    ...(one(contact.headline) ? [`Headline: ${one(contact.headline)}`] : []),
+    ...(one(contact.kind) ? [`Lane: ${one(contact.kind)}`] : []),
+    ...(one(contact.profile) ? [`Profile: ${one(contact.profile).slice(0, PROFILE_LINE_MAX)}`] : []),
+  ];
+}
+
+// The facts known about the reader, which a sentence about them must stay within (verifierFlags).
+// The contact's name is not a fact about them: a draft naming the reader backs no claim about their work with it.
+export const contactFacts = (job) => [job.contact?.company, job.contact?.headline, job.contact?.profile, job.replyText].filter(Boolean).join('\n');
+
+// The claim check runs on Claude whenever the claude CLI is available, so a draft the codex fallback wrote is still
+// checked by another model; without Claude it runs on the drafting agent, and the batch carries SAME_AGENT_CHECK_NOTE
+// (checkFlags) so the user sees that the check was not independent.
+export const SAME_AGENT_CHECK_NOTE = 'claim check ran on the same agent that drafted (codex): Claude was not available, so the check is not independent';
+export const verifierAgent = (drafting, resolve = resolveAgentPath) => (resolve('claude') ? 'claude' : drafting);
+export const checkFlags = (drafting, verifier) => (drafting !== 'claude' && verifier === drafting ? [SAME_AGENT_CHECK_NOTE] : []);
+
+// Outreach drafting runs on Claude (Sonnet, the MID tier) whenever the claude CLI is available, whatever config.agent
+// says; otherwise on the configured codex agent, said in one line. Drafting sends nothing either way.
+export const CODEX_DRAFTING_LINE = 'outreach drafting on codex: Claude not available';
+export function draftAgent(config = {}, say = () => {}, resolve = resolveAgentPath) {
+  if (resolve('claude')) return 'claude';
+  if ((config.agent ?? 'claude') === 'codex' || resolve('codex')) {
+    say(`outreach-drafts: ${CODEX_DRAFTING_LINE}`);
+    return 'codex';
+  }
+  return 'claude';
+}
+
+// A referral ask names the open posting it is for: its job id when known, else its title, else the company. Any other
+// message names the posting by its title only (a first message never carries a job id).
 function postingFence({ action, contact, jobId, postingTitle, data }) {
-  if (action !== 'referral-ask' || !(jobId || plainTitle(postingTitle))) return [];
+  if (action !== 'referral-ask') return plainTitle(postingTitle) ? [['POSTING', data('POSTING', 'The posting this is about'), `Posting: ${plainTitle(postingTitle)} at ${contact.company}`]] : [];
+  if (!(jobId || plainTitle(postingTitle))) return [];
   const what = [plainTitle(postingTitle) ? `${plainTitle(postingTitle)} at ${contact.company}` : contact.company, jobId ? `job id ${jobId}` : ''].filter(Boolean).join(', ');
   return [['POSTING', data('POSTING', 'The open posting the ask is for'), `Posting: ${what}`]];
 }
@@ -300,7 +340,7 @@ export function applicationOpening(job) {
 // reader or their company, so a proper noun of the student's data keeps its capital.
 const lowerFirst = (t, job) => t.replace(/^(\p{Lu})(\p{Ll}+)(?![\p{L}'\u2019])(?!\s+\p{Lu})/u, (m, a, b) => (COMMON_WORDS.has(m.toLowerCase()) && !nameWords(`${job.contact?.name} ${job.contact?.company}`).includes(m.toLowerCase()) ? a.toLowerCase() + b : m));
 
-const greetingOf = (job) => (job.action === 'application-follow-up' ? 'Hello {company} hiring team,' : job.channel === 'email' ? 'Hello {first_name},' : 'Hi {first_name},');
+const greetingOf = (job) => (job.action === 'application-follow-up' && job.channel === 'email' ? 'Hello {company} hiring team,' : job.channel === 'email' ? 'Hello {first_name},' : 'Hi {first_name},');
 
 // fill: true fills the frame's placeholders only (the body comes in already filled).
 export function assembleDraft(body, job, { fill = false } = {}) {
@@ -396,7 +436,8 @@ export function rails(final, job, { sources = '' } = {}) {
 export function checkDraft(reply, job, { sources = '' } = {}) {
   const body = modelBody(reply, job);
   const text = assembleDraft(fillPlaceholders(body, job, { skip: BODY_SKIP }), job, { fill: true }).normalize('NFKC');
-  return { text, flags: [...(body ? [] : ['the message has no body']), ...rails(text, job, { sources })] };
+  // A sentence praising or describing the reader that the contact facts do not back holds the draft for review.
+  return { text, flags: [...(body ? [] : ['the message has no body']), ...rails(text, job, { sources }), ...verifierFlags(text, contactFacts(job))] };
 }
 
 // A. What is already true for one job, built by code from the pack's own records and never from model text: an
@@ -581,6 +622,34 @@ function nameFlag(name) {
   return name.length > NAME_MAX ? `the contact name is over ${NAME_MAX} characters, ${held}` : '';
 }
 
+// The claim gate for drafts written outside this script: outreach-day.mjs (same-day openers, referral asks, recruiter
+// emails) and reply-watch.mjs (replies) send each draft that passed their own rails here, so every outreach draft gets
+// the same separate verifier call (verifyPrompt, parseVerdict, at most VERIFY_CALLS calls with one re-verify of a
+// malformed verdict). frame holds the lines code wrote into the message (greeting, sign-off, signature), passed as known
+// true. Returns { claims } (an empty list passes) or { flag } when the check failed or never answered in the required
+// JSON: the caller holds the draft, never sends it unchecked.
+// The agent is the caller's verifierAgent (Claude at the MID tier, Sonnet, when the claude CLI exists; else the drafting
+// agent, which the caller's batch names with SAME_AGENT_CHECK_NOTE).
+export async function verifyClaims({ cv, digest = '', contact, title = '', replyText = '', draft, frame = [], known = [], agent = 'claude', dataDir, root = null, date, source, headless, feature = 'P4' }) {
+  const job = { action: 'connect', channel: 'linkedin', contact: { name: contact?.name ?? '', company: contact?.company ?? '' }, ...(title ? { application: { title } } : {}), ...(replyText ? { replyText } : {}) };
+  const facts = [...known, ...frame.filter((l) => String(l).trim()).map((l) => `Code writes this line into the message: "${String(l).trim()}"`)];
+  let roundTag = fenceTag();
+  for (let i = 0; i < VERIFY_CALLS; i += 1) {
+    let reply;
+    try {
+      reply = (await headless({ agent, prompt: verifyPrompt({ cv, digest, job, draft, known: facts, roundTag }), step: 'outreach-verify', feature, dataDir, date, source, root, timeoutMs: OUTREACH_CALL_TIMEOUT_MS })).text;
+    } catch (err) {
+      return { flag: `the claim check call failed (${String(err?.message ?? err).split('\n')[0]}), so the draft is held and never sent unchecked` };
+    }
+    const claims = parseVerdict(reply);
+    if (claims) return { claims };
+    roundTag = fenceTag();
+  }
+  return { flag: MALFORMED_FLAG };
+}
+
+export const unsupportedFlag = (claims) => claimsFlag(claims);
+
 async function draftOne(job, ctx) {
   const badName = nameFlag(String(job.contact?.name ?? ''));
   if (badName) return { ...job, text: '', flags: [badName] };
@@ -594,9 +663,11 @@ async function draftOne(job, ctx) {
   }
 }
 
-async function draftLoop(job, { cv, digest = '', sources = '', records = {}, lessons = '', roundTag = fenceTag(), agent, dataDir, date, headless, source, t5On = false, root = null }) {
+async function draftLoop(job, { cv, digest = '', sources = '', records = {}, lessons = '', roundTag = fenceTag(), agent: drafter, verifyAgent = null, dataDir, date, headless, source, t5On = false, root = null }) {
   const call = async (prompt, step) => {
     const before = dataDir ? (await readLedger(dataDir, { from: date, to: date })).length : 0;
+    // The claim check runs on verifyAgent (Claude whenever it is there, verifierAgent), drafting on the drafting agent.
+    const agent = step === 'outreach-verify' ? verifyAgent ?? drafter : drafter;
     try {
       const instructions = step === 'outreach-verify' ? '' : DRAFT_STYLE_RULES;
       return (await headless({ agent, prompt, step, feature: FEATURE[job.action], dataDir, date, source, root, timeoutMs: OUTREACH_CALL_TIMEOUT_MS, ...(instructions ? { instructions } : {}) })).text;
@@ -662,6 +733,29 @@ export function contactRoles(contactRows = []) {
 // Replies T6 sorts out of the AI step: none while T6 is off; with T6 on, the thanks and no replies.
 const sortedOut = (replies, t6On) => (t6On ? replies.map((r) => ({ ...r, kind: sortReply(r.text) })).filter((r) => r.kind !== 'needs-answer') : []);
 
+// An application follow-up with no address goes as a LinkedIn message to someone at the company who accepted the
+// student's invite (a contact record whose invite was taken and whose outreach is not closed, never an interviewer), the
+// most recently active first. null when there is none; the follow-up then stays under needs an address.
+export function followupContact(f, { records = [], interviewers = new Set(), nowMs = Date.now() } = {}) {
+  const at = records.filter((c) => lower(c.company) === lower(f.company) && c.name && inviteAccepted(c) && !closedStage(c, nowMs) && !isInterviewer(interviewers, c.name, c.company));
+  const last = (c) => Math.max(-Infinity, c.lastConnect ?? -Infinity, ...(c.accepts ?? []), ...(c.messages ?? []), ...(c.replies ?? []));
+  return at.sort((a, b) => last(b) - last(a))[0] ?? null;
+}
+
+// Application follow-ups already handled on LinkedIn: an application-follow-up LinkedIn item (its application field is
+// the application) that a send or pending row spent, so the follow-up is not drafted again.
+function linkedinFollowupsDone(dataDir, actionRows) {
+  const spent = new Set(actionRows.filter((r) => ['linkedin.message', 'linkedin.pending'].includes(r.action)).map((r) => `${detailValue(r.detail, 'batch')}#${detailValue(r.detail, 'item')}`));
+  const done = new Set();
+  for (const id of listBatches(dataDir)) {
+    const b = readBatch(dataDir, id);
+    (b?.items ?? []).forEach((it, i) => {
+      if (it.action === 'application-follow-up' && it.channel === 'linkedin' && it.application && spent.has(`${b.id}#${i + 1}`)) done.add(`${lower(it.company)}|${lower(it.application)}`);
+    });
+  }
+  return done;
+}
+
 // An email job's address and subject.
 const emailOf = (to, subject) => ({ channel: 'email', to: to ?? '', subject });
 
@@ -696,7 +790,10 @@ export function draftJobs({ due, followups, replies = [], t6On, noteSlots = 0, n
     const channel = r.channel === 'email' ? emailOf(r.email, `Re: ${r.subject ?? 'your message'}`) : { channel: 'linkedin' };
     jobs.push({ action: 'reply', contact: { name: r.name, company: r.company }, replyText: r.text, ...channel });
   }
-  for (const f of followups) jobs.push({ action: 'application-follow-up', contact: { name: 'Hiring team', company: f.company }, application: f, ...emailOf(f.email, `Following up on my application to ${f.company}`) });
+  for (const f of followups) {
+    if (!f.email && f.via) jobs.push({ action: 'application-follow-up', contact: { name: f.via.name, company: f.company }, application: f, channel: 'linkedin' });
+    else jobs.push({ action: 'application-follow-up', contact: { name: 'Hiring team', company: f.company }, application: f, ...emailOf(f.email, `Following up on my application to ${f.company}`) });
+  }
   return jobs;
 }
 
@@ -735,6 +832,14 @@ export function followupAddress(f, { actionRows = [], contactRows = [], nowMs = 
   return pick?.email ?? '';
 }
 
+// The sourced recruiter rows (contacts-found.tsv) and saved role inboxes a follow-up with no address falls back to
+// (lib/outreach-state.mjs sourcedFollowupAddress), read only when some follow-up needs them.
+export async function sourcedAddressInputs(dataDir) {
+  const { rows: found } = await readTsv(join(dataDir, 'contacts-found.tsv'));
+  const { readRoleInboxes } = await import('./email-address.mjs');
+  return { found, roleInboxes: await readRoleInboxes(dataDir) };
+}
+
 // The lines for follow-ups that have no address yet.
 function needsAddressLines(needs) {
   if (!needs.length) return [];
@@ -766,16 +871,18 @@ function readCandidate(paths) {
   return yaml.load(readFileSync(file, 'utf8'))?.candidate ?? {};
 }
 
-// The open posting per company (company key -> { title, jobId }), from the Pending rows of data/pipeline.md, the rows
-// outreach-state reads as open postings; the first row of a company wins.
-export function openPostingsByCompany(dataDir) {
+// The open posting per company (company key -> { title, jobId }), from the Pending rows of data/pipeline.md, then the
+// applied postings still open (outreach-state appliedOpen), the rows outreach-state reads as open postings; the first
+// row of a company wins, so a Pending posting comes before an applied one.
+export function openPostingsByCompany(dataDir, nowMs = Date.now()) {
   const file = join(dataDir, 'pipeline.md');
   const out = new Map();
-  if (!existsSync(file)) return out;
-  for (const { row } of sectionRows(parsePipeline(readFileSync(file, 'utf8')), 'Pending')) {
-    const key = companyKey(String(row.company ?? ''));
-    if (key && !out.has(key)) out.set(key, { title: row.title ?? '', jobId: jobIdOf({ url: row.url, notes: row.notes ? formatNotes(row.notes) : '' }) });
-  }
+  const add = (company, title, jobId) => {
+    const key = companyKey(String(company ?? ''));
+    if (key && !out.has(key)) out.set(key, { title: title ?? '', jobId });
+  };
+  if (existsSync(file)) for (const { row } of sectionRows(parsePipeline(readFileSync(file, 'utf8')), 'Pending')) add(row.company, row.title, jobIdOf({ url: row.url, notes: row.notes ? formatNotes(row.notes) : '' }));
+  for (const r of appliedOpen(dataDir, nowMs)) add(r.company, r.role, jobIdOf({ url: r.url, notes: r.notes }));
   return out;
 }
 
@@ -797,7 +904,7 @@ export function withStyle(job, styles, t5On = false) {
   const key = `${lower(job.contact?.name)}|${lower(job.contact?.company)}`;
   if (job.action === 'warm-opener') {
     if (t5Opener(job, t5On)) return job;
-    const pick = pickStyle({ key, assigned: styles.assigned, active: styles.active, all: STYLE_IDS, messaged: false });
+    const pick = pickStyle({ key, assigned: styles.assigned, active: styles.active, all: STYLE_IDS, messaged: false, explore: 0 });
     return { ...job, style: pick.style, ...(pick.isNew ? { newStyle: true } : {}) };
   }
   const stored = styles.assigned.get(key)?.style;
@@ -807,14 +914,16 @@ export function withStyle(job, styles, t5On = false) {
 // Batch item for one ready draft.
 const itemOf = (d) => ({
   company: d.contact.company,
-  role: `${d.contact.name} (${d.action}${d.channel === 'email' ? `, email to ${d.to || 'address needed'}` : ''})`,
+  role: `${d.contact.name} (${d.action}${d.application?.late ? ', late' : ''}${d.channel === 'email' ? `, email to ${d.to || 'address needed'}` : ''})`,
   score: null,
   preview: d.action === 'connect' && !d.text ? '(connection request, no note)' : d.text,
   link: '',
   message: d.text,
   action: d.action,
   channel: d.channel ?? 'linkedin',
-  target: d.application?.target ?? d.contact.name,
+  // A LinkedIn follow-up goes to the contact; its application field names the application it follows up on.
+  target: d.channel === 'email' ? (d.application?.target ?? d.contact.name) : d.contact.name,
+  ...(d.application && d.channel !== 'email' ? { application: d.application.target } : {}),
   ...(d.channel === 'email' ? { to: d.to, subject: d.subject } : {}),
   ...(d.style ? { style: d.style } : {}),
 });
@@ -990,7 +1099,7 @@ function waitingKeys(dataDir, actionRows, { today, followups = false }) {
     if (b?.kind !== 'outreach') continue;
     (b.items ?? []).forEach((it, i) => {
       const open = it.action === 'application-follow-up' ? followups && !b.approved : String(b.date ?? '') >= since && (!b.approved || approvedItem(actionRows, b.id, i + 1));
-      if (open) keys.add(`${lower(it.company)}|${lower(it.target)}`);
+      if (open) keys.add(`${lower(it.company)}|${lower(it.application ?? it.target)}`);
     });
   }
   return keys;
@@ -1011,13 +1120,22 @@ export async function outreachDrafts({ paths, today, replies = [], deps = {}, sa
   const t5On = t5Setting(paths.root, deps);
   const mode = config.switches?.outreach ?? 'on';
   for (const r of replies) if (r.name && r.company) archiveMessage(paths.dataDir, { name: r.name, company: r.company, direction: 'received', channel: r.channel ?? 'linkedin', text: r.text });
-  const state = deps.state ?? (await outreachState(paths.dataDir, nowMs));
+  const state = deps.state ?? (await outreachState(paths.dataDir, nowMs, { releaseDays: releaseDaysOf(config) }));
   const actionRows = await readActionLog(join(paths.dataDir, 'action-log.tsv'));
   const notes = noteBudget(config, actionRows, nowMs);
   const { rows: contactRows } = await readTsv(join(paths.dataDir, 'contacts.tsv'));
   const titles = jobTitles(paths.dataDir);
-  const resolved = (state.followups ?? []).map((f) => ({ ...f, title: f.title || titles.get(lower(f.target)) || '', email: f.email || followupAddress(f, { actionRows, contactRows, nowMs }) }));
-  const needsAddress = resolved.filter((f) => !f.email);
+  const linkedinDone = linkedinFollowupsDone(paths.dataDir, actionRows);
+  const sourced = await sourcedAddressInputs(paths.dataDir);
+  const resolved0 = (state.followups ?? []).filter((f) => !linkedinDone.has(`${lower(f.company)}|${lower(f.target)}`)).map((f) => ({ ...f, title: f.title || titles.get(lower(f.target)) || '', email: f.email || followupAddress(f, { actionRows, contactRows, nowMs }) || sourcedFollowupAddress(f, sourced) }));
+  // A follow-up with no address goes as a LinkedIn message to an accepted contact at the company (followupContact);
+  // only one with neither stays under needs an address. That LinkedIn message goes to a person, so it is drafted only
+  // while the outreach switch is on, like every other LinkedIn draft; at off or drafts the follow-up stays under needs an
+  // address.
+  const followupInterviewers = interviewerSet({ contactRows, store: readInterviewStore(paths.dataDir) });
+  const records = contactRecords(contactRows, actionRows);
+  const resolved = resolved0.map((f) => (f.email || mode !== 'on' ? f : { ...f, via: followupContact(f, { records, interviewers: followupInterviewers, nowMs }) }));
+  const needsAddress = resolved.filter((f) => !f.email && !f.via);
   // Application follow-ups belong to the apply side: they are drafted and batched whatever the outreach switch says.
   // Contact outreach is batched only while the switch is on, goes to the drafts file at drafts, and is skipped at off.
   const roles = contactRoles(contactRows);
@@ -1033,11 +1151,11 @@ export async function outreachDrafts({ paths, today, replies = [], deps = {}, sa
   const plan = mode === 'off' ? { due: [], replies: [], deferred: 0, refused: 0 } : planRound({ due: open, replies: answer, actionRows, contactRows, waiting: waitingItems(paths.dataDir), config, today, nowMs });
   if (plan.refused) say(`outreach-drafts: ${plan.refused} due contact(s) left out: budget.mjs would refuse the send (company or hygiene rule)`);
   if (plan.deferred) say(`outreach-drafts: ${plan.deferred} more due contact(s) past today's send allowance; drafted on a later day`);
-  const contactJobs = mode === 'off' ? [] : draftJobs({ due: plan.due, followups: [], replies: plan.replies, t6On: false, postings: deps.postings ?? openPostingsByCompany(paths.dataDir), ...notes });
+  const contactJobs = mode === 'off' ? [] : draftJobs({ due: plan.due, followups: [], replies: plan.replies, t6On: false, postings: deps.postings ?? openPostingsByCompany(paths.dataDir, nowMs), ...notes });
   const candidate = readCandidate(paths);
   const cv = readCv(paths.root);
   const signature = signatureOf(candidate, cv);
-  const allJobs = [...contactJobs, ...draftJobs({ due: [], followups: resolved.filter((f) => f.email), t6On })].map((j) => ({ ...j, signature }));
+  const allJobs = [...contactJobs, ...draftJobs({ due: [], followups: resolved.filter((f) => f.email || f.via), t6On })].map((j) => ({ ...j, signature }));
   const styles = deps.styles ?? { assigned: readStyles(paths.dataDir), active: readActiveStyles(paths.dataDir) };
   const jobs = allJobs.filter((j) => !waiting.has(jobKey(j))).map((j) => withStyle(j, styles, t5On));
   const held = (mode === 'off' ? 0 : due.length - open.length) + allJobs.length - jobs.length;
@@ -1045,7 +1163,8 @@ export async function outreachDrafts({ paths, today, replies = [], deps = {}, sa
   const sorted = mode === 'off' ? [] : sortedOut(replies, t6On);
   if (mode === 'off') say('outreach-drafts: outreach is off; no contact outreach drafted');
   const digest = readDigest(paths.root);
-  const ctx = { cv, digest, sources: sourcesOf(cv, digest, candidate), records: { actionRows, contactRows }, lessons: deps.lessons ?? readLessons(paths.dataDir), roundTag: fenceTag(), agent: config.agent ?? 'claude', dataDir: paths.dataDir, date: today, headless: deps.headless ?? runHeadless, source: deps.source ?? runSource(), t5On, root: paths.root };
+  const agent = draftAgent(config, say, deps.resolveAgentPath);
+  const ctx = { cv, digest, sources: sourcesOf(cv, digest, candidate), records: { actionRows, contactRows }, lessons: deps.lessons ?? readLessons(paths.dataDir), roundTag: fenceTag(), agent, verifyAgent: verifierAgent(agent, deps.resolveAgentPath), dataDir: paths.dataDir, date: today, headless: deps.headless ?? runHeadless, source: deps.source ?? runSource(), t5On, root: paths.root };
   const drafts = [];
   for (const job of jobs) drafts.push(await draftOne(job, ctx));
   const ready = drafts.filter((d) => !d.flags.length);
@@ -1068,7 +1187,7 @@ export async function outreachDrafts({ paths, today, replies = [], deps = {}, sa
     say(`outreach-drafts: outreach is drafts; ${toFile.length} contact draft(s) in ${draftsFile}, none batched for sending`);
   }
   const items = batched.map(itemOf);
-  const ids = items.length ? writeBatches(paths.dataDir, { date: today, kind: 'outreach', items }) : [];
+  const ids = items.length ? writeBatches(paths.dataDir, { date: today, kind: 'outreach', items, flags: checkFlags(ctx.agent, ctx.verifyAgent) }) : [];
   // A drawn style is kept only once its opener is in a batch or the drafts file; a flagged draft records nothing.
   const written = mode === 'drafts' ? ready.filter((d) => !isApp(d)) : batched;
   await recordStyles(paths.dataDir, written.filter((d) => d.newStyle).map((d) => ({ date: today, name: d.contact.name, company: d.contact.company, style: d.style })));
@@ -1119,7 +1238,9 @@ export async function addFollowupTo({ paths, today, which, email, deps = {}, say
   const cv = readCv(paths.root);
   const digest = readDigest(paths.root);
   job.signature = signatureOf(candidate, cv);
-  const d = await draftOne(job, { cv, digest, sources: sourcesOf(cv, digest, candidate), records, lessons: deps.lessons ?? readLessons(paths.dataDir), roundTag: fenceTag(), agent: config.agent ?? 'claude', dataDir: paths.dataDir, date: today, headless: deps.headless ?? runHeadless, source: deps.source ?? runSource(), root: paths.root });
+  const agent = draftAgent(config, say, deps.resolveAgentPath);
+  const verifyAgent = verifierAgent(agent, deps.resolveAgentPath);
+  const d = await draftOne(job, { cv, digest, sources: sourcesOf(cv, digest, candidate), records, lessons: deps.lessons ?? readLessons(paths.dataDir), roundTag: fenceTag(), agent, verifyAgent, dataDir: paths.dataDir, date: today, headless: deps.headless ?? runHeadless, source: deps.source ?? runSource(), root: paths.root });
   if (d.flags.length) {
     say(`outreach-drafts: ${f.company} follow-up flagged and kept out of the batch: ${d.flags.join('; ')}`);
     for (const line of guidedFooter({ step: `the ${f.company} follow-up was flagged and kept out of the batch; add a true fact it names to cv.md, then draft it again`, prompt: `follow up with ${f.company} at ${email}`, why: 'a draft that names something your cv.md does not hold is never sent.' })) say(line);
@@ -1130,11 +1251,12 @@ export async function addFollowupTo({ paths, today, which, email, deps = {}, say
   let id;
   let n;
   if (open) {
-    const next = updateBatch(paths.dataDir, open.id, (b) => ({ ...b, items: [...b.items, item] }));
+    const same = checkFlags(agent, verifyAgent);
+    const next = updateBatch(paths.dataDir, open.id, (b) => ({ ...b, items: [...b.items, item], ...(same.length ? { flags: [...new Set([...(b.flags ?? []), ...same])] } : {}) }));
     id = next.id;
     n = next.items.length;
   } else {
-    [id] = writeBatches(paths.dataDir, { date: today, kind: 'outreach', items: [item] });
+    [id] = writeBatches(paths.dataDir, { date: today, kind: 'outreach', items: [item], flags: checkFlags(agent, verifyAgent) });
     n = 1;
   }
   say(`outreach-drafts: ${f.company} follow-up to ${email} is item ${n} of ${id}; it goes out only after you approve it`);
