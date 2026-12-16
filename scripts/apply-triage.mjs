@@ -63,7 +63,7 @@ const DEADLINE_IN_REASON = /\bdeadline=(\d{4}-\d{2}-\d{2})\b/;
 
 // The notes a PASS or MARGINAL verdict { score, reason, missing } gives a row: triage=, reason=, missing= (the
 // requirements the bank does not back), check= pulled out of the reason, and deadline=. fail-audit applyAudit gives a
-// returned WRONG row the same notes. Mirror: personal local/v2/scripts/apply-triage.mjs passNotes.
+// WRONG row the weekly judge returns the same notes (a session's WRONG row returns untriaged). Mirror: personal local/v2/scripts/apply-triage.mjs passNotes.
 export function passNotes(row, v) {
   row.notes.set('triage', v.score);
   row.notes.set('reason', v.reason);

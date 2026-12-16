@@ -107,10 +107,13 @@ export function pickRows(doc, { n = 20, requireTriage = false, duplicateReason =
   return rows.sort((a, b) => b.date.localeCompare(a.date) || a.url.localeCompare(b.url)).slice(0, n).map(({ date, ...r }) => r);
 }
 
-// KEEP marks the row audited=<today>; WRONG moves it back to Pending with the audit score as its triage note and the
-// notes apply-triage gives a PASS (deadline=, missing=, check= from the reason, for rank-queue), unless
-// stillFails(row, reason) names a fixed rule the row still fails: then it stays in Skipped as a KEEP with that reason.
-export function applyAudit(doc, verdicts, today, { stillFails = () => null } = {}) {
+// KEEP marks the row audited=<today>; WRONG moves it back to Pending, unless stillFails(row, reason) names a fixed rule the
+// row still fails: then it stays in Skipped as a KEEP with that reason. scored is true only for weeklyJudge, whose score
+// is daily triage's own code-built score: the row then gets it as its triage note with the notes apply-triage gives a
+// PASS (deadline=, missing=, check= from the reason, for rank-queue). A session's AUDIT score is the chat model's own
+// 0-5 read, on another scale than the requirement-based fits rank-queue compares, so that row returns untriaged (no
+// reason, triage or missing note) and daily-triage scores it like any new row.
+export function applyAudit(doc, verdicts, today, { stillFails = () => null, scored = false } = {}) {
   ensureSections(doc);
   const sec = getSection(doc, 'Skipped');
   const back = [];
@@ -126,8 +129,8 @@ export function applyAudit(doc, verdicts, today, { stillFails = () => null } = {
     row.notes.delete('rules');
     if (v.verdict === 'KEEP') return [formatRow(row)];
     row.checkbox = ' ';
-    for (const k of ['reason', 'triage']) row.notes.delete(k);
-    passNotes(row, { score: v.score, ...splitMissing(v.reason) });
+    for (const k of ['reason', 'triage', 'missing']) row.notes.delete(k);
+    if (scored) passNotes(row, { score: v.score, ...splitMissing(v.reason) });
     back.push(formatRow(row));
     return [];
   });
@@ -460,7 +463,7 @@ export async function weeklyJudge({ root, dataDir, packRoot, config, today, n = 
     const { verdicts } = parseAudit(lines.join('\n'));
     applied = await withLock(pipelineFile, () => {
       const fresh = parsePipeline(readFileSync(pipelineFile, 'utf8'));
-      const res = applyAudit(fresh, verdicts, today, { stillFails: fixedRuleCheck(config, dataDir, today) });
+      const res = applyAudit(fresh, verdicts, today, { stillFails: fixedRuleCheck(config, dataDir, today), scored: true });
       writeAtomic(pipelineFile, serializePipeline(fresh));
       return res;
     });

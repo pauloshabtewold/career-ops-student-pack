@@ -331,12 +331,18 @@ async function cmdAdd({ paths, config, flags, today, say }) {
 export const RESEARCH_DAYS = 7;
 // The action-log detail of a lane search read under the currentCompany facet (a learned LinkedIn company id).
 export const FACETED_DETAIL = 'faceted';
+// A company with saved people but no learned LinkedIn id and no one left to reach was "known" for good, so outreach
+// never searched it again. It is searched again once this many days have passed since its last search or its newest
+// found row, whichever is later; the daily and per-company read caps still apply.
+export const RESEARCH_COOLDOWN_DAYS = 30;
 
 // Companies of the outreach queue, in queue order (today's applications first, then the warm-up ranks), with no contact
 // found yet, no contacts.tsv row and no search in the last RESEARCH_DAYS. A company whose LinkedIn company id is known
 // (companyIds, lowercase names) is searched again, under the currentCompany facet, once no saved person there can still
 // be reached: every found row is out of the lanes (school is the alumni lane's), or closed (declined, closed, withdrawn
 // or stopped: the closed set of 'name|company' keys), and every contacts.tsv row is closed too.
+// A company with no learned id and no one left to reach is searched again too, RESEARCH_COOLDOWN_DAYS after its last
+// search.
 // Such a company whose searches in the last RESEARCH_DAYS were all today and none faceted is due again the same day,
 // while its reads today (readRows, contact-search-reads.tsv rows of today) are under COMPANY_READS_PER_DAY.
 export function dueCompanies({ queue = [], found = [], contactRows = [], actionRows = [], nowMs, companyIds = new Set(), closed = new Set(), school = '', readRows = [], today = '', tz = '' }) {
@@ -344,7 +350,13 @@ export function dueCompanies({ queue = [], found = [], contactRows = [], actionR
   const reachable = (f) => open(f) && rankContacts([{ ...f, degree: Number(f.degree) || null, mutual: Number(f.mutual) || 0, known: f.source === 'known' }], { school }).length > 0;
   const saved = new Set([...found, ...contactRows].map((r) => lower(r.company)));
   const live = new Set([...found.filter(reachable), ...contactRows.filter(open)].map((r) => lower(r.company)));
-  const known = new Set([...saved].filter((k) => !companyIds.has(k) || live.has(k)));
+  const lastSeenMs = (k) => Math.max(-Infinity, ...actionRows.filter((r) => r.action === SEARCH_ACTION && lower(r.company) === k).map((r) => r.ms ?? Date.parse(r.ts)).filter(Number.isFinite), ...found.filter((f) => lower(f.company) === k).map((f) => Date.parse(f.found ?? '')).filter(Number.isFinite));
+  // Nothing that dates the company (no logged search, no found date) keeps it known, as before.
+  const cooled = (k) => {
+    const last = lastSeenMs(k);
+    return Number.isFinite(last) && nowMs - last >= RESEARCH_COOLDOWN_DAYS * 86400000;
+  };
+  const known = new Set([...saved].filter((k) => live.has(k) || (!companyIds.has(k) && !cooled(k))));
   const recentRows = actionRows.filter((r) => r.action === SEARCH_ACTION && nowMs - (r.ms ?? Date.parse(r.ts)) < RESEARCH_DAYS * 86400000);
   const recent = new Set(recentRows.map((r) => lower(r.company)));
   const facetedRecently = new Set(recentRows.filter((r) => r.detail === FACETED_DETAIL).map((r) => lower(r.company)));

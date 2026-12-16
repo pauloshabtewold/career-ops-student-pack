@@ -3,7 +3,8 @@
 // outreach sends by channel and kind, replies, interviews by source, open OAs. `log` keeps them in data/metrics/
 // metrics.jsonl on this computer. `send` also posts the day's counts to the pack's metrics Worker
 // (tools/metrics-worker/), which accepts only that shape: fixed key names and whole numbers, no names, companies, titles,
-// links, text or ids. Nothing is sent when metrics.send is off, when CAREER_OPS_METRICS is off (or 0, false, no), or
+// links, text or ids. Nothing is sent when metrics.send is off, when CAREER_OPS_METRICS is off (or 0, false, no) in the
+// environment or in the career-ops folder's .env (metricsEnv; a scheduled run sees only the .env), or
 // while no Worker URL is set (metrics.url, CAREER_OPS_METRICS_URL, or DEFAULT_METRICS_URL below, the
 // maintainer's deployed Worker). The notice comes first, in the first-run report or in the daily digest (every line);
 // the run that shows it sends nothing and sending starts on the next run, so the student sees what is sent first. Metrics never change a setting: a change they suggest waits for
@@ -13,6 +14,7 @@
 // Exit 0 always for log and send (a failed send is one line, never a failed daily step); 2 usage.
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { parseEnv } from 'node:util';
 import { UsageError, parseArgs, runCli, isMain } from '../lib/args.mjs';
 import { createClock } from '../lib/clock.mjs';
 import { companyKey } from '../lib/company-key.mjs';
@@ -33,7 +35,8 @@ export const METRICS_NOTICE = [
   'statuses, messages sent by channel and whether a connection note was sent, replies, interviews by source) to the',
   'pack maintainer, so the pack can improve.',
   'No names, companies, job titles, links, resume or message text, and no ids are sent. Turn it off any time with',
-  '`node student/scripts/metrics.mjs off` or CAREER_OPS_METRICS=off. Sending starts on the next run.',
+  '`node student/scripts/metrics.mjs off` or CAREER_OPS_METRICS=off (in the .env file of the career-ops folder for the',
+  'scheduled runs). Sending starts on the next run.',
 ].join('\n');
 
 const readIf = (file) => (existsSync(file) ? readFileSync(file, 'utf8') : '');
@@ -97,6 +100,22 @@ export function logDay({ root, dataDir, day }) {
   const next = [...lines.filter((l) => l.day !== day), { ...payload, dropTotals }].sort((a, b) => (a.day < b.day ? -1 : 1));
   writeAtomic(file, `${next.map((l) => JSON.stringify(l)).join('\n')}\n`);
   return payload;
+}
+
+// A scheduled job (launchd, cron, Task Scheduler) starts with no shell profile, so CAREER_OPS_METRICS exported in one
+// never reached the daily run, the only sender. Like HEALTHCHECK_URL and the push URL, it is read from the environment
+// first, then from the .env file in the career-ops folder (envFile), which the scheduled run reads too. Returns env with
+// that value filled in.
+export function metricsEnv(env = process.env, envFile = null) {
+  if (String(env.CAREER_OPS_METRICS ?? '').trim() || !envFile || !existsSync(envFile)) return env;
+  let value;
+  try {
+    value = parseEnv(readFileSync(envFile, 'utf8')).CAREER_OPS_METRICS;
+  } catch {
+    // An .env node cannot parse holds no readable opt-out; status shows whether sending is on.
+    value = undefined;
+  }
+  return value === undefined ? env : { ...env, CAREER_OPS_METRICS: value };
 }
 
 // Why nothing would be sent, or null when sending is allowed.
@@ -177,7 +196,7 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     return 0;
   }
   const config = deps.config ?? (await loadStudentConfig({ root: paths.root }));
-  const env = deps.env ?? process.env;
+  const env = metricsEnv(deps.env ?? process.env, deps.envFile ?? join(paths.root, '.env'));
   if (command === 'status') {
     say(`metrics: ${sendBlock(config, env) ?? 'sending is on'}; notice ${existsSync(join(metricsDir(paths.dataDir), 'notice-shown')) ? 'shown' : 'not shown yet'}; ${METRIC_KEYS.length} count names`);
     return 0;

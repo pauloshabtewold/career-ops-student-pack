@@ -33,7 +33,7 @@ import { PresetError, loadMerged } from '../lib/presets.mjs';
 import { ALL, CHUNK_ROWS, DEFAULT_FIRST_RUN, readTriageUsage, resolveTriageBudget, rowsLeft } from '../lib/triage-budget.mjs';
 import { oneLine, stepErrorText } from '../lib/text.mjs';
 import { BACKFILL_MARKER, backfillTimeoutMs, backfillWork } from './backfill.mjs';
-import { showNotice } from './metrics.mjs';
+import { metricsEnv, showNotice } from './metrics.mjs';
 import { defaultRunner } from '../lib/upstream.mjs';
 import { readProbeRecord } from '../lib/read-runner.mjs';
 import { readGateOpen } from '../lib/shared/read-runner-core.mjs';
@@ -134,7 +134,7 @@ export async function firstRun({ root, dataDir, packRoot, today, shown = DEFAULT
   for (const line of report) out(line);
   // The metrics setup notice, once, before the daily run could send anything (scripts/metrics.mjs showNotice).
   try {
-    showNotice({ dataDir, config, env, today, say: out });
+    showNotice({ dataDir, config, env: metricsEnv(env, join(root, '.env')), today, say: out });
   } catch (err) {
     out(`metrics notice not shown (${oneLine(err.message)})`);
   }

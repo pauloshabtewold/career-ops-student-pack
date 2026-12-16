@@ -69,10 +69,12 @@ test('M-004-S8 apply appends one audit row per verdict, marks audited and restor
     for (const u of [urlFor(24), urlFor(23), urlFor(22)]) assert.ok(audit.rows.some((row) => Object.values(row).includes(u)), u);
     const text = r.read('data/pipeline.md');
     const pending = rowsOf(text, 'Pending');
-    for (const [u, score] of [[urlFor(23), 4.2], [urlFor(22), 3.8]]) {
+    for (const u of [urlFor(23), urlFor(22)]) {
       const back = pending.find((x) => x.url === u);
       assert.ok(back, `${u} back in Pending`);
-      assert.equal(parseFloat(back.notes.get('triage')), score);
+      // The session's own 0-5 number is never stored: the row returns untriaged and daily-triage scores it.
+      assert.equal(back.notes.has('triage'), false);
+      assert.equal(back.notes.has('reason'), false);
       assert.ok(!urlsOf(text, 'Skipped').includes(u));
     }
     const kept = rowsOf(text, 'Skipped').find((x) => x.url === urlFor(24));
