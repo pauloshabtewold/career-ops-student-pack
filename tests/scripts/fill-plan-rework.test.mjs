@@ -27,7 +27,7 @@ import { PACK_ROOT } from '../helpers/script-harness.mjs';
 
 const TODAY = new Date().toISOString().slice(0, 10);
 const SQL = 'Wrote 40 SQL queries for the weekly robot fleet report';
-const SQL_NEW = 'Authored 40 SQL queries for the weekly robot fleet report';
+const SQL_NEW = 'Wrote 40 SQL queries for weekly robot fleet reporting';
 const TOOL = 'Software Intern, Example Robotics, Jun 2025 - Aug 2025: built a Python scheduling tool used by 3 teams';
 const APP = 'Built a budgeting app in SQL for 12 classmates';
 const CV = `# Jordan Testwell\n\njordan.testwell@example.com | 555-0100 | github.com/jordan-testwell-example\n\n## Education\n\nB.S. Computer Science, Example State University, May 2027\n\n## Experience\n\n- ${TOOL}\n- ${SQL}\n\n## Projects\n\n- ${APP}\n\n## Skills\n\nPython, SQL\n`;

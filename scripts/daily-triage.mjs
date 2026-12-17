@@ -75,7 +75,7 @@ import { loadBank } from '../lib/bank-store.mjs';
 import { appendDrops, keyOfFromConfig, prefsFromConfig } from '../lib/job-prefs.mjs';
 import { activeBullets, bankFromCv, cvEducation } from '../lib/shared/bullet-bank.mjs';
 import { companyTitleKey, cycleStart, filterRows, freeRuleHint, inCycle, normName, parsePay, parseTracker, ruleHits, trackerIndex } from '../lib/shared/job-filters.mjs';
-import { NEUTRAL_FIT, PROMPT_VERSION, bankFingerprint, buildScorePrompt, readAnswer, scorePosting, trimJobText as trimSections } from '../lib/shared/job-score.mjs';
+import { NEUTRAL_FIT, PROMPT_VERSION, bankFingerprint, buildScorePrompt, cachedModelLine, modelVerdict, readAnswer, scorePosting, trimJobText as trimSections } from '../lib/shared/job-score.mjs';
 import * as likelihood from '../lib/shared/likelihood.mjs';
 import { heldLine, namedUrl, overLimit, readRetries, recordAnswers, strikeUrls } from '../lib/shared/triage-retries.mjs';
 import { amazonJobId, amazonJobText, amazonSearchUrl } from '../lib/shared/amazon-jobs.mjs';
@@ -174,10 +174,11 @@ const listedHourly = (text) => {
 
 // The final TRIAGE line for one answer (lib/shared/job-score.mjs readAnswer) about one sent posting f: a REQS answer is
 // scored from its requirements, the cited bullets' evidence and f's level facts; a legacy TRIAGE PASS or MARGINAL answer
-// uses its fit as the coverage stand-in. A legacy FAIL, SKIP, EXPIRED or BROWSER line passes through as written: a FAIL
-// is the model applying a rule (a missing credential) and its reason stands. opts: { bank (records), bankIds, level
-// (facts, or a function of f giving them) }.
-function finalLine(f, answer, scorePrefs, { bank = [], bankIds = [], level = null } = {}) {
+// uses its fit as the coverage stand-in. A legacy FAIL line passes through as written: a FAIL is the model applying a
+// rule (a missing credential) and its reason stands. A model's SKIP, EXPIRED or BROWSER is read as PASS (modelVerdict):
+// only code decides a posting is closed. opts: { bank (records), bankIds, level (facts, or a function of f giving them) }.
+function finalLine(f, given, scorePrefs, { bank = [], bankIds = [], level = null } = {}) {
+  const answer = modelVerdict(given);
   if (answer.legacy && answer.verdict !== 'PASS' && answer.verdict !== 'MARGINAL') return answer.line;
   const facts = typeof level === 'function' ? level(f) : level;
   return scorePosting({ url: f.row.url, location: f.row.location, text: f.text ?? '', listedHourly: listedHourly(f.text) }, answer, { ...scorePrefs, likelihood, bank, bankIds, level: facts }).line;
@@ -576,7 +577,8 @@ export function preModel(open, { student, cache, t1On, t16On, recheck = new Set(
     const hint = freeRuleHint([...free.hints, ...risk.hits]);
     const cached = t1On && f.text ? cacheStatus(cache, f.row.url, cacheText(f.text, hint), bank) : { state: 'new' };
     if (cached.state === 'unchanged') {
-      if (!again) decided.push(releasedVerdict(withUrl(cached.verdict, f.row.url), f.row));
+      // A verdict cached before modelVerdict existed may be a model SKIP, EXPIRED or BROWSER; it is read as PASS too.
+      if (!again) decided.push(releasedVerdict(cachedModelLine(withUrl(cached.verdict, f.row.url)), f.row));
       continue;
     }
     if (risk.clear && t16On) {

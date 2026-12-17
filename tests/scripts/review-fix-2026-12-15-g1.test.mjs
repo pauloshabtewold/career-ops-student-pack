@@ -14,7 +14,8 @@ import { createFakeUpstream } from '../helpers/fake-upstream.mjs';
 import { save as saveJd } from '../../lib/jd-store.mjs';
 import { studentFromConfig } from '../../lib/jd-rules.mjs';
 import { fetchPosting, knownDuplicates, knownPostings, modelText, preModel } from '../../scripts/daily-triage.mjs';
-import { RECHECK_MARK, recheckDue, weeklyRecheck } from '../../scripts/fail-audit.mjs';
+import { RECHECK_MARK, applyAudit, parseAudit, recheckDue, weeklyRecheck } from '../../scripts/fail-audit.mjs';
+import { parsePipeline, serializePipeline } from '../../lib/pipeline-md.mjs';
 import { dailyRun } from '../../scripts/daily.mjs';
 
 const last = (out) => JSON.parse(out.stdout.trim().split('\n').at(-1));
@@ -228,14 +229,16 @@ test('AI-2 session start runs the weekly recheck for a manual student only, with
   }
 });
 
-test('TR-7 (parity) a returned WRONG row keeps the deadline=, missing= and check= notes of its reason', () => {
+// The weekly judge's WRONG row carries daily triage's own score (scored: true); a session's apply returns it untriaged
+// (fail-audit.test.mjs M-004-S8 and tests/scripts/fail-audit-session-score.test.mjs).
+test('TR-7 (parity) a WRONG row the weekly judge returns keeps the deadline=, missing= and check= notes of its reason', () => {
   const r = makeRoot();
   try {
     const url = jobUrl(5801);
-    r.write('data/pipeline.md', pipelineText({ skipped: [line(url, 'Example Robotics', 'Data Intern', 'Remote', 'triage=0.0; reason=graduation window mismatch; triaged=2026-12-01')] }));
-    writeFileSync(r.file('results.txt'), `AUDIT: WRONG | ${url} | 4.0/5 | strong fit check=browser-jd deadline=2026-12-20 missing: SQL / Excel\n`);
-    assert.equal(runScript('fail-audit', ['apply', r.file('results.txt')], r).code, 0);
-    const row = rowsOf(r.read('data/pipeline.md'), 'Pending')[0];
+    const doc = parsePipeline(pipelineText({ skipped: [line(url, 'Example Robotics', 'Data Intern', 'Remote', 'triage=0.0; reason=graduation window mismatch; triaged=2026-12-01')] }));
+    const { verdicts } = parseAudit(`AUDIT: WRONG | ${url} | 4.0/5 | strong fit check=browser-jd deadline=2026-12-20 missing: SQL / Excel\n`);
+    assert.equal(applyAudit(doc, verdicts, TODAY, { scored: true }).returned, 1);
+    const row = rowsOf(serializePipeline(doc), 'Pending')[0];
     assert.equal(row.notes.get('triage'), '4.0');
     assert.equal(row.notes.get('deadline'), '2026-12-20');
     assert.equal(row.notes.get('missing'), 'SQL / Excel');

@@ -3,10 +3,10 @@
 // carries early_career and title_rules. The plugin runs
 // as a hashed copy in plugins.local/, so everything it needs lives in this directory.
 import { createHash } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { LIMITS } from './_limits.mjs';
-import { appendStats, loadSeededKeys, loadSidecarKeys, readJson, upsertSidecar, urlKey, writeJsonAtomic } from './_io.mjs';
+import { appendStats, loadSeededKeys, loadSidecarKeys, readJson, readTsvRows, upsertSidecar, urlKey, writeJsonAtomic } from './_io.mjs';
 import { parseSource } from './_parsers.mjs';
 import { isEligible } from './_eligibility.mjs';
 import { resolveAggregator } from './_resolve.mjs';
@@ -226,6 +226,32 @@ function admittedKeys(ctx, jobs, { firstRead, firstMax, dataDir }) {
   return { admitted: new Set(first.filter((_, i) => !verdicts[i] || own(verdicts[i])).map((j) => j.key)), dropped: new Set(first.filter((_, i) => own(verdicts[i])).map((j) => j.key)) };
 }
 
+// A list row whose aggregator link resolveAggregator could not match to an employer posting is appended to
+// student-agg-unresolved.tsv. The resolver found no employer page for it, which AGENTS.md's aggregator rule 4 keeps
+// UNCONFIRMED, not gone (rule 3's "stale" needs the employer's own board read and the role missing from it), so the
+// note says reason=unconfirmed, and the run's new ones are staged as needs-url rows with their list as src; merge-post
+// moves them to Flagged (flag=needs-url), where flagged.mjs keeps looking for the employer posting. A row is staged the first time the file records it (a list re-reads
+// it every run); a list's first read stages none of its backlog, as its resolved older rows are seeded and not queued.
+const UNRESOLVED_FILE = 'student-agg-unresolved.tsv';
+const unresolvedKey = (r) => [r.company, r.title, r.source].map((v) => String(v ?? '').trim().toLowerCase()).join('|');
+const stagingCell = (v) => String(v ?? '').replace(/[|\n\r]+/g, ' ').replace(/;/g, ',').trim();
+export function unresolvedStaging(before, after, { today, firstRead = new Set() }) {
+  const seen = new Set(before.map(unresolvedKey));
+  const rows = [];
+  let firstReadRows = 0;
+  for (const r of after) {
+    const key = unresolvedKey(r);
+    if (!r.company || !r.title || seen.has(key)) continue;
+    seen.add(key);
+    if (firstRead.has(r.source)) {
+      firstReadRows++;
+      continue;
+    }
+    rows.push(`- [ ] needs-url | ${stagingCell(r.company)} | ${stagingCell(r.title)} | unknown | note: src=github:${stagingCell(r.source).replace(/\s+/g, '-')}; reason=unconfirmed, employer page not found by the resolver; imported=${today}`);
+  }
+  return { rows, firstReadRows };
+}
+
 export default {
   async ingest(ctx) {
     const sleep = ctx.sleep ?? REAL_SLEEP;
@@ -241,6 +267,8 @@ export default {
     const deadline = Date.now() + (ctx.budgetMs ?? HOST_BUDGET_MS);
     const env = { deadline, resolveCapMs: ctx.resolveCapMs ?? RESOLVE_CAP_MS, sleep, today, dataDir, cycle, titleRules: titleRulesFor(ctx, registry), earlyCareer: ctx.preset?.early_career ?? registry.rules?.early_career, known: loadSidecarKeys(sidecarFile), seeded: loadSeededKeys(sidecarFile) };
     const acc = { seen: new Set(), jobs: [], sidecarRows: [] };
+    const unresolvedFile = join(dataDir, UNRESOLVED_FILE);
+    const unresolvedBefore = readTsvRows(unresolvedFile);
     const stats = [];
 
     const sources = (registry.sources ?? []).filter((s) => s.status === 'active' || s.status === 'trial');
@@ -283,6 +311,13 @@ export default {
       writeJsonAtomic(join(dataDir, 'student-github-sources.json'), registry);
       await appendStats(join(dataDir, 'student-github-stats.tsv'), STATS_HEADER, stats);
       await upsertSidecar(sidecarFile, acc.sidecarRows);
+      const unresolved = unresolvedStaging(unresolvedBefore, readTsvRows(unresolvedFile).slice(unresolvedBefore.length), { today, firstRead });
+      if (unresolved.rows.length) {
+        const stagingFile = join(dataDir, 'pipeline.staging.md');
+        const have = existsSync(stagingFile) ? readFileSync(stagingFile, 'utf8') : '';
+        appendFileSync(stagingFile, `${have && !have.endsWith('\n') ? '\n' : ''}${unresolved.rows.join('\n')}\n`);
+      }
+      if (unresolved.rows.length || unresolved.firstReadRows) ctx.log?.(`github-lists: ${unresolved.rows.length} row(s) with no employer posting found sent to Flagged as needs-url${unresolved.firstReadRows ? `; ${unresolved.firstReadRows} first-read backlog row(s) with none not staged` : ''}`);
     }
     return jobs.map(({ title, url, company, location }) => ({ title, url, company, location }));
   },

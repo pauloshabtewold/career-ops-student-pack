@@ -691,6 +691,29 @@ export function itemSpent(rows, key) {
   return rows.some((r) => itemKey(r) === key && (APPLY_SENDS.includes(r.action) || (r.action === 'apply.pending' && !released.has(r))));
 }
 
+// A submit click usually gets its submit, blocked or dropped row within minutes; one still alone after this long means
+// the session stopped after the click, so the item counts as sent while the tracker never got its Applied row.
+export const STALE_PENDING_HOURS = 3;
+
+/**
+ * unconfirmedSubmits(rows, nowMs, hours) -> the apply.pending rows older than hours with no later apply.submit,
+ * apply.easy_apply, apply.blocked or apply.dropped row for the same item. Only reported: whether the click went through is
+ * the student's to say, so nothing is marked Applied here.
+ */
+export function unconfirmedSubmits(rows, nowMs, hours = STALE_PENDING_HOURS) {
+  const ends = ['apply.submit', 'apply.easy_apply', 'apply.blocked', 'apply.dropped'];
+  return rows.filter((r, i) => r.action === 'apply.pending' && Number.isFinite(r.ms) && nowMs - r.ms >= hours * HOUR_MS && !rows.slice(i + 1).some((l) => ends.includes(l.action) && itemKey(l) === itemKey(r)));
+}
+
+// One line per unconfirmed submit click, telling the student how to close it.
+export function unconfirmedSubmitLines(rows, nowMs, hours = STALE_PENDING_HOURS) {
+  return unconfirmedSubmits(rows, nowMs, hours).map((r) => {
+    const batch = detailValue(r.detail, 'batch');
+    const item = detailValue(r.detail, 'item');
+    return `unconfirmed submit click: ${r.company || 'item'} (batch ${batch} item ${item}), clicked ${r.ts}, never confirmed: it counts as sent but the tracker has no Applied row. If it went through, say "submitted" (node student/scripts/applied.mjs --batch-id ${batch} --item ${item}); if not, mark it blocked (node student/scripts/apply-gate.mjs blocked --batch-id ${batch} --item ${item} --reason '<what the page showed>') and then drop it or submit it yourself`;
+  });
+}
+
 function submitRows(rows, args) {
   const logged = new Set(rows.filter((r) => r.action === 'apply.submit').map(itemKey));
   const released = releasedPending(rows);
@@ -851,6 +874,8 @@ async function cmdStatus({ clock, history, session, flags }) {
     submits_today: n((r) => (r.action === 'apply.submit' || r.action === 'apply.easy_apply') && r.date === today),
     warnings_today: history.filter((r) => r.date === today && r.action.endsWith('.warning')).map((r) => r.action),
     refusals_today: history.filter((r) => r.date === today && r.action === 'budget.refusal').map((r) => r.target),
+    // Submit clicks never confirmed, blocked or dropped: each counts as sent while the tracker has no Applied row.
+    unconfirmed_submits: unconfirmedSubmitLines(history, clock.now().getTime()),
   };
   if (flags.json) console.log(JSON.stringify(st));
   else for (const [k, v] of Object.entries(st)) console.log(`${k}: ${Array.isArray(v) ? v.join(', ') || 'none' : v}`);

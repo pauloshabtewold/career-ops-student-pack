@@ -115,7 +115,7 @@ test('parseTailorReply keeps known ids in reply order, ignores unknown ids, keep
 test('checkRewrites passes a wording-only rewrite and fails a changed number with its source, attempt and problems', () => {
   const flask = idOf(FLASK);
   const cut = idOf(CUT);
-  const reworded = 'Developed a Flask service that served catalog data to 3 internal teams';
+  const reworded = 'Built a Flask service serving catalog data to 3 internal teams';
   const changed = 'Cut page load time by 60% by caching queries in Redis';
   const res = checkRewrites([{ id: flask, text: reworded }, { id: cut, text: changed }], byId(), { vocabulary: VOCAB });
   assert.equal(res.passed.get(flask), reworded);
@@ -131,12 +131,12 @@ test('mergeRepair keeps a fixed repair and restores an id that still fails', () 
   const flask = idOf(FLASK);
   const cut = idOf(CUT);
   const wrote = idOf(WROTE);
-  const passed = new Map([[flask, 'Developed a Flask service that served catalog data to 3 internal teams']]);
+  const passed = new Map([[flask, 'Built a Flask service serving catalog data to 3 internal teams']]);
   const fixed = 'Cut page load time by 40% by caching catalog queries in Redis';
   const stillBad = 'Wrote pytest regression tests for 12 catalog APIs';
   const res = mergeRepair(passed, [{ id: cut, text: fixed }, { id: wrote, text: stillBad }], byId(), { vocabulary: VOCAB, ids: [cut, wrote] });
   assert.equal(res.passed.get(cut), fixed);
-  assert.equal(res.passed.get(flask), 'Developed a Flask service that served catalog data to 3 internal teams');
+  assert.equal(res.passed.get(flask), 'Built a Flask service serving catalog data to 3 internal teams');
   assert.notEqual(res.passed.get(wrote), stillBad, 'the failing repair is not kept');
   assert.deepEqual([...res.restored], [wrote]);
 });
@@ -183,7 +183,7 @@ test('dropIds drops unranked bullets first, the later cv position first on a tie
 });
 
 test('applyRewrites replaces only the targeted bullet lines and keeps each prefix and indentation', () => {
-  const flaskNew = 'Developed a Flask service that served catalog data to 3 internal teams';
+  const flaskNew = 'Built a Flask service serving catalog data to 3 internal teams';
   const apiNew = 'Wrote a Node.js API with PostgreSQL storage';
   const out = applyRewrites(CV, new Map([[idOf(FLASK), flaskNew], [idOf(NODEAPI), apiNew]]));
   const expected = CV.replace(`- ${FLASK}\n`, `- ${flaskNew}\n`).replace(`  - ${NODEAPI}\n`, `  - ${apiNew}\n`);

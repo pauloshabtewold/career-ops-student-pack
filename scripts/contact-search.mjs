@@ -331,12 +331,18 @@ async function cmdAdd({ paths, config, flags, today, say }) {
 export const RESEARCH_DAYS = 7;
 // The action-log detail of a lane search read under the currentCompany facet (a learned LinkedIn company id).
 export const FACETED_DETAIL = 'faceted';
+// A company with saved people but no learned LinkedIn id and no one left to reach was "known" for good, so outreach
+// never searched it again. It is searched again once this many days have passed since its last search or its newest
+// found row, whichever is later; the daily and per-company read caps still apply.
+export const RESEARCH_COOLDOWN_DAYS = 30;
 
 // Companies of the outreach queue, in queue order (today's applications first, then the warm-up ranks), with no contact
 // found yet, no contacts.tsv row and no search in the last RESEARCH_DAYS. A company whose LinkedIn company id is known
 // (companyIds, lowercase names) is searched again, under the currentCompany facet, once no saved person there can still
 // be reached: every found row is out of the lanes (school is the alumni lane's), or closed (declined, closed, withdrawn
 // or stopped: the closed set of 'name|company' keys), and every contacts.tsv row is closed too.
+// A company with no learned id and no one left to reach is searched again too, RESEARCH_COOLDOWN_DAYS after its last
+// search.
 // Such a company whose searches in the last RESEARCH_DAYS were all today and none faceted is due again the same day,
 // while its reads today (readRows, contact-search-reads.tsv rows of today) are under COMPANY_READS_PER_DAY.
 export function dueCompanies({ queue = [], found = [], contactRows = [], actionRows = [], nowMs, companyIds = new Set(), closed = new Set(), school = '', readRows = [], today = '', tz = '' }) {
@@ -344,7 +350,13 @@ export function dueCompanies({ queue = [], found = [], contactRows = [], actionR
   const reachable = (f) => open(f) && rankContacts([{ ...f, degree: Number(f.degree) || null, mutual: Number(f.mutual) || 0, known: f.source === 'known' }], { school }).length > 0;
   const saved = new Set([...found, ...contactRows].map((r) => lower(r.company)));
   const live = new Set([...found.filter(reachable), ...contactRows.filter(open)].map((r) => lower(r.company)));
-  const known = new Set([...saved].filter((k) => !companyIds.has(k) || live.has(k)));
+  const lastSeenMs = (k) => Math.max(-Infinity, ...actionRows.filter((r) => r.action === SEARCH_ACTION && lower(r.company) === k).map((r) => r.ms ?? Date.parse(r.ts)).filter(Number.isFinite), ...found.filter((f) => lower(f.company) === k).map((f) => Date.parse(f.found ?? '')).filter(Number.isFinite));
+  // Nothing that dates the company (no logged search, no found date) keeps it known, as before.
+  const cooled = (k) => {
+    const last = lastSeenMs(k);
+    return Number.isFinite(last) && nowMs - last >= RESEARCH_COOLDOWN_DAYS * 86400000;
+  };
+  const known = new Set([...saved].filter((k) => live.has(k) || (!companyIds.has(k) && !cooled(k))));
   const recentRows = actionRows.filter((r) => r.action === SEARCH_ACTION && nowMs - (r.ms ?? Date.parse(r.ts)) < RESEARCH_DAYS * 86400000);
   const recent = new Set(recentRows.map((r) => lower(r.company)));
   const facetedRecently = new Set(recentRows.filter((r) => r.detail === FACETED_DETAIL).map((r) => lower(r.company)));
@@ -398,6 +410,20 @@ async function closedKeys({ dataDir, contactRows, actionRows, nowMs }) {
   return new Set([...ended, ...(await stoppedKeys(dataDir))]);
 }
 
+// What dueCompanies reads besides the queue and the saved people: the learned LinkedIn company ids, the closed contacts,
+// the school (the alumni lane) and today's reads. The scheduled run (cmdDue) and the browser queue both pass it, so the
+// browser queue never offers a contact search the scheduled run would not make.
+export async function dueContext({ paths, config, contactRows, actionRows, nowMs, today }) {
+  return {
+    companyIds: new Set(Object.keys(readIds(paths.dataDir))),
+    closed: await closedKeys({ dataDir: paths.dataDir, contactRows, actionRows, nowMs }),
+    school: outreachSchool(config, paths.root),
+    readRows: (await readTsv(join(paths.dataDir, READS_FILE))).rows,
+    today,
+    tz: config?.timezone ?? '',
+  };
+}
+
 // The scheduled contact search (autopilot.mjs --hourly, up to 3 runs a day inside the LinkedIn window): the LinkedIn people search for each due company in turn, under the same gate as a
 // single search (the risk acknowledgement, the guard and the hourly limit). The first wait or refusal stops the run; the
 // remaining companies wait for the next run.
@@ -414,9 +440,7 @@ async function cmdDue({ paths, config, flags, now, today, deps, say }) {
   const { rows: found } = await readTsv(join(paths.dataDir, FOUND_FILE));
   const { rows: contactRows } = await readTsv(join(paths.dataDir, 'contacts.tsv'));
   const queue = deps.queue ?? (await loadQueue({ paths, config, today, actionRows, n: config.outreach?.warm_to ?? 50 }));
-  const closed = await closedKeys({ dataDir: paths.dataDir, contactRows, actionRows, nowMs: now.getTime() });
-  const readRows = (await readTsv(join(paths.dataDir, READS_FILE))).rows;
-  const due = dueCompanies({ queue, found, contactRows, actionRows, nowMs: now.getTime(), companyIds: new Set(Object.keys(readIds(paths.dataDir))), closed, school: outreachSchool(config, paths.root), readRows, today, tz: config?.timezone ?? '' });
+  const due = dueCompanies({ queue, found, contactRows, actionRows, nowMs: now.getTime(), ...(await dueContext({ paths, config, contactRows, actionRows, nowMs: now.getTime(), today })) });
   if (!due.length) {
     say(`contact-search: no company to search (every queued company has contacts or was searched in the last ${RESEARCH_DAYS} days)`);
     return alumniPass({ paths, config, queue, found, now, today, deps, say });

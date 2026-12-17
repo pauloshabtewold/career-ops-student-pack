@@ -32,7 +32,7 @@ import { CAPTURE_SCRIPT, LINKEDIN_JOBS_CAPTURE_SCRIPT, parseCapture, readOutputF
 import { formUrlOf } from '../lib/shared/form-url.mjs';
 import { blockedApply, blockedWaitingLine, linkKey, submittedLinks, unsubmittedApply } from './autopilot.mjs';
 import { CEILINGS, approvedItem, evaluate } from './budget.mjs';
-import { companyIdFor, dueCompanies, outreachSchool } from './contact-search.mjs';
+import { companyIdFor, dueCompanies, dueContext, outreachSchool } from './contact-search.mjs';
 import { laneSearch } from '../lib/shared/outreach-plan.mjs';
 import { FOUND_FILE, loadQueue } from './outreach-day.mjs';
 import { EXPIRE_DAYS, LAST_CHANCE_DAYS, flaggedRows, pendingLookupRows, rowId } from './flagged.mjs';
@@ -249,7 +249,9 @@ export async function collect({ paths, config, deps = {} }) {
     // The lane search (university recruiter OR software engineer OR the school) with the company facet once its id is
     // known, the same URL the scheduled contact search reads.
     const school = outreachSchool(config, paths.root);
-    for (const company of dueCompanies({ queue, found, contactRows, actionRows: rows, nowMs: now.getTime() })) {
+    const today = deps.today ?? createClock({ timezone: config.timezone, nowFn: () => now }).today();
+    const context = await dueContext({ paths, config, contactRows, actionRows: rows, nowMs: now.getTime(), today });
+    for (const company of dueCompanies({ queue, found, contactRows, actionRows: rows, nowMs: now.getTime(), ...context })) {
       items.push(linkedinItem({ id: `contacts:${company}`, kind: 'read', target: `contact search: ${company}`, url: laneSearch(company, { school, companyId: companyIdFor(paths.dataDir, company) }), args: { target: 'contact-search', company }, ctx, windowed: true }));
     }
   }
