@@ -29,13 +29,16 @@
 // recorded in the seen file and refreshes those notes on its title's Pending row. The first scan of a board adds only
 // the newest fresh_first_scan (default 25) open postings that pass the filters and marks the rest seen. A filtered-out
 // posting is never marked seen: it is read again on the next scan, so a widened filter brings it back.
-// Usage: fresh-scan.mjs [--linkedin] [--first-scan N] [--linkedin-window hour|week --search TEXT] [--root R] [--data-dir D] [--today YYYY-MM-DD] [--log-file F]
+// Usage: fresh-scan.mjs [--linkedin] [--fast-lane] [--first-scan N] [--linkedin-window hour|day|week --search TEXT] [--root R] [--data-dir D] [--today YYYY-MM-DD] [--log-file F]
 // --first-scan N replaces fresh_first_scan for this run (scripts/backfill.mjs passes backfill.first_scan).
 // --linkedin-window with --search reads one LinkedIn page for that search text, looking back an hour or a week, in place
 // of the hourly rotation's read, at any hour: the same read gate, LinkedIn guard, acknowledgement and budget.mjs check and
 // log, and the rotation is left as it was; with the gate closed it prints 'skipped: scheduled reads off; run my browser
 // queue' and reads nothing. scripts/backfill.mjs passes week once per saved search.
 // --linkedin reads nothing: LinkedIn reads in a session go through browser-queue.mjs begin and done.
+// --fast-lane runs only the LinkedIn last-24-hours catch-up (fastLaneCatchUp): no board is read. A LinkedIn card's age,
+// Easy Apply and Reposted lines become posted_at=, easy_apply=1 and li_reposted=1 notes on its Pending row, never a
+// posted= note: posted= feeds the normal ranking's freshness, so LinkedIn rows keep the score they had without an age.
 // The hourly run asks budget.mjs only inside the LinkedIn window (08:00 to 22:00 local): a window refusal is logged and
 // would stop the student's LinkedIn work for the whole day. It waits a random 0 to 10 minutes first, so the read does
 // not land on the same minute every hour; the wait never crosses into the next clock hour, and the window is asked
@@ -68,6 +71,7 @@ import { appendTsv, readTsv, writeAtomic } from '../lib/tsv.mjs';
 import { urlKey } from '../lib/url-key.mjs';
 import { append as appendLedger, zeroRow } from '../lib/usage-ledger.mjs';
 import { HOUR_S, linkedinSearchUrl, normalizeSearches, overflowPick, pageOverflowed } from '../lib/shared/search-rotation.mjs';
+import { cardSignals, catchUpDue, catchUpWaitMs, fastLaneSettings, postedAtIso } from '../lib/shared/fast-lane.mjs';
 import { readArchetypes, savedSearches } from './alert-plan.mjs';
 import { applyTriageFile, parseResults } from './apply-triage.mjs';
 import { CEILINGS, effectiveLimits } from './budget.mjs';
@@ -90,13 +94,16 @@ const SEEN_HEADER = ['url_key', 'first_seen', 'title_key', 'board'];
 const LINKEDIN_BOARD = 'linkedin';
 const JITTER_MS = 10 * 60 * 1000;
 // Look-back of --linkedin-window; linkedinSearchUrl caps its window at a day, so a week is written into f_TPR here.
-export const LINKEDIN_WINDOWS = Object.freeze({ hour: HOUR_S, week: 7 * 24 * HOUR_S });
+export const LINKEDIN_WINDOWS = Object.freeze({ hour: HOUR_S, day: 24 * HOUR_S, week: 7 * 24 * HOUR_S });
 const SKELETON = '# Pipeline\n\n## Pending\n\n## Flagged\n\n## Skipped\n\n## Processed\n';
 const SECTIONS = ['Pending', 'Flagged', 'Skipped', 'Processed'];
 
 // Multi-page boards read per run; a Workday board costs one POST per page, and an hourly run must end well inside its
 // 0 to 10 minute jitter window even with dozens of hospital boards tracked.
 export const MULTI_PAGE_CAP = 15;
+// The catch-up sleeps out at most this many budget waits in a row before one read: the fast-lane gap, then the hourly
+// read's LinkedIn gap.
+export const CATCH_UP_MAX_WAITS = 2;
 // One board request's time limit. Workday and SmartRecruiters pages can take well over the 8 s robots.txt limit, and a
 // timed-out board is skipped for the whole run.
 const BOARD_TIMEOUT_MS = 30 * 1000;
@@ -245,7 +252,15 @@ const historyNotes = (j) =>
     .filter(Boolean)
     .map((n) => `; ${n}`)
     .join('');
-export const rowLine = (j, today) => `- [ ] ${j.url} | ${cell(j.company)} | ${cell(j.title)} | ${cell(j.location) || 'unknown'} | note: src=${j.src ?? 'fresh-scan'}; imported=${today}${historyNotes(j)}`;
+// A LinkedIn card's own signals, read by the fast lane only; board rows never carry them.
+const cardNotes = (j) => [j.postedAt && `posted_at=${j.postedAt}`, j.easyApply && 'easy_apply=1', j.reposted && 'li_reposted=1'].filter(Boolean).map((n) => `; ${n}`).join('');
+export const rowLine = (j, today) => `- [ ] ${j.url} | ${cell(j.company)} | ${cell(j.title)} | ${cell(j.location) || 'unknown'} | note: src=${j.src ?? 'fresh-scan'}; imported=${today}${historyNotes(j)}${cardNotes(j)}`;
+
+/** withPostedAt(jobs, now) -> the jobs with postedAt (ISO) from each card's age at the read time; a repost gets none. */
+export const withPostedAt = (jobs, now) => jobs.map((j) => {
+  const postedAt = j.reposted ? null : postedAtIso(j.ageMinutes, now);
+  return postedAt ? { ...j, postedAt } : j;
+});
 
 const JOB_VIEW = /\/jobs\/view\/(?:[^/?#\s]*-)?(\d{6,})/;
 
@@ -282,12 +297,22 @@ function cardFromText(pageLines, text, from) {
   const fits = (l) => l === cleaned || (l.length >= 3 && !VERIFIED.test(l) && (cutInCopy(l) || (t.length >= LINK_TEXT_CUT && l.startsWith(t))));
   let at = from;
   while (at < pageLines.length && !fits(pageLines[at])) at++;
-  if (at >= pageLines.length) return { title: cleaned, company: '', next: from };
+  if (at >= pageLines.length) return { title: cleaned, company: '', next: from, at: -1 };
   const title = pageLines[at];
   const repeats = new Set([title.toLowerCase(), `${title} with verification`.toLowerCase()]);
   let i = at + 1;
   while (i < pageLines.length && (!pageLines[i] || repeats.has(pageLines[i].toLowerCase()))) i++;
-  return sane(pageLines[i]) ? { title, company: pageLines[i], next: i + 1 } : { title, company: '', next: i };
+  return sane(pageLines[i]) ? { title, company: pageLines[i], next: i + 1, at } : { title, company: '', next: i, at };
+}
+
+// A card's own lines run from after its company to the next card's title. The slice also stops at a blank line and
+// after CARD_LINES lines, so the last card never reads the detail pane's "Reposted 17 minutes ago" as its own.
+const CARD_LINES = 6;
+function cardLines(pageLines, from, to) {
+  const end = Math.min(to >= from ? to : pageLines.length, from + CARD_LINES);
+  const out = [];
+  for (let i = from; i < end && pageLines[i]; i++) out.push(pageLines[i]);
+  return out;
 }
 
 // Job cards from a page read in frame text with link refs (lib/shared/page-capture.mjs readOutputFromCapture): a jobs/view link opens a card. A company link between a card's link and
@@ -316,11 +341,19 @@ export function linkedinJobs(readOutput) {
     if (last && !last.company && /linkedin\.com\/company\//.test(m[2])) last.company = m[1].replace(/\s+logo$/i, '');
   }
   let cursor = 0;
-  return jobs.map((j, n) => {
+  const cards = jobs.map((j) => {
     const card = cardFromText(pageLines, j.title, cursor);
     cursor = card.next;
+    return card;
+  });
+  return jobs.map((j, n) => {
+    const card = cards[n];
     const own = n < jobs.length - 1 && j.company;
-    return { ...j, title: card.title, company: own || card.company || j.company || 'unknown' };
+    // A card the page text cannot place gets no signals; a placed card reads only up to the next placed card's title.
+    const nextAt = cards.slice(n + 1).find((c) => c.at >= 0)?.at ?? -1;
+    const { ageMinutes, easyApply, reposted } = card.at < 0 ? {} : cardSignals(cardLines(pageLines, card.next, nextAt));
+    const signals = { ...(ageMinutes !== null && ageMinutes !== undefined ? { ageMinutes } : {}), ...(easyApply ? { easyApply } : {}), ...(reposted ? { reposted } : {}) };
+    return { ...j, title: card.title, company: own || card.company || j.company || 'unknown', ...signals };
   });
 }
 
@@ -482,6 +515,101 @@ async function linkedinFresh({ paths, config, runner, notes, nowFn, sleep, force
     notes.push('fresh scan: every LinkedIn card was new; the next hourly read takes the next page of this search');
   }
   return { pages: 1, jobs: [], read: done.read ?? 0, added: done.added ?? 0 };
+}
+
+// ---- LinkedIn last-24-hours catch-up. Once a local day, inside the LinkedIn window, each saved search is read once
+// looking back a full day, so a search the hourly rotation reaches only every few hours still finds every posting of
+// the last day. Each page spends one linkedin.fast_lane_read (budget.mjs: six a day, 90 s apart) and the searches read
+// are kept in data/fast-lane-catchup.json, so no search is read twice in a day.
+export const FAST_LANE_ID = 'linkedin-fast-lane';
+export const FAST_LANE_STATE_FILE = 'fast-lane-catchup.json';
+const unreadNames = (searches) => searches.map((x) => `"${x.keywords}"`).join(', ');
+
+function warnedToday(paths, today) {
+  const file = join(paths.dataDir, 'action-log.tsv');
+  if (!existsSync(file)) return false;
+  return readFileSync(file, 'utf8').split('\n').some((l) => {
+    const c = l.split('\t');
+    return c[1] === today && c[3] === 'linkedin.warning';
+  });
+}
+
+/**
+ * fastLaneCatchUp -> { pages, added, read, due }: reads each saved search not yet read today with a 24-hour window.
+ * Every stop writes exactly one note naming its reason and the searches left unread today. deps: readPage,
+ * applySessionActive (() => boolean; the pack keeps no apply-session lock, so it defaults to false).
+ */
+export async function fastLaneCatchUp({ paths, config, runner, notes, nowFn = () => new Date(), sleep, today, linkedinGuard = null, probe, deps = {} }) {
+  const none = { pages: 0, added: 0, read: 0 };
+  const stop = (why, left) => {
+    notes.push(`fast lane: ${why}${left.length ? `; not read today: ${unreadNames(left)}` : ''}`);
+    return { ...none, due: left.length };
+  };
+  const { beginFastLane, fastLaneDue, finishFastLane } = await linkedinRead();
+  let due = fastLaneDue({ paths, config, today });
+  if (!fastLaneSettings(config.fast_lane).enabled) return stop('off', due);
+  if (!readGateOpen(config, probe)) {
+    if (ackGiven(config.outreach?.linkedin_risk_ack)) {
+      await recordSkip(paths, { id: FAST_LANE_ID, kind: 'read', url: FRESH_SEARCH_URL, reason: 'scheduled-reads-off', at: nowFn().toISOString() });
+    }
+    return stop(READS_OFF_LINE, due);
+  }
+  if (!ackGiven(config.outreach?.linkedin_risk_ack)) return stop('LinkedIn risk notice not acknowledged', due);
+  if ((deps.applySessionActive ?? (() => false))()) return stop('skipped: apply session active', due);
+  if (!inLinkedinWindow(config, nowFn())) return stop('outside the LinkedIn window of 08:00 to 22:00', due);
+  if (linkedinGuard) {
+    const verdict = await linkedinGuard();
+    if (!verdict?.ok) return stop(`LinkedIn read paused (${verdict?.reason ?? 'LinkedIn guard'})`, due);
+  }
+  // The hourly read owns the sign-in probe; the catch-up only waits for it.
+  if ((await currentMode(paths)).mode === 'paused') return stop('LinkedIn jobs are paused (signed out)', due);
+  if (warnedToday(paths, today)) return stop('LinkedIn warning logged today', due);
+  if (!due.length) {
+    notes.push('fast lane: every saved search read today');
+    return { ...none, due: 0 };
+  }
+  const out = { ...none };
+  while (due.length) {
+    if (out.pages) {
+      await sleep(effectiveLimits(config).values.fast_lane_read_gap_s * 1000);
+      if (!inLinkedinWindow(config, nowFn())) return { ...stop('outside the LinkedIn window of 08:00 to 22:00', due), pages: out.pages, added: out.added, read: out.read };
+    }
+    for (const command of ['check', 'log']) {
+      const budgetRun = () => packScript(paths, runner, 'budget.mjs', [command, 'linkedin.fast_lane_read', '--target', 'fast-lane']);
+      let res = budgetRun();
+      // A wait (exit 4) that ends within fast_lane_read_gap_s plus a small margin is slept out and checked again, up to
+      // CATCH_UP_MAX_WAITS times in a row: right after the hourly read the fast-lane gap and then that read's LinkedIn
+      // gap can each answer a wait. A refusal or a longer wait stops the catch-up.
+      for (let waits = 0; waits < CATCH_UP_MAX_WAITS && !res.ok && res.code === 4; waits += 1) {
+        const waitMs = catchUpWaitMs(res.out, nowFn(), effectiveLimits(config).values.fast_lane_read_gap_s);
+        if (waitMs === null) break;
+        await sleep(waitMs);
+        if (!inLinkedinWindow(config, nowFn())) return { ...stop('outside the LinkedIn window of 08:00 to 22:00', due), pages: out.pages, added: out.added, read: out.read };
+        res = budgetRun();
+      }
+      if (!res.ok) return { ...stop(`LinkedIn read not allowed (${firstLine(res)})`, due), pages: out.pages, added: out.added, read: out.read };
+    }
+    const at = nowFn();
+    const pick = beginFastLane({ paths, config, now: at, today });
+    let read;
+    try {
+      read = await (deps.readPage ?? readPage)({ paths, id: FAST_LANE_ID, url: pick.url, today, say: () => {}, script: LINKEDIN_JOBS_CAPTURE_SCRIPT });
+    } catch (err) {
+      read = { ok: false, reason: String(err?.message ?? err).split('\n')[0] };
+    }
+    if (!read?.ok || !String(read.output ?? '').trim()) {
+      if (read?.ok === false) await guardSkip({ paths, config, reason: read?.reason, url: pick.url, now: at, today });
+      return { ...stop(`LinkedIn page not read (${read?.ok ? 'empty page' : read?.reason ?? 'error'})`, due), pages: out.pages, added: out.added, read: out.read };
+    }
+    const done = await finishFastLane({ paths, config, output: read.output, pick, now: at, today });
+    out.pages += 1;
+    if (done.mode !== 'run') return { ...stop(`LinkedIn showed a ${done.state} page; LinkedIn jobs are ${done.mode}`, due), pages: out.pages, added: out.added, read: out.read };
+    out.read += done.read ?? 0;
+    out.added += done.added ?? 0;
+    notes.push(`fast lane: LinkedIn search "${pick.search.keywords}" read (past 24 hours): ${done.read ?? 0} card(s), ${done.added ?? 0} new`);
+    due = fastLaneDue({ paths, config, today });
+  }
+  return { ...out, due: 0 };
 }
 
 /**
@@ -840,16 +968,38 @@ export const allBoardsFailed = (res) => Number(res?.boards) > 0 && Number(res?.b
 export const FRESH_ALL_FAILED_LINE = 'fresh-scan: every board failed';
 export const FRESH_STOPPED_LINE = 'fresh-scan: stopped';
 
+// The --fast-lane run: the catch-up alone, its notes in the fresh digest, and the 'fresh-scan: N new row(s)' line
+// scheduled.mjs reads.
+export async function fastLaneRun({ paths, today, deps = {} }) {
+  const config = (await loadStudentConfig({ root: paths.root })) ?? {};
+  const notes = [];
+  const probe = deps.probe !== undefined ? deps.probe : readProbeRecord(paths);
+  const res = await fastLaneCatchUp({ paths, config, runner: deps.runner ?? runText, notes, nowFn: deps.now ?? (() => new Date()), sleep: deps.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms))), today, linkedinGuard: deps.linkedinGuard ?? null, probe, deps });
+  appendFreshDigest({ dataDir: paths.dataDir, today, lines: notes });
+  await appendLedger(paths.dataDir, [zeroRow({ date: today, step: 'fast-lane', feature: 'M12', rows: res.pages })]);
+  return { ...res, notes };
+}
+
 async function main() {
-  const { flags } = parseArgs(process.argv.slice(2), { flags: { 'log-file': 'string', linkedin: 'boolean', 'first-scan': 'int', 'linkedin-window': 'string', search: 'string' } });
+  const { flags } = parseArgs(process.argv.slice(2), { flags: { 'log-file': 'string', linkedin: 'boolean', 'first-scan': 'int', 'linkedin-window': 'string', search: 'string', 'fast-lane': 'boolean' } });
   if (flags.firstScan !== undefined && !(Number.isInteger(flags.firstScan) && flags.firstScan > 0)) throw new UsageError('--first-scan expects a positive whole number');
   if ((flags.linkedinWindow === undefined) !== (flags.search === undefined)) throw new UsageError('--linkedin-window and --search go together');
-  if (flags.linkedinWindow !== undefined && !LINKEDIN_WINDOWS[flags.linkedinWindow]) throw new UsageError('--linkedin-window expects hour or week');
+  if (flags.linkedinWindow !== undefined && !LINKEDIN_WINDOWS[flags.linkedinWindow]) throw new UsageError('--linkedin-window expects hour, day or week');
   if (flags.search !== undefined && !String(flags.search).trim()) throw new UsageError('--search expects the search words');
   const linkedinSearch = flags.search === undefined ? null : { keywords: String(flags.search).trim(), windowS: LINKEDIN_WINDOWS[flags.linkedinWindow] };
   const paths = resolvePaths({ root: flags.root, dataDir: flags.dataDir });
   const config = await loadStudentConfig({ root: paths.root }).catch(() => null);
   const today = createClock({ today: flags.today, timezone: config?.timezone }).today();
+  if (flags.fastLane) {
+    try {
+      const res = await fastLaneRun({ paths, today });
+      console.log(`fresh-scan: ${res.added} new row(s)`);
+      for (const note of res.notes) console.log(note);
+    } catch (err) {
+      console.log(`${FRESH_STOPPED_LINE} (${String(err.message).split('\n')[0]})`);
+    }
+    return 0;
+  }
   try {
     const res = await freshScan({ paths, today, linkedinOnly: Boolean(flags.linkedin), firstScan: flags.firstScan ?? null, linkedinSearch });
     console.log(`fresh-scan: ${res.added} new row(s)`);

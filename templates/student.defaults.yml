@@ -109,6 +109,24 @@ mailbox_schedule_asked: ""
 # LinkedIn saved searches the hourly fresh scan rotates through, at most 5; it still reads one page per hour in total.
 # Empty: one search per role archetype (the first 5).
 linkedin_searches: []
+# LinkedIn last-24-hours fast lane. Once a day, inside 08:00-22:00, each saved search above is read once looking back a
+# full day, and strong postings from the last 24 hours go first in the daily list, tagged "posted in last 24h". The reads
+# only happen with the LinkedIn acknowledgement (outreach.linkedin_risk_ack) and scheduled reads on (chrome_in_schedule);
+# otherwise "run my browser queue" lists the read. min_score is the likelihood (0-5) a pick needs; per_day counts inside
+# daily_target (at most 10). A pick of push_min_score or more under push_max_age_hours old sends one count-only push when
+# outreach.ping is push. Easy Apply cards stay on LinkedIn: they are listed for you to apply by hand, unless you turn on
+# the Easy Apply filler below.
+fast_lane:
+  enabled: on
+  min_score: 3.0
+  per_day: 10
+  push_min_score: 4.0
+  push_max_age_hours: 2
+  # The Easy Apply filler fills LinkedIn Easy Apply forms in your own Chrome. Filling LinkedIn Easy Apply with an agent
+  # is against LinkedIn's User Agreement and can get your account restricted, so it is off by default. When on, you
+  # click Submit application yourself; 5 a day at most by default, 5 minutes apart.
+  easy_apply: off
+  easy_apply_per_day: 5
 # First day (MM-DD) of the 12-month recruiting cycle. A company and title in applications.md dated before the current
 # cycle's start no longer blocks that company's new posting under the same title (its own URL still does); a row with
 # no date always blocks. Unset here: the cycle starts on the first of the primary preset's recruiting_calendar

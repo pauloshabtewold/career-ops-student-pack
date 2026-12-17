@@ -12,6 +12,7 @@ import { resolvePaths } from '../lib/paths.mjs';
 import { DEFAULT_CAP, effectiveCap } from '../lib/shared/usage-cap.mjs';
 import { findSetting, parseRequest, planChange } from '../lib/shared/settings-change.mjs';
 import { CEILINGS, effectiveLimits } from './budget.mjs';
+import { FAST_LANE_DEFAULTS, fastLaneSettings } from '../lib/shared/fast-lane.mjs';
 
 export const EXIT = Object.freeze({ ok: 0, usage: 2, refused: 3, ask: 5 });
 const FILE = 'config/student.yml';
@@ -31,10 +32,18 @@ export const CATALOG = Object.freeze([
   { name: 'gpa_min', keys: ['resume.gpa_min'], type: 'number', min: 0, max: 4, aliases: ['gpa'], what: 'a GPA below this is noted as worth leaving off' },
   { name: 'max_drops', keys: ['resume.max_drops'], type: 'int', min: 0, max: 6, aliases: ['bullets left out', 'drop bullets', 'leave out'], what: 'most bullets the page fit may leave out' },
   { name: 'resume_links', keys: ['resume.links'], type: 'list', aliases: ['links', 'contact line'], what: 'hosts the contact line should show' },
-  { name: 'easy_apply_per_day', keys: ['limits.easy_apply_per_day'], type: 'int', min: 0, safety: down('easy_apply_per_day'), aliases: ['easy apply', 'easy applies a day', 'easy apply a day'], what: 'LinkedIn Easy Apply submissions per day' },
+  { name: 'easy_apply_per_day', keys: ['limits.easy_apply_per_day'], type: 'int', min: 0, safety: down('easy_apply_per_day'), aliases: ['easy apply', 'easy applies a day'], what: 'LinkedIn Easy Apply submissions per day' },
   { name: 'school', keys: ['outreach.school'], type: 'text', aliases: ['my school', 'university', 'college'], what: 'your school, OR\'d into the LinkedIn contact search for the alumni lane ("none" clears it)' },
+  { name: 'fast_lane', keys: ['fast_lane.enabled'], type: 'enum', values: ['off', 'on'], aliases: ['fast lane', '24 hour mode', 'last 24 hours', 'linkedin last 24 hours'], what: 'the LinkedIn last-24-hours fast lane (newest strong LinkedIn postings first in the daily list)' },
+  { name: 'fast_lane_min_score', keys: ['fast_lane.min_score'], type: 'number', min: 0, max: 5, aliases: ['fast lane floor', 'fast lane score', 'fast lane minimum', 'fast lane min score'], what: 'the likelihood (0-5) a fast-lane pick needs' },
+  { name: 'fast_lane_per_day', keys: ['fast_lane.per_day'], type: 'int', min: 0, safety: { tighten: 'down', ceiling: FAST_LANE_DEFAULTS.perDayMax }, aliases: ['fast lane per day', 'fast lane a day', 'fast lane jobs a day'], what: 'fast-lane picks per day, inside the daily application count' },
+  { name: 'fast_lane_easy_apply', keys: ['fast_lane.easy_apply'], type: 'enum', values: ['off', 'on'], aliases: ['easy apply filling', 'fill easy apply', 'easy apply filler'], what: 'the Easy Apply filler of the fast lane (fills LinkedIn Easy Apply in your Chrome; you click Submit application)' },
+  { name: 'fast_lane_easy_apply_per_day', keys: ['fast_lane.easy_apply_per_day'], type: 'int', min: 0, safety: { tighten: 'down', ceiling: FAST_LANE_DEFAULTS.easyApplyPerDayMax }, aliases: ['easy apply per day', 'easy apply a day', 'easy apply jobs a day'], what: 'Easy Apply filler jobs per day, inside the fast-lane picks' },
   { name: 'contacts_per_company', keys: ['limits.contacts_per_company'], type: 'int', min: 0, safety: down('contacts_per_company'), aliases: ['contacts per company', 'contacts at a company', 'people per company'], what: 'outreach contacts per company' },
 ]);
+
+// The LinkedIn terms warning templates/student.defaults.yml carries on fast_lane.easy_apply, printed when it is switched on.
+export const EASY_APPLY_WARNING = "warning: filling LinkedIn Easy Apply with an agent is against LinkedIn's User Agreement and can get your account restricted; you click Submit application yourself, 5 a day at most by default, 5 minutes apart";
 
 const get = (obj, dotted) => dotted.split('.').reduce((n, k) => (n && typeof n === 'object' ? n[k] : undefined), obj);
 
@@ -45,6 +54,12 @@ export function currentOf(config, entry) {
   // The usage cap in force, so an unset key still compares against the net the code applies.
   if (entry.keys[0] === 'usage_cap.calls_per_day') return effectiveCap(config.usage_cap ?? {}).cap.callsPerDay;
   if (entry.keys[0] === 'usage_cap.tokens_per_day') return effectiveCap(config.usage_cap ?? {}).cap.tokensPerDay;
+  // The fast lane's values in force, defaults included, with on/off read the way the lane reads them.
+  if (entry.name === 'fast_lane') return fastLaneSettings(config.fast_lane).enabled ? 'on' : 'off';
+  if (entry.name === 'fast_lane_min_score') return fastLaneSettings(config.fast_lane).minScore;
+  if (entry.name === 'fast_lane_per_day') return fastLaneSettings(config.fast_lane).perDay;
+  if (entry.name === 'fast_lane_easy_apply') return fastLaneSettings(config.fast_lane).easyApply ? 'on' : 'off';
+  if (entry.name === 'fast_lane_easy_apply_per_day') return fastLaneSettings(config.fast_lane).easyApplyPerDay;
   return get(config, entry.keys[0]);
 }
 
@@ -54,6 +69,7 @@ function apply(paths, config, entry, value, say) {
   if (plan.action === 'refused') return EXIT.refused;
   if (plan.action === 'invalid') return EXIT.usage;
   if (plan.action === 'set') for (const key of entry.keys) writeConfigKey({ root: paths.root }, key, plan.value);
+  if (plan.action === 'set' && entry.name === 'fast_lane_easy_apply' && plan.value === 'on') say(`settings: ${EASY_APPLY_WARNING}`);
   return EXIT.ok;
 }
 

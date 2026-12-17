@@ -1,0 +1,105 @@
+$ fresh-scan --fast-lane (fastLaneRun; stubbed page reader and budget child)
+  budget.mjs check linkedin.fast_lane_read
+  budget.mjs log linkedin.fast_lane_read
+  readPage https://www.linkedin.com/jobs/search/?keywords=data%20analyst%20intern&location=&f_E=1&f_TPR=r86400&sortBy=DD&skipRedirect=true
+  budget.mjs check linkedin.fast_lane_read
+  budget.mjs log linkedin.fast_lane_read
+  readPage https://www.linkedin.com/jobs/search/?keywords=software%20engineer%20intern&location=&f_E=1&f_TPR=r86400&sortBy=DD&skipRedirect=true
+fresh-scan: 3 new row(s)
+fast lane: LinkedIn search "data analyst intern" read (past 24 hours): 2 card(s), 2 new
+fast lane: LinkedIn search "software engineer intern" read (past 24 hours): 1 card(s), 1 new
+
+$ grep linkedin.com data/pipeline.md
+- [ ] https://www.linkedin.com/jobs/view/4434210024/ | Example Robotics | Data Analyst Intern | unknown | note: src=fresh-linkedin; imported=2026-12-17; posted_at=2026-12-17T13:00:00.000Z; easy_apply=1
+- [ ] https://www.linkedin.com/jobs/view/4484369864/ | Sample Labs | Software Developer | unknown | note: src=fresh-linkedin; imported=2026-12-17
+- [ ] https://www.linkedin.com/jobs/view/4486804846/ | Demo Works | QA Intern | unknown | note: src=fresh-linkedin; imported=2026-12-17; posted_at=2026-12-17T15:15:00.000Z
+
+$ node scripts/budget.mjs check linkedin.fast_lane_read --target fast-lane --today 2026-12-16
+refused: linkedin_fast_lane_reads_per_day: 6 of 6 LinkedIn fast-lane reads today
+(exit 3)
+
+$ node scripts/budget.mjs check linkedin.fast_lane_read --target fast-lane --today 2026-12-16 --json
+{"status":"wait","reason":"fast_lane_read_gap_s: the last LinkedIn read was 60 s ago; earliest 2026-12-16T18:00:30.000Z","remaining":null,"earliest":"2026-12-16T18:00:30.000Z"}
+(exit 4)
+
+$ node scripts/rank-queue.mjs --json --today 2026-12-17
+[
+  {
+    "url": "https://boards.greenhouse.io/examplerobotics/jobs/7001",
+    "company": "Example Robotics",
+    "title": "Data Analyst Intern",
+    "location": "unknown",
+    "triage": 4.3,
+    "fitUnknown": false,
+    "likelihood": 4.1,
+    "score": 4.1,
+    "closesIn": null,
+    "key": "example robotics",
+    "applied": false,
+    "track": "intern",
+    "why": "posted 0m ago (last 24h)",
+    "postedAt": "2026-12-17T13:00:00.000Z",
+    "reposted": false,
+    "aggregator": false,
+    "ageHours": 0,
+    "lane": "fast24"
+  },
+  {
+    "url": "https://www.linkedin.com/jobs/view/4486804846/",
+    "company": "Demo Works",
+    "title": "QA Intern",
+    "location": "unknown",
+    "triage": 4.1,
+    "fitUnknown": false,
+    "likelihood": 3.7,
+    "score": 3.7,
+    "closesIn": null,
+    "key": "demo works",
+    "applied": false,
+    "track": "intern",
+    "why": ""
+  },
+  {
+    "url": "https://www.linkedin.com/jobs/view/4484369864/",
+    "company": "Sample Labs",
+    "title": "Software Developer",
+    "location": "unknown",
+    "triage": 3.6,
+    "fitUnknown": false,
+    "likelihood": 3.1,
+    "score": 3.1,
+    "closesIn": null,
+    "key": "sample",
+    "applied": false,
+    "track": "fulltime",
+    "why": ""
+  }
+]
+(exit 0)
+
+$ node scripts/rank-queue.mjs --fast-lane-digest --today 2026-12-17
+rank-queue: fast lane 1 pick(s), digest written, 0 pushed
+(exit 0)
+
+$ cat data/digest/fresh-2026-12-17.md
+# Fresh scan 2026-12-17
+
+- fast lane: LinkedIn search "data analyst intern" read (past 24 hours): 2 card(s), 2 new
+- fast lane: LinkedIn search "software engineer intern" read (past 24 hours): 1 card(s), 1 new
+- LinkedIn last 24h:
+- Example Robotics | Data Analyst Intern | posted 0m ago | likelihood 4.1 | https://boards.greenhouse.io/examplerobotics/jobs/7001
+- held: Demo Works | QA Intern: not confirmed at the employer yet
+- fast-lane reply rate: needs 5 mature applications (other applications: needs 5 mature applications)
+- LinkedIn rows imported today: 2, with a card age: 1
+
+$ node scripts/browser-queue.mjs list --today 2026-12-17
+1. [read outreach replies] LinkedIn messages (linkedin-messages)
+   held: outside the LinkedIn window of 08:00 to 22:00 local time
+2. [read outreach replies] LinkedIn accepted invitations (linkedin-accepted)
+   held: outside the LinkedIn window of 08:00 to 22:00 local time
+3. [catch-up read] LinkedIn fresh search (next saved search) (linkedin-fresh)
+   held: outside the LinkedIn window (08:00-22:00)
+4. [catch-up read] LinkedIn last 24h catch-up (2 of 2 saved searches left today) (linkedin-fast-lane)
+   held: outside the LinkedIn window (08:00-22:00)
+0 to do, 4 held
+(exit 0)

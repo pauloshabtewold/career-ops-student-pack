@@ -64,6 +64,11 @@ const SNAPSHOT = {
   github_retire_days: {value:30,tighten:'down'},
   github_failed_parses: {value:3,tighten:'down'},
   never_fetch_hosts: {value:['linkedin.com'],tighten:'up'},
+  // LinkedIn 24h fast lane (owner decision 2026-12-16): new ceilings, added with the deliberate budget change.
+  linkedin_fast_lane_reads_per_day: {value:6,tighten:'down'},
+  fast_lane_read_gap_s: {value:90,tighten:'up'},
+  // Easy Apply filler (owner decision 2026-12-16): fixed spacing between Easy Apply jobs.
+  easy_apply_gap_s: {value:300,tighten:'up'},
 };
 
 // M-001-S9

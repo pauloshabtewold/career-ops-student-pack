@@ -77,6 +77,11 @@ export const CEILINGS = deepFreeze({
   // (phase 4 outreach).
   linkedin_contact_search_per_hour: down(3, 'count', 'hour'),
   linkedin_inbox_read_per_hour: down(2, 'count', 'hour'),
+  // The once-a-day LinkedIn last-24-hours catch-up (owner decision 2026-12-16): one page per saved search, at most five
+  // searches plus one retry, each read at least 90 s after any other fresh or catch-up read. Catch-up reads are their own
+  // kind, so linkedin_fresh_search_per_hour never counts them and never has to loosen.
+  linkedin_fast_lane_reads_per_day: down(6, 'count', 'day'),
+  fast_lane_read_gap_s: up(90, 'seconds', 'action'),
   // Email
   email_per_day: down(10, 'count', 'day'),
   // Applications
@@ -86,6 +91,8 @@ export const CEILINGS = deepFreeze({
   batch_size: down(3, 'count', 'batch'),
   approval_batch_max: down(10, 'count', 'batch'),
   easy_apply_per_day: down(12, 'count', 'day'),
+  // The fixed spacing between two Easy Apply jobs (the fast-lane Easy Apply filler, owner decision 2026-12-16).
+  easy_apply_gap_s: up(300, 'seconds', 'action'),
   per_company_per_day: down(2, 'count', 'day'),
   jd_browser_per_session: down(10, 'count', 'session'),
   tracks_per_company: down(1, 'count', 'company'),
@@ -125,6 +132,7 @@ const CHECKABLE = [
   'linkedin.search_page',
   'linkedin.withdraw',
   'linkedin.fresh_search',
+  'linkedin.fast_lane_read',
   'linkedin.contact_search',
   'linkedin.inbox_read',
   'handshake.page',
@@ -274,7 +282,7 @@ function windowRefusal({ action, args, group, local, refuse }) {
 // Every automated LinkedIn read needs the one-time LinkedIn risk acknowledgement before it runs (plan reading,
 // lead decision 2026-12-03: the hourly fresh-search read too, not only the Phase 4 reads; the owner accepted the
 // LinkedIn account risk 2026-12-03).
-const ACK_ACTIONS = ['linkedin.fresh_search', 'linkedin.contact_search', 'linkedin.inbox_read'];
+const ACK_ACTIONS = ['linkedin.fresh_search', 'linkedin.fast_lane_read', 'linkedin.contact_search', 'linkedin.inbox_read'];
 
 // The LinkedIn guard first: a stopped or paused guard refuses every LinkedIn action without a refusal row, so the guard
 // rows stay the one record of why and a sign-in lifts a pause at once. Then the acknowledgement for automated reads.
@@ -490,14 +498,50 @@ function freshSearchRule({ action, L, rows, nowMs, config, local }) {
   return result('wait', `fresh search: ${Math.max(thisHour.length, spaced.length)} of ${limit} this hour; earliest ${earliest}`, { earliest });
 }
 
+// The LinkedIn last-24-hours catch-up: linkedin_fast_lane_reads_per_day pages a local day, and each one at least
+// fast_lane_read_gap_s after the last fresh or catch-up read, so the catch-up never reads pages back to back. The window,
+// the warning stop, the guard and the acknowledgement are the PREFLIGHT checks every LinkedIn read passes.
+const FAST_LANE_SPACED = ['linkedin.fresh_search', 'linkedin.fast_lane_read'];
+function fastLaneReadRule({ action, L, rows, nowMs, isToday, refuse }) {
+  const used = rows.filter((r) => r.action === action && isToday(r)).length;
+  if (used >= L.linkedin_fast_lane_reads_per_day) return refuse(`linkedin_fast_lane_reads_per_day: ${used} of ${L.linkedin_fast_lane_reads_per_day} LinkedIn fast-lane reads today`);
+  const gapMs = L.fast_lane_read_gap_s * 1000;
+  const last = Math.max(-Infinity, ...rows.filter((r) => FAST_LANE_SPACED.includes(r.action)).map((r) => r.ms).filter(Number.isFinite));
+  if (last > nowMs - gapMs) {
+    const earliest = new Date(last + gapMs).toISOString();
+    return result('wait', `fast_lane_read_gap_s: the last LinkedIn read was ${Math.round((nowMs - last) / 1000)} s ago; earliest ${earliest}`, { earliest });
+  }
+  return null;
+}
+
 // Easy Apply keeps its own daily cap on top of every submit rule. It also counts inside submit_per_day: every submit,
 // Easy Apply included, has an apply.pending row (apply-gate.mjs record --submit, or applied.mjs), and submitRows counts a
 // pending row that has no apply.submit. A --score is recorded with the submit; apply-gate.mjs passes the fill plan's
 // score to its apply.submit check.
+// A fast-lane filler item (args.filler: its batch item has kind easy-apply) is also held to fast_lane.easy_apply_per_day,
+// never above limits.easy_apply_per_day (loadStudentConfig merges the template's 5 under the student's value). After the
+// caps, a check of a filler item waits a fixed easy_apply_gap_s after the newest apply.easy_apply row, or apply.pending
+// row of kind apply.easy_apply for another item. The value is fixed, never drawn, and it is the filler's only pacing: a
+// filler item takes no random LinkedIn gap (logAllowed, gapOrOk). The log after the click (args.recheck) never waits,
+// since the click already happened. An Easy Apply posting the student applies to by hand keeps the caps and the
+// LinkedIn gap every LinkedIn action takes.
 function easyApplyRule(ctx) {
-  const { action, args, L, count, isToday, cap } = ctx;
+  const { action, args, L, count, isToday, cap, config } = ctx;
   const scored = typeof args.score === 'number' ? ctx : { ...ctx, args: { ...args, recheck: true } };
-  return cap(L.easy_apply_per_day, count((r) => r.action === action && isToday(r)), 'Easy Apply submits today') || submitRules(scored);
+  const used = count((r) => r.action === action && isToday(r));
+  const filler = Number(config.fast_lane?.easy_apply_per_day);
+  const fillerCap = args.filler && Number.isFinite(filler) && filler >= 0 ? cap(Math.min(L.easy_apply_per_day, Math.floor(filler)), used, 'Easy Apply filler jobs today (fast_lane.easy_apply_per_day)') : null;
+  return cap(L.easy_apply_per_day, used, 'Easy Apply submits today') || fillerCap || (args.filler && !args.recheck ? easyApplyGap(ctx) : null) || submitRules(scored);
+}
+
+function easyApplyGap({ args, L, rows, nowMs }) {
+  const current = `${args.batchId}#${args.item}`;
+  const easy = (r) => r.action === 'apply.easy_apply' || (r.action === 'apply.pending' && detailValue(r.detail, 'kind') === 'apply.easy_apply' && itemKeyOf(r) !== current);
+  const last = Math.max(-Infinity, ...rows.filter(easy).map((r) => r.ms).filter(Number.isFinite));
+  const gapMs = L.easy_apply_gap_s * 1000;
+  if (!(last > nowMs - gapMs)) return null;
+  const earliest = new Date(last + gapMs).toISOString();
+  return result('wait', `easy_apply_gap_s: the last Easy Apply job was ${Math.round((nowMs - last) / 1000)} s ago; earliest ${earliest}`, { earliest });
 }
 
 const ACTION_RULES = {
@@ -510,6 +554,7 @@ const ACTION_RULES = {
   'apply.jd_browser': (c) => sessionCap(c, c.L.jd_browser_per_session, c.count((r) => r.action === c.action && r.session === c.session), 'browser job descriptions this session'),
   'apply.submit': submitRules,
   'linkedin.fresh_search': freshSearchRule,
+  'linkedin.fast_lane_read': fastLaneReadRule,
   'linkedin.contact_search': hourlyRead('linkedin_contact_search_per_hour'),
   'linkedin.inbox_read': hourlyRead('linkedin_inbox_read_per_hour'),
   'apply.easy_apply': easyApplyRule,
@@ -517,8 +562,10 @@ const ACTION_RULES = {
   'gmail.send': gmailRule,
 };
 
-function gapOrOk({ group, rows, nowMs, remainingFrom }) {
-  if (group === 'linkedin') {
+// A fast-lane filler item shares LinkedIn's window and warning stop but not its random gap: easy_apply_gap_s is its only
+// pacing. Every other LinkedIn action, a hand Easy Apply included, waits for the LinkedIn gap.
+function gapOrOk({ action, args, group, rows, nowMs, remainingFrom }) {
+  if (group === 'linkedin' && !(action === 'apply.easy_apply' && args.filler)) {
     const next = Math.max(-Infinity, ...rows.filter((r) => groupOf(r.action) === 'linkedin').map((r) => Date.parse(detailValue(r.detail, 'next_allowed') ?? '')).filter(Number.isFinite));
     if (next > nowMs) return result('wait', `LinkedIn gap not elapsed; earliest ${new Date(next).toISOString()}`, { earliest: new Date(next).toISOString() });
   }
@@ -908,11 +955,12 @@ const isAskItem = ({ flags, paths }, action) => ['linkedin.message', 'linkedin.p
 // reads to stop redrafting that email once it went out.
 const isReferralLinkItem = ({ flags, paths }, action) => ['gmail.send', 'gmail.pending'].includes(action) && Boolean(flags.batchId) && readBatch(paths.dataDir, flags.batchId)?.items?.[flags.item - 1]?.action === 'referral-link';
 
-async function logAllowed({ action, now, env, res, overCap = null }) {
+async function logAllowed({ action, now, env, res, overCap = null, filler = false }) {
   const { flags, config, write, mkRow, rng } = env;
   const ask = isAskItem(env, action);
   const details = [];
-  if (groupOf(action) === 'linkedin') {
+  // A filler item's Easy Apply row carries no random next_allowed: the fixed easy_apply_gap_s is the filler's only pacing.
+  if (groupOf(action) === 'linkedin' && !(action === 'apply.easy_apply' && filler)) {
     if (flags.length > 0 && action === 'linkedin.connect') details.push(`note=${flags.length}`);
     details.push(`next_allowed=${new Date(now.getTime() + drawGapMs(config, rng)).toISOString()}`);
   }
@@ -990,7 +1038,7 @@ async function cmdCheckLog(env) {
     }
     return logAllowed({ action, now, env, res: result('ok', 'logged after its gmail.pending click') });
   }
-  if (command === 'log' && action === 'linkedin.fresh_search') return logFreshSearch(env);
+  if (command === 'log' && (action === 'linkedin.fresh_search' || action === 'linkedin.fast_lane_read')) return logFreshSearch(env, action);
   if (command === 'log' && OBSERVED.includes(action)) {
     // A reply logged with --reply (its message id or text hash) is logged once per contact, so reading it again adds nothing.
     const replyKey = action === 'linkedin.reply' && flags.reply ? String(flags.reply).replace(/[;=\s]/g, '') : '';
@@ -1007,10 +1055,14 @@ async function cmdCheckLog(env) {
 
   const { rows: contacts } = await readTsv(join(paths.dataDir, 'contacts.tsv'));
   const batch = command === 'check' && SEND_KINDS.includes(action) && flags.batchId ? readBatch(paths.dataDir, flags.batchId) : null;
-  const checkArgs = argsFrom(flags, command === 'log');
+  // A fast-lane filler item (its batch item has kind easy-apply): its check waits easy_apply_gap_s, and neither its check
+  // nor its log takes the random LinkedIn gap.
+  const fillerBatch = action === 'apply.easy_apply' && flags.batchId ? (batch ?? readBatch(paths.dataDir, flags.batchId)) : null;
+  const filler = fillerBatch?.items?.[flags.item - 1]?.kind === 'easy-apply';
+  const checkArgs = { ...argsFrom(flags, command === 'log'), filler };
   const res = evaluateCheck({ action, args: checkArgs, history: all, contacts, config, session, now, batch, batchOf: (id) => (id ? readBatch(paths.dataDir, id) : null), interviewer: SEND_KINDS.includes(action) ? interviewerOf(paths, flags, checkArgs) : null });
   // The send row of a submit the student clicked themselves (applied.mjs) is logged past a cap, like its pending row.
-  if (command === 'log' && res.status === 'refused' && flags.userClicked && APPLY_SENDS.includes(action)) return logAllowed({ action, now, env, res, overCap: res.reason });
+  if (command === 'log' && res.status === 'refused' && flags.userClicked && APPLY_SENDS.includes(action)) return logAllowed({ action, now, env, res, overCap: res.reason, filler });
   if (res.status === 'refused' && !res.repeat && !res.unlogged) {
     const scope = res.scope ?? action;
     await write([mkRow('budget.refusal', { target: scope, detail: `period=${res.period ?? 'day'};reason=${res.reason}` })]);
@@ -1019,7 +1071,7 @@ async function cmdCheckLog(env) {
     console.log(flags.json ? JSON.stringify(res) : describe(res, clock));
     return EXIT[res.status];
   }
-  return logAllowed({ action, now, env, res });
+  return logAllowed({ action, now, env, res, filler });
 }
 
 // A pending row is a compare-and-set under the action-log lock, logged right before a click: the fresh rows must still
@@ -1229,25 +1281,27 @@ function logLinkedInPending(env) {
 
 // linkedin.fresh_search is logged before the page read, as a compare-and-set under the action-log lock: the fresh rows
 // must still allow one more read this hour, so a read that fails or times out still counts and a session read beside the
-// hourly one never both pass.
-async function logFreshSearch({ flags, file, mkRow, config, session, clock, rng }) {
+// hourly one never both pass. linkedin.fast_lane_read is logged the same way against its daily cap and fixed gap; its
+// next_allowed is that fixed gap, with no random draw.
+async function logFreshSearch({ flags, file, mkRow, config, session, clock, rng }, action = 'linkedin.fresh_search') {
   if (flags.dryRun) {
-    console.log('logged linkedin.fresh_search (dry run)');
+    console.log(`logged ${action} (dry run)`);
     return 0;
   }
   mkdirSync(dirname(file), { recursive: true });
   return withLock(file, async () => {
     const rows = await readActionLog(file);
     const now = clock.now();
-    const res = evaluateCheck({ action: 'linkedin.fresh_search', args: argsFrom(flags, true), history: rows, config, session, now });
+    const res = evaluateCheck({ action, args: argsFrom(flags, true), history: rows, config, session, now });
     if (res.status !== 'ok') {
       console.log(flags.json ? JSON.stringify(res) : describe(res, clock));
       return EXIT[res.status];
     }
-    const row = mkRow('linkedin.fresh_search', { target: flags.target ?? '', detail: `next_allowed=${new Date(now.getTime() + drawGapMs(config, rng)).toISOString()}` });
+    const gapMs = action === 'linkedin.fast_lane_read' ? effectiveLimits(config).values.fast_lane_read_gap_s * 1000 : drawGapMs(config, rng);
+    const row = mkRow(action, { target: flags.target ?? '', detail: `next_allowed=${new Date(now.getTime() + gapMs).toISOString()}` });
     if (!existsSync(file) || statSync(file).size === 0) writeFileSync(file, `${LOG_HEADER.join('\t')}\n`);
     appendFileSync(file, `${LOG_HEADER.map((h) => escapeCell(row[h])).join('\t')}\n`);
-    console.log(flags.json ? JSON.stringify(res) : 'logged linkedin.fresh_search');
+    console.log(flags.json ? JSON.stringify(res) : `logged ${action}`);
     return 0;
   });
 }

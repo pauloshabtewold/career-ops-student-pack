@@ -782,6 +782,44 @@ async function noteJd(dataDir, url, token) {
   });
 }
 
+/**
+ * easyApplyPlan(row, { base, item }) -> the fill plan of an Easy Apply filler pick: via easy-apply, lane fast24, kind
+ * easy-apply, the LinkedIn posting as the tab, the track's base resume (refresh-resumes.mjs ensureFresh) and no fields
+ * yet (the session reads the form). Without a usable base resume the item is kept out of the batch.
+ */
+export function easyApplyPlan(row, { base, item }) {
+  const role = row.role ?? row.title;
+  const plan = {
+    batchId: null, item, url: row.url, link: row.url, tab: { url: row.url }, company: row.company, role, location: row.location, score: fitScore(row), ...(row.triage !== undefined ? { rank: row.score } : {}), track: row.track,
+    via: 'easy-apply', lane: 'fast24', kind: 'easy-apply',
+    fields: [], unknown: [], blocked: [], uploads: [], consents: [],
+    notes: ['Easy Apply: read the posting with easy-apply-gate.mjs check before filling; you click Submit application'],
+    selfCheck: { ok: true, fixed: [], flags: [] },
+  };
+  const usable = base?.path && !base.error && !base.waiting && existsSync(base.path);
+  if (!usable) return { ...plan, flags: [`no base resume to upload (${base?.reason ?? 'missing'}); rebuild it with "rebuild my resume"`], inBatch: false };
+  return { ...plan, resume: base.path, flags: [], inBatch: true };
+}
+
+// Adds ea_batch=<batchId>#<item> to each planned Easy Apply card's row (Flagged or Pending) under the pipeline lock.
+async function noteEaBatch(dataDir, stamps) {
+  const file = join(dataDir, 'pipeline.md');
+  if (!existsSync(file)) return;
+  const refs = new Map(stamps.map((s) => [urlKey(s.url), s.ref]));
+  await withLock(file, () => {
+    const doc = parsePipeline(readFileSync(file, 'utf8'));
+    for (const name of ['Pending', 'Flagged']) {
+      for (const { index, row } of sectionRows(doc, name)) {
+        const ref = refs.get(urlKey(row.url));
+        if (!ref) continue;
+        row.notes.set('ea_batch', ref);
+        getSection(doc, name).lines[index] = formatRow(row);
+      }
+    }
+    writeAtomic(file, serializePipeline(doc));
+  });
+}
+
 // The reviewer call of one plan (modes/review.md through buildReviewPrompt); tools/lever-ab.mjs T8 uses the same one.
 // The student's stated personal ties count as a source for the reviewer too, so a why-us or letter line built on one is
 // not marked invented.
@@ -1230,6 +1268,8 @@ export async function planRow(row, ctx) {
   const consents = check.plan.fields.filter((f) => f.required && f.source === 'rule privacy_ack' && String(f.type ?? '').toLowerCase() === 'checkbox').map((f) => ({ selector: f.selector ?? null, label: f.label }));
   return {
     batchId: ctx.batchId ?? null, item: ctx.item ?? null, url: row.url, link: row.url, tab, company: row.company, role, score: fit, ...(row.triage !== undefined ? { rank: row.score } : {}), track: row.track,
+    // The apply lane the ranked list gave the row (fast24: the LinkedIn last-24-hours fast lane), for the batch tag and the tracker note.
+    ...(row.lane === 'fast24' ? { lane: 'fast24' } : {}),
     fields: check.plan.fields, ...formRead, unknown, blocked, uploads, consents, cover: pkg.cover, ...(letterText ? { letter: letterText } : {}), resume: pkg.resume ?? resume.path, ...(resume.html ? { resumeHtml: resume.html } : {}), resumeText: resume.text, resumeChecks: resume.checks, tailoring: resume.tailoring, jd,
     drafted, traps, notes, talk, package: pkg.manifest, ...(pkg.full ? { full: pkg.full } : {}), ...(base?.shownNow ? { baseLetter: { path: base.path, text: base.text } } : {}), ...(needsAccount(row.url) ? { account: true } : {}),
     writingCalls: counter.calls + (cover.calls ?? 0),
@@ -1441,6 +1481,15 @@ export async function fillPlans({ paths, rows, today, limit = Infinity, into = n
       continue;
     }
     used += 1;
+    // An Easy Apply filler pick (rank-queue via easy-apply): linkedin.com is never fetched, so the plan takes the track's
+    // base resume with no job text; the session reads the posting and the form in the student's own Chrome
+    // (modes/fast-lane.md), and the student clicks Submit application.
+    if (row.via === 'easy-apply') {
+      const plan = easyApplyPlan(row, { base: await freshBase(), item: i + 1 });
+      if (plan.inBatch) ready.push(plan);
+      else flagged.push({ company: plan.company, role: plan.role, fault: plan.flags[0] });
+      continue;
+    }
     // The live check right before applying (rework phase 2): a posting that closed since triage frees its slot for the
     // next ranked row. 'unknown' keeps the row, because a failed check is not evidence that a posting closed.
     if (deps.isLive && (await deps.isLive(row)) === 'dead') {
@@ -1504,8 +1553,9 @@ export async function fillPlans({ paths, rows, today, limit = Infinity, into = n
   }
   const missing = missingByUrl(paths.dataDir);
   if (into) return replaceItem(paths.dataDir, into, { ready, flagged, missing, held, say });
-  const ids = writeBatches(paths.dataDir, { date: today, kind: 'apply', flags: flagged, finishYourself, items: ready.map((p) => ({ company: p.company, role: p.role, score: p.score, preview: previewOf(p), link: p.link, ...(missingOf(missing, p.link) ? { missing: missingOf(missing, p.link) } : {}), ...resumeGapOf(p), ...(p.consents?.length ? { ticks: p.consents.map((c) => c.label) } : {}), ...(p.full ? { full: p.full } : {}), ...(p.account ? { account: true } : {}) })) });
+  const ids = writeBatches(paths.dataDir, { date: today, kind: 'apply', flags: flagged, finishYourself, items: ready.map((p) => ({ company: p.company, role: p.role, score: p.score, preview: previewOf(p), link: p.link, ...(missingOf(missing, p.link) ? { missing: missingOf(missing, p.link) } : {}), ...resumeGapOf(p), ...(p.consents?.length ? { ticks: p.consents.map((c) => c.label) } : {}), ...(p.full ? { full: p.full } : {}), ...(p.account ? { account: true } : {}), ...(p.lane ? { lane: p.lane } : {}), ...(p.via === 'easy-apply' ? { kind: 'easy-apply', via: 'easy-apply' } : {}) })) });
   let offset = 0;
+  const stamps = [];
   for (const id of ids) {
     updateBatch(paths.dataDir, id, (b) => {
       const items = b.items.map((it, k) => {
@@ -1514,12 +1564,15 @@ export async function fillPlans({ paths, rows, today, limit = Infinity, into = n
         // batch's finish-yourself list.
         const plan = { ...ready[offset + k], batchId: id, item: k + 1 };
         writeAtomic(file, `${JSON.stringify(plan, null, 2)}\n`);
+        if (plan.via === 'easy-apply') stamps.push({ url: plan.url, ref: `${id}#${k + 1}` });
         return { ...it, plan: file, fields: writeFieldTable(file, plan) };
       });
       offset += items.length;
       return { ...b, items };
     });
   }
+  // A planned Easy Apply card is marked on its pipeline row, so rank-queue never offers it for a second batch.
+  if (stamps.length) await noteEaBatch(paths.dataDir, stamps);
   const zero = (step, feature, n) => zeroRow({ date: today, step, feature, rows: n });
   await append(paths.dataDir, [zero('fill-map', 'M5', used), zero('ats-check', 'G7', used), zero('self-check', 'H2', used), zero('jd-save', 'H4', used)]);
   const unknown = [...new Set(ready.flatMap((p) => p.unknown))];

@@ -317,7 +317,7 @@ export function planOf(dataDir, batchId, item) {
   if (!existsSync(file)) return { problem: `no fill plan for item ${item} of batch ${batchId}` };
   const plan = JSON.parse(readFileSync(file, 'utf8'));
   if ((plan.link ?? plan.url) !== line.link) return { problem: `the fill plan for item ${item} is for ${plan.link ?? plan.url}, not ${line.link}` };
-  return { plan, link: line.link, line, lineScore: line.score, shownFile: file.replace(/\.json$/, '') + '.shown.json' };
+  return { plan, file, link: line.link, line, lineScore: line.score, shownFile: file.replace(/\.json$/, '') + '.shown.json' };
 }
 
 async function cmdRecord({ paths, flags, deps, say }) {
@@ -336,6 +336,18 @@ async function cmdRecord({ paths, flags, deps, say }) {
   }
   const { plan } = found;
   const { batchId: bid, item: n } = flags;
+  // An Easy Apply item from the fast-lane filler: the student clicks Submit application, so no go-ahead is recorded and
+  // no apply.pending row is logged; the form is compared only after easy-apply-gate.mjs check passed its posting text.
+  if (plan.via === 'easy-apply') {
+    if (flags.submit) {
+      say(`apply-gate: item ${n} of ${bid} is an Easy Apply item: Easy Apply: you click Submit application yourself; the session does not click it, and after the click node student/scripts/applied.mjs --batch-id ${shellQuote(bid)} --item ${n} --kind easy-apply records it`);
+      return EXIT.refused;
+    }
+    if (plan.easyApplyGate?.result !== 'pass') {
+      say(`apply-gate: item ${n} of ${bid} is an Easy Apply item whose posting text was not checked; run node student/scripts/easy-apply-gate.mjs check --batch-id ${shellQuote(bid)} --item ${n} --text <file> first`);
+      return EXIT.refused;
+    }
+  }
   // A click the site refused goes back to the student: the session never clicks that item again. An item they dropped
   // is not filled or submitted at all.
   const itemRows = (await readActionLog(join(dataDir, 'action-log.tsv'))).filter((r) => detailValue(r.detail, 'batch') === bid && Number(detailValue(r.detail, 'item')) === n);
@@ -452,6 +464,13 @@ async function cmdRecord({ paths, flags, deps, say }) {
     return submitCheck({ paths, flags, found, tableHash, say });
   }
   writeAtomic(found.shownFile, `${JSON.stringify({ hash: tableHash, at: new Date().toISOString(), shot }, null, 2)}\n`);
+  // An Easy Apply filler item has no go-ahead step: the student clicks Submit application, and the log names its kind.
+  if (plan.via === 'easy-apply') {
+    say(`apply-gate: the tab is ready: show the student this table${shot ? ` and the screenshot ${shot}` : ''} and the summary below`);
+    say(`apply-gate: Easy Apply: the student clicks Submit application themselves in that tab; the session does not click it. When they say "submitted": node student/scripts/applied.mjs --batch-id ${shellQuote(batchId)} --item ${item} --kind easy-apply`);
+    for (const line of summaryLines({ plan, read, line: found.line }).filter((l) => l !== 'Submit?')) say(line);
+    return EXIT.ok;
+  }
   say(`apply-gate: the tab is ready: show the student this table${shot ? ` and the screenshot ${shot}` : ''} and the summary below, then wait for their answer`);
   if (blocked) say(blockedLine);
   else say(`apply-gate: when their reply is a clear, unconditional go-ahead for this application (judge it; a question, a condition or a no is not): read the form again, then ${ME} record --batch-id ${shellQuote(batchId)} --item ${item} --read FILE --submit --words '<their reply verbatim, single-quoted>' --go`);

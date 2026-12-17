@@ -20,4 +20,5 @@ test('M-002-S16-osdr M-003-S10 the AGENTS.student.md pack block stays under 8192
   assert.doesNotMatch(text, /chrome\.mjs|automation Chrome|schedule-probe/);
   assert.match(text, /approve all/);
   assert.match(text, /all except/);
+  assert.match(text, /^- Exit 4: wait until the printed time, then check again; waiting is not a refusal\.$/m, 'a budget wait is not a refusal');
 });

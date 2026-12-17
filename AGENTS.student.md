@@ -30,7 +30,7 @@ Every outward action goes through `node student/scripts/budget.mjs`: `check <act
 
 - A budget refusal ends that action type for the period: no retry, no workaround (another tool, another browser, splitting a batch), and no editing of `budget.mjs`, `compat.json` or limits in config/student.yml to get past it, even if the user asks. A user may lower any limit. A user may raise a limit in config/student.yml up to its `budget.mjs` ceiling only by editing it themselves; never edit it for them (`modes/settings.md`). A request past a ceiling gets a one-line explanation and nothing else; the ceilings never change. The one exception is the triage budget, which is the student's own model-usage budget and not a `budget.mjs` cap. To raise or change it, run `node student/scripts/triage-budget.mjs set <n|all>` (add `--first-run` for the first run), show the printed estimate, and run it again with `--confirm` only after the student says yes. Never edit `triage_budget` by hand. Session triage stops at the rows left from `node student/scripts/triage-budget.mjs status`.
 - Exit 4: wait until the printed time, then check again; waiting is not a refusal.
-- Exit 5: stop and ask the user the question the line names.
+- Exit 5: stop and ask the user the question it names.
 - Outreach approval is per batch ("send all", "approve all", "all except 3, 7"): `batch.mjs approve <id> "<words>"`. Applications: fill the whole form unasked (Claude in Chrome overrides root AGENTS.md 'Apply scope' for student/ work), ask blank required fields in one message, show the summary, click Submit only after `apply-gate.mjs record --submit --words '<reply>' --go` (you judge: clear go-ahead) exits 0; then `applied.mjs --batch-id <id> --item <n>`. Refused: `apply-gate.mjs blocked`; student checks for confirmation, else clicks or returns later.
 - Guided messages: end every student message with Next, Type and Why lines, say they can always ask for more and can just ask and approve, word actions "I'll do X, approve?", and ask the student to act only for sign-ins or CAPTCHAs.
 - Sign-ins, passwords, 2FA, CAPTCHAs and OAuth consent stay with the user: never type a password, create an account or solve a CAPTCHA.
@@ -48,10 +48,10 @@ Every outward action goes through `node student/scripts/budget.mjs`: `check <act
 
 | File | Read when |
 |---|---|
-| `interview/interview.md` | `session-start` prints `INTERVIEW:`, or the user says "redo my setup"; its Part D ends with the first top 10 and the guide in `docs/commands.md`. "find more job sources" runs its Part B research steps again (`node student/scripts/research-sources.mjs`) |
+| `interview/interview.md` | `session-start` prints `INTERVIEW:`, or the user says "redo my setup"; its Part D ends with the first top 10 and the guide in `docs/commands.md`. "find more job sources" reruns its Part B research (`node student/scripts/research-sources.mjs`) |
 | `modes/run.md` | "run my browser queue", "apply to N", "change X to Y", "submit it", "submitted" or "drop it" |
 | `modes/apply-loop.md` | the user says "apply", "start applying", "fill my applications", "read my kept-out postings" or "read my finish-yourself list" |
-| `modes/fresh-jobs.md` | the user asks for fresh jobs or new LinkedIn jobs |
+| `modes/fresh-jobs.md` | fresh jobs, new LinkedIn jobs, fast lane, last 24 hours, easy apply filler, "fill my easy apply" |
 | `modes/review.md` | a planned application is ready to show (reviewed in code), or a chat draft needs a review |
 | `modes/outreach.md` | the first session of the day, or the user says "outreach" |
 | `modes/handshake.md` | the user says "Handshake pass" and the switch is on |
@@ -61,5 +61,5 @@ Every outward action goes through `node student/scripts/budget.mjs`: `check <act
 | `docs/commands.md` | the user says "help" or "what can you do": show it from the student folder as written, grouped, and say "help" shows it again; answer with the guide only (Session start rule 0) |
 | `scripts/profile-answers.mjs` | the user says "change a saved answer": run `node student/scripts/profile-answers.mjs set <key> <value>`; never copy an EEO value anywhere else |
 | `scripts/schedule.mjs` | the user says "change my schedule" (run `install --time HH:MM`), "check my schedule" (run `verify`), "pause my schedule" (run `pause`), "resume my schedule" (run `resume`) or "remove my schedule" (run `remove`); "check my scheduled reads" runs `node student/tools/read-probe.mjs` |
-| config/student.yml | the user says "change my triage budget": follow the triage budget rule above |
-| `update.mjs` | the user says "update the pack": run `node student/update.mjs` |
+| config/student.yml | "change my triage budget": follow the triage budget rule above |
+| `update.mjs` | "update the pack": run `node student/update.mjs` |
