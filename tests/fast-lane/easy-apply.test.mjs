@@ -585,3 +585,101 @@ test('M-005-S22 normal: the settings phrases the fast-lane mode names reach thei
   const aliases = CATALOG.flatMap((e) => e.aliases ?? []);
   assert.equal(new Set(aliases).size, aliases.length, 'no alias names two settings');
 });
+
+// The job description of a loaded posting, as the student would paste it in chat. Fake company.
+const PASTED = [
+  'Gamma Co is hiring a Data Intern for summer 2027 to join the analytics team, working remotely in the United States.',
+  'You will build Python and SQL data tools, add tests to the reporting suite, and review dashboards with two mentors.',
+].join('\n');
+const gateCheck = async (r, id, body, extra = []) => {
+  const file = join(r.root, 'posting.txt');
+  writeFileSync(file, body);
+  const out = lines();
+  const code = await easyGateMain(['check', '--batch-id', id, '--item', '1', '--text', file, ...extra, '--root', r.root, '--data-dir', r.dataDir], { env: {}, now: NOW, say: out.say });
+  return { code, out: out.text() };
+};
+
+// M-005-S23
+test('M-005-S23 error: a half-loaded capture with an "About the job" line put above it is refused, with or without --pasted, and no refusal tells the session to add that line', async () => {
+  const r = scratch();
+  try {
+    const { id, plan } = await planned(r);
+    const bare = await gateCheck(r, id, [...NAV, ...TOP_CARD, ...HIRING_TEAM, ...FOOTER].join('\n'));
+    assert.equal(bare.code, 3, bare.out);
+    assert.match(bare.out, /no "About the job" heading/);
+    assert.doesNotMatch(bare.out, /goes under|first line/, 'no heading recipe');
+    assert.match(bare.out, /run check --pasted on the text they pasted, never on a page capture/);
+    const captures = [
+      ['About the job', ...NAV, ...TOP_CARD, ...HIRING_TEAM, ...FOOTER],
+      ['About the job', ...TOP_CARD, ...HIRING_TEAM, ...FOOTER],
+    ];
+    for (const capture of captures) {
+      for (const extra of [[], ['--pasted']]) {
+        const res = await gateCheck(r, id, capture.join('\n'), extra);
+        assert.equal(res.code, 3, res.out);
+        assert.match(res.out, /no job description: the "About the job" section holds LinkedIn's top card or nav bar/, extra.join(' '));
+        assert.equal(plan().easyApplyGate, undefined, 'a refusal never marks the plan');
+        assert.ok(!loadJobText(r.dataDir, LI(4400000001)), 'a capture is never saved as the job text');
+      }
+    }
+  } finally {
+    r.cleanup();
+  }
+});
+
+// M-005-S24
+test('M-005-S24 normal: job text the student pasted in chat passes with --pasted and the plan records it as pasted; the same text without --pasted still needs the heading', async () => {
+  const r = scratch();
+  try {
+    const { id, plan } = await planned(r);
+    const plain = await gateCheck(r, id, PASTED);
+    assert.equal(plain.code, 3, plain.out);
+    assert.match(plain.out, /no "About the job" heading/);
+    for (const [body, why] of [['Loading...', /only page chrome/], ['Build data tools in Python.', /5 word\(s\) of job description, under 12/]]) {
+      const res = await gateCheck(r, id, body, ['--pasted']);
+      assert.equal(res.code, 3, res.out);
+      assert.match(res.out, why);
+      assert.equal(plan().easyApplyGate, undefined);
+    }
+    const pasted = await gateCheck(r, id, PASTED, ['--pasted']);
+    assert.equal(pasted.code, 0, pasted.out);
+    assert.deepEqual(plan().easyApplyGate, { at: NOW.toISOString(), result: 'pass', source: 'pasted' });
+    assert.match(loadJobText(r.dataDir, LI(4400000001)), /Python and SQL data tools/);
+  } finally {
+    r.cleanup();
+  }
+});
+
+// M-005-S25
+test('M-005-S25 error: a description still loading under a LinkedIn side panel (Featured benefits, Premium insights) is refused as unconfirmed, not closed', async () => {
+  const r = scratch();
+  try {
+    const { id, plan } = await planned(r);
+    const pages = [
+      [...NAV, ...TOP_CARD, 'About the job', 'Loading…', 'Featured benefits', 'Medical insurance', 'Vision insurance', 'Dental insurance', '401(k)', 'Paid maternity leave', 'Paid paternity leave', 'Commuter benefits', 'Student loan assistance', 'Set alert for similar jobs', ...FOOTER],
+      [...NAV, ...TOP_CARD, 'About the job', '', 'Exclusive Job Seeker Insights', 'See how you compare to over 100 other applicants.', 'Try Premium for $0', 'Applicants for this job', "45% have a Bachelor's degree", ...FOOTER],
+    ];
+    for (const page of pages) {
+      const res = await gateCheck(r, id, page.join('\n'));
+      assert.equal(res.code, 3, res.out);
+      assert.match(res.out, /no job description: the "About the job" section has 0 word\(s\) before LinkedIn's "(Featured benefits|Exclusive Job Seeker Insights)" panel/);
+      assert.match(res.out, /unconfirmed, not closed/);
+      assert.equal(plan().easyApplyGate, undefined, 'a refusal never marks the plan');
+    }
+  } finally {
+    r.cleanup();
+  }
+});
+
+// M-005-S26
+test('M-005-S26 normal: a loaded description whose first line is "About the company" passes the check', async () => {
+  const r = scratch();
+  try {
+    const { id, plan } = await planned(r);
+    const res = await gateCheck(r, id, [...NAV, ...TOP_CARD, 'About the job', 'About the company', 'Gamma Co builds data tools for regional grocers.', PASTED, 'Show more', ...FOOTER].join('\n'));
+    assert.equal(res.code, 0, res.out);
+    assert.equal(plan().easyApplyGate.result, 'pass');
+  } finally {
+    r.cleanup();
+  }
+});

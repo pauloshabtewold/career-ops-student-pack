@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { basename, join } from 'node:path';
 import { resolvePaths } from '../../lib/paths.mjs';
 import { serializeTsv } from '../../lib/tsv.mjs';
-import { DAY, at, liRow, makePack, many, run as budget } from '../helpers/budget-harness.mjs';
+import { DAY, at, liRow, makePack, many, row as logRow, run as budget } from '../helpers/budget-harness.mjs';
 import { PACK_ROOT, makeRoot, pipelineText, rowsOf } from '../helpers/script-harness.mjs';
 
 const TODAY = '2026-12-16';
@@ -296,7 +296,7 @@ test('M-002-S13 error: with the read gate closed the catch-up records a skip; th
 const waitUntil = (earliest) => Object.assign(new Error('Command failed'), { status: 4, stdout: `wait: earliest allowed (${earliest.toISOString()})\n` });
 
 // M-002-S14
-test('M-002-S14 edge: a first budget check that waits up to fast_lane_read_gap_s plus the margin, as right after the hourly read, is slept out and checked once more; a refusal or a longer wait stops the catch-up', async () => {
+test('M-002-S14 edge: a first budget check that waits up to fast_lane_read_gap_s plus the margin, as right after the hourly read, is slept out and checked again; a refusal, a longer wait or a third wait in a row stops the catch-up', async () => {
   const now = local(10);
   {
     const { r, paths } = setup();
@@ -333,14 +333,47 @@ test('M-002-S14 edge: a first budget check that waits up to fast_lane_read_gap_s
   {
     const { r, paths } = setup();
     try {
-      const again = waitUntil(new Date(now.getTime() + 60000));
-      const f = fakes({ budget: [waitUntil(new Date(now.getTime() + 60000)), again] });
+      const wait = () => waitUntil(new Date(now.getTime() + 60000));
+      const f = fakes({ budget: [wait(), wait(), wait()] });
       const { reads } = await catchUp(paths, { now, f });
-      assert.equal(reads.length, 0, 'a second wait after the retry stops: one retry only');
-      assert.deepEqual(f.sleeps, [60000]);
-      assert.match(stopNotes(r)[0], /LinkedIn read not allowed/);
+      assert.equal(reads.length, 0, 'a third wait in a row stops: two waits slept out at most');
+      assert.deepEqual(f.sleeps, [60000, 60000]);
+      assert.equal(stopNotes(r).length, 1, digest(r));
+      assert.match(stopNotes(r)[0], /LinkedIn read not allowed \(wait: earliest allowed/);
     } finally {
       r.cleanup();
     }
+  }
+});
+
+// M-002-S15
+test('M-002-S15 edge: right after the hourly read the real budget.mjs answers the fast-lane gap, then that read\'s LinkedIn gap; the catch-up sleeps out both and reads every search', async () => {
+  // The hourly fresh_search row is 50 s old with a drawn LinkedIn gap to +115 s. budget.mjs, pinned to noon, answers the
+  // first check (the 90 s fast-lane gap, 40 s away) and, with the rows 40 s older, the re-check after that sleep (the
+  // LinkedIn gap, 25 s away). Both answers are its real output, fed to the catch-up in order; the third check is ok.
+  const noon = at(DAY, 12, 0);
+  const answer = async (ageMs) => {
+    const ts = new Date(noon.getTime() - ageMs);
+    const p = await makePack({ config: ACK.join('\n') + '\n', rows: [logRow({ ts, action: 'linkedin.fresh_search', target: 'fresh-search', detail: `next_allowed=${new Date(ts.getTime() + 115000).toISOString()}` })] });
+    try {
+      const res = budget(p, ['check', 'linkedin.fast_lane_read', '--target', 'fast-lane']);
+      assert.equal(res.code, 4, res.stdout + res.stderr);
+      return Object.assign(new Error('Command failed'), { status: res.code, stdout: res.stdout });
+    } finally {
+      p.cleanup();
+    }
+  };
+  const first = await answer(50000);
+  const second = await answer(90000);
+  const { r, paths } = setup();
+  try {
+    const f = fakes({ budget: [first, second] });
+    const { reads, budget: spent } = await catchUp(paths, { now: noon, today: DAY, f });
+    assert.deepEqual(f.sleeps, [40000, 25000, 90000, 90000], 'the two waits budget.mjs named, then the fixed gaps');
+    assert.deepEqual(reads.map((c) => c.keywords), SEARCHES, 'every search is read after the two waits');
+    assert.equal(spent.filter((c) => c.args[0] === 'check').length, 5, 'the first check runs three times');
+    assert.equal(stopNotes(r, DAY).length, 0, digest(r, DAY));
+  } finally {
+    r.cleanup();
   }
 });

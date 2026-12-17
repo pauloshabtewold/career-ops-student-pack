@@ -101,6 +101,9 @@ const SECTIONS = ['Pending', 'Flagged', 'Skipped', 'Processed'];
 // Multi-page boards read per run; a Workday board costs one POST per page, and an hourly run must end well inside its
 // 0 to 10 minute jitter window even with dozens of hospital boards tracked.
 export const MULTI_PAGE_CAP = 15;
+// The catch-up sleeps out at most this many budget waits in a row before one read: the fast-lane gap, then the hourly
+// read's LinkedIn gap.
+export const CATCH_UP_MAX_WAITS = 2;
 // One board request's time limit. Workday and SmartRecruiters pages can take well over the 8 s robots.txt limit, and a
 // timed-out board is skipped for the whole run.
 const BOARD_TIMEOUT_MS = 30 * 1000;
@@ -574,10 +577,12 @@ export async function fastLaneCatchUp({ paths, config, runner, notes, nowFn = ()
     for (const command of ['check', 'log']) {
       const budgetRun = () => packScript(paths, runner, 'budget.mjs', [command, 'linkedin.fast_lane_read', '--target', 'fast-lane']);
       let res = budgetRun();
-      // A wait (exit 4) that ends within fast_lane_read_gap_s plus a small margin, as right after the hourly read, is
-      // slept out once and checked again; a refusal or a longer wait stops the catch-up.
-      const waitMs = !res.ok && res.code === 4 ? catchUpWaitMs(res.out, nowFn(), effectiveLimits(config).values.fast_lane_read_gap_s) : null;
-      if (waitMs !== null) {
+      // A wait (exit 4) that ends within fast_lane_read_gap_s plus a small margin is slept out and checked again, up to
+      // CATCH_UP_MAX_WAITS times in a row: right after the hourly read the fast-lane gap and then that read's LinkedIn
+      // gap can each answer a wait. A refusal or a longer wait stops the catch-up.
+      for (let waits = 0; waits < CATCH_UP_MAX_WAITS && !res.ok && res.code === 4; waits += 1) {
+        const waitMs = catchUpWaitMs(res.out, nowFn(), effectiveLimits(config).values.fast_lane_read_gap_s);
+        if (waitMs === null) break;
         await sleep(waitMs);
         if (!inLinkedinWindow(config, nowFn())) return { ...stop('outside the LinkedIn window of 08:00 to 22:00', due), pages: out.pages, added: out.added, read: out.read };
         res = budgetRun();

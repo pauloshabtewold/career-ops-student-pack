@@ -8,7 +8,9 @@
 // JD loading guard), and on a pass saves the cleaned text to the job-text store and marks the plan easyApplyGate pass,
 // which session-fill page-script and apply-gate record need.
 //
-//   node student/scripts/easy-apply-gate.mjs check --batch-id B --item N --text FILE [--root R]
+//   node student/scripts/easy-apply-gate.mjs check --batch-id B --item N --text FILE [--pasted] [--root R]
+//
+// --pasted marks job text the person pasted in chat; it needs no "About the job" heading. A page capture never takes it.
 //
 // Exit codes: 0 pass, 2 usage, 3 refused (the scheduled run or a headless batch, not an Easy Apply item, text that
 // addresses an AI, a closed posting, a rule hit, no job description).
@@ -66,20 +68,21 @@ async function cmdCheck({ paths, flags, deps, say }) {
     say(`easy-apply-gate: refused by the job-text rule ${rules[0]}; ${ME} drop --batch-id ${quote(bid)} --item ${n} --reason ${quote(rules[0])}`);
     return EXIT.refused;
   }
-  const missing = jdBodyProblem(text);
+  const pasted = flags.pasted === true;
+  const missing = jdBodyProblem(text, { pasted });
   if (missing) {
-    say(`easy-apply-gate: no job description: ${missing}. The posting is unconfirmed, not closed: read the same tab once more, or ask the student to paste the job text, then run check again`);
+    say(`easy-apply-gate: no job description: ${missing}. The posting is unconfirmed, not closed: read the same tab once more and run check again, or ask the student to paste the job text in chat and run check --pasted on the text they pasted, never on a page capture`);
     return EXIT.refused;
   }
   saveJobText(paths.dataDir, plan.url, text);
   const now = deps.now ?? new Date();
-  writeAtomic(file, `${JSON.stringify({ ...plan, easyApplyGate: { at: now.toISOString(), result: 'pass' } }, null, 2)}\n`);
+  writeAtomic(file, `${JSON.stringify({ ...plan, easyApplyGate: { at: now.toISOString(), result: 'pass', ...(pasted ? { source: 'pasted' } : {}) } }, null, 2)}\n`);
   say(`easy-apply-gate: item ${n} of ${bid} (${plan.company} | ${plan.role}): the posting text passed; fill it with session-fill page-script, stop at the review step, run apply-gate record, and the student clicks Submit application`);
   return EXIT.ok;
 }
 
 export const HANDLERS = { check: cmdCheck };
-const FLAGS = { 'batch-id': 'string', item: 'int', text: 'string' };
+const FLAGS = { 'batch-id': 'string', item: 'int', text: 'string', pasted: 'boolean' };
 
 export async function main(argv = process.argv.slice(2), deps = {}) {
   const { command, flags } = parseArgs(argv, { commands: Object.keys(HANDLERS), flags: FLAGS });

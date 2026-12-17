@@ -169,3 +169,46 @@ test('jdBodyProblem passes a LinkedIn page whose job description loaded, with or
   assert.equal(jdBody(page(NAV, TOP_CARD, 'About the job', BODY, HIRING_TEAM, FOOTER)), BODY.join('\n'), 'the job description is the text between the heading and the next section');
   assert.equal(jdBody(page(TOP_CARD)), null);
 });
+
+test('jdBodyProblem never tells the session to add an "About the job" line, and a page capture with one put above it is still refused', () => {
+  const noHeading = jdBodyProblem(page(NAV, TOP_CARD, HIRING_TEAM, FOOTER));
+  assert.match(noHeading, /^the posting text has no "About the job" heading/);
+  assert.doesNotMatch(noHeading, /goes under|first line|paste/i, 'the refusal gives no heading recipe');
+  const added = 'the "About the job" section holds LinkedIn\'s top card or nav bar (a posted age, an applicant count or a menu line), so it is a page capture, not the job description';
+  assert.equal(jdBodyProblem(page('About the job', NAV, TOP_CARD, HIRING_TEAM, FOOTER)), added);
+  assert.equal(jdBodyProblem(page('About the job', TOP_CARD, HIRING_TEAM, FOOTER)), added);
+  assert.equal(jdBodyProblem(page('About the job', NAV, TOP_CARD, HIRING_TEAM, FOOTER), { pasted: true }), added, 'pasted does not open a capture with a heading');
+  assert.match(jdBodyProblem(page(NAV, TOP_CARD, HIRING_TEAM, FOOTER), { pasted: true }), /^the pasted text holds LinkedIn's top card or nav bar/, 'pasted does not open a capture without one');
+});
+
+test('jdBodyProblem with pasted passes job text the person pasted without a heading, and still applies the word and placeholder checks', () => {
+  assert.equal(jdBodyProblem(page(BODY), { pasted: true }), null);
+  assert.equal(jdBodyProblem(page('About the job', BODY), { pasted: true }), null);
+  assert.match(jdBodyProblem(page(BODY)), /^the posting text has no "About the job" heading/, 'without pasted the heading is still required');
+  assert.equal(jdBodyProblem('Loading...', { pasted: true }), 'the posting text is only page chrome (a sign-in or loading placeholder)');
+  assert.equal(jdBodyProblem('Build robot software in Python.', { pasted: true }), `the posting text has 5 word(s) of job description, under ${JD_MIN_WORDS}`);
+  assert.equal(jdBodyProblem(page('About the job', 'Loading...', 'Show more', BODY), { pasted: true }), 'the "About the job" section is only page chrome (a loading placeholder)', 'pasted text with a heading counts only the section under it');
+});
+
+const FEATURED_BENEFITS = ['Featured benefits', 'Medical insurance', 'Vision insurance', 'Dental insurance', '401(k)', 'Paid maternity leave', 'Paid paternity leave', 'Commuter benefits', 'Student loan assistance'];
+const PREMIUM_INSIGHTS = ['Exclusive Job Seeker Insights', 'See how you compare to over 100 other applicants.', 'Try Premium for $0', 'Applicants for this job', "45% have a Bachelor's degree"];
+const MATCH = ['Show match details', 'Am I a good fit for this job?', 'How your profile and resume fit this job', 'Get AI-powered advice on this job and more exclusive features with Premium.', '4 of 10 skills match your profile - you may be a good fit', 'Skills: Python, SQL, Git, +7 more'];
+
+test('jdBodyProblem refuses a description still loading under a LinkedIn side panel: benefits, Premium insights and match blocks never count as body words', () => {
+  const benefits = jdBodyProblem(page(NAV, TOP_CARD, 'About the job', 'Loading…', FEATURED_BENEFITS, 'Set alert for similar jobs', COMPANY, FOOTER));
+  assert.equal(benefits, `the "About the job" section has 0 word(s) before LinkedIn's "Featured benefits" panel, under ${JD_MIN_WORDS}, so the job description has not loaded under the heading`);
+  assert.match(jdBodyProblem(page(NAV, TOP_CARD, 'About the job', '', PREMIUM_INSIGHTS, COMPANY, FOOTER)), /^the "About the job" section has 0 word\(s\) before LinkedIn's "Exclusive Job Seeker Insights" panel/);
+  for (const panel of MATCH) {
+    assert.match(jdBodyProblem(page(TOP_CARD, 'About the job', 'Loading...', panel, FEATURED_BENEFITS.slice(1), BODY.slice(0, 1))), new RegExp(`before LinkedIn's "${panel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}" panel`), panel);
+  }
+  assert.equal(jdBodyProblem(page(NAV, TOP_CARD, 'About the job', BODY, FEATURED_BENEFITS, FOOTER)), null, 'a panel after a loaded description ends it');
+});
+
+test('jdBodyProblem reads a description whose first line is "About the company" as the description; the company card still ends the section', () => {
+  const own = ['About the company', 'Example Robotics builds warehouse robots.', ...BODY];
+  assert.equal(jdBodyProblem(page(NAV, TOP_CARD, 'About the job', own, 'Show more', FOOTER)), null);
+  assert.equal(jdBody(page(TOP_CARD, 'About the job', own, HIRING_TEAM)), own.join('\n'));
+  assert.equal(jdBodyProblem(page(TOP_CARD.slice(0, 1), 'About the job', 'About the company', 'Example Robotics builds robots.', HIRING_TEAM)), `the "About the job" section has 7 word(s), under ${JD_MIN_WORDS}`, 'a short one says how short, not "a loading placeholder"');
+  assert.equal(jdBody(page('About the job', BODY, COMPANY)), BODY.join('\n'), 'the company card (an employee range) ends the section');
+  assert.equal(jdBody(page('About the job', BODY, 'About the company', 'Example Robotics', '1,234 followers', 'Follow')), BODY.join('\n'), 'the company card (followers) ends the section');
+});

@@ -44,7 +44,7 @@ $ node scripts/rank-queue.mjs --json --today 2026-12-17
     "applied": false,
     "track": "intern",
     "why": "posted 2h ago (last 24h); Easy Apply: you click Submit application; scored from the card",
-    "postedAt": "2026-12-17T07:55:06.866Z",
+    "postedAt": "2026-12-17T08:42:13.873Z",
     "reposted": false,
     "aggregator": true,
     "ageHours": 2,
@@ -85,14 +85,14 @@ fill-plan: 1 of 1 ready in 1 batch(es): 2026-12-17-apply-1
 $ grep -c "posted in last 24h; Easy Apply: you click Submit application" data/batches/2026-12-17-apply-1.md
 1
 $ grep ea_batch data/pipeline.md
-- [ ] https://www.linkedin.com/jobs/view/4400000001/ | Demo Works | Data Analyst Intern | Remote | note: flag=browser-jd; easy_apply=1; triage=3.8; posted_at=2026-12-17T07:55:06.866Z; ea_batch=2026-12-17-apply-1#1
+- [ ] https://www.linkedin.com/jobs/view/4400000001/ | Demo Works | Data Analyst Intern | Remote | note: flag=browser-jd; easy_apply=1; triage=3.8; posted_at=2026-12-17T08:42:13.873Z; ea_batch=2026-12-17-apply-1#1
 
 $ node scripts/easy-apply-gate.mjs check --batch-id 2026-12-17-apply-1 --item 1 --text <root>/posting-skeleton.txt
-easy-apply-gate: no job description: the posting text is only page chrome (a sign-in or loading placeholder). The posting is unconfirmed, not closed: read the same tab once more, or ask the student to paste the job text, then run check again
+easy-apply-gate: no job description: the posting text is only page chrome (a sign-in or loading placeholder). The posting is unconfirmed, not closed: read the same tab once more and run check again, or ask the student to paste the job text in chat and run check --pasted on the text they pasted, never on a page capture
 (exit 3)
 
 $ node scripts/easy-apply-gate.mjs check --batch-id 2026-12-17-apply-1 --item 1 --text <root>/posting-loading.txt
-easy-apply-gate: no job description: the "About the job" section is only page chrome (a loading placeholder). The posting is unconfirmed, not closed: read the same tab once more, or ask the student to paste the job text, then run check again
+easy-apply-gate: no job description: the "About the job" section is only page chrome (a loading placeholder). The posting is unconfirmed, not closed: read the same tab once more and run check again, or ask the student to paste the job text in chat and run check --pasted on the text they pasted, never on a page capture
 (exit 3)
 
 $ node scripts/easy-apply-gate.mjs check --batch-id 2026-12-17-apply-1 --item 1 --text <root>/posting-bad.txt
