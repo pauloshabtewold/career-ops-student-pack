@@ -132,7 +132,7 @@ export async function trackApplied({ plan, paths, how, deps = {}, say }) {
     say(`tracker: config not read (${err.message}); using recruiting_cycle_start ${start}`);
   }
   const setRowDate = deps.setRowDate ?? (existsSync(join(paths.root, 'tracker-utils.mjs')) ? lockedRowDate(paths) : undefined);
-  const res = await recordApplied({ dataRoot, plan: { company: plan.company, role: plan.role, url: plan.url }, date, note: `${how}${fit}`, pdf: Boolean(plan.package), variant: variantOf(plan), run, env, cycleFrom: cycleStart(date, start), setRowDate });
+  const res = await recordApplied({ dataRoot, plan: { company: plan.company, role: plan.role, url: plan.url }, date, note: `${how}${fit}${plan.lane === 'fast24' ? '; lane=fast24' : ''}`, pdf: Boolean(plan.package), variant: variantOf(plan), run, env, cycleFrom: cycleStart(date, start), setRowDate });
   say(appliedLine(res, plan));
   return res;
 }

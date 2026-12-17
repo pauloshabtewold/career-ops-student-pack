@@ -77,6 +77,11 @@ export const CEILINGS = deepFreeze({
   // (phase 4 outreach).
   linkedin_contact_search_per_hour: down(3, 'count', 'hour'),
   linkedin_inbox_read_per_hour: down(2, 'count', 'hour'),
+  // The once-a-day LinkedIn last-24-hours catch-up (owner decision 2026-12-16): one page per saved search, at most five
+  // searches plus one retry, each read at least 90 s after any other fresh or catch-up read. The hourly
+  // linkedin_fresh_search_per_hour stays as it is; the catch-up is its own kind so that ceiling never has to loosen.
+  linkedin_fast_lane_reads_per_day: down(6, 'count', 'day'),
+  fast_lane_read_gap_s: up(90, 'seconds', 'action'),
   // Email
   email_per_day: down(10, 'count', 'day'),
   // Applications
@@ -125,6 +130,7 @@ const CHECKABLE = [
   'linkedin.search_page',
   'linkedin.withdraw',
   'linkedin.fresh_search',
+  'linkedin.fast_lane_read',
   'linkedin.contact_search',
   'linkedin.inbox_read',
   'handshake.page',
@@ -274,7 +280,7 @@ function windowRefusal({ action, args, group, local, refuse }) {
 // Every automated LinkedIn read needs the one-time LinkedIn risk acknowledgement before it runs (plan reading,
 // lead decision 2026-12-03: the hourly fresh-search read too, not only the Phase 4 reads; the owner accepted the
 // LinkedIn account risk 2026-12-03).
-const ACK_ACTIONS = ['linkedin.fresh_search', 'linkedin.contact_search', 'linkedin.inbox_read'];
+const ACK_ACTIONS = ['linkedin.fresh_search', 'linkedin.fast_lane_read', 'linkedin.contact_search', 'linkedin.inbox_read'];
 
 // The LinkedIn guard first: a stopped or paused guard refuses every LinkedIn action without a refusal row, so the guard
 // rows stay the one record of why and a sign-in lifts a pause at once. Then the acknowledgement for automated reads.
@@ -490,6 +496,22 @@ function freshSearchRule({ action, L, rows, nowMs, config, local }) {
   return result('wait', `fresh search: ${Math.max(thisHour.length, spaced.length)} of ${limit} this hour; earliest ${earliest}`, { earliest });
 }
 
+// The LinkedIn last-24-hours catch-up: linkedin_fast_lane_reads_per_day pages a local day, and each one at least
+// fast_lane_read_gap_s after the last fresh or catch-up read, so the catch-up never reads pages back to back. The window,
+// the warning stop, the guard and the acknowledgement are the PREFLIGHT checks every LinkedIn read passes.
+const FAST_LANE_SPACED = ['linkedin.fresh_search', 'linkedin.fast_lane_read'];
+function fastLaneReadRule({ action, L, rows, nowMs, isToday, refuse }) {
+  const used = rows.filter((r) => r.action === action && isToday(r)).length;
+  if (used >= L.linkedin_fast_lane_reads_per_day) return refuse(`linkedin_fast_lane_reads_per_day: ${used} of ${L.linkedin_fast_lane_reads_per_day} LinkedIn fast-lane reads today`);
+  const gapMs = L.fast_lane_read_gap_s * 1000;
+  const last = Math.max(-Infinity, ...rows.filter((r) => FAST_LANE_SPACED.includes(r.action)).map((r) => r.ms).filter(Number.isFinite));
+  if (last > nowMs - gapMs) {
+    const earliest = new Date(last + gapMs).toISOString();
+    return result('wait', `fast_lane_read_gap_s: the last LinkedIn read was ${Math.round((nowMs - last) / 1000)} s ago; earliest ${earliest}`, { earliest });
+  }
+  return null;
+}
+
 // Easy Apply keeps its own daily cap on top of every submit rule. It also counts inside submit_per_day: every submit,
 // Easy Apply included, has an apply.pending row (apply-gate.mjs record --submit, or applied.mjs), and submitRows counts a
 // pending row that has no apply.submit. A --score is recorded with the submit; apply-gate.mjs passes the fill plan's
@@ -510,6 +532,7 @@ const ACTION_RULES = {
   'apply.jd_browser': (c) => sessionCap(c, c.L.jd_browser_per_session, c.count((r) => r.action === c.action && r.session === c.session), 'browser job descriptions this session'),
   'apply.submit': submitRules,
   'linkedin.fresh_search': freshSearchRule,
+  'linkedin.fast_lane_read': fastLaneReadRule,
   'linkedin.contact_search': hourlyRead('linkedin_contact_search_per_hour'),
   'linkedin.inbox_read': hourlyRead('linkedin_inbox_read_per_hour'),
   'apply.easy_apply': easyApplyRule,
@@ -990,7 +1013,7 @@ async function cmdCheckLog(env) {
     }
     return logAllowed({ action, now, env, res: result('ok', 'logged after its gmail.pending click') });
   }
-  if (command === 'log' && action === 'linkedin.fresh_search') return logFreshSearch(env);
+  if (command === 'log' && (action === 'linkedin.fresh_search' || action === 'linkedin.fast_lane_read')) return logFreshSearch(env, action);
   if (command === 'log' && OBSERVED.includes(action)) {
     // A reply logged with --reply (its message id or text hash) is logged once per contact, so reading it again adds nothing.
     const replyKey = action === 'linkedin.reply' && flags.reply ? String(flags.reply).replace(/[;=\s]/g, '') : '';
@@ -1229,25 +1252,27 @@ function logLinkedInPending(env) {
 
 // linkedin.fresh_search is logged before the page read, as a compare-and-set under the action-log lock: the fresh rows
 // must still allow one more read this hour, so a read that fails or times out still counts and a session read beside the
-// hourly one never both pass.
-async function logFreshSearch({ flags, file, mkRow, config, session, clock, rng }) {
+// hourly one never both pass. linkedin.fast_lane_read is logged the same way against its daily cap and fixed gap; its
+// next_allowed is that fixed gap, with no random draw.
+async function logFreshSearch({ flags, file, mkRow, config, session, clock, rng }, action = 'linkedin.fresh_search') {
   if (flags.dryRun) {
-    console.log('logged linkedin.fresh_search (dry run)');
+    console.log(`logged ${action} (dry run)`);
     return 0;
   }
   mkdirSync(dirname(file), { recursive: true });
   return withLock(file, async () => {
     const rows = await readActionLog(file);
     const now = clock.now();
-    const res = evaluateCheck({ action: 'linkedin.fresh_search', args: argsFrom(flags, true), history: rows, config, session, now });
+    const res = evaluateCheck({ action, args: argsFrom(flags, true), history: rows, config, session, now });
     if (res.status !== 'ok') {
       console.log(flags.json ? JSON.stringify(res) : describe(res, clock));
       return EXIT[res.status];
     }
-    const row = mkRow('linkedin.fresh_search', { target: flags.target ?? '', detail: `next_allowed=${new Date(now.getTime() + drawGapMs(config, rng)).toISOString()}` });
+    const gapMs = action === 'linkedin.fast_lane_read' ? effectiveLimits(config).values.fast_lane_read_gap_s * 1000 : drawGapMs(config, rng);
+    const row = mkRow(action, { target: flags.target ?? '', detail: `next_allowed=${new Date(now.getTime() + gapMs).toISOString()}` });
     if (!existsSync(file) || statSync(file).size === 0) writeFileSync(file, `${LOG_HEADER.join('\t')}\n`);
     appendFileSync(file, `${LOG_HEADER.map((h) => escapeCell(row[h])).join('\t')}\n`);
-    console.log(flags.json ? JSON.stringify(res) : 'logged linkedin.fresh_search');
+    console.log(flags.json ? JSON.stringify(res) : `logged ${action}`);
     return 0;
   });
 }

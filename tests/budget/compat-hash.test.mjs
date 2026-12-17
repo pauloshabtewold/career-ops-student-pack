@@ -131,8 +131,10 @@ test('M-002-S21 compat-hash --write rewrites only budgetSha256, keeping key orde
 // companyKey, so a spelling variant shares one count) moved it again (was 1fa81d17a5371799...).
 // Batch-2 fix 2026-12-16 (status lists apply.pending clicks never confirmed, blocked or dropped after 3 hours, so a
 // session that stopped after the click is closed by hand; nothing is marked Applied) moved it again (was e1e229ea7edd4056...).
+// The LinkedIn 24h fast lane (owner decision 2026-12-16: the linkedin.fast_lane_read kind with
+// linkedin_fast_lane_reads_per_day and fast_lane_read_gap_s) moved it again (was bfb03bf9bd6125e0...).
 test('M-001-S13-vuak keep: scripts/budget.mjs and compat.json budgetSha256 stay byte-identical', () => {
-  const PINNED = 'bfb03bf9bd6125e01b49f14ea6cce8512c9ae69894cb1375a4247836efc44db4';
+  const PINNED = 'cb2343a65acdaf7f05d85f226ec6cfb8fec711e5166566d2b9c75c2b0354ec61';
   assert.equal(sha(join(PACK_ROOT, 'scripts', 'budget.mjs')), PINNED);
   assert.equal(JSON.parse(readFileSync(join(PACK_ROOT, 'compat.json'), 'utf8')).budgetSha256, PINNED);
 });

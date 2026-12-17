@@ -20,8 +20,9 @@ import { createClock } from '../lib/clock.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { withLock } from '../lib/dir-lock.mjs';
 import {
-  LINKEDIN_ACCEPTED_URL, LINKEDIN_FEED_URL, LINKEDIN_MESSAGING_URL, beginFresh, finishAccepted, finishFresh, finishMessages, finishPeople, finishProbe,
+  LINKEDIN_ACCEPTED_URL, LINKEDIN_FEED_URL, LINKEDIN_MESSAGING_URL, beginFastLane, beginFresh, fastLaneDue, finishAccepted, finishFastLane, finishFresh, finishMessages, finishPeople, finishProbe,
 } from '../lib/linkedin-read.mjs';
+import { fastLaneSettings } from '../lib/shared/fast-lane.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { readSkips } from '../lib/read-runner.mjs';
 import { parsePipeline } from '../lib/pipeline-md.mjs';
@@ -222,6 +223,15 @@ export function waitingAlertItems(dataDir) {
 
 const gmailGate = (query) => `search Gmail with the connector or in Chrome for ${query}, at most 10 conversations, write [{id,ts,from,subject,text,channel:email}] to a file, then reply-watch.mjs poll --input FILE`;
 
+// The LinkedIn last-24-hours catch-up item: listed while the fast lane is on and a saved search is still unread today.
+const FAST_LANE_ITEM = 'linkedin-fast-lane';
+function fastLaneQueue({ paths, config, now, today }) {
+  if (!fastLaneSettings(config.fast_lane).enabled) return [];
+  const day = today ?? createClock({ timezone: config.timezone, nowFn: () => now }).today();
+  const due = fastLaneDue({ paths, config, today: day });
+  return Object.assign(due, { total: fastLaneDue({ paths, config, today: '' }).length });
+}
+
 // Every waiting item in queue order. deps: now (Date), queue (contact-search queue rows).
 export async function collect({ paths, config, deps = {} }) {
   const now = deps.now ?? new Date();
@@ -234,6 +244,7 @@ export async function collect({ paths, config, deps = {} }) {
   const query = replyQuery(rows, now.getTime());
   if (query) items.push({ id: 'replies-gmail', kind: 'replies', target: 'outreach replies in Gmail', query, gate: gmailGate(query) });
   const linkedin = linkedinInUse(config, rows);
+  const fastDue = linkedin ? fastLaneQueue({ paths, config, now, today: deps.today }) : [];
   if (linkedin) {
     items.push(linkedinItem({ id: 'linkedin-messages', kind: 'replies', target: 'LinkedIn messages', url: LINKEDIN_MESSAGING_URL, args: { target: 'messages' }, ctx }));
     items.push(linkedinItem({ id: 'linkedin-accepted', kind: 'replies', target: 'LinkedIn accepted invitations', url: LINKEDIN_ACCEPTED_URL, args: { target: 'accepted' }, ctx }));
@@ -243,6 +254,10 @@ export async function collect({ paths, config, deps = {} }) {
   const listed = new Set(items.map((i) => i.id));
   if (linkedin) {
     items.push(linkedinItem({ id: 'linkedin-fresh', kind: 'read', target: 'LinkedIn fresh search (next saved search)', url: 'https://www.linkedin.com/jobs/search/', args: { target: 'fresh-search' }, ctx, windowed: true }));
+    if (fastDue.length) {
+      const total = fastDue.total;
+      items.push(linkedinItem({ id: FAST_LANE_ITEM, kind: 'read', target: `LinkedIn last 24h catch-up (${fastDue.length} of ${total} saved searches left today)`, url: 'https://www.linkedin.com/jobs/search/', args: { target: 'fast-lane' }, ctx, windowed: true }));
+    }
     const { rows: found } = await readTsv(join(paths.dataDir, FOUND_FILE));
     const { rows: contactRows } = await readTsv(join(paths.dataDir, 'contacts.tsv'));
     const queue = deps.queue ?? (await loadQueue({ paths, config, today: deps.today, actionRows: rows, n: config.outreach?.warm_to ?? 50 }).catch(() => []));
@@ -258,6 +273,8 @@ export async function collect({ paths, config, deps = {} }) {
   items.push(...flaggedItems(paths.dataDir, now.toISOString().slice(0, 10)), ...waitingAlertItems(paths.dataDir));
   for (const s of readSkips(paths)) {
     if (!s?.id || listed.has(s.id) || items.some((i) => i.id === s.id) || String(s.id).startsWith('form:') || !listableSkip(s)) continue;
+    // A skipped catch-up is listed only while a saved search is still due today; the item above already carries it.
+    if (s.id === FAST_LANE_ITEM) continue;
     const id = String(s.id);
     if (linkedinAction(id)) {
       items.push({ ...linkedinItem({ id, kind: 'read', target: `${s.url ?? id} (skipped: ${s.reason})`, url: s.url ?? LINKEDIN_HOST, args: { target: id }, ctx }), skipped: s.reason });
@@ -284,7 +301,7 @@ async function cmdBegin({ paths, config, positionals, deps, say }) {
   if (!id) throw new UsageError('begin needs an item id');
   const action = linkedinAction(id);
   if (!action) {
-    say(`browser-queue: begin takes a LinkedIn read only (linkedin-fresh, linkedin-messages, linkedin-accepted, contacts:<company>, guard); ${id} is worked in the session by its gate`);
+    say(`browser-queue: begin takes a LinkedIn read only (linkedin-fresh, linkedin-fast-lane, linkedin-messages, linkedin-accepted, contacts:<company>, guard); ${id} is worked in the session by its gate`);
     return EXIT.refused;
   }
   const now = deps.now ?? new Date();
@@ -304,7 +321,8 @@ async function cmdBegin({ paths, config, positionals, deps, say }) {
     return gate.code;
   }
   const { item } = gate;
-  const pick = id === 'linkedin-fresh' ? beginFresh({ paths, config, now }) : null;
+  const day = deps.today ?? createClock({ timezone: config.timezone }).localTime(now).date;
+  const pick = id === 'linkedin-fresh' ? beginFresh({ paths, config, now }) : id === FAST_LANE_ITEM ? beginFastLane({ paths, config, now, today: day }) : null;
   const url = pick?.url ?? item.url;
   const token = randomBytes(8).toString('hex');
   const file = join(paths.dataDir, TOKENS_FILE);
@@ -316,7 +334,7 @@ async function cmdBegin({ paths, config, positionals, deps, say }) {
   say(`url: ${url}`);
   say(`token: ${token}`);
   // A job-search page renders its cards as the list scrolls, so its capture script scrolls the list first.
-  say(`capture: run the output of browser-queue.mjs script${id === 'linkedin-fresh' ? ' jobs' : ''} in the page with javascript_tool and save the result to a file`);
+  say(`capture: run the output of browser-queue.mjs script${id === 'linkedin-fresh' || id === FAST_LANE_ITEM ? ' jobs' : ''} in the page with javascript_tool and save the result to a file`);
   return EXIT.ok;
 }
 
@@ -339,6 +357,7 @@ async function claimToken({ paths, id, token, nowMs }) {
 
 const FINISH = {
   'linkedin-fresh': (a) => finishFresh(a),
+  'linkedin-fast-lane': (a) => finishFastLane(a),
   'linkedin-messages': (a) => finishMessages(a),
   'linkedin-accepted': (a) => finishAccepted(a),
   guard: (a) => finishProbe(a),

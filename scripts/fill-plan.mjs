@@ -1230,6 +1230,8 @@ export async function planRow(row, ctx) {
   const consents = check.plan.fields.filter((f) => f.required && f.source === 'rule privacy_ack' && String(f.type ?? '').toLowerCase() === 'checkbox').map((f) => ({ selector: f.selector ?? null, label: f.label }));
   return {
     batchId: ctx.batchId ?? null, item: ctx.item ?? null, url: row.url, link: row.url, tab, company: row.company, role, score: fit, ...(row.triage !== undefined ? { rank: row.score } : {}), track: row.track,
+    // The apply lane the ranked list gave the row (fast24: the LinkedIn last-24-hours fast lane), for the batch tag and the tracker note.
+    ...(row.lane === 'fast24' ? { lane: 'fast24' } : {}),
     fields: check.plan.fields, ...formRead, unknown, blocked, uploads, consents, cover: pkg.cover, ...(letterText ? { letter: letterText } : {}), resume: pkg.resume ?? resume.path, ...(resume.html ? { resumeHtml: resume.html } : {}), resumeText: resume.text, resumeChecks: resume.checks, tailoring: resume.tailoring, jd,
     drafted, traps, notes, talk, package: pkg.manifest, ...(pkg.full ? { full: pkg.full } : {}), ...(base?.shownNow ? { baseLetter: { path: base.path, text: base.text } } : {}), ...(needsAccount(row.url) ? { account: true } : {}),
     writingCalls: counter.calls + (cover.calls ?? 0),
@@ -1504,7 +1506,7 @@ export async function fillPlans({ paths, rows, today, limit = Infinity, into = n
   }
   const missing = missingByUrl(paths.dataDir);
   if (into) return replaceItem(paths.dataDir, into, { ready, flagged, missing, held, say });
-  const ids = writeBatches(paths.dataDir, { date: today, kind: 'apply', flags: flagged, finishYourself, items: ready.map((p) => ({ company: p.company, role: p.role, score: p.score, preview: previewOf(p), link: p.link, ...(missingOf(missing, p.link) ? { missing: missingOf(missing, p.link) } : {}), ...resumeGapOf(p), ...(p.consents?.length ? { ticks: p.consents.map((c) => c.label) } : {}), ...(p.full ? { full: p.full } : {}), ...(p.account ? { account: true } : {}) })) });
+  const ids = writeBatches(paths.dataDir, { date: today, kind: 'apply', flags: flagged, finishYourself, items: ready.map((p) => ({ company: p.company, role: p.role, score: p.score, preview: previewOf(p), link: p.link, ...(missingOf(missing, p.link) ? { missing: missingOf(missing, p.link) } : {}), ...resumeGapOf(p), ...(p.consents?.length ? { ticks: p.consents.map((c) => c.label) } : {}), ...(p.full ? { full: p.full } : {}), ...(p.account ? { account: true } : {}), ...(p.lane ? { lane: p.lane } : {}) })) });
   let offset = 0;
   for (const id of ids) {
     updateBatch(paths.dataDir, id, (b) => {

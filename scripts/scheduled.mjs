@@ -43,6 +43,8 @@ import { falseDropSample } from './false-drop-sample.mjs';
 import { weeklyJudge } from './fail-audit.mjs';
 import { FAIL_AUDIT_MARK } from './weekly-feedback.mjs';
 import { FRESH_ALL_FAILED_LINE, FRESH_STOPPED_LINE } from './fresh-scan.mjs';
+import { fastLaneSettings } from '../lib/shared/fast-lane.mjs';
+import { ackGiven } from '../lib/shared/linkedin-guard.mjs';
 import { INBOX_FAILED_LINE } from './inbox-pass.mjs';
 import { PAUSE_FILE } from './schedule.mjs';
 
@@ -321,6 +323,8 @@ export { FAIL_AUDIT_MARK };
 // them already), or 0.
 export const freshAdded = (text) => Number(/^fresh-scan: (\d+) new row/m.exec(String(text ?? ''))?.[1] ?? 0);
 export const HOURLY_TRIAGE_TIMEOUT_MS = 30 * 60 * 1000;
+// The rows scripts/fast-lane-resolve.mjs moved to their employer posting this hour (its last line), or 0.
+export const resolvedCount = (text) => Number(/^fast-lane-resolve: (\d+) resolved/m.exec(String(text ?? ''))?.[1] ?? 0);
 
 // Hourly triage of the rows the fresh scan just added: at most HOURLY_LIMIT (20), newest first, counted against today's
 // triage_budget.daily (daily-triage.mjs --hourly). Only under automation scheduled-discovery-plus-triage; otherwise one
@@ -401,6 +405,8 @@ export function hourlyFeeds({ root, packRoot, dataDir, config, runner = defaultR
 // failed record is reported and never fails the run.
 // Once a week it also starts the full ATS sweep (scripts/ats-sweep.mjs) as its own detached process, which runs for
 // hours without holding this hourly run; sweep replaces startSweepIfDue in tests.
+const withoutLogFile = (args) => args.filter((a, i) => a !== '--log-file' && args[i - 1] !== '--log-file');
+
 export async function freshRun({ root, packRoot, passThrough, agent, agentPath, claude, dataDir = resolvePaths({ root }).dataDir, runner = defaultRunner, out = (s) => console.log(s), sweep = startSweepIfDue }) {
   if (existsSync(join(dataDir, PAUSE_FILE))) {
     // A paused row for the hourly kind too, as the personal scheduled.mjs writes, so run health reads a paused stretch as
@@ -426,9 +432,28 @@ export async function freshRun({ root, packRoot, passThrough, agent, agentPath, 
       return '';
     }
   };
+  // The fast-lane steps never fail the hourly run: a step that stops is named in the run output and the run goes on.
+  const side = (script, extra) => {
+    try {
+      const text = String(runner(process.execPath, [join(packRoot, 'scripts', script), ...extra, ...withoutLogFile(passThrough)], { cwd: root, timeout: CHILD_TIMEOUT_MS }) ?? '');
+      if (text.trim()) out(text.trimEnd());
+      return text;
+    } catch (err) {
+      out(`scheduled: fast lane step ${script} stopped (${stepErrorText(err)}); the hourly run goes on`);
+      return '';
+    }
+  };
+  // Only once LinkedIn is in use (the acknowledgement): without it no LinkedIn card is read, so no row carries an age.
+  const laneConfig = await loadStudentConfig({ root }).catch(() => null);
+  const laneOn = fastLaneSettings(laneConfig?.fast_lane).enabled && ackGiven(laneConfig?.outreach?.linkedin_risk_ack);
   const scan = child('fresh-scan.mjs', [], [FRESH_ALL_FAILED_LINE, FRESH_STOPPED_LINE]);
-  await hourlyTriage({ added: freshAdded(scan), root, dataDir, child, out, agentFlags: agentFlagsFor({ agent, agentPath, claude }) });
+  // With the fast lane on, the once-a-day 24-hour catch-up reads after the hourly scan, then the new 24-hour LinkedIn rows
+  // are looked up at their employer, so a row read or resolved this hour is triaged and ranked this hour.
+  const catchUp = laneOn ? side('fresh-scan.mjs', ['--fast-lane']) : '';
+  const resolved = laneOn ? resolvedCount(side('fast-lane-resolve.mjs', [])) : 0;
+  await hourlyTriage({ added: freshAdded(scan) + freshAdded(catchUp) + resolved, root, dataDir, child, out, agentFlags: agentFlagsFor({ agent, agentPath, claude }) });
   child('autopilot.mjs', ['--hourly'], [HOURLY_STOPPED_LINE]);
+  if (laneOn) side('rank-queue.mjs', ['--fast-lane-digest']);
   try {
     await recordRun(dataDir, { start, end: new Date().toISOString(), kind: 'fresh', status: failed ? 'failed' : 'ok' });
   } catch (err) {

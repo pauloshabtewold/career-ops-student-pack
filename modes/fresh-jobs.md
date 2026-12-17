@@ -1,6 +1,6 @@
 # Fresh LinkedIn jobs
 
-Read this when the user asks for fresh jobs or new LinkedIn jobs, or when the fresh digest (`data/digest/fresh-<today>.md`) has a `fresh LinkedIn page:` line with new rows or a board failure.
+Read this when the user asks for fresh jobs or new LinkedIn jobs (for the fast lane, last 24 hours or jobs posted today on LinkedIn, read `modes/fast-lane.md` instead), or when the fresh digest (`data/digest/fresh-<today>.md`) has a `fresh LinkedIn page:` line with new rows or a board failure.
 
 Postings that are an hour old get far fewer applicants. The hourly scan reads seven kinds of public boards with no model call (Greenhouse, Lever, Ashby, Workday, SmartRecruiters, Workable and Recruitee; a Workday board is searched for early-career titles first); this mode adds the student's own LinkedIn past-hour saved search, read in the student's own Chrome through Claude in Chrome.
 

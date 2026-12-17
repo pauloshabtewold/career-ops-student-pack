@@ -1,0 +1,26 @@
+# LinkedIn last 24 hours (fast lane)
+
+Read this when the user asks about the fast lane, jobs from the last 24 hours, or jobs posted today on LinkedIn, or when the fresh digest (`data/digest/fresh-<today>.md`) has a `LinkedIn last 24h:` block or a `fast lane:` line.
+
+Postings a day old still get few applicants. The hourly LinkedIn read covers the past hour; the fast lane adds one read a day of each saved search over the last 24 hours, so a posting the hourly read missed still comes in, and puts the best of those postings at the front of the daily list.
+
+## Rules
+
+- Each saved search (`linkedin_searches` in `config/student.yml`, or one per track when empty) is read once a local day with the 24-hour filter (`f_TPR=r86400`), in the student's own signed-in Chrome through Claude in Chrome, one page and one tab. Never read LinkedIn any other way and never fetch linkedin.com over HTTP.
+- The schedule reads these pages inside the first in-window hourly run of the day (`node student/scripts/fresh-scan.mjs --fast-lane`) when scheduled reads are on and the LinkedIn risk notice is acknowledged. When scheduled reads are off, the read waits in the browser queue as `linkedin-fast-lane`: "run my browser queue" runs `node student/scripts/browser-queue.mjs begin linkedin-fast-lane`, then `done linkedin-fast-lane --token T --page FILE` as for `linkedin-fresh`.
+- Each read runs `node student/scripts/budget.mjs check linkedin.fast_lane_read` and then `log` first (6 a day, at least 90 seconds after any other LinkedIn read; a read that fails still uses its row). Nothing is read before 08:00 or after 22:00, during an apply session, while LinkedIn work is paused or stopped, or after a LinkedIn warning today; the digest then says why and which searches were not read today.
+- The fresh digest's `LinkedIn last 24h` block lists the day's fast-lane picks (each with how old it is), the Easy Apply cards to apply to by hand on LinkedIn, and the rows held back with the reason (for example "not confirmed at the employer yet": the employer's own posting was not found).
+- An Easy Apply card is applied to by hand on LinkedIn by the student. The pack never fills a LinkedIn form here.
+- Fast-lane picks are filled in the normal apply batch like any other item, tagged `posted in last 24h`; each is submitted only after the student's go-ahead for that one form, inside the daily submit cap.
+- A pick with a high fit that is under 2 hours old sends one push to the phone when `outreach.ping` is push. The push names only how many such picks there are.
+
+## Settings
+
+Say "turn the fast lane off" or "turn the fast lane on", "fast lane min score 3.5" (0 to 5) or "fast lane per day 5" (at most 10, the daily cap still applies). These go through `modes/settings.md`.
+
+End every message to the student with the guided lines:
+
+Next: read today's LinkedIn last 24h block
+Type: show my fast lane
+Why: postings from the last day still have few applicants, and the best of them go first in your next session.
+You can always ask me for more. Just ask and approve.
