@@ -42,12 +42,19 @@ const capture = (keywords) => {
   return [`${keywords} in United States`, '1 result', title, title, company, 'Remote', age, '', `[1] ${title} ${title} -> ${LI(id)}`].join('\n');
 };
 
-function fakes({ fail = {} } = {}) {
+// budget answers the budget.mjs calls in order (a string or an Error with status and stdout, as execFileSync throws), then
+// 'ok' once they run out.
+function fakes({ fail = {}, budget = [] } = {}) {
   const calls = [];
+  const answers = [...budget];
   const runner = (cmd, args = []) => {
     const script = basename(String(args[0] ?? ''));
     calls.push({ script, args: args.slice(1) });
-    if (script === 'budget.mjs') return 'ok';
+    if (script === 'budget.mjs') {
+      const next = answers.shift() ?? 'ok';
+      if (next instanceof Error) throw next;
+      return next;
+    }
     throw new Error(`unexpected child process: ${script}`);
   };
   const readPage = async ({ url }) => {
@@ -282,5 +289,58 @@ test('M-002-S13 error: with the read gate closed the catch-up records a skip; th
     assert.doesNotMatch((await bq(['list'])).out, /\(linkedin-fast-lane\)/, 'the search is done for the day');
   } finally {
     r.cleanup();
+  }
+});
+
+// budget.mjs's wait answer (exit 4) as execFileSync throws it, naming earliest.
+const waitUntil = (earliest) => Object.assign(new Error('Command failed'), { status: 4, stdout: `wait: earliest allowed (${earliest.toISOString()})\n` });
+
+// M-002-S14
+test('M-002-S14 edge: a first budget check that waits up to fast_lane_read_gap_s plus the margin, as right after the hourly read, is slept out and checked once more; a refusal or a longer wait stops the catch-up', async () => {
+  const now = local(10);
+  {
+    const { r, paths } = setup();
+    try {
+      const f = fakes({ budget: [waitUntil(new Date(now.getTime() + 75000))] });
+      const { reads, budget: spent } = await catchUp(paths, { now, f });
+      assert.deepEqual(reads.map((c) => c.keywords), SEARCHES, 'every search is read after the wait');
+      assert.equal(f.sleeps[0], 75000, 'the wait budget.mjs named, then the fixed gaps');
+      assert.deepEqual(f.sleeps.slice(1), [90000, 90000]);
+      assert.equal(spent.filter((c) => c.args[0] === 'check').length, 4, 'the first check runs twice');
+      assert.equal(stopNotes(r).length, 0, digest(r));
+    } finally {
+      r.cleanup();
+    }
+  }
+  const stopping = [
+    ['a wait past the gap and margin', waitUntil(new Date(now.getTime() + 600000)), /LinkedIn read not allowed \(wait: earliest allowed/],
+    ['a refusal', Object.assign(new Error('Command failed'), { status: 3, stdout: 'refused: linkedin_fast_lane_reads_per_day: 6 of 6 LinkedIn fast-lane reads today\n' }), /linkedin_fast_lane_reads_per_day/],
+  ];
+  for (const [name, answer, why] of stopping) {
+    const { r, paths } = setup();
+    try {
+      const f = fakes({ budget: [answer] });
+      const { reads } = await catchUp(paths, { now, f });
+      assert.equal(reads.length, 0, `${name}: no page`);
+      assert.deepEqual(f.sleeps, [], `${name}: no sleep`);
+      const notes = stopNotes(r);
+      assert.equal(notes.length, 1, `${name}\n${digest(r)}`);
+      assert.match(notes[0], why, name);
+    } finally {
+      r.cleanup();
+    }
+  }
+  {
+    const { r, paths } = setup();
+    try {
+      const again = waitUntil(new Date(now.getTime() + 60000));
+      const f = fakes({ budget: [waitUntil(new Date(now.getTime() + 60000)), again] });
+      const { reads } = await catchUp(paths, { now, f });
+      assert.equal(reads.length, 0, 'a second wait after the retry stops: one retry only');
+      assert.deepEqual(f.sleeps, [60000]);
+      assert.match(stopNotes(r)[0], /LinkedIn read not allowed/);
+    } finally {
+      r.cleanup();
+    }
   }
 });

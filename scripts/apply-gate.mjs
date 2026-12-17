@@ -464,6 +464,13 @@ async function cmdRecord({ paths, flags, deps, say }) {
     return submitCheck({ paths, flags, found, tableHash, say });
   }
   writeAtomic(found.shownFile, `${JSON.stringify({ hash: tableHash, at: new Date().toISOString(), shot }, null, 2)}\n`);
+  // An Easy Apply filler item has no go-ahead step: the student clicks Submit application, and the log names its kind.
+  if (plan.via === 'easy-apply') {
+    say(`apply-gate: the tab is ready: show the student this table${shot ? ` and the screenshot ${shot}` : ''} and the summary below`);
+    say(`apply-gate: Easy Apply: the student clicks Submit application themselves in that tab; the session does not click it. When they say "submitted": node student/scripts/applied.mjs --batch-id ${shellQuote(batchId)} --item ${item} --kind easy-apply`);
+    for (const line of summaryLines({ plan, read, line: found.line }).filter((l) => l !== 'Submit?')) say(line);
+    return EXIT.ok;
+  }
   say(`apply-gate: the tab is ready: show the student this table${shot ? ` and the screenshot ${shot}` : ''} and the summary below, then wait for their answer`);
   if (blocked) say(blockedLine);
   else say(`apply-gate: when their reply is a clear, unconditional go-ahead for this application (judge it; a question, a condition or a no is not): read the form again, then ${ME} record --batch-id ${shellQuote(batchId)} --item ${item} --read FILE --submit --words '<their reply verbatim, single-quoted>' --go`);

@@ -44,7 +44,7 @@ $ node scripts/rank-queue.mjs --json --today 2026-12-17
     "applied": false,
     "track": "intern",
     "why": "posted 2h ago (last 24h); Easy Apply: you click Submit application; scored from the card",
-    "postedAt": "2026-12-17T06:46:31.619Z",
+    "postedAt": "2026-12-17T07:55:06.866Z",
     "reposted": false,
     "aggregator": true,
     "ageHours": 2,
@@ -85,10 +85,14 @@ fill-plan: 1 of 1 ready in 1 batch(es): 2026-12-17-apply-1
 $ grep -c "posted in last 24h; Easy Apply: you click Submit application" data/batches/2026-12-17-apply-1.md
 1
 $ grep ea_batch data/pipeline.md
-- [ ] https://www.linkedin.com/jobs/view/4400000001/ | Demo Works | Data Analyst Intern | Remote | note: flag=browser-jd; easy_apply=1; triage=3.8; posted_at=2026-12-17T06:46:31.619Z; ea_batch=2026-12-17-apply-1#1
+- [ ] https://www.linkedin.com/jobs/view/4400000001/ | Demo Works | Data Analyst Intern | Remote | note: flag=browser-jd; easy_apply=1; triage=3.8; posted_at=2026-12-17T07:55:06.866Z; ea_batch=2026-12-17-apply-1#1
 
 $ node scripts/easy-apply-gate.mjs check --batch-id 2026-12-17-apply-1 --item 1 --text <root>/posting-skeleton.txt
 easy-apply-gate: no job description: the posting text is only page chrome (a sign-in or loading placeholder). The posting is unconfirmed, not closed: read the same tab once more, or ask the student to paste the job text, then run check again
+(exit 3)
+
+$ node scripts/easy-apply-gate.mjs check --batch-id 2026-12-17-apply-1 --item 1 --text <root>/posting-loading.txt
+easy-apply-gate: no job description: the "About the job" section is only page chrome (a loading placeholder). The posting is unconfirmed, not closed: read the same tab once more, or ask the student to paste the job text, then run check again
 (exit 3)
 
 $ node scripts/easy-apply-gate.mjs check --batch-id 2026-12-17-apply-1 --item 1 --text <root>/posting-bad.txt
@@ -102,6 +106,27 @@ easy-apply-gate: item 1 of 2026-12-17-apply-1 (Demo Works | Data Analyst Intern)
 $ node scripts/apply-gate.mjs record --batch-id 2026-12-17-apply-1 --item 1 --read <root>/read.json --submit --words submit it --go
 apply-gate: item 1 of 2026-12-17-apply-1 is an Easy Apply item: Easy Apply: you click Submit application yourself; the session does not click it, and after the click node student/scripts/applied.mjs --batch-id '2026-12-17-apply-1' --item 1 --kind easy-apply records it
 (exit 3)
+
+$ node scripts/apply-gate.mjs record --batch-id 2026-12-17-apply-1 --item 1 --read <root>/read.json
+apply-gate: item 1 of 2026-12-17-apply-1: Demo Works Data Analyst Intern
+| Field | Status | Plan | Page |
+|---|---|---|---|
+apply-gate: the tab is ready: show the student this table and the summary below
+apply-gate: Easy Apply: the student clicks Submit application themselves in that tab; the session does not click it. When they say "submitted": node student/scripts/applied.mjs --batch-id '2026-12-17-apply-1' --item 1 --kind easy-apply
+Summary:
+- company: Demo Works
+- role: Data Analyst Intern
+- resume: Jordan_Testwell_resume.pdf
+- letter: not attached
+- answers from rules or your saved files: none
+- answers from you: none
+- answers drafted for you (full text below): none
+- unusual: none
+- consent boxes ticked: none
+- uploads: none
+- missing requirements: none listed
+Drafted text: none
+(exit 0)
 
 $ node scripts/budget.mjs check apply.easy_apply --target ex-new --company Example Robotics --batch-id 2026-12-16-apply-1 --item 1 --today 2026-12-16 --json
 {"status":"wait","reason":"easy_apply_gap_s: the last Easy Apply job was 299 s ago; earliest 2026-12-16T18:00:01.000Z","remaining":null,"earliest":"2026-12-16T18:00:01.000Z"}

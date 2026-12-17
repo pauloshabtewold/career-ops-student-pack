@@ -5,7 +5,7 @@
 // clock is pinned. Fake companies only.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { JD_MIN_WORDS, easyApplyEligibility, fastLaneSettings, fastSegment, isLinkedinJob, jdBodyProblem, laneFingerprint, laneLines, reasonWords, selectFastLane } from '../../lib/shared/fast-lane.mjs';
+import { JD_MIN_WORDS, easyApplyEligibility, jdBody, fastLaneSettings, fastSegment, isLinkedinJob, jdBodyProblem, laneFingerprint, laneLines, reasonWords, selectFastLane } from '../../lib/shared/fast-lane.mjs';
 import { rankJobs } from '../../lib/shared/job-rank.mjs';
 
 const NOW = new Date('2026-12-16T18:00:00Z');
@@ -60,11 +60,11 @@ test('easyApplyEligibility gives its reasons in order', () => {
   assert.equal(Math.round(ok.ageHours), 2);
 });
 
-test('selectFastLane with the filler off is the M-001 output plus a hand list of the eligible cards', () => {
+test('selectFastLane with the filler off is the M-001 output with each eligible card on the hand list instead of held', () => {
   const rows = [card(), employer(), card({ url: LI(4100000002), likelihood: 2.5 })];
   const off = selectFastLane(rows, { now: NOW, settings: fastLaneSettings(undefined) });
   assert.deepEqual(off.picks.map((p) => p.url), [GH(1)]);
-  assert.deepEqual(off.held.map((h) => [h.row.url, h.reason]), [[LI(4100000001), 'not-at-employer'], [LI(4100000002), 'not-at-employer']]);
+  assert.deepEqual(off.held.map((h) => [h.row.url, h.reason]), [[LI(4100000002), 'not-at-employer']], 'a card on the hand list is not also held');
   assert.deepEqual(off.handList.map((h) => [h.row.url, h.reason]), [[LI(4100000001), 'filler off']]);
 });
 
@@ -132,5 +132,40 @@ test('jdBodyProblem refuses an empty, placeholder or short posting text and pass
   assert.equal(jdBodyProblem('Sign in to see more. Loading...'), 'the posting text is only page chrome (a sign-in or loading placeholder)');
   assert.equal(jdBodyProblem('Join now · Sign in … Show more'), 'the posting text is only page chrome (a sign-in or loading placeholder)');
   assert.equal(jdBodyProblem('Data Intern\nGamma Co\nRemote\nEasy Apply\nSave'), `the posting text has 5 word(s) of job description, under ${JD_MIN_WORDS}`);
-  assert.equal(jdBodyProblem('Gamma Co hires a Data Intern. You will build Python and SQL data tools with our analytics team. Remote in the United States.'), null);
+  const posting = 'Gamma Co hires a Data Intern. You will build Python and SQL data tools with our analytics team. Remote in the United States.';
+  assert.match(jdBodyProblem(posting), /^the posting text has no "About the job" heading/, 'text with no job-description heading is not a job description');
+  assert.equal(jdBodyProblem(`About the job\n${posting}`), null);
+});
+
+// What document.body.innerText reads on a LinkedIn job page: the nav bar, the top card, the job description section and
+// the footer. Fake company and people.
+const NAV = ['Skip to main content', 'Home', 'My Network', 'Jobs', 'Messaging', 'Notifications', 'Me', 'For Business', 'Try Premium for $0'];
+const TOP_CARD = ['Software Engineer Intern', 'Example Robotics · Austin, TX · 3 hours ago · Over 100 applicants', 'Remote · Internship', 'Easy Apply', 'Save'];
+const HIRING_TEAM = ['Meet the hiring team', 'Jordan Example', 'Technical Recruiter at Example Robotics', 'Message'];
+const FOOTER = ['About', 'Accessibility', 'Talent Solutions', 'Community Guidelines', 'Careers', 'Marketing Solutions', 'Privacy & Terms', 'Ad Choices', 'Advertising', 'Sales Solutions', 'Mobile', 'Small Business', 'Safety Center', 'LinkedIn Corporation © 2026'];
+const COMPANY = ['About the company', 'Example Robotics', 'Robotics Engineering · 201-500 employees · 120 on LinkedIn', 'Example Robotics builds warehouse robots for regional grocers and ships software updates to them every week.'];
+const BODY = [
+  'Example Robotics is hiring a Software Engineer Intern for summer 2027 to join the fleet software team in Austin.',
+  'You will write Python and Go services that plan robot routes, add tests to our simulation suite, and review code with two mentors.',
+  'Requirements: pursuing a BS in Computer Science or a related field, coursework in data structures and algorithms, and experience with Git.',
+  'Nice to have: ROS, Docker, or SQL. Pay is $30 to $36 an hour, and interns get housing support for the twelve weeks.',
+];
+const page = (...parts) => parts.flat().join('\n');
+
+test('jdBodyProblem refuses a LinkedIn page whose job description never loaded, however much top card, nav and footer it shows', () => {
+  const half = [...TOP_CARD, 'About the job', 'Loading...'];
+  assert.equal(jdBodyProblem(page(half)), 'the "About the job" section is only page chrome (a loading placeholder)');
+  assert.equal(jdBodyProblem(page(NAV, half, FOOTER)), 'the "About the job" section is only page chrome (a loading placeholder)');
+  assert.equal(jdBodyProblem(page(NAV, TOP_CARD, HIRING_TEAM, 'About the job', 'Loading...', COMPANY, FOOTER)), 'the "About the job" section is only page chrome (a loading placeholder)');
+  assert.equal(jdBodyProblem(page(NAV, TOP_CARD, 'About the job', 'Loading...', HIRING_TEAM, COMPANY, FOOTER)), 'the "About the job" section is only page chrome (a loading placeholder)');
+  assert.equal(jdBodyProblem(page(NAV, TOP_CARD, 'About the job', FOOTER)), 'the "About the job" section is only page chrome (a loading placeholder)');
+  assert.match(jdBodyProblem(page(NAV, TOP_CARD, HIRING_TEAM, COMPANY, FOOTER)), /^the posting text has no "About the job" heading/);
+  assert.equal(jdBodyProblem(page(NAV, TOP_CARD, 'About the job', 'Build robot software.', 'Show more', HIRING_TEAM, FOOTER)), `the "About the job" section has 3 word(s), under ${JD_MIN_WORDS}`);
+});
+
+test('jdBodyProblem passes a LinkedIn page whose job description loaded, with or without the hiring team and footer around it', () => {
+  assert.equal(jdBodyProblem(page(NAV, TOP_CARD, 'About the job', BODY, FOOTER)), null);
+  assert.equal(jdBodyProblem(page(NAV, TOP_CARD, HIRING_TEAM, 'About the job', BODY, 'Show more', COMPANY, FOOTER)), null);
+  assert.equal(jdBody(page(NAV, TOP_CARD, 'About the job', BODY, HIRING_TEAM, FOOTER)), BODY.join('\n'), 'the job description is the text between the heading and the next section');
+  assert.equal(jdBody(page(TOP_CARD)), null);
 });

@@ -6,9 +6,11 @@
 //      with the LinkedIn acknowledgement (the card is an easy-apply pick);
 //   2. fill-plan (fillPlans, with a stub base resume, since a real one is rendered in Chrome) on that pick: an easy-apply
 //      batch item and the ea_batch stamp on the card's row;
-//   3. easy-apply-gate.mjs check on a sign-in placeholder (no job description), on a posting text with a dealbreaker
-//      word, then on a clean one;
-//   4. apply-gate.mjs record --submit --go on the item, which refuses: the student clicks Submit application;
+//   3. easy-apply-gate.mjs check on a sign-in placeholder and on a LinkedIn page whose job description is still loading
+//      (nav, top card, hiring team and footer; no job description), on a posting text with a dealbreaker word, then on a
+//      clean one with its "About the job" section;
+//   4. apply-gate.mjs record --submit --go on the item, which refuses: the student clicks Submit application; then record
+//      without --submit, which asks no "Submit?" and names applied.mjs --kind easy-apply;
 //   5. budget.mjs check apply.easy_apply for a filler batch item 299 s and 300 s after the last Easy Apply job;
 //   6. settings.mjs request "turn on easy apply filling" in a fresh folder.
 // Temp paths are written as <root>. Run: node docs/proof/fast-lane-easy-apply-2026-12-16/run-proof.mjs
@@ -93,10 +95,13 @@ try {
   const bad = join(root, 'posting-bad.txt');
   const good = join(root, 'posting.txt');
   const skeleton = join(root, 'posting-skeleton.txt');
+  const loading = join(root, 'posting-loading.txt');
   writeFileSync(skeleton, 'Sign in to see more. Loading...');
+  writeFileSync(loading, ['Home', 'My Network', 'Jobs', 'Messaging', 'Notifications', 'Data Analyst Intern', 'Demo Works · Austin, TX · 3 hours ago · Over 100 applicants', 'Remote · Internship', 'Easy Apply', 'Save', 'Meet the hiring team', 'Jordan Example', 'Technical Recruiter at Demo Works', 'Message', 'About the job', 'Loading...', 'About', 'Accessibility', 'Talent Solutions', 'Privacy & Terms', 'LinkedIn Corporation © 2026'].join('\n'));
   writeFileSync(bad, 'Demo Works hires a Data Analyst Intern. Python and SQL. Note: no visa sponsorship is available for this role.');
-  writeFileSync(good, 'Demo Works hires a Data Analyst Intern. You will build Python and SQL reports with the analytics team. Remote.');
+  writeFileSync(good, 'Data Analyst Intern\nDemo Works · Remote · 2 hours ago\nEasy Apply\nSave\nAbout the job\nDemo Works hires a Data Analyst Intern. You will build Python and SQL reports with the analytics team. Remote.');
   cli('easy-apply-gate.mjs', ['check', '--batch-id', id, '--item', '1', '--text', skeleton], root);
+  cli('easy-apply-gate.mjs', ['check', '--batch-id', id, '--item', '1', '--text', loading], root);
   cli('easy-apply-gate.mjs', ['check', '--batch-id', id, '--item', '1', '--text', bad], root);
   cli('easy-apply-gate.mjs', ['check', '--batch-id', id, '--item', '1', '--text', good], root);
 
@@ -104,6 +109,7 @@ try {
   const read = join(root, 'read.json');
   writeFileSync(read, JSON.stringify({ url: CARD, fields: [] }));
   cli('apply-gate.mjs', ['record', '--batch-id', id, '--item', '1', '--read', read, '--submit', '--words', 'submit it', '--go'], root);
+  cli('apply-gate.mjs', ['record', '--batch-id', id, '--item', '1', '--read', read], root);
 
   // 5. The fixed easy_apply_gap_s on a filler item: 299 s after the last Easy Apply job waits, 300 s is allowed.
   const day = '2026-12-16';

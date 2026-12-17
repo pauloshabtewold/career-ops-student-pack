@@ -26,15 +26,18 @@
 // Easy Apply filler (fast_lane.easy_apply, off by default, and only with the LinkedIn acknowledgement): a LinkedIn Easy
 // Apply card posted in the last day, from Pending or a Flagged browser-jd row scored from its card, can be a fast pick
 // too, with via easy-apply and kind easy-apply, at most fast_lane.easy_apply_per_day (and limits.easy_apply_per_day)
-// less today's apply.easy_apply rows. The student clicks Submit application on each. Flagged rows never join the normal
-// ranking. The cards not picked are result.fastLane.handList, to apply to by hand.
+// a local day: the Easy Apply items already planned on today's batches or submitted today count against it, as the
+// fast-lane items planned or submitted today count against fast_lane.per_day. The student clicks Submit application on
+// each. Flagged rows never join the normal ranking. The cards not picked are result.fastLane.handList, to apply to by
+// hand.
 // Usage: rank-queue.mjs [--n N] [--json] [--fast-lane-digest] [--root R] [--data-dir D] [--today YYYY-MM-DD]
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseArgs, runCli, isMain } from '../lib/args.mjs';
 import { ISO_DATE, createClock, isRealDate } from '../lib/clock.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
-import { readActionLog } from '../lib/action-log.mjs';
+import { detailValue, readActionLog } from '../lib/action-log.mjs';
+import { listBatches, readBatch } from '../lib/batch-file.mjs';
 import { parsePipeline, postedSegment, sectionRows } from '../lib/pipeline-md.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { parseTsv } from '../lib/tsv.mjs';
@@ -50,7 +53,7 @@ import { MIN_GROUP, earlyPart, freshnessPart, historyPart, isAggregator, likelih
 import { holdDecision } from '../lib/shared/outreach-plan.mjs';
 import { reapplyHolds } from '../lib/shared/after-apply.mjs';
 import { furthestStage, reachedStates } from '../lib/shared/outcome-stats.mjs';
-import { ageHours, fastLaneSettings, fastSegment, isLinkedinJob, whyFast } from '../lib/shared/fast-lane.mjs';
+import { ageHours, fastLaneSettings, fastSegment, isLinkedinJob, laneUsedToday, whyFast } from '../lib/shared/fast-lane.mjs';
 import { ackGiven } from '../lib/shared/linkedin-guard.mjs';
 
 // The after-apply store (after-apply.json in the data dir), or null when it is missing or unreadable.
@@ -512,7 +515,7 @@ export const dailyCap = (config = {}) => Math.min(Number.isInteger(config.daily_
 // held like a recent rejection.
 // untriaged true ranks the Pending rows no triage scored too (the zero-model ranking the digest shows while model triage
 // is off): their fit part drops out, and freshness, network, history and the nudges order them.
-export function rankQueue({ doc, config, today, actionRows = [], contactsText = '', connectionsText = '', applicationsText = '', statusLogText = '', sidecarText = '', n, spares = 0, jdText = () => '', reapply = [], untriaged = false, fastLane = null, now = new Date() }) {
+export function rankQueue({ doc, config, today, actionRows = [], contactsText = '', connectionsText = '', applicationsText = '', statusLogText = '', sidecarText = '', n, spares = 0, jdText = () => '', reapply = [], untriaged = false, fastLane = null, now = new Date(), laneUsed = null }) {
   const { values: limits } = effectiveLimits(config);
   const pending = sectionRows(doc, 'Pending');
   const keyOf = keyOfFromConfig(config);
@@ -590,8 +593,10 @@ export function rankQueue({ doc, config, today, actionRows = [], contactsText = 
   const shape = ({ adjusted, nudge, whyExtra, tiebreak, ageDays, reposts, referral, warm, ghost, fresh, tier, rank, roleType, anomaly, ...r }) => ({ ...r, score: Math.round(adjusted * 10) / 10 });
   // The filler picks only with the LinkedIn acknowledgement budget.mjs asks before any LinkedIn step.
   const settings = fastLane?.enabled ? { ...fastLane, easyApply: Boolean(fastLane.easyApply) && ackGiven(config.outreach?.linkedin_risk_ack) } : null;
-  const easyLeft = Math.min(fastLane?.easyApplyPerDay ?? 0, limits.easy_apply_per_day) - actionRows.filter((r) => r.action === 'apply.easy_apply' && r.date === today).length;
-  const lane = settings ? fastSegment({ rows: scored.filter((r) => inDay(signals.get(r.url).postedAt)), cards: flagged.filter((r) => inDay(signals.get(r.url).postedAt)), all: scored, signals, rankJobs, rankOpts, appliedToday, settings, cap: n ?? dailyCap(config), now, easyLeft }) : null;
+  // The day's use: laneUsed from the caller's batches (main), else today's apply.easy_apply rows alone.
+  const used = laneUsed ?? laneUse(actionRows, today, []);
+  const easyLeft = Math.min(fastLane?.easyApplyPerDay ?? 0, limits.easy_apply_per_day) - used.easy;
+  const lane = settings ? fastSegment({ rows: scored.filter((r) => inDay(signals.get(r.url).postedAt)), cards: flagged.filter((r) => inDay(signals.get(r.url).postedAt)), all: scored, signals, rankJobs, rankOpts, appliedToday, settings, cap: n ?? dailyCap(config), now, easyLeft, pickedToday: used.picks }) : null;
   const ranked = lane?.picks.length ? lane.normal : rankJobs(scored, { ...rankOpts, n, appliedToday });
   const fastPicks = lane?.picks.length ? lane.picks.map(({ via, section, easyApply, review, linkedinJob, ...r }) => ({
     ...shape(r),
@@ -615,12 +620,40 @@ const laneSignals = (row) => ({
   linkedinJob: isLinkedinJob(row.url),
 });
 
+// The batch item an action row names ('batchId#item'), or null.
+const itemKey = (r) => {
+  const batch = detailValue(r.detail, 'batch');
+  const item = Number(detailValue(r.detail, 'item'));
+  return batch && Number.isInteger(item) ? `${batch}#${item}` : null;
+};
+const submittedToday = (actionRows, today) => actionRows.filter((r) => r.date === today && (r.action === 'apply.submit' || r.action === 'apply.easy_apply'));
+
+// laneUsedToday over the given batches and the action log's submits of today and dropped items.
+const laneUse = (actionRows, today, batches) => laneUsedToday({
+  batches,
+  today,
+  submitted: submittedToday(actionRows, today).map((r) => ({ key: itemKey(r), easyApply: r.action === 'apply.easy_apply' })),
+  dropped: actionRows.filter((r) => r.action === 'apply.dropped').map(itemKey).filter(Boolean),
+});
+
+/**
+ * laneUsedFrom(dataDir, actionRows, today) -> laneUsedToday over the batches dated today and the batches today's submit
+ * rows name, read from the data folder.
+ */
+export function laneUsedFrom(dataDir, actionRows, today) {
+  const named = submittedToday(actionRows, today).map((r) => detailValue(r.detail, 'batch')).filter(Boolean);
+  const ids = new Set([...listBatches(dataDir).filter((id) => id.startsWith(`${today}-`)), ...named]);
+  return laneUse(actionRows, today, [...ids].map((id) => readBatch(dataDir, id)).filter(Boolean));
+}
+
 // The rankQueue inputs read from the data folder.
 async function rankInputs(dataDir, today) {
   const read = (name) => readIf(join(dataDir, name));
+  const actionRows = await readActionLog(join(dataDir, 'action-log.tsv'));
   return {
     doc: parsePipeline(read('pipeline.md')),
-    actionRows: await readActionLog(join(dataDir, 'action-log.tsv')),
+    actionRows,
+    laneUsed: laneUsedFrom(dataDir, actionRows, today),
     contactsText: read('contacts.tsv'),
     connectionsText: read('Connections.csv'),
     applicationsText: read('applications.md'),

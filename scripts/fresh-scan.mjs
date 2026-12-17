@@ -71,7 +71,7 @@ import { appendTsv, readTsv, writeAtomic } from '../lib/tsv.mjs';
 import { urlKey } from '../lib/url-key.mjs';
 import { append as appendLedger, zeroRow } from '../lib/usage-ledger.mjs';
 import { HOUR_S, linkedinSearchUrl, normalizeSearches, overflowPick, pageOverflowed } from '../lib/shared/search-rotation.mjs';
-import { cardSignals, catchUpDue, fastLaneSettings, postedAtIso } from '../lib/shared/fast-lane.mjs';
+import { cardSignals, catchUpDue, catchUpWaitMs, fastLaneSettings, postedAtIso } from '../lib/shared/fast-lane.mjs';
 import { readArchetypes, savedSearches } from './alert-plan.mjs';
 import { applyTriageFile, parseResults } from './apply-triage.mjs';
 import { CEILINGS, effectiveLimits } from './budget.mjs';
@@ -572,7 +572,16 @@ export async function fastLaneCatchUp({ paths, config, runner, notes, nowFn = ()
       if (!inLinkedinWindow(config, nowFn())) return { ...stop('outside the LinkedIn window of 08:00 to 22:00', due), pages: out.pages, added: out.added, read: out.read };
     }
     for (const command of ['check', 'log']) {
-      const res = packScript(paths, runner, 'budget.mjs', [command, 'linkedin.fast_lane_read', '--target', 'fast-lane']);
+      const budgetRun = () => packScript(paths, runner, 'budget.mjs', [command, 'linkedin.fast_lane_read', '--target', 'fast-lane']);
+      let res = budgetRun();
+      // A wait (exit 4) that ends within fast_lane_read_gap_s plus a small margin, as right after the hourly read, is
+      // slept out once and checked again; a refusal or a longer wait stops the catch-up.
+      const waitMs = !res.ok && res.code === 4 ? catchUpWaitMs(res.out, nowFn(), effectiveLimits(config).values.fast_lane_read_gap_s) : null;
+      if (waitMs !== null) {
+        await sleep(waitMs);
+        if (!inLinkedinWindow(config, nowFn())) return { ...stop('outside the LinkedIn window of 08:00 to 22:00', due), pages: out.pages, added: out.added, read: out.read };
+        res = budgetRun();
+      }
       if (!res.ok) return { ...stop(`LinkedIn read not allowed (${firstLine(res)})`, due), pages: out.pages, added: out.added, read: out.read };
     }
     const at = nowFn();

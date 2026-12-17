@@ -78,8 +78,8 @@ export const CEILINGS = deepFreeze({
   linkedin_contact_search_per_hour: down(3, 'count', 'hour'),
   linkedin_inbox_read_per_hour: down(2, 'count', 'hour'),
   // The once-a-day LinkedIn last-24-hours catch-up (owner decision 2026-12-16): one page per saved search, at most five
-  // searches plus one retry, each read at least 90 s after any other fresh or catch-up read. The hourly
-  // linkedin_fresh_search_per_hour stays as it is; the catch-up is its own kind so that ceiling never has to loosen.
+  // searches plus one retry, each read at least 90 s after any other fresh or catch-up read. Catch-up reads are their own
+  // kind, so linkedin_fresh_search_per_hour never counts them and never has to loosen.
   linkedin_fast_lane_reads_per_day: down(6, 'count', 'day'),
   fast_lane_read_gap_s: up(90, 'seconds', 'action'),
   // Email
@@ -518,15 +518,20 @@ function fastLaneReadRule({ action, L, rows, nowMs, isToday, refuse }) {
 // Easy Apply included, has an apply.pending row (apply-gate.mjs record --submit, or applied.mjs), and submitRows counts a
 // pending row that has no apply.submit. A --score is recorded with the submit; apply-gate.mjs passes the fill plan's
 // score to its apply.submit check.
-// After the caps, a check of a fast-lane filler item (args.filler: its batch item has kind easy-apply) waits a fixed
-// easy_apply_gap_s after the newest apply.easy_apply row, or apply.pending row of kind apply.easy_apply for another
-// item. The value is fixed, never drawn, and it is the filler's only pacing: apply.easy_apply takes no random LinkedIn
-// gap (logAllowed, gapOrOk). The log after the click (args.recheck) never waits, since the click already happened, and an
-// Easy Apply posting the student applies to by hand keeps the caps alone.
+// A fast-lane filler item (args.filler: its batch item has kind easy-apply) is also held to fast_lane.easy_apply_per_day,
+// never above limits.easy_apply_per_day (loadStudentConfig merges the template's 5 under the student's value). After the
+// caps, a check of a filler item waits a fixed easy_apply_gap_s after the newest apply.easy_apply row, or apply.pending
+// row of kind apply.easy_apply for another item. The value is fixed, never drawn, and it is the filler's only pacing: a
+// filler item takes no random LinkedIn gap (logAllowed, gapOrOk). The log after the click (args.recheck) never waits,
+// since the click already happened. An Easy Apply posting the student applies to by hand keeps the caps and the
+// LinkedIn gap every LinkedIn action takes.
 function easyApplyRule(ctx) {
-  const { action, args, L, count, isToday, cap } = ctx;
+  const { action, args, L, count, isToday, cap, config } = ctx;
   const scored = typeof args.score === 'number' ? ctx : { ...ctx, args: { ...args, recheck: true } };
-  return cap(L.easy_apply_per_day, count((r) => r.action === action && isToday(r)), 'Easy Apply submits today') || (args.filler && !args.recheck ? easyApplyGap(ctx) : null) || submitRules(scored);
+  const used = count((r) => r.action === action && isToday(r));
+  const filler = Number(config.fast_lane?.easy_apply_per_day);
+  const fillerCap = args.filler && Number.isFinite(filler) && filler >= 0 ? cap(Math.min(L.easy_apply_per_day, Math.floor(filler)), used, 'Easy Apply filler jobs today (fast_lane.easy_apply_per_day)') : null;
+  return cap(L.easy_apply_per_day, used, 'Easy Apply submits today') || fillerCap || (args.filler && !args.recheck ? easyApplyGap(ctx) : null) || submitRules(scored);
 }
 
 function easyApplyGap({ args, L, rows, nowMs }) {
@@ -557,9 +562,10 @@ const ACTION_RULES = {
   'gmail.send': gmailRule,
 };
 
-// apply.easy_apply shares LinkedIn's window and warning stop but not its random gap: easy_apply_gap_s is its only pacing.
-function gapOrOk({ action, group, rows, nowMs, remainingFrom }) {
-  if (group === 'linkedin' && action !== 'apply.easy_apply') {
+// A fast-lane filler item shares LinkedIn's window and warning stop but not its random gap: easy_apply_gap_s is its only
+// pacing. Every other LinkedIn action, a hand Easy Apply included, waits for the LinkedIn gap.
+function gapOrOk({ action, args, group, rows, nowMs, remainingFrom }) {
+  if (group === 'linkedin' && !(action === 'apply.easy_apply' && args.filler)) {
     const next = Math.max(-Infinity, ...rows.filter((r) => groupOf(r.action) === 'linkedin').map((r) => Date.parse(detailValue(r.detail, 'next_allowed') ?? '')).filter(Number.isFinite));
     if (next > nowMs) return result('wait', `LinkedIn gap not elapsed; earliest ${new Date(next).toISOString()}`, { earliest: new Date(next).toISOString() });
   }
@@ -949,12 +955,12 @@ const isAskItem = ({ flags, paths }, action) => ['linkedin.message', 'linkedin.p
 // reads to stop redrafting that email once it went out.
 const isReferralLinkItem = ({ flags, paths }, action) => ['gmail.send', 'gmail.pending'].includes(action) && Boolean(flags.batchId) && readBatch(paths.dataDir, flags.batchId)?.items?.[flags.item - 1]?.action === 'referral-link';
 
-async function logAllowed({ action, now, env, res, overCap = null }) {
+async function logAllowed({ action, now, env, res, overCap = null, filler = false }) {
   const { flags, config, write, mkRow, rng } = env;
   const ask = isAskItem(env, action);
   const details = [];
-  // An Easy Apply row carries no random next_allowed: the fixed easy_apply_gap_s is the only Easy Apply pacing.
-  if (groupOf(action) === 'linkedin' && action !== 'apply.easy_apply') {
+  // A filler item's Easy Apply row carries no random next_allowed: the fixed easy_apply_gap_s is the filler's only pacing.
+  if (groupOf(action) === 'linkedin' && !(action === 'apply.easy_apply' && filler)) {
     if (flags.length > 0 && action === 'linkedin.connect') details.push(`note=${flags.length}`);
     details.push(`next_allowed=${new Date(now.getTime() + drawGapMs(config, rng)).toISOString()}`);
   }
@@ -1049,11 +1055,14 @@ async function cmdCheckLog(env) {
 
   const { rows: contacts } = await readTsv(join(paths.dataDir, 'contacts.tsv'));
   const batch = command === 'check' && SEND_KINDS.includes(action) && flags.batchId ? readBatch(paths.dataDir, flags.batchId) : null;
-  // A check of a fast-lane filler item (its batch item has kind easy-apply) waits easy_apply_gap_s; the log reads no batch.
-  const checkArgs = { ...argsFrom(flags, command === 'log'), filler: action === 'apply.easy_apply' && batch?.items?.[flags.item - 1]?.kind === 'easy-apply' };
+  // A fast-lane filler item (its batch item has kind easy-apply): its check waits easy_apply_gap_s, and neither its check
+  // nor its log takes the random LinkedIn gap.
+  const fillerBatch = action === 'apply.easy_apply' && flags.batchId ? (batch ?? readBatch(paths.dataDir, flags.batchId)) : null;
+  const filler = fillerBatch?.items?.[flags.item - 1]?.kind === 'easy-apply';
+  const checkArgs = { ...argsFrom(flags, command === 'log'), filler };
   const res = evaluateCheck({ action, args: checkArgs, history: all, contacts, config, session, now, batch, batchOf: (id) => (id ? readBatch(paths.dataDir, id) : null), interviewer: SEND_KINDS.includes(action) ? interviewerOf(paths, flags, checkArgs) : null });
   // The send row of a submit the student clicked themselves (applied.mjs) is logged past a cap, like its pending row.
-  if (command === 'log' && res.status === 'refused' && flags.userClicked && APPLY_SENDS.includes(action)) return logAllowed({ action, now, env, res, overCap: res.reason });
+  if (command === 'log' && res.status === 'refused' && flags.userClicked && APPLY_SENDS.includes(action)) return logAllowed({ action, now, env, res, overCap: res.reason, filler });
   if (res.status === 'refused' && !res.repeat && !res.unlogged) {
     const scope = res.scope ?? action;
     await write([mkRow('budget.refusal', { target: scope, detail: `period=${res.period ?? 'day'};reason=${res.reason}` })]);
@@ -1062,7 +1071,7 @@ async function cmdCheckLog(env) {
     console.log(flags.json ? JSON.stringify(res) : describe(res, clock));
     return EXIT[res.status];
   }
-  return logAllowed({ action, now, env, res });
+  return logAllowed({ action, now, env, res, filler });
 }
 
 // A pending row is a compare-and-set under the action-log lock, logged right before a click: the fresh rows must still

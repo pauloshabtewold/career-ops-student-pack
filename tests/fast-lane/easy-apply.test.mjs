@@ -12,6 +12,7 @@ import { join } from 'node:path';
 import * as yaml from 'js-yaml';
 import { readActionLog } from '../../lib/action-log.mjs';
 import { readBatch, writeBatches } from '../../lib/batch-file.mjs';
+import { parseRequest } from '../../lib/shared/settings-change.mjs';
 import { loadStudentConfig } from '../../lib/config.mjs';
 import { fastLaneReport } from '../../lib/fast-lane-report.mjs';
 import { load as loadJobText } from '../../lib/jd-store.mjs';
@@ -23,9 +24,9 @@ import { main as applyGateMain } from '../../scripts/apply-gate.mjs';
 import { collect } from '../../scripts/browser-queue.mjs';
 import { main as easyGateMain } from '../../scripts/easy-apply-gate.mjs';
 import { fillPlans } from '../../scripts/fill-plan.mjs';
-import { rankQueue } from '../../scripts/rank-queue.mjs';
+import { laneUsedFrom, rankQueue } from '../../scripts/rank-queue.mjs';
 import { main as sessionFillMain } from '../../scripts/session-fill.mjs';
-import { main as settingsMain } from '../../scripts/settings.mjs';
+import { CATALOG, main as settingsMain } from '../../scripts/settings.mjs';
 import { DAY, at, liRow, makePack, readLog, row as logRow, run as budget } from '../helpers/budget-harness.mjs';
 import { PACK_ROOT, line, makeRoot, pipelineText } from '../helpers/script-harness.mjs';
 
@@ -79,7 +80,7 @@ const lines = () => {
   const out = [];
   return { out, say: (l) => out.push(String(l)), text: () => out.join('\n') };
 };
-const POSTING = 'Gamma Co hires a Data Intern. You will build Python and SQL data tools with our analytics team. Remote in the United States.';
+const POSTING = 'Data Intern\nGamma Co · Remote · 2 hours ago\nEasy Apply\nSave\nAbout the job\nGamma Co hires a Data Intern. You will build Python and SQL data tools with our analytics team. Remote in the United States.';
 
 // M-005-S1
 test('M-005-S1 normal: with the filler on and the ack given, an eligible Flagged browser-jd card is a fast easy-apply pick', async () => {
@@ -430,4 +431,157 @@ test('M-005-S15 error: easy-apply-gate check refuses an empty, placeholder or to
   } finally {
     r.cleanup();
   }
+});
+
+// A LinkedIn job page as document.body.innerText reads it, with the job description still a loading placeholder.
+const NAV = ['Skip to main content', 'Home', 'My Network', 'Jobs', 'Messaging', 'Notifications', 'Me', 'For Business', 'Try Premium for $0'];
+const TOP_CARD = ['Data Intern', 'Gamma Co · Austin, TX · 3 hours ago · Over 100 applicants', 'Remote · Internship', 'Easy Apply', 'Save'];
+const HIRING_TEAM = ['Meet the hiring team', 'Jordan Example', 'Technical Recruiter at Gamma Co', 'Message'];
+const FOOTER = ['About', 'Accessibility', 'Talent Solutions', 'Community Guidelines', 'Careers', 'Privacy & Terms', 'Ad Choices', 'Advertising', 'Mobile', 'LinkedIn Corporation © 2026'];
+
+// M-005-S16
+test('M-005-S16 error: easy-apply-gate check refuses a LinkedIn page whose job description is still loading (nav, top card and footer, with or without the hiring team) as unconfirmed, not closed', async () => {
+  const r = scratch();
+  try {
+    const { id, plan } = await planned(r);
+    const skeletons = [
+      [...TOP_CARD, 'About the job', 'Loading...'],
+      [...NAV, ...TOP_CARD, 'About the job', 'Loading...', ...FOOTER],
+      [...NAV, ...TOP_CARD, ...HIRING_TEAM, 'About the job', 'Loading...', 'About the company', 'Gamma Co', 'Analytics · 51-200 employees', ...FOOTER],
+      [...NAV, ...TOP_CARD, ...HIRING_TEAM, ...FOOTER],
+    ];
+    for (const page of skeletons) {
+      const file = join(r.root, 'posting.txt');
+      writeFileSync(file, page.join('\n'));
+      const out = lines();
+      assert.equal(await easyGateMain(['check', '--batch-id', id, '--item', '1', '--text', file, '--root', r.root, '--data-dir', r.dataDir], { env: {}, now: NOW, say: out.say }), 3, out.text());
+      assert.match(out.text(), /no job description: the ("About the job" section is only page chrome|posting text has no "About the job" heading)/);
+      assert.match(out.text(), /unconfirmed, not closed/);
+      assert.equal(plan().easyApplyGate, undefined, 'a refusal never marks the plan');
+      assert.ok(!loadJobText(r.dataDir, LI(4400000001)), 'a skeleton page is never saved as the job text');
+    }
+  } finally {
+    r.cleanup();
+  }
+});
+
+// M-005-S17
+test('M-005-S17 normal: apply-gate record on a checked filler item prints no go-ahead, --submit or Submit? line and names applied.mjs with --kind easy-apply', async () => {
+  const r = scratch();
+  try {
+    const { id } = await planned(r);
+    const text = join(r.root, 'posting.txt');
+    writeFileSync(text, POSTING);
+    assert.equal(await easyGateMain(['check', '--batch-id', id, '--item', '1', '--text', text, '--root', r.root, '--data-dir', r.dataDir], { env: {}, now: NOW, say: () => {} }), 0);
+    const read = join(r.root, 'read.json');
+    writeFileSync(read, JSON.stringify({ url: LI(4400000001), fields: [] }));
+    const out = lines();
+    assert.equal(await applyGateMain(['record', '--batch-id', id, '--item', '1', '--read', read, '--root', r.root, '--data-dir', r.dataDir], { env: {}, say: out.say }), 0, out.text());
+    assert.doesNotMatch(out.text(), /--submit|--go\b|go-ahead/);
+    assert.ok(!out.out.includes('Submit?'), out.text());
+    assert.match(out.text(), /the student clicks Submit application themselves/);
+    assert.match(out.text(), new RegExp(`applied\\.mjs --batch-id '?${id}'? --item 1 --kind easy-apply`));
+    assert.match(out.text(), /^Summary:/m);
+  } finally {
+    r.cleanup();
+  }
+});
+
+// M-005-S18
+test('M-005-S18 edge: fast_lane.easy_apply_per_day holds for the local day: a second ranking run after the first was planned picks no more Easy Apply jobs', async () => {
+  const r = scratch(`daily_target: 10\nfast_lane:\n  easy_apply: on\n  easy_apply_per_day: 2\n${ACK}`);
+  try {
+    const four = NAMES.slice(0, 4).map((c, i) => flaggedCard(4800000001 + i, `${c} Co`));
+    writeFileSync(join(r.dataDir, 'pipeline.md'), pipelineText({ flagged: four }));
+    const cfg = await loadStudentConfig({ root: r.root });
+    const rank = () => rankQueue({ doc: parsePipeline(readFileSync(join(r.dataDir, 'pipeline.md'), 'utf8')), config: cfg, today: TODAY, n: 10, fastLane: fastLaneSettings(cfg.fast_lane), now: NOW, laneUsed: laneUsedFrom(r.dataDir, [], TODAY) });
+    const first = rank();
+    const easy = first.picks.filter((p) => p.via === 'easy-apply');
+    assert.equal(easy.length, 2);
+    await fillPlans({ paths: r.paths, rows: easy, today: TODAY, deps: { freshBase: async () => ({ path: r.base }), runId: 't' }, say: () => {} });
+    const second = rank();
+    assert.equal(second.picks.filter((p) => p.via === 'easy-apply').length, 0, 'the two planned today use the day');
+    assert.deepEqual(second.fastLane.handList.map((h) => h.reason), ['easy apply cap reached', 'easy apply cap reached']);
+  } finally {
+    r.cleanup();
+  }
+});
+
+// M-005-S19
+test('M-005-S19 edge: fast_lane.per_day holds for the local day: fast24 items on a batch of today use slots, a dropped one frees its slot', async () => {
+  const r = makeRoot({ config: `daily_target: 10\nfast_lane:\n  per_day: 3\n${ACK}` });
+  try {
+    const cfg = await loadStudentConfig({ root: r.root });
+    const pending = [1, 2, 3, 4].map((i) => line(GH(i), `${NAMES[i]} Co`, `Data Intern ${i}`, 'Remote', `triage=4.0; posted_at=${ago(i)}`));
+    const doc = parsePipeline(pipelineText({ pending }));
+    const [id] = writeBatches(r.data, { date: TODAY, kind: 'apply', items: [{ company: 'Old A Co', role: 'Data Intern', score: 4, link: GH(91), lane: 'fast24' }, { company: 'Old B Co', role: 'Data Intern', score: 4, link: GH(92), lane: 'fast24' }] });
+    const fast = (actionRows) => rankQueue({ doc, config: cfg, today: TODAY, n: 10, fastLane: fastLaneSettings(cfg.fast_lane), now: NOW, actionRows, laneUsed: laneUsedFrom(r.data, actionRows, TODAY) }).picks.filter((p) => p.lane === 'fast24').length;
+    assert.equal(fast([]), 1, '3 a day less the 2 planned today');
+    assert.equal(fast([{ date: TODAY, action: 'apply.dropped', detail: `batch=${id};item=2` }]), 2, 'a dropped item frees its slot');
+    assert.equal(rankQueue({ doc, config: cfg, today: TODAY, n: 10, fastLane: fastLaneSettings(cfg.fast_lane), now: NOW }).picks.filter((p) => p.lane === 'fast24').length, 3, 'with nothing used today the lane takes per_day');
+  } finally {
+    r.cleanup();
+  }
+});
+
+// M-005-S20
+test('M-005-S20 error: budget check refuses a filler item past fast_lane.easy_apply_per_day, never above limits.easy_apply_per_day; a hand Easy Apply keeps limits.easy_apply_per_day', async () => {
+  const noon = at(DAY, 12, 0);
+  const two = [1, 2].map((i) => logRow({ ts: new Date(noon.getTime() - i * 3600000), action: 'apply.easy_apply', target: `ex-ea-${i}`, company: `Example ${i} Co` }));
+  const filler = await makePack({ config: 'fast_lane:\n  easy_apply_per_day: 2\n', rows: two });
+  const tight = await makePack({ config: 'fast_lane:\n  easy_apply_per_day: 5\nlimits:\n  easy_apply_per_day: 2\n', rows: two });
+  const hand = await makePack({ config: 'fast_lane:\n  easy_apply_per_day: 2\n', rows: two });
+  try {
+    const check = (p, id) => budget(p, ['check', 'apply.easy_apply', '--batch-id', id, '--item', '1', '--target', 'ex-new', '--company', 'Example Robotics', '--json']);
+    const over = check(filler, easyBatch(filler));
+    assert.equal(over.code, 3, over.stdout + over.stderr);
+    assert.match(JSON.parse(over.stdout).reason, /fast_lane\.easy_apply_per_day\): 2 of 2 used/);
+    const ceiling = check(tight, easyBatch(tight));
+    assert.equal(ceiling.code, 3, ceiling.stdout + ceiling.stderr);
+    assert.match(JSON.parse(ceiling.stdout).reason, /Easy Apply submits today: 2 of 2 used/);
+    const handCheck = check(hand, easyBatch(hand, { hand: true }));
+    assert.equal(handCheck.code, 0, handCheck.stdout + handCheck.stderr);
+  } finally {
+    for (const p of [filler, tight, hand]) p.cleanup();
+  }
+});
+
+// M-005-S21
+test('M-005-S21 keep: an Easy Apply the student applies to by hand keeps the LinkedIn gap: its check waits on an earlier next_allowed and its log row draws one', async () => {
+  const noon = at(DAY, 12, 0);
+  const connect = liRow({ ts: new Date(noon.getTime() - 600000), action: 'linkedin.connect', target: 'ex-person', company: 'Example Old Co', detail: `next_allowed=${new Date(noon.getTime() + 120000).toISOString()}` });
+  const waiting = await makePack({ rows: [connect] });
+  const clear = await makePack();
+  try {
+    const args = (id) => ['--batch-id', id, '--item', '1', '--target', 'ex-new', '--company', 'Example Robotics'];
+    const wait = budget(waiting, ['check', 'apply.easy_apply', ...args(easyBatch(waiting, { hand: true })), '--json']);
+    assert.equal(wait.code, 4, wait.stdout + wait.stderr);
+    assert.match(JSON.parse(wait.stdout).reason, /LinkedIn gap not elapsed/);
+    const id = easyBatch(clear, { hand: true });
+    assert.equal(budget(clear, ['log', 'apply.pending', '--kind', 'apply.easy_apply', '--approval', 'user clicked submit', '--user-clicked', ...args(id)]).code, 0);
+    const log = budget(clear, ['log', 'apply.easy_apply', '--user-clicked', ...args(id)]);
+    assert.equal(log.code, 0, log.stdout + log.stderr);
+    const logged = (await readLog(clear)).filter((r) => r.action === 'apply.easy_apply');
+    assert.match(logged[0].detail, /next_allowed=/);
+  } finally {
+    waiting.cleanup();
+    clear.cleanup();
+  }
+});
+
+// M-005-S22
+test('M-005-S22 normal: the settings phrases the fast-lane mode names reach their own setting', () => {
+  const cases = [
+    ['fast lane min score 3.5', 'fast_lane.min_score', 3.5],
+    ['easy apply a day 3', 'fast_lane.easy_apply_per_day', 3],
+    ['easy apply per day 3', 'fast_lane.easy_apply_per_day', 3],
+    ['fast lane per day 5', 'fast_lane.per_day', 5],
+    ['turn on easy apply filling', 'fast_lane.easy_apply', 'on'],
+  ];
+  for (const [text, key, value] of cases) {
+    const req = parseRequest(text, CATALOG);
+    assert.deepEqual([req.entry?.keys, req.value], [[key], value], text);
+  }
+  const aliases = CATALOG.flatMap((e) => e.aliases ?? []);
+  assert.equal(new Set(aliases).size, aliases.length, 'no alias names two settings');
 });

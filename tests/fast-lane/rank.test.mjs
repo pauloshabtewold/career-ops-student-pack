@@ -53,7 +53,7 @@ test('M-002-S3 normal: eligible 24-hour rows come first with lane fast24 and a p
 });
 
 // M-002-S4
-test('M-002-S4 normal: --fast-lane-digest appends a LinkedIn last 24h block naming picks, the hand-apply Easy Apply card and held rows', async () => {
+test('M-002-S4 normal: --fast-lane-digest appends a LinkedIn last 24h block naming picks and the hand-apply Easy Apply card, which is not also held', async () => {
   const r = makeRoot({ config: 'daily_target: 10\n' });
   try {
     const cfg = await loadStudentConfig({ root: r.root });
@@ -68,7 +68,7 @@ test('M-002-S4 normal: --fast-lane-digest appends a LinkedIn last 24h block nami
     assert.match(text, /Alpha Co \| Data Intern 1 \| posted 3h ago/);
     assert.match(text, /Beta Co \| Data Intern 2 \| posted 1h ago/);
     assert.match(text, /apply by hand on LinkedIn \(not confirmed at the employer\): Gamma Co \| Data Intern 3/);
-    assert.match(text, /held: Gamma Co \| Data Intern 3: not confirmed at the employer yet/);
+    assert.doesNotMatch(text, /held: Gamma Co \| Data Intern 3/, 'a card on the hand list is not also listed as held');
     const again = await fastLaneReport({ paths, today: TODAY, now: NOW, result: res, pipelineText: pipeline, config: cfg, deps: { fetchFn } });
     assert.equal(again.written, false, 'the same block is not written twice in a day');
     assert.equal(r.read(`data/digest/fresh-${TODAY}.md`).split('LinkedIn last 24h:').length, 2);
