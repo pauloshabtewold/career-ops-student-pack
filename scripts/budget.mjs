@@ -91,6 +91,8 @@ export const CEILINGS = deepFreeze({
   batch_size: down(3, 'count', 'batch'),
   approval_batch_max: down(10, 'count', 'batch'),
   easy_apply_per_day: down(12, 'count', 'day'),
+  // The fixed spacing between two Easy Apply jobs (the fast-lane Easy Apply filler, owner decision 2026-12-16).
+  easy_apply_gap_s: up(300, 'seconds', 'action'),
   per_company_per_day: down(2, 'count', 'day'),
   jd_browser_per_session: down(10, 'count', 'session'),
   tracks_per_company: down(1, 'count', 'company'),
@@ -516,10 +518,25 @@ function fastLaneReadRule({ action, L, rows, nowMs, isToday, refuse }) {
 // Easy Apply included, has an apply.pending row (apply-gate.mjs record --submit, or applied.mjs), and submitRows counts a
 // pending row that has no apply.submit. A --score is recorded with the submit; apply-gate.mjs passes the fill plan's
 // score to its apply.submit check.
+// After the caps, a check of a fast-lane filler item (args.filler: its batch item has kind easy-apply) waits a fixed
+// easy_apply_gap_s after the newest apply.easy_apply row, or apply.pending row of kind apply.easy_apply for another
+// item. The value is fixed, never drawn, and it is the filler's only pacing: apply.easy_apply takes no random LinkedIn
+// gap (logAllowed, gapOrOk). The log after the click (args.recheck) never waits, since the click already happened, and an
+// Easy Apply posting the student applies to by hand keeps the caps alone.
 function easyApplyRule(ctx) {
   const { action, args, L, count, isToday, cap } = ctx;
   const scored = typeof args.score === 'number' ? ctx : { ...ctx, args: { ...args, recheck: true } };
-  return cap(L.easy_apply_per_day, count((r) => r.action === action && isToday(r)), 'Easy Apply submits today') || submitRules(scored);
+  return cap(L.easy_apply_per_day, count((r) => r.action === action && isToday(r)), 'Easy Apply submits today') || (args.filler && !args.recheck ? easyApplyGap(ctx) : null) || submitRules(scored);
+}
+
+function easyApplyGap({ args, L, rows, nowMs }) {
+  const current = `${args.batchId}#${args.item}`;
+  const easy = (r) => r.action === 'apply.easy_apply' || (r.action === 'apply.pending' && detailValue(r.detail, 'kind') === 'apply.easy_apply' && itemKeyOf(r) !== current);
+  const last = Math.max(-Infinity, ...rows.filter(easy).map((r) => r.ms).filter(Number.isFinite));
+  const gapMs = L.easy_apply_gap_s * 1000;
+  if (!(last > nowMs - gapMs)) return null;
+  const earliest = new Date(last + gapMs).toISOString();
+  return result('wait', `easy_apply_gap_s: the last Easy Apply job was ${Math.round((nowMs - last) / 1000)} s ago; earliest ${earliest}`, { earliest });
 }
 
 const ACTION_RULES = {
@@ -540,8 +557,9 @@ const ACTION_RULES = {
   'gmail.send': gmailRule,
 };
 
-function gapOrOk({ group, rows, nowMs, remainingFrom }) {
-  if (group === 'linkedin') {
+// apply.easy_apply shares LinkedIn's window and warning stop but not its random gap: easy_apply_gap_s is its only pacing.
+function gapOrOk({ action, group, rows, nowMs, remainingFrom }) {
+  if (group === 'linkedin' && action !== 'apply.easy_apply') {
     const next = Math.max(-Infinity, ...rows.filter((r) => groupOf(r.action) === 'linkedin').map((r) => Date.parse(detailValue(r.detail, 'next_allowed') ?? '')).filter(Number.isFinite));
     if (next > nowMs) return result('wait', `LinkedIn gap not elapsed; earliest ${new Date(next).toISOString()}`, { earliest: new Date(next).toISOString() });
   }
@@ -935,7 +953,8 @@ async function logAllowed({ action, now, env, res, overCap = null }) {
   const { flags, config, write, mkRow, rng } = env;
   const ask = isAskItem(env, action);
   const details = [];
-  if (groupOf(action) === 'linkedin') {
+  // An Easy Apply row carries no random next_allowed: the fixed easy_apply_gap_s is the only Easy Apply pacing.
+  if (groupOf(action) === 'linkedin' && action !== 'apply.easy_apply') {
     if (flags.length > 0 && action === 'linkedin.connect') details.push(`note=${flags.length}`);
     details.push(`next_allowed=${new Date(now.getTime() + drawGapMs(config, rng)).toISOString()}`);
   }
@@ -1030,7 +1049,8 @@ async function cmdCheckLog(env) {
 
   const { rows: contacts } = await readTsv(join(paths.dataDir, 'contacts.tsv'));
   const batch = command === 'check' && SEND_KINDS.includes(action) && flags.batchId ? readBatch(paths.dataDir, flags.batchId) : null;
-  const checkArgs = argsFrom(flags, command === 'log');
+  // A check of a fast-lane filler item (its batch item has kind easy-apply) waits easy_apply_gap_s; the log reads no batch.
+  const checkArgs = { ...argsFrom(flags, command === 'log'), filler: action === 'apply.easy_apply' && batch?.items?.[flags.item - 1]?.kind === 'easy-apply' };
   const res = evaluateCheck({ action, args: checkArgs, history: all, contacts, config, session, now, batch, batchOf: (id) => (id ? readBatch(paths.dataDir, id) : null), interviewer: SEND_KINDS.includes(action) ? interviewerOf(paths, flags, checkArgs) : null });
   // The send row of a submit the student clicked themselves (applied.mjs) is logged past a cap, like its pending row.
   if (command === 'log' && res.status === 'refused' && flags.userClicked && APPLY_SENDS.includes(action)) return logAllowed({ action, now, env, res, overCap: res.reason });

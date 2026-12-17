@@ -776,6 +776,10 @@ function pageScript({ paths, flags, positionals, say }) {
     say(`session-fill: no plan for item ${item} of ${batchId}`);
     return EXIT.missing;
   }
+  if (got.plan.via === 'easy-apply' && got.plan.easyApplyGate?.result !== 'pass') {
+    say(`session-fill: item ${item} of ${batchId} is an Easy Apply item: run easy-apply-gate.mjs check first (node student/scripts/easy-apply-gate.mjs check --batch-id ${batchId} --item ${item} --text <file>)`);
+    return EXIT.refused;
+  }
   const fields = (got.plan.fields ?? []).filter((f) => f.selector && !empty(f.value) && f.key !== SENSITIVE_KEY && !(Boolean(f.slot) || String(f.kind ?? f.type ?? '').toLowerCase() === 'file' || /^upload\./.test(String(f.key ?? ''))));
   // A saved authorization ("US citizen") is read as its Yes for a dropdown whose options say yes or no at length.
   say(pageFillScript(fields.map((f) => ({ ...f, yesNo: authorizationYesNo(f.key, f.value) ?? undefined }))));

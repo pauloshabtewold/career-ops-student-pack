@@ -5,7 +5,7 @@ Everything career-ops itself does works when asked in plain words. Say any phras
 ## Daily use
 
 - "help" or "what can you do": shows this guide (`AGENTS.student.md`).
-- "what ran today" or "daily run": reads the morning digest and what the schedule ran (`modes/daily-run.md`); "fast lane", "last 24 hours" or "jobs posted today on LinkedIn": reads today's `LinkedIn last 24h` block; the schedule reads each saved search over the last 24 hours once a day (`node student/scripts/fresh-scan.mjs --fast-lane`) and writes the block (`node student/scripts/rank-queue.mjs --fast-lane-digest`), and with scheduled reads off "run my browser queue" works the `linkedin-fast-lane` item (`modes/fast-lane.md`).
+- "what ran today" or "daily run": reads the morning digest and what the schedule ran (`modes/daily-run.md`); "fast lane", "last 24 hours" or "jobs posted today on LinkedIn": reads today's `LinkedIn last 24h` block; the schedule reads each saved search over the last 24 hours once a day (`node student/scripts/fresh-scan.mjs --fast-lane`) and writes the block (`node student/scripts/rank-queue.mjs --fast-lane-digest`), and with scheduled reads off "run my browser queue" works the `linkedin-fast-lane` item (`modes/fast-lane.md`). "turn on easy apply filling" (`fast_lane.easy_apply`, off by default, against LinkedIn's terms) and "easy apply per day 3" (`fast_lane.easy_apply_per_day`, at most 12) set the Easy Apply filler; "fill my easy apply" checks each posting with `node student/scripts/easy-apply-gate.mjs check --batch-id B --item N --text FILE`, and you click Submit application.
 
 ## Applying
 

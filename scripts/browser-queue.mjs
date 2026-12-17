@@ -58,6 +58,15 @@ export const fillGate = (batchId, item, tabUrl) => [
   `if the site refuses the click or no confirmation shows: apply-gate.mjs blocked --batch-id ${batchId} --item ${item} --reason '<what the page showed>', and tell the student to check first whether the application went through (a confirmation page or email) and only if it did not, to click Submit themselves in that tab or come back to it later`,
 ].join(' ');
 
+// The Easy Apply steps of a fast-lane filler item (modes/fast-lane.md, Easy Apply filler): the student clicks Submit
+// application, so the session never records a go-ahead for it.
+export const easyApplyGate = (batchId, item, url) => [
+  `modes/fast-lane.md 'Easy Apply filler': node student/scripts/budget.mjs check apply.easy_apply --batch-id ${batchId} --item ${item} --target ${url || '<posting URL>'} (wait when it says so);`,
+  `open ${url || 'the LinkedIn posting'} in one tab of your own Chrome, save the posting text to a file and run node student/scripts/easy-apply-gate.mjs check --batch-id ${batchId} --item ${item} --text FILE (drop or finish on a refusal);`,
+  `click Easy Apply, fill each step with session-fill.mjs page-script ${batchId} ${item} and apply-gate.mjs record --batch-id ${batchId} --item ${item} --read FILE --page P, stop at Submit application;`,
+  `the student clicks Submit application themselves, then node student/scripts/applied.mjs --batch-id ${batchId} --item ${item} --kind easy-apply`,
+].join(' ');
+
 const readJson = (file, fallback) => {
   try {
     return existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : fallback;
@@ -124,7 +133,9 @@ async function applyItems(dataDir, rows) {
     // submittedLinks holds posting keys, so the raw link is keyed the same way (tracking codes never relist a submit).
     if (done.has(linkKey(it.link))) continue;
     const plan = readJson(planFileOf(dataDir, it), null);
-    if (Array.isArray(plan?.fields) && plan.fields.length) {
+    if (plan?.via === 'easy-apply') {
+      fill.push({ id: `fill:${it.batchId}:${it.item}`, kind: 'fill', target: `${it.company} Easy Apply (batch ${it.batchId} item ${it.item})`, gate: easyApplyGate(it.batchId, it.item, plan.tab?.url ?? plan.url) });
+    } else if (Array.isArray(plan?.fields) && plan.fields.length) {
       fill.push({ id: `fill:${it.batchId}:${it.item}`, kind: 'fill', target: `${it.company} (batch ${it.batchId} item ${it.item})`, gate: fillGate(it.batchId, it.item, plan?.tab?.url ?? formUrlOf(plan?.url)) });
     } else if (it.link) {
       forms.push({ id: formId(it.link), kind: 'form', target: `${it.company} ${formUrlOf(it.link)}`, gate: `open ${formUrlOf(it.link)} in a Claude tab, read the form with the session form read (modes/run.md), then fill it in the session with session-fill.mjs for batch ${it.batchId} item ${it.item} (modes/apply-loop.md)` });
@@ -190,7 +201,7 @@ export function flaggedItems(dataDir, today = new Date().toISOString().slice(0, 
     if (!rank.has(x)) rank.set(x, flaggedRank(x.row, today));
     return rank.get(x);
   };
-  const rows = flaggedRows(parsePipeline(readFileSync(file, 'utf8'))).sort((a, b) => rankOf(b) - rankOf(a) || (!day(a) - !day(b)) || day(a).localeCompare(day(b)));
+  const rows = flaggedRows(parsePipeline(readFileSync(file, 'utf8'))).filter(({ row }) => !row.notes.has('ea_batch')).sort((a, b) => rankOf(b) - rankOf(a) || (!day(a) - !day(b)) || day(a).localeCompare(day(b)));
   const shown = rows.slice(0, FLAGGED_MAX);
   const last = lastChanceRow(rows, today);
   if (last && shown.length === FLAGGED_MAX && !shown.includes(last)) shown[FLAGGED_MAX - 1] = last;

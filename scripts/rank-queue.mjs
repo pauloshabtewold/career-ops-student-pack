@@ -23,6 +23,11 @@
 // fast_lane.per_day and never past the daily cap. They pass the same holds and company caps as every pick; the rest of
 // the cap is filled by the normal ranking over every other row. posted_at never feeds the normal freshness part, so
 // with no such row the list is the one the normal ranking gives.
+// Easy Apply filler (fast_lane.easy_apply, off by default, and only with the LinkedIn acknowledgement): a LinkedIn Easy
+// Apply card posted in the last day, from Pending or a Flagged browser-jd row scored from its card, can be a fast pick
+// too, with via easy-apply and kind easy-apply, at most fast_lane.easy_apply_per_day (and limits.easy_apply_per_day)
+// less today's apply.easy_apply rows. The student clicks Submit application on each. Flagged rows never join the normal
+// ranking. The cards not picked are result.fastLane.handList, to apply to by hand.
 // Usage: rank-queue.mjs [--n N] [--json] [--fast-lane-digest] [--root R] [--data-dir D] [--today YYYY-MM-DD]
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -45,7 +50,8 @@ import { MIN_GROUP, earlyPart, freshnessPart, historyPart, isAggregator, likelih
 import { holdDecision } from '../lib/shared/outreach-plan.mjs';
 import { reapplyHolds } from '../lib/shared/after-apply.mjs';
 import { furthestStage, reachedStates } from '../lib/shared/outcome-stats.mjs';
-import { ageHours, fastLaneSettings, selectFastLane, whyFast } from '../lib/shared/fast-lane.mjs';
+import { ageHours, fastLaneSettings, fastSegment, isLinkedinJob, whyFast } from '../lib/shared/fast-lane.mjs';
+import { ackGiven } from '../lib/shared/linkedin-guard.mjs';
 
 // The after-apply store (after-apply.json in the data dir), or null when it is missing or unreadable.
 export const readStore = (dataDir) => {
@@ -531,16 +537,40 @@ export function rankQueue({ doc, config, today, actionRows = [], contactsText = 
   // The fast lane's inputs per scored row (by url), kept apart so the normal output keeps its exact shape.
   const signals = new Map();
   const counts = { held: 0, blocked: 0, closed: 0, untriaged: 0 };
+  // A posting of the last day: inside the fast lane's window by its card age.
+  const inDay = (postedAt) => {
+    const h = ageHours(postedAt, now);
+    return h !== null && h <= fastLane.windowHours;
+  };
+  // Closed postings of the last day, listed on the digest with the reason 'closed' like any held 24-hour row.
+  const closedFast = [];
   for (const { row } of pending) {
+    // An Easy Apply card already on a batch (fill-plan wrote ea_batch=) is not offered again.
+    if (row.notes.has('ea_batch')) continue;
     if ((row.notes.has('triage') && reqHeld(row)) || cooling(row)) {
       counts.held++;
       continue;
     }
     const out = rowOutcome(row, ctx);
+    if (out === 'closed' && fastLane?.enabled && inDay(row.notes.get('posted_at'))) closedFast.push({ company: row.company, title: row.title, url: row.url, likelihood: null, ageHours: ageHours(row.notes.get('posted_at'), now), reason: 'closed' });
     if (typeof out === 'string') counts[out]++;
     else {
       scored.push(out);
-      signals.set(out.url, { postedAt: row.notes.get('posted_at') ?? null, reposted: row.notes.get('li_reposted') === '1', aggregator: isAggregator(row.url) });
+      signals.set(out.url, laneSignals(row));
+    }
+  }
+  // The Flagged Easy Apply cards scored from the card (flag=browser-jd, never flag=review), not yet on a batch: fast-lane
+  // candidates only.
+  const flagged = [];
+  if (fastLane?.enabled) {
+    for (const { row } of sectionRows(doc, 'Flagged')) {
+      if (row.notes.get('flag') !== 'browser-jd' || row.notes.get('easy_apply') !== '1' || row.notes.has('ea_batch') || !Number.isFinite(Number(row.notes.get('triage'))) || row.notes.get('triage') === '') continue;
+      if (reqHeld(row) || cooling(row)) continue;
+      const out = rowOutcome(row, ctx);
+      if (out === 'closed' && inDay(row.notes.get('posted_at'))) closedFast.push({ company: row.company, title: row.title, url: row.url, likelihood: null, ageHours: ageHours(row.notes.get('posted_at'), now), reason: 'closed' });
+      if (typeof out === 'string') continue;
+      flagged.push(out);
+      signals.set(out.url, { ...laneSignals(row), section: 'Flagged' });
     }
   }
   const appliedToday = submitCounts(actionRows, keyOf, today);
@@ -558,43 +588,32 @@ export function rankQueue({ doc, config, today, actionRows = [], contactsText = 
   };
   // score is the adjusted rank value on the 0-5 triage scale; triage stays the 0-5 fit the fill plan and batch page read.
   const shape = ({ adjusted, nudge, whyExtra, tiebreak, ageDays, reposts, referral, warm, ghost, fresh, tier, rank, roleType, anomaly, ...r }) => ({ ...r, score: Math.round(adjusted * 10) / 10 });
-  const lane = fastLane?.enabled ? fastSegment({ scored, signals, rankOpts, appliedToday, settings: fastLane, cap: n ?? dailyCap(config), now }) : null;
+  // The filler picks only with the LinkedIn acknowledgement budget.mjs asks before any LinkedIn step.
+  const settings = fastLane?.enabled ? { ...fastLane, easyApply: Boolean(fastLane.easyApply) && ackGiven(config.outreach?.linkedin_risk_ack) } : null;
+  const easyLeft = Math.min(fastLane?.easyApplyPerDay ?? 0, limits.easy_apply_per_day) - actionRows.filter((r) => r.action === 'apply.easy_apply' && r.date === today).length;
+  const lane = settings ? fastSegment({ rows: scored.filter((r) => inDay(signals.get(r.url).postedAt)), cards: flagged.filter((r) => inDay(signals.get(r.url).postedAt)), all: scored, signals, rankJobs, rankOpts, appliedToday, settings, cap: n ?? dailyCap(config), now, easyLeft }) : null;
   const ranked = lane?.picks.length ? lane.normal : rankJobs(scored, { ...rankOpts, n, appliedToday });
-  const fastPicks = lane?.picks.length ? lane.picks.map((r) => ({ ...shape(r), lane: 'fast24', ageHours: Math.round(r.ageHours * 100) / 100, why: [whyFast(r.ageHours), r.why].filter(Boolean).join(', ') })) : [];
+  const fastPicks = lane?.picks.length ? lane.picks.map(({ via, section, easyApply, review, linkedinJob, ...r }) => ({
+    ...shape(r),
+    lane: 'fast24',
+    ...(via === 'easy-apply' ? { via, kind: 'easy-apply' } : {}),
+    ageHours: Math.round(r.ageHours * 100) / 100,
+    why: [via === 'easy-apply' ? `${whyFast(r.ageHours)}; Easy Apply: you click Submit application; scored from the card` : whyFast(r.ageHours), r.why].filter(Boolean).join(', '),
+  })) : [];
   const picks = [...fastPicks, ...ranked.picks.map(shape)];
   const heldOut = ranked.held;
-  return { picks, spares: ranked.spares.map((r) => ({ ...shape(r), spare: true })), eligible: scored.length - heldOut.length, held: counts.held, inProcess: heldOut.filter((h) => !h.anomaly).length, review: heldOut.filter((h) => h.anomaly).length, blocked: counts.blocked, closed: counts.closed, untriaged: counts.untriaged, contactsMissing, ...(lane ? { fastLane: { picks: fastPicks, held: lane.report } } : {}) };
+  return { picks, spares: ranked.spares.map((r) => ({ ...shape(r), spare: true })), eligible: scored.length - heldOut.length, held: counts.held, inProcess: heldOut.filter((h) => !h.anomaly).length, review: heldOut.filter((h) => h.anomaly).length, blocked: counts.blocked, closed: counts.closed, untriaged: counts.untriaged, contactsMissing, ...(lane ? { fastLane: { picks: fastPicks, held: [...lane.report, ...closedFast], handList: lane.handList } } : {}) };
 }
 
-/**
- * The fast segment: the shared ranker over the rows posted in the last day (so holds and company caps apply to them as
- * to any pick), then selectFastLane's floor, employer and band-then-age order over its picks. With fast picks, the normal
- * ranking then fills the rest of the cap from every other row, the held 24-hour rows included and untagged, with the
- * fast picks counted against each company's daily room. Returns { picks, report (every held 24-hour row with its
- * reason), normal (the normal rankJobs result, or null with no fast pick) }.
- */
-function fastSegment({ scored, signals, rankOpts, appliedToday, settings, cap, now }) {
-  const day = scored.filter((r) => {
-    const h = ageHours(signals.get(r.url).postedAt, now);
-    return h !== null && h <= settings.windowHours;
-  });
-  if (!day.length) return { picks: [], report: [], normal: null };
-  const ranked = rankJobs(day, { ...rankOpts, n: day.length, spares: 0, appliedToday });
-  const asLane = (r) => ({ ...r, ...signals.get(r.url), triage: r.triage ?? null });
-  const sel = selectFastLane(ranked.picks.map(asLane), { now, settings, cap });
-  const report = [
-    ...sel.held.map(({ row, reason }) => ({ row, reason })),
-    ...ranked.held.map((r) => ({ row: asLane(r), reason: r.anomaly ? 'anomaly' : 'company in process' })),
-    ...ranked.bench.map((r) => ({ row: asLane(r), reason: 'company cap reached' })),
-  ].map(({ row, reason }) => ({ company: row.company, title: row.title, url: row.url, likelihood: row.likelihood, ageHours: ageHours(row.postedAt, now), reason }));
-  if (!sel.picks.length) return { picks: [], report, normal: null };
-  const taken = new Set(sel.picks.map((p) => p.url));
-  const raised = new Map(appliedToday);
-  for (const p of sel.picks) raised.set(p.key, (raised.get(p.key) ?? 0) + 1);
-  const rest = scored.filter((r) => !taken.has(r.url));
-  const normal = rankJobs(rest, { ...rankOpts, n: Math.max(0, cap - sel.picks.length), appliedToday: raised });
-  return { picks: sel.picks, report, normal };
-}
+// The fast lane's inputs from one pipeline row's notes.
+const laneSignals = (row) => ({
+  postedAt: row.notes.get('posted_at') ?? null,
+  reposted: row.notes.get('li_reposted') === '1',
+  aggregator: isAggregator(row.url),
+  easyApply: row.notes.get('easy_apply') === '1',
+  review: row.notes.get('flag') === 'review',
+  linkedinJob: isLinkedinJob(row.url),
+});
 
 // The rankQueue inputs read from the data folder.
 async function rankInputs(dataDir, today) {
@@ -642,7 +661,7 @@ async function main() {
   if (flags.fastLaneDigest) {
     // Loaded on use, so the plain ranking never loads the digest and push code.
     const { fastLaneReport } = await import('../lib/fast-lane-report.mjs');
-    const out = await fastLaneReport({ paths, today, result: res, pipelineText: readIf(join(paths.dataDir, 'pipeline.md')), applicationsText: inputs.applicationsText, apps: trackerApps(inputs.applicationsText), config });
+    const out = await fastLaneReport({ paths, today, result: res, pipelineText: readIf(join(paths.dataDir, 'pipeline.md')), apps: trackerApps(inputs.applicationsText), config });
     console.log(`rank-queue: fast lane ${res.fastLane?.picks.length ?? 0} pick(s), digest ${out.written ? 'written' : 'unchanged'}, ${out.pushed} pushed`);
     return 0;
   }

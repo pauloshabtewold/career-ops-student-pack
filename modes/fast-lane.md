@@ -10,13 +10,28 @@ Postings a day old still get few applicants. The hourly LinkedIn read covers the
 - The schedule reads these pages inside the first in-window hourly run of the day (`node student/scripts/fresh-scan.mjs --fast-lane`) when scheduled reads are on and the LinkedIn risk notice is acknowledged. When scheduled reads are off, the read waits in the browser queue as `linkedin-fast-lane`: "run my browser queue" runs `node student/scripts/browser-queue.mjs begin linkedin-fast-lane`, then `done linkedin-fast-lane --token T --page FILE` as for `linkedin-fresh`.
 - Each read runs `node student/scripts/budget.mjs check linkedin.fast_lane_read` and then `log` first (6 a day, at least 90 seconds after any other LinkedIn read; a read that fails still uses its row). Nothing is read before 08:00 or after 22:00, during an apply session, while LinkedIn work is paused or stopped, or after a LinkedIn warning today; the digest then says why and which searches were not read today.
 - The fresh digest's `LinkedIn last 24h` block lists the day's fast-lane picks (each with how old it is), the Easy Apply cards to apply to by hand on LinkedIn, and the rows held back with the reason (for example "not confirmed at the employer yet": the employer's own posting was not found).
-- An Easy Apply card is applied to by hand on LinkedIn by the student. The pack never fills a LinkedIn form here.
+- An Easy Apply card is applied to by hand on LinkedIn by the student, unless the Easy Apply filler below is on.
 - Fast-lane picks are filled in the normal apply batch like any other item, tagged `posted in last 24h`; each is submitted only after the student's go-ahead for that one form, inside the daily submit cap.
 - A pick with a high fit that is under 2 hours old sends one push to the phone when `outreach.ping` is push. The push names only how many such picks there are.
 
+## Easy Apply filler (off by default)
+
+Filling LinkedIn Easy Apply with an agent is against LinkedIn's terms (the User Agreement) and can get the student's LinkedIn account restricted. Say so plainly before it is turned on. It is off by default; the student turns it on with "turn on easy apply filling" (`fast_lane.easy_apply: on`), and it picks nothing until the LinkedIn risk notice is acknowledged. It takes at most `fast_lane.easy_apply_per_day` jobs a day (5 by default, at most 12) inside the fast-lane picks and the daily submit cap, each at least 5 minutes after the last (`easy_apply_gap_s`, 300).
+
+A filler item is tagged `Easy Apply: you click Submit application` on the batch page. When the student says "fill my easy apply", work each one in order:
+
+1. Run `node student/scripts/budget.mjs check apply.easy_apply --batch-id <batch-id> --item <n> --target '<posting URL>'`; when it prints a wait, wait until the time it names. The batch id and item are what make it a filler check that waits `easy_apply_gap_s`.
+2. Open the LinkedIn posting in one tab of the student's own Chrome, save the posting text you read to a file and run `node student/scripts/easy-apply-gate.mjs check --batch-id <batch-id> --item <n> --text <file>`. On a refusal stop: a closed posting or a rule hit is `apply-gate.mjs drop` with the reason it prints; text that addresses an AI is `apply-gate.mjs finish` after the student reads it.
+3. Click Easy Apply. Fill the step with the code fill (`node student/scripts/session-fill.mjs page-script <batch-id> <n>`, run once in that tab), upload `plan.resume` after `check-resume.mjs` passes, and the letter PDF where a cover slot exists. Ask every blank required field once.
+4. Next is a page turn: read the step and run `apply-gate.mjs record --batch-id <batch-id> --item <n> --read <file> --page <P>` before you click Next.
+5. Stop at the review step. Run `apply-gate.mjs record` on it and show the student the table and the summary. The session never clicks Submit application: the student clicks it. `record --submit` refuses a filler item.
+6. When the student says it is submitted, run `node student/scripts/applied.mjs --batch-id <batch-id> --item <n> --kind easy-apply`.
+
+A sign-in page, a security checkpoint or a CAPTCHA ends the filler for the day: stop, and on a checkpoint run `node student/scripts/budget.mjs warning linkedin`. The student finishes that application themselves.
+
 ## Settings
 
-Say "turn the fast lane off" or "turn the fast lane on", "fast lane min score 3.5" (0 to 5) or "fast lane per day 5" (at most 10, the daily cap still applies). These go through `modes/settings.md`.
+Say "turn the fast lane off" or "turn the fast lane on", "fast lane min score 3.5" (0 to 5) or "fast lane per day 5" (at most 10, the daily cap still applies), "turn on easy apply filling" or "easy apply per day 3" (at most 12). These go through `modes/settings.md`.
 
 End every message to the student with the guided lines:
 

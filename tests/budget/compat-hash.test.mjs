@@ -133,8 +133,12 @@ test('M-002-S21 compat-hash --write rewrites only budgetSha256, keeping key orde
 // session that stopped after the click is closed by hand; nothing is marked Applied) moved it again (was e1e229ea7edd4056...).
 // The LinkedIn 24h fast lane (owner decision 2026-12-16: the linkedin.fast_lane_read kind with
 // linkedin_fast_lane_reads_per_day and fast_lane_read_gap_s) moved it again (was bfb03bf9bd6125e0...).
+// The Easy Apply filler (owner decision 2026-12-16: easy_apply_gap_s, a fixed spacing between Easy Apply jobs) moved it
+// again (was cb2343a65acdaf7f...).
+// The Easy Apply filler pacing (apply.easy_apply takes no random LinkedIn gap, easy_apply_gap_s waits only on a check of
+// a filler item, and the log after the click never waits) moved it again (was 2ddf7bba185bd97f...).
 test('M-001-S13-vuak keep: scripts/budget.mjs and compat.json budgetSha256 stay byte-identical', () => {
-  const PINNED = 'cb2343a65acdaf7f05d85f226ec6cfb8fec711e5166566d2b9c75c2b0354ec61';
+  const PINNED = 'fd32e759bb6b0b84646c92a7037460cbcf5143b00d374c1084519ac963f670e8';
   assert.equal(sha(join(PACK_ROOT, 'scripts', 'budget.mjs')), PINNED);
   assert.equal(JSON.parse(readFileSync(join(PACK_ROOT, 'compat.json'), 'utf8')).budgetSha256, PINNED);
 });

@@ -37,8 +37,13 @@ export const CATALOG = Object.freeze([
   { name: 'fast_lane', keys: ['fast_lane.enabled'], type: 'enum', values: ['off', 'on'], aliases: ['fast lane', '24 hour mode', 'last 24 hours', 'linkedin last 24 hours'], what: 'the LinkedIn last-24-hours fast lane (newest strong LinkedIn postings first in the daily list)' },
   { name: 'fast_lane_min_score', keys: ['fast_lane.min_score'], type: 'number', min: 0, max: 5, aliases: ['fast lane floor', 'fast lane score', 'fast lane minimum'], what: 'the likelihood (0-5) a fast-lane pick needs' },
   { name: 'fast_lane_per_day', keys: ['fast_lane.per_day'], type: 'int', min: 0, safety: { tighten: 'down', ceiling: FAST_LANE_DEFAULTS.perDayMax }, aliases: ['fast lane per day', 'fast lane a day', 'fast lane jobs a day'], what: 'fast-lane picks per day, inside the daily application count' },
+  { name: 'fast_lane_easy_apply', keys: ['fast_lane.easy_apply'], type: 'enum', values: ['off', 'on'], aliases: ['easy apply filling', 'fill easy apply', 'easy apply filler'], what: 'the Easy Apply filler of the fast lane (fills LinkedIn Easy Apply in your Chrome; you click Submit application)' },
+  { name: 'fast_lane_easy_apply_per_day', keys: ['fast_lane.easy_apply_per_day'], type: 'int', min: 0, safety: { tighten: 'down', ceiling: FAST_LANE_DEFAULTS.easyApplyPerDayMax }, aliases: ['easy apply per day', 'easy apply a day', 'easy apply jobs a day'], what: 'Easy Apply filler jobs per day, inside the fast-lane picks' },
   { name: 'contacts_per_company', keys: ['limits.contacts_per_company'], type: 'int', min: 0, safety: down('contacts_per_company'), aliases: ['contacts per company', 'contacts at a company', 'people per company'], what: 'outreach contacts per company' },
 ]);
+
+// The LinkedIn terms warning templates/student.defaults.yml carries on fast_lane.easy_apply, printed when it is switched on.
+export const EASY_APPLY_WARNING = "warning: filling LinkedIn Easy Apply with an agent is against LinkedIn's User Agreement and can get your account restricted; you click Submit application yourself, 5 a day at most by default, 5 minutes apart";
 
 const get = (obj, dotted) => dotted.split('.').reduce((n, k) => (n && typeof n === 'object' ? n[k] : undefined), obj);
 
@@ -53,6 +58,8 @@ export function currentOf(config, entry) {
   if (entry.name === 'fast_lane') return fastLaneSettings(config.fast_lane).enabled ? 'on' : 'off';
   if (entry.name === 'fast_lane_min_score') return fastLaneSettings(config.fast_lane).minScore;
   if (entry.name === 'fast_lane_per_day') return fastLaneSettings(config.fast_lane).perDay;
+  if (entry.name === 'fast_lane_easy_apply') return fastLaneSettings(config.fast_lane).easyApply ? 'on' : 'off';
+  if (entry.name === 'fast_lane_easy_apply_per_day') return fastLaneSettings(config.fast_lane).easyApplyPerDay;
   return get(config, entry.keys[0]);
 }
 
@@ -62,6 +69,7 @@ function apply(paths, config, entry, value, say) {
   if (plan.action === 'refused') return EXIT.refused;
   if (plan.action === 'invalid') return EXIT.usage;
   if (plan.action === 'set') for (const key of entry.keys) writeConfigKey({ root: paths.root }, key, plan.value);
+  if (plan.action === 'set' && entry.name === 'fast_lane_easy_apply' && plan.value === 'on') say(`settings: ${EASY_APPLY_WARNING}`);
   return EXIT.ok;
 }
 
