@@ -15,6 +15,7 @@ import { LOG_HEADER, readActionLog } from '../../lib/action-log.mjs';
 import { contactRecords, stageOf } from '../../lib/outreach-state.mjs';
 import { serializeTsv } from '../../lib/tsv.mjs';
 import { classifyLinkedInPage, splitFrame } from '../../lib/shared/linkedin-guard.mjs';
+import { FRAME_CAPTURE_SCRIPT } from '../../lib/shared/page-capture.mjs';
 import { draftPrompt } from '../../lib/shared/outreach-text.mjs';
 import { evaluate, evaluateCheck } from '../../scripts/budget.mjs';
 import { parsePeople } from '../../scripts/contact-search.mjs';
@@ -133,10 +134,10 @@ test('fix 4: the fresh search needs the acknowledgement; the probe reads nothing
   try {
     writeLog(r, paused);
     const reads = [];
-    const readPage = async (opts) => (reads.push(opts.url), { ok: true, output: 'URL: https://www.linkedin.com/feed/\nTITLE: Feed | LinkedIn\nHome My Network Jobs Messaging Notifications' });
+    const readPage = async (opts) => (reads.push(opts.script), { ok: true, output: 'URL: https://www.linkedin.com/feed/\nTITLE: Feed | LinkedIn\nHome My Network Jobs Messaging Notifications' });
     const code = await guardMain(['probe', '--root', r.root, '--data-dir', r.data, '--today', TODAY], { say: () => {}, nowFn: () => NOW, probe: { result: 'pass' }, readPage });
     assert.equal(code, 0);
-    assert.equal(reads.length, 1);
+    assert.deepEqual(reads, [FRAME_CAPTURE_SCRIPT], 'the sign-in probe reads the top of the page only');
     const st = [];
     await guardMain(['status', '--root', r.root, '--data-dir', r.data], { say: (l) => st.push(l) });
     assert.match(st.join('\n'), /linkedin guard: run/);

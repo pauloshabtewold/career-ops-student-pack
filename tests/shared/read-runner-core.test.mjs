@@ -227,7 +227,7 @@ test('M-001-S14 parseCapture rejects bad captures, re-applies the caps and keeps
 
 test('the capture scripts return no URL; parseCapture rebuilds the page and link addresses from host and path', () => {
   for (const script of [CAPTURE_SCRIPT, GMAIL_THREAD_SCRIPT]) {
-    assert.doesNotMatch(script, /location\.href|a\.href/, 'javascript_tool output that holds a URL can be blocked');
+    assert.doesNotMatch(script, /return JSON\.stringify\(\{[^\n]*(?:location\.href|location\.search|a\.href)/, 'javascript_tool output that holds a URL can be blocked; the transport only compares addresses in the page');
   }
   const c = parseCapture(JSON.stringify({ host: 'www.linkedin.com', path: '/jobs/search/', secure: true, title: 'Jobs', text: 'x', links: [{ text: 'Job', host: 'www.linkedin.com', path: '/jobs/view/1/?refId=abc' }, { text: 'bad', host: 'evil.example.com', path: '//x' }, { text: 'bad', host: 'a b', path: '/x' }] }));
   assert.equal(c.url, 'https://www.linkedin.com/jobs/search/');
@@ -239,7 +239,7 @@ test('the capture scripts return no URL; parseCapture rebuilds the page and link
   assert.equal(thread.url, 'https://mail.google.com/');
   assert.deepEqual(thread.messages[0].links, ['https://jobs.example.com/j/1?ref=mail']);
   assert.equal(parseGmailThread(JSON.stringify({ host: '', threadId: 't1', messages: [] })).url, '', 'about:blank has no host');
-  assert.match(CAPTURE_SCRIPT, /path: location\.pathname \+ location\.search/, 'the page frame keeps its query');
+  assert.doesNotMatch(CAPTURE_SCRIPT, /location\.search|a\.search/, 'no query is sent, of the page or of a link');
   assert.equal(parseCapture(JSON.stringify({ host: 'www.linkedin.com', path: '/jobs/search/?keywords=x', secure: true })).url, 'https://www.linkedin.com/jobs/search/?keywords=x');
 });
 

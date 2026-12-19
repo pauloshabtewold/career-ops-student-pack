@@ -20,6 +20,7 @@ import { answerShape, checkAnswer, letterPrompt } from '../../lib/shared/applica
 import { canonicalQuestionKey, findSavedByCanonical, salaryAnswer, savedKeyFits } from '../../lib/shared/form-answers.mjs';
 import { pageFillScript, pageReadFormScript } from '../../lib/shared/page-read-form.mjs';
 import { evaluate, findChrome, launchArgs, openPage, waitForDevtools, withBrowser } from '../helpers/headless-chrome.mjs';
+import { runFill } from '../helpers/page-parts.mjs';
 
 const SOURCE = 'Wrote pytest tests for the Flask API used by 3 lab teams';
 const CV = `# Jordan Testwell
@@ -267,7 +268,7 @@ test('M-006-AC17 the fill picks a native select option by text and an ARIA combo
     { label: 'How did you hear about us?', selector: '#heard', type: 'combobox', value: 'LinkedIn' },
   ];
   const { out, state } = await inChrome(PICKER_PAGE, async (run) => ({
-    out: await run(pageFillScript(plan)),
+    out: await runFill(run, pageFillScript(plan)),
     state: await run('({ term: term.value, heard: heard.value, clicked: window.__clicked, submits: window.__submits })'),
   }));
   assert.deepEqual(out.filled, ['Start term', 'How did you hear about us?']);
@@ -282,7 +283,7 @@ test('M-006-AC18 a combobox with no equal option within 2 s is left unchanged an
   const plan = [{ label: 'Pronouns', selector: '#pron', type: 'combobox', value: 'they/them' }];
   const { out, state, ms } = await inChrome(PICKER_PAGE, async (run) => {
     const t0 = Date.now();
-    const res = await run(pageFillScript(plan));
+    const res = await runFill(run, pageFillScript(plan));
     return { out: res, ms: Date.now() - t0, state: await run('({ pron: pron.value, clicked: window.__clicked })') };
   });
   assert.deepEqual(out.filled, []);

@@ -368,8 +368,13 @@ async function cmdRecord({ paths, flags, deps, say }) {
   } catch (err) {
     throw new UsageError(`the read file ${flags.read} is not readable JSON (${err.message})`);
   }
-  // The read script returns the page's host and path itself; the address checked below is built from those, and a url
-  // the session added must name the same page.
+  // The read script returns the page's host and path itself, never its query (QUERY_FREE in lib/shared/page-capture.mjs), so
+  // an address built from those cannot tell apart two forms that differ only by their query. The tab address the session
+  // adds from the tab list carries it, so a read without one is refused, and the one it has must name the read's page.
+  if (typeof read?.url !== 'string' || !read.url.trim()) {
+    say('apply-gate: the address from the tab list is required: add the tab address of this form from the tab list as url to the read file, then rerun record');
+    return EXIT.refused;
+  }
   const address = readAddress(read);
   if (address.problem) {
     say(`apply-gate: ${address.problem}`);

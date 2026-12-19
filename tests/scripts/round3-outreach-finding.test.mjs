@@ -206,7 +206,7 @@ test('R3-4 a referral ask fires for an applied company whose posting is still op
 
 test('R3-5 the LinkedIn job-search capture scrolls the list at most four times, stops when no new cards come, and counts them', () => {
   assert.equal(JOBS_SCROLL_MAX, 4);
-  assert.match(LINKEDIN_JOBS_CAPTURE_SCRIPT, /^\(async \(\) => \{/);
+  assert.match(LINKEDIN_JOBS_CAPTURE_SCRIPT, /^\(\(\) => \{/, 'the script itself returns no Promise, which the JavaScript tool would relay as {}');
   assert.match(LINKEDIN_JOBS_CAPTURE_SCRIPT, /for \(let i = 0; i < 4; i\+\+\)/);
   assert.match(LINKEDIN_JOBS_CAPTURE_SCRIPT, /if \(now <= seen\) break;/);
   assert.doesNotMatch(LINKEDIN_JOBS_CAPTURE_SCRIPT, /\.click\(|\.submit\(|\.focus\(/, 'scrolling reads; it clicks nothing');

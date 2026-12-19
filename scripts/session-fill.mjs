@@ -40,7 +40,9 @@
 //   page-script prints the code-first in-page fill of the plan's values (text, textarea, select, radio, checkbox, and an
 //   ARIA combobox or listbox picker, which is clicked only on an option equal to the plan value; the only other click is
 //   on a checkbox or radio input whose state must change, never a file); fill-summary <batchId> <item> --read FILE prints
-//   what that script's JSON result filled and left, a picker with no equal option as 'left for you: <label>'; change applies a new answer the user gave to the plan, and with --save to the saved
+//   what that script's JSON result filled and left, a picker with no equal option as 'left for you: <label>' (a plan with a picker gives a chunked script that returns
+//   {"pending":true} until its fill ends, then its result in numbered parts: FILE holds every result, one per line, and a
+//   part missing or only {"pending":true} is refused with exit 2); change applies a new answer the user gave to the plan, and with --save to the saved
 //   answer or rule.
 //   read-script prints the page script the session runs in the user's Chrome to read the open form (read only);
 //   import-read saves its JSON output as the posting's form read, which fill-plan builds the plan's fields from; a plan
@@ -76,6 +78,7 @@ import { canReuseProtected } from '../lib/shared/protected-answer.mjs';
 import { otherPostingForm } from '../lib/shared/form-url.mjs';
 import { savedPageUrl } from './apply-gate.mjs';
 import { formReadFromPage, pageFillScript, pageReadFormScript } from '../lib/shared/page-read-form.mjs';
+import { assembleSaved } from '../lib/shared/page-capture.mjs';
 import { checkSessionAnswer, markSession, parseSource } from '../lib/shared/session-answer.mjs';
 import { remainingCalls } from '../lib/shared/usage-cap.mjs';
 import { ensureBaseLetter, personalTies, writeCover, writingRules } from './cover.mjs';
@@ -767,7 +770,8 @@ export const linkChecksOf = (plan) => (plan.fields ?? []).filter((f) => f.select
 const itemOf = (flags, positionals) => ({ batchId: flags.batchId ?? positionals[0], item: Number.isInteger(flags.item) ? flags.item : Number(positionals[1]) });
 
 // The code-first fill: prints the in-page fill script for the plan's fields that hold a value (never a file, a resume or
-// letter slot or a field only the user fills); the session runs it once in the form's tab, then fills what it skipped.
+// letter slot or a field only the user fills); the session runs it in the form's tab until its last part (the fill itself
+// runs once per page load), then fills what it skipped.
 function pageScript({ paths, flags, positionals, say }) {
   const { batchId, item } = itemOf(flags, positionals);
   if (!batchId || !Number.isInteger(item)) throw new UsageError('page-script needs <batchId> <item>');
@@ -796,7 +800,12 @@ function fillSummary({ paths, flags, positionals, say }) {
   }
   let res;
   try {
-    res = JSON.parse(readFileSync(flags.read, 'utf8'));
+    const saved = assembleSaved(readFileSync(flags.read, 'utf8'));
+    if (saved.problem) {
+      say(`session-fill: ${saved.problem}. The fill ran once and does not run again in this page load: run the same script again in the form's tab, unchanged, and it hands out its parts again from part 1 without typing or clicking. Save every result to a new file, one per line, until the part whose "part" equals its "of", and run fill-summary on that file`);
+      return EXIT.usage;
+    }
+    res = JSON.parse(saved.text);
   } catch (err) {
     say(`session-fill: ${flags.read} is not the fill script's JSON result (${err.code ?? err.name})`);
     return EXIT.usage;
@@ -895,6 +904,12 @@ async function importRead({ paths, flags, say, now }) {
   const { read, problems } = formReadFromPage(doc);
   for (const p of problems) say(`session-fill: ${p}`);
   if (!read) return EXIT.usage;
+  // The saved address (pageUrl) becomes one apply-gate record accepts for this item, and an address built from the
+  // read's host and path has no query, so the tab address from the tab list is required here as in record.
+  if (typeof doc.url !== 'string' || !doc.url.trim()) {
+    say('session-fill: the address from the tab list is required: add the tab address of this form from the tab list as url to the read file; nothing saved');
+    return EXIT.usage;
+  }
   // A read from another posting's form on the same ATS (same site, none of this posting's job ids in its address) would
   // become an address apply-gate record accepts for this item, so it is saved only with --yes after the student confirms
   // that address is this item's form (r8 AP-3). The address saved at the first form visit supplies the Taleo reqNo of

@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { READ_SCRIPTS_HASH } from '../../lib/read-runner.mjs';
 import { readProbe, startMockServer } from '../../tools/read-probe.mjs';
 
 function setup() {
@@ -24,10 +25,11 @@ function runner(seen, overrides = {}) {
       if (overrides[path]) return overrides[path];
       if (path === '/signin') return { ok: false, reason: 'sign-in' };
       if (path === '/captcha') return { ok: false, reason: 'captcha' };
+      if (path === '/jobs') return { ok: true, output: 'x'.repeat(4000), capture: { cards: 15, scrolls: 3 } };
       const html = await (await fetch(url)).text();
       const marker = /career-ops-probe-ok-[0-9a-f]+/.exec(html)[0];
-      // The links as the page holds them, query string included, so the probe's link check sees the real shape.
-      const links = [...html.matchAll(/<a href="([^"]+)">([^<]+)<\/a>/g)].map((m, i) => `[${i + 1}] ${m[2]} ${m[1]}`).join('\n');
+      // The links as the capture script returns them: host and path, the query string left out.
+      const links = [...html.matchAll(/<a href="([^"]+)">([^<]+)<\/a>/g)].map((m, i) => `[${i + 1}] ${m[2]} ${m[1].split('?')[0]}`).join('\n');
       return { ok: true, output: `URL: ${url}\nTITLE: career-ops read probe\n${marker}\n\nLinks:\n${links}` };
     },
     readForm: async () => ({ ok: true, fields: { fields: ['first_name', 'last_name', 'email', 'country', 'consent'].map((name) => ({ name })) } }),
@@ -37,7 +39,7 @@ function runner(seen, overrides = {}) {
   };
 }
 
-test('M-001-S7 the probe serves on 127.0.0.1 only and writes a pass record when ok, sign-in and captcha read as expected', async () => {
+test('M-001-S7 the probe serves on 127.0.0.1 only and writes a pass record when ok, sign-in, captcha and jobs read as expected', async () => {
   const { paths, lines, record } = setup();
   const seen = [];
   let address = null;
@@ -50,7 +52,7 @@ test('M-001-S7 the probe serves on 127.0.0.1 only and writes a pass record when 
   assert.equal(code, 0, lines.join('\n'));
   assert.equal(address, '127.0.0.1');
   assert.deepEqual([...new Set(seen)], ['127.0.0.1']);
-  assert.deepEqual(record(), { result: 'pass', date: '2026-12-07', cases: { ok: 'pass', signin: 'pass', captcha: 'pass' }, failed: [] });
+  assert.deepEqual(record(), { result: 'pass', date: '2026-12-07', scripts: READ_SCRIPTS_HASH, cases: { ok: 'pass', signin: 'pass', captcha: 'pass', jobs: 'pass' }, failed: [] });
   assert.equal(lines.at(-1), 'read-probe: pass');
 });
 
@@ -63,7 +65,7 @@ test('M-001-S8 a CAPTCHA page that comes back ok fails the probe naming the capt
   assert.equal(lines.at(-1), 'read-probe: fail (captcha)');
 });
 
-test('the ok case needs the links with their query string, and every runner call carries today for the ledger', async () => {
+test('the ok case needs its three links, and every runner call carries today for the ledger', async () => {
   const { paths, lines, record } = setup();
   const days = [];
   const base = runner([]);
@@ -75,7 +77,7 @@ test('the ok case needs the links with their query string, and every runner call
   assert.ok(days.length >= 4 && days.every((d) => d === '2026-12-07'), JSON.stringify(days));
   const stripped = { ...base, readPage: async (a) => {
     const res = await base.readPage(a);
-    return res.output ? { ...res, output: res.output.replace(/\?refId=probe/g, '') } : res;
+    return res.output ? { ...res, output: res.output.replace(/^\[3\].*$/m, '') } : res;
   } };
   assert.equal(await readProbe({ paths, say: (l) => lines.push(l), deps: { runner: stripped }, env: {} }), 1);
   assert.deepEqual(record().failed, ['ok']);
@@ -89,7 +91,7 @@ test('M-001-S16 the form and Gmail tasks write only their tasks entries; a faile
   await readProbe({ paths, say, deps: { runner: runner([]) }, env: {}, today: '2026-12-07' });
   const pageRecord = record();
   assert.equal(await readProbe({ paths, task: 'form', say, deps: { runner: runner([]), formScript: 'return 1' }, env: {}, today: '2026-12-08' }), 0);
-  assert.deepEqual(record().tasks.form, { result: 'pass', date: '2026-12-08', failed: [] });
+  assert.deepEqual(record().tasks.form, { result: 'pass', date: '2026-12-08', scripts: READ_SCRIPTS_HASH, failed: [] });
   assert.equal(await readProbe({ paths, task: 'form', say, deps: { runner: runner([]), formScript: null }, env: {} }), 1);
   assert.equal(record().tasks.form.reason, 'form read script not available');
   assert.equal(await readProbe({ paths, task: 'gmail', say, deps: { runner: runner([]) }, env: {} }), 0);

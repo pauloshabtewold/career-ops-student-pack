@@ -18,6 +18,7 @@ import { PAGE_READ_FORM_SCRIPT, formReadFromPage, pageFillScript, pageReadFormSc
 import { compareRead } from '../../scripts/apply-gate.mjs';
 import { linkChecksOf } from '../../scripts/session-fill.mjs';
 import { evaluate, findChrome, launchArgs, openPage, waitForDevtools, withBrowser } from '../helpers/headless-chrome.mjs';
+import { runFill } from '../helpers/page-parts.mjs';
 
 const FIXTURE = fileURLToPath(new URL('../fixtures/page-read/greenhouse-board.html', import.meta.url));
 const FILL_FIXTURE = fileURLToPath(new URL('../fixtures/page-read/fill-form.html', import.meta.url));
@@ -130,7 +131,7 @@ test('the code-first fill sets plain fields, clicks only checkbox and radio inpu
     { label: 'Password', selector: '#pw', type: 'text', value: 'fixture-only' },
   ];
   const { out, state } = await inChrome(FILL_FIXTURE, async (run) => ({
-    out: await run(pageFillScript(plan)),
+    out: await runFill(run, pageFillScript(plan)),
     state: await run('({ first: first_name.value, why: why.value, term: start_term.value, no: sp_no.checked, privacy: privacy.checked, locked: locked.value, q2: question_2.value, pw: pw.value, clicks: window.__clicks, clicked: window.__clicked, react: window.__reactBox, hash: location.hash, submits: window.__submits })'),
   }));
   assert.deepEqual(out.filled, ['First Name', 'Why Example Robotics?', 'Start term', 'Will you require sponsorship?', 'I acknowledge the privacy notice', 'I consent to the collection of my demographic data']);
