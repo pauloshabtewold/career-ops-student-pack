@@ -115,12 +115,26 @@ function readProfileDoc(root) {
   return yaml.load(readFileSync(file, 'utf8')) ?? {};
 }
 
+// The phone country code from the profile alone: an answer saved for the question or under phone_country_code, else the
+// explicit country (candidate.country, then the top-level location.country) with the code the phone is written with
+// ("+1 555 ..." gives "United States (+1)", the form LinkedIn's options take), else either one alone. A phone with no
+// separator after its code ("+15550100000") does not say where the code ends, so it gives no code; nothing is guessed.
+function phoneCountryCode({ answers, candidate, location }) {
+  const saved = matchQuestion(answers, 'phone country code') ?? answers?.phone_country_code;
+  if (!blank(saved)) return String(saved).trim();
+  const country = [candidate.country, location?.country].find((v) => !blank(v));
+  const code = /^\s*(\+\d{1,3})[\s\-.(]/.exec(String(candidate.phone ?? ''))?.[1];
+  if (country && code) return `${String(country).trim()} (${code})`;
+  return country ? String(country).trim() : code;
+}
+
 // The value for one canonical key, or undefined. Sponsorship is stored as a boolean and answered Yes or No. The salary
 // expectation comes from the comp settings (config/profile.yml compensation), fitted to the field; a learned question
 // key (questions.<saved question>) reads that saved answer.
-export function answerFor(key, { answers, candidate, comp, intern, posted = null }, field = {}) {
+export function answerFor(key, { answers, candidate, comp, intern, posted = null, location = null }, field = {}) {
   if (key === SALARY_KEY) return salaryAnswer(comp ?? {}, field, { intern, posted }) ?? undefined;
   if (key.startsWith('questions.')) return matchQuestion(answers, key.slice(10));
+  if (key === 'candidate.phone_country_code') return phoneCountryCode({ answers, candidate, location });
   if (key.startsWith('candidate.')) {
     const name = String(candidate.full_name ?? '').trim().split(/\s+/);
     const part = key.slice(10);
@@ -227,6 +241,11 @@ export function resolveFields(form, ctx) {
         value = handled.value;
         source = `handling ${handled.category}`;
       }
+    }
+    // A text box for the phone country code takes the code alone ("Canada (+1)" types as "+1"); a country with no code
+    // leaves it asked.
+    if (value !== undefined && f.key === 'candidate.phone_country_code' && !(Array.isArray(f.options) && f.options.length)) {
+      value = /(?:^|\()(\+\d{1,3})\)?$/.exec(String(value).trim())?.[1];
     }
     // A dropdown (a select or a combobox with read options) takes only an option the form offers, and a text never runs
     // past the field's maxlength; a saved answer that does not fit is asked instead of being filled wrong.
@@ -1070,7 +1089,7 @@ export async function planFieldsFromRead({ paths, plan, read }) {
   const answers = readProfileAnswers(paths.root) ?? {};
   const form = mapForm(read.fields ?? [], { url: plan.url, dataDir: paths.dataDir, learnedOn: isOn('T3', { overrides: readOverrides(paths.root) }) });
   const rules = { rules: readRules(answers), handling: readHandling(answers), referral: referralFor(paths.dataDir, plan.company, config), cvNamesCompany: namesCompany(cv, plan.company), company: plan.company ?? '' };
-  const resolved = resolveFields({ url: plan.url, fields: form.fields }, { answers, candidate: profile.candidate ?? {}, comp: { ...(profile.compensation ?? {}), ...(config.compensation ?? {}) }, intern: internOf(plan.track, plan.role), posted: postedRange(loadJd(paths.dataDir, plan.url)), ...rules });
+  const resolved = resolveFields({ url: plan.url, fields: form.fields }, { answers, candidate: profile.candidate ?? {}, location: profile.location ?? null, comp: { ...(profile.compensation ?? {}), ...(config.compensation ?? {}) }, intern: internOf(plan.track, plan.role), posted: postedRange(loadJd(paths.dataDir, plan.url)), ...rules });
   const onDisk = (p) => (typeof p === 'string' && p && existsSync(p) ? p : null);
   const uploads = resolved.fields.filter((f) => f.slot && f.selector).map((f) => ({ selector: f.selector, path: f.slot === 'resume' ? onDisk(plan.resume) : onDisk(plan.cover) })).filter((u) => u.path);
   return { fields: resolved.fields, unknown: resolved.unknown, blocked: resolved.blocked, notes: resolved.notes, uploads };
@@ -1094,7 +1113,7 @@ export async function planRow(row, ctx) {
   // the form route, never the posting link alone.
   const tab = { url: formUrlOf(ctx.form?.url ?? row.url) };
   const rules = { rules: readRules(answers), handling: readHandling(answers), referral: referralFor(dataDir, row.company, ctx.config), cvNamesCompany: namesCompany(cv, row.company), company: row.company ?? '' };
-  const resolved = resolveFields({ url: row.url, fields: form.fields }, { answers, candidate, comp: ctx.comp ?? {}, intern: internOf(row.track, role), posted: postedRange(cleaned), ...rules });
+  const resolved = resolveFields({ url: row.url, fields: form.fields }, { answers, candidate, location: ctx.location ?? null, comp: ctx.comp ?? {}, intern: internOf(row.track, role), posted: postedRange(cleaned), ...rules });
   const { blocked } = resolved;
   let { fields, unknown } = resolved;
   const outDir = ctx.outDir ?? join(dataDir, 'fill-plans', ctx.batchId ? `${ctx.batchId}-work` : `${today}-work`, String(ctx.item ?? 1));
@@ -1339,7 +1358,7 @@ async function planContext(paths, today, deps) {
   const cv = readFileSync(join(paths.root, 'cv.md'), 'utf8');
   return {
     ...deps, root: paths.root, dataDir: paths.dataDir, today, config, presets: config.presets ?? [],
-    answers: readProfileAnswers(paths.root) ?? {}, candidate: profile.candidate ?? {}, comp: { ...(profile.compensation ?? {}), ...(config.compensation ?? {}) }, cv,
+    answers: readProfileAnswers(paths.root) ?? {}, candidate: profile.candidate ?? {}, location: profile.location ?? null, comp: { ...(profile.compensation ?? {}), ...(config.compensation ?? {}) }, cv,
     ties: personalTies(paths.root, cv), writingRules: writingRules(paths.root),
   };
 }
@@ -1442,6 +1461,11 @@ export async function fillPlans({ paths, rows, today, limit = Infinity, into = n
   const runDir = join(paths.dataDir, 'fill-plans', `${today}-run-${deps.runId ?? randomUUID().slice(0, 8)}`);
   for (const [i, row] of rows.entries()) {
     if (used >= limit) break;
+    // A saved job description (local:jds/<file>) has no page to apply on and no key flagged.mjs could look up.
+    if (String(row.url ?? '').startsWith('local:')) {
+      say(`fill-plan: ${row.company} | ${row.role ?? row.title}: kept out: a saved job description with no link to apply through; open the posting yourself (${row.url})`);
+      continue;
+    }
     // A job-alert row still waiting for its employer posting (needs-url:<key>, merge-post alertKey) has nothing to apply
     // through: it takes no slot, and the daily flagged.mjs auto-resolve keeps looking it up.
     if (!/^https?:\/\//i.test(String(row.url ?? ''))) {
