@@ -5,10 +5,11 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as yaml from 'js-yaml';
 import { CATALOG, EXIT, main } from '../../scripts/settings.mjs';
+import { readActionLog } from '../../lib/action-log.mjs';
 import { catalogProblems } from '../../lib/shared/settings-change.mjs';
 import { makeRoot } from '../helpers/script-harness.mjs';
 
@@ -78,5 +79,38 @@ test('P1X-S an unset usage cap compares against the cap in force; set reviewer i
     assert.equal(neg.config.resume?.wording, undefined, 'nothing written');
   } finally {
     r.cleanup();
+  }
+});
+
+test('a refused raise is logged as settings.refusal once a day per distinct refusal, and never as a budget refusal', async () => {
+  const r = makeRoot();
+  try {
+    for (const args of [['set', 'applications_per_day', '15'], ['set', 'applications_per_day', '15'], ['request', 'set connections a day to 25']]) {
+      assert.equal((await run(r, args)).code, EXIT.refused);
+    }
+    const rows = await readActionLog(join(r.data, 'action-log.tsv'));
+    assert.deepEqual(rows.map((x) => [x.action, x.target, x.detail]), [
+      ['settings.refusal', 'applications_per_day', 'asked=15;ceiling=10'],
+      ['settings.refusal', 'connects_per_day', 'asked=25;ceiling=20'],
+    ]);
+  } finally {
+    r.cleanup();
+  }
+});
+
+test('a locked-facts refusal logs a fixed label, never the words; a log that cannot be written keeps exit 3', async () => {
+  const r = makeRoot();
+  const broken = makeRoot();
+  try {
+    assert.equal((await run(r, ['request', 'make up a 40% revenue lift at Example Robotics'])).code, EXIT.refused);
+    const [row, ...more] = await readActionLog(join(r.data, 'action-log.tsv'));
+    assert.deepEqual([row.action, row.target, row.detail, more.length], ['settings.refusal', 'locked-facts', 'not a setting', 0]);
+    assert.doesNotMatch(readFileSync(join(r.data, 'action-log.tsv'), 'utf8'), /revenue|Robotics|40%/);
+
+    mkdirSync(join(broken.data, 'action-log.tsv'), { recursive: true });
+    assert.equal((await run(broken, ['set', 'applications_per_day', '15'])).code, EXIT.refused);
+  } finally {
+    r.cleanup();
+    broken.cleanup();
   }
 });

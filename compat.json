@@ -4,7 +4,7 @@
     "max": "1.40.0",
     "tag_prefix": "career-ops-v"
   },
-  "budgetSha256": "d7aa2f1e2c7f4683f4be679949fff224ad490deba8f434376afdea940a72957c",
+  "budgetSha256": "dcfc2bc39e7b761b33e75815002639c3d5bdbabbb8a9fe3a88c5e15b37337b23",
   "pipelineSections": [
     "Pending",
     "Flagged",

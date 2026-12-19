@@ -6,12 +6,15 @@
 // the whole file first.
 // Usage: settings.mjs show | set <name> <value> | request "<words>"  [--root R]
 // Exit 0 set, unchanged or shown; 2 usage, unknown setting or invalid value; 3 refused; 5 the value is missing (ask).
+import { join } from 'node:path';
+import { appendAction, readActionLog } from '../lib/action-log.mjs';
 import { isMain, parseArgs, runCli, UsageError } from '../lib/args.mjs';
+import { createClock } from '../lib/clock.mjs';
 import { loadStudentConfig, writeConfigKey } from '../lib/config.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { DEFAULT_CAP, effectiveCap } from '../lib/shared/usage-cap.mjs';
 import { findSetting, parseRequest, planChange } from '../lib/shared/settings-change.mjs';
-import { CEILINGS, effectiveLimits } from './budget.mjs';
+import { CEILINGS, effectiveLimits, readSession } from './budget.mjs';
 import { FAST_LANE_DEFAULTS, fastLaneSettings } from '../lib/shared/fast-lane.mjs';
 
 export const EXIT = Object.freeze({ ok: 0, usage: 2, refused: 3, ask: 5 });
@@ -63,10 +66,27 @@ export function currentOf(config, entry) {
   return get(config, entry.keys[0]);
 }
 
-function apply(paths, config, entry, value, say) {
+// Records a refused change in data/action-log.tsv, once a day per distinct refusal. The action is settings.refusal, never
+// budget.refusal, which would stop the named action for the day. Best effort: the refusal stands when the log cannot be
+// written.
+async function logRefusal({ paths, config, flags }, target, detail) {
+  try {
+    const file = join(paths.dataDir, 'action-log.tsv');
+    const clock = createClock({ today: flags.today, timezone: config.timezone });
+    const row = { ts: clock.now().toISOString(), date: clock.today(), session: readSession(paths.dataDir)?.id ?? 'no-session', action: 'settings.refusal', target, company: '', approval: '', detail };
+    const same = (r) => ['date', 'action', 'target', 'detail'].every((k) => r[k] === row[k]);
+    if (!(await readActionLog(file)).some(same)) await appendAction(file, row);
+  } catch (err) {
+    console.error(`settings: refusal not logged (${err.code ?? err.message})`);
+  }
+  return EXIT.refused;
+}
+
+async function apply(env, entry, value, say) {
+  const { paths, config } = env;
   const plan = planChange({ entry, current: currentOf(config, entry), value, file: FILE });
   say(`settings: ${plan.message}`);
-  if (plan.action === 'refused') return EXIT.refused;
+  if (plan.action === 'refused') return logRefusal(env, entry.name, `asked=${plan.value};ceiling=${entry.safety.ceiling}`);
   if (plan.action === 'invalid') return EXIT.usage;
   if (plan.action === 'set') for (const key of entry.keys) writeConfigKey({ root: paths.root }, key, plan.value);
   if (plan.action === 'set' && entry.name === 'fast_lane_easy_apply' && plan.value === 'on') say(`settings: ${EASY_APPLY_WARNING}`);
@@ -79,6 +99,7 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
   const paths = resolvePaths({ root: flags.root, dataDir: flags.dataDir });
   const config = await loadStudentConfig({ root: paths.root });
   if (!config) throw new UsageError(`no ${FILE}; run the setup interview first`);
+  const env = { paths, config, flags };
   if (command === 'show') {
     for (const e of CATALOG) say(`${e.name} = ${JSON.stringify(currentOf(config, e))}  (${e.what}; ${e.keys.join(', ')}${e.safety ? `; safety limit, lower by request, at most ${e.safety.ceiling}` : ''})`);
     say('locked facts: always on; not a setting');
@@ -92,14 +113,14 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     }
     const entry = CATALOG.find((e) => e.name === name);
     if (!entry || !rest.length) throw new UsageError(`usage: settings.mjs set <name> <value>; names: ${CATALOG.map((e) => e.name).join(', ')}`);
-    return apply(paths, config, entry, rest.join(' '), say);
+    return apply(env, entry, rest.join(' '), say);
   }
   const words = positionals.join(' ');
   if (!words) throw new UsageError('usage: settings.mjs request "<words>"');
   const req = parseRequest(words, CATALOG, (e) => currentOf(config, e));
   if (req.refusal) {
     say(`settings: ${req.refusal}`);
-    return EXIT.refused;
+    return logRefusal(env, 'locked-facts', 'not a setting');
   }
   if (!req.entry) {
     say(`settings: no setting matches "${words}"; the settings are ${CATALOG.map((e) => e.name).join(', ')} (node student/scripts/settings.mjs show)`);
@@ -110,7 +131,7 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     say(`settings: ${req.entry.name} is ${JSON.stringify(now)} (${req.entry.what}). ${req.direction === 'down' ? 'Lower it to what?' : req.direction === 'up' ? 'Raise it to what?' : 'What should it be?'} Then: node student/scripts/settings.mjs set ${req.entry.name} <value>`);
     return EXIT.ask;
   }
-  return apply(paths, config, findSetting(CATALOG, req.entry.name), req.value, say);
+  return apply(env, findSetting(CATALOG, req.entry.name), req.value, say);
 }
 
 if (isMain(import.meta.url)) await runCli(() => main());

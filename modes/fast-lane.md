@@ -17,7 +17,7 @@ Postings a day old still get few applicants. The hourly LinkedIn read covers the
 
 ## Easy Apply filler (off by default)
 
-Filling LinkedIn Easy Apply with an agent is against LinkedIn's terms (the User Agreement) and can get the student's LinkedIn account restricted. Say so plainly before it is turned on. It is off by default; the student turns it on with "turn on easy apply filling" (`fast_lane.easy_apply: on`), and it picks nothing until the LinkedIn risk notice is acknowledged. It takes at most `fast_lane.easy_apply_per_day` jobs a local day (5 by default, at most 12; the filler items already on today's batches or submitted today count, and `budget.mjs check apply.easy_apply` refuses a filler item past it) inside the fast-lane picks and the daily submit cap, each at least 5 minutes after the last (`easy_apply_gap_s`, 300).
+Filling LinkedIn Easy Apply with an agent is against LinkedIn's terms (the User Agreement) and can get the student's LinkedIn account restricted. Say so plainly before it is turned on. It is off by default; the student turns it on with "turn on easy apply filling" (`fast_lane.easy_apply: on`), and it picks nothing until the LinkedIn risk notice is acknowledged. It takes at most `fast_lane.easy_apply_per_day` jobs a local day (5 by default, at most 12; the filler items already on today's batches or submitted today count, and `budget.mjs check apply.easy_apply` refuses a filler item past it, counting clicks not yet confirmed) inside the fast-lane picks and the daily submit cap, each at least 5 minutes after the last (`easy_apply_gap_s`, 300).
 
 A filler item is tagged `Easy Apply: you click Submit application` on the batch page. When the student says "fill my easy apply", work each one in order:
 

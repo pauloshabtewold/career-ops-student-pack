@@ -232,7 +232,7 @@ The fast lane can fill LinkedIn Easy Apply forms in your own Chrome (`fast_lane.
 - `node student/scripts/schedule.mjs remove` turns the daily run off.
 - `node student/uninstall.mjs` takes the whole pack out of the career-ops folder and keeps your data; see the README.
 
-The limits on messages, applications and page loads are fixed in `scripts/budget.mjs` in the student folder. Settings can only tighten them: a maximum can go down and a minimum (gap between actions, nudge wait days) can go up, never the reverse. There is no score floor: scores only order the daily list, and every application is reviewed before it goes.
+The limits on messages, applications and page loads are fixed in `scripts/budget.mjs` in the student folder. Settings can only tighten them: a maximum can go down and a minimum (gap between actions, nudge wait days) can go up, never the reverse. A mistyped value never stops the pack: a value past its limit becomes the limit, and one that is not a number becomes a safe value (usually 0 for a maximum, so that action stops until you fix the line); each such change is logged in `data/action-log.tsv`. There is no score floor: scores only order the daily list, and every application is reviewed before it goes.
 
 ## Autopilot, pause and the digest
 

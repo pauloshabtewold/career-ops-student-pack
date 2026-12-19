@@ -57,7 +57,7 @@ Session start tolerates a sandbox without a network: a failed update check print
 
 ## Budget ceilings
 
-`scripts/budget.mjs` is security-critical. Its constants are the limits on LinkedIn messages, applications and page loads. Settings can only tighten a limit. A maximum (daily caps, rolling caps, ceilings) can be set lower; a minimum (minimum gap between actions, nudge wait days) can be set higher. There is no score floor since rework phase 2: scores only rank. Values that would loosen a limit are clamped and logged to the action log in the data folder, and no flag, environment variable or argument loosens one. A refusal ends that action type for the period.
+`scripts/budget.mjs` is security-critical. Its constants are the limits on LinkedIn messages, applications and page loads. Settings can only tighten a limit. A maximum (daily caps, rolling caps, ceilings) can be set lower; a minimum (minimum gap between actions, nudge wait days) can be set higher. There is no score floor since rework phase 2: scores only rank. A value in config/student.yml that would loosen a limit, is below 0, is a fraction of a count or is not a number is clamped to the safe side when the file is read, and `budget.mjs` logs the clamp to the action log in the data folder; a quoted number reads as that number. The same holds for `fast_lane.per_day`, `fast_lane.easy_apply_per_day` and `fast_lane.min_score`. No flag, environment variable or argument loosens a limit. A refusal ends that action type for the period.
 
 `compat.json` holds the SHA-256 of `budget.mjs`. The update script and `scripts/session-start.mjs` compare it and restore an edited file with a git checkout of `scripts/budget.mjs` inside the pack. A ceiling change needs the hash bump in the same commit.
 
