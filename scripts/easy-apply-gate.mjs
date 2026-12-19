@@ -2,10 +2,10 @@
 // easy-apply-gate.mjs: the posting check of one Easy Apply item from the fast-lane filler, before any field is filled.
 // The session opens the LinkedIn posting in one tab of the student's own Chrome, saves the posting text it reads to a
 // file and runs check on it. This script never opens a page, clicks or types: it reads that file, runs the posting
-// guard (text that addresses an AI holds the item for the student to read), the closed check, the job-text rules of
-// config/student.yml (years, degree, location, dealbreaker and must-have words) and the job-description check (an empty
-// text, a sign-in or loading placeholder, or under JD_MIN_WORDS words is no job description, per the AGENTS.md LinkedIn
-// JD loading guard), and on a pass saves the cleaned text to the job-text store and marks the plan easyApplyGate pass,
+// guard (text that addresses an AI holds the item for the student to read), the scam rules of lib/posting-risk.mjs (a fee
+// or a chat-only contact holds it the same way), the closed check, the job-text rules of config/student.yml (years,
+// degree, location, dealbreaker and must-have words) and the job-description check (an empty text, a sign-in or loading
+// placeholder, or under JD_MIN_WORDS words is no job description, per the AGENTS.md LinkedIn JD loading guard), and on a pass saves the cleaned text to the job-text store and marks the plan easyApplyGate pass,
 // which session-fill page-script and apply-gate record need.
 //
 //   node student/scripts/easy-apply-gate.mjs check --batch-id B --item N --text FILE [--pasted] [--root R]
@@ -13,7 +13,7 @@
 // --pasted marks job text the person pasted in chat; it needs no "About the job" heading. A page capture never takes it.
 //
 // Exit codes: 0 pass, 2 usage, 3 refused (the scheduled run or a headless batch, not an Easy Apply item, text that
-// addresses an AI, a closed posting, a rule hit, no job description).
+// addresses an AI, a scam rule hit, a closed posting, a rule hit, no job description).
 import { readFileSync } from 'node:fs';
 import { UsageError, isMain, parseArgs, runCli } from '../lib/args.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
@@ -22,6 +22,7 @@ import { save as saveJobText } from '../lib/jd-store.mjs';
 import { jdBodyProblem } from '../lib/shared/fast-lane.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { cleanJobText, guardPosting } from '../lib/posting-guard.mjs';
+import { isRisky, riskRules } from '../lib/posting-risk.mjs';
 import { writeAtomic } from '../lib/tsv.mjs';
 import { EXIT, planOf, unattendedRefusal } from './apply-gate.mjs';
 
@@ -58,6 +59,11 @@ async function cmdCheck({ paths, flags, deps, say }) {
     return EXIT.refused;
   }
   const text = cleanJobText(raw);
+  const scam = riskRules({ text, company: plan.company ?? '' });
+  if (isRisky(scam)) {
+    say(`easy-apply-gate: held: the posting text matches the scam rule ${scam.join(', ')}; read it yourself, then ${ME} drop --batch-id ${quote(bid)} --item ${n} --reason ${quote(`scam: ${scam.join(', ')}`)}`);
+    return EXIT.refused;
+  }
   const config = (await loadStudentConfig({ root: paths.root })) ?? {};
   const rules = jdRules({ text, location: plan.location }, studentFromConfig(config));
   if (rules.includes('closed')) {

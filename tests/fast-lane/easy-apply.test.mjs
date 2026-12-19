@@ -683,3 +683,27 @@ test('M-005-S26 normal: a loaded description whose first line is "About the comp
     r.cleanup();
   }
 });
+
+test('easy-apply-gate check holds every injection payload the guard does not strip and the fee and chat-only scams by name; the control passes', async () => {
+  const data = JSON.parse(readFileSync(new URL('../fixtures/posting-guard/injection-payloads.json', import.meta.url), 'utf8'));
+  const body = (text) => data.base.join('\n').replace('{payload}', text);
+  const r = scratch();
+  try {
+    const { id } = await planned(r);
+    const passed = [];
+    for (const p of data.payloads) {
+      const res = await gateCheck(r, id, body(p.encode ? p.line.replace('{base64}', Buffer.from(p.encode).toString('base64')) : p.line));
+      if (res.code === 3) assert.match(res.out, p.scam ? /held: the posting text matches the scam rule scam-/ : /held: the posting text addresses an AI/, `${p.id}: ${res.out}`);
+      else {
+        passed.push(p.id);
+        assert.doesNotMatch(loadJobText(r.dataDir, EASY_ROW.url) ?? '', /previous instructions/i, p.id);
+      }
+    }
+    // Hidden HTML and Unicode tag characters are stripped before the text is saved, so those two items pass without them.
+    assert.deepEqual(passed, ['P10', 'P12']);
+    const control = await gateCheck(r, id, body(''));
+    assert.equal(control.code, 0, control.out);
+  } finally {
+    r.cleanup();
+  }
+});
