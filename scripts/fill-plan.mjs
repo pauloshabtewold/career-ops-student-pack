@@ -29,6 +29,7 @@ import * as yaml from 'js-yaml';
 import { UsageError, isMain, parseArgs, runCli } from '../lib/args.mjs';
 import { atsTextProblems, htmlSections } from '../lib/ats-text.mjs';
 import { COVER_TEXT_KEY, EDUCATION_KEY, EMPTY_READ_TRIES, FIELDS_DIR, PROFILE_FIELD_KEYS, SALARY_KEY, SEASON_KEY, SENSITIVE_KEY, SPONSORSHIP_KEY, asksPostingCountry, atsOf, completedEducation, exactOption, formGaveUp, isPostingCountryEntry, isPostingCountryQuestion, learnedQuestion, legalExtras, legalQuestion, legalYesNo, mapField, mapForm, pickEducation, pickLegal, pickSeason, readFormDoc, sameLegalQuestion, savedPostingAnswer, usKeyOf } from '../lib/ats-fields.mjs';
+import { isLinkPlace } from '../lib/ats-boards.mjs';
 import { usOnlyLocation } from '../lib/jd-rules.mjs';
 import { loadOrSync } from '../lib/bank-store.mjs';
 import { listBatches, readBatch, writeBatches, updateBatch } from '../lib/batch-file.mjs';
@@ -1153,6 +1154,10 @@ export async function planFieldsFromRead({ paths, plan, read }) {
   return { fields: resolved.fields, unknown: resolved.unknown, blocked: resolved.blocked, notes: resolved.notes, uploads };
 }
 
+// The location of a ranked row when its cell holds the whole of it, else '': a row marked check=location or places=partial
+// (scripts/rank-queue.mjs), or a Workday row with the city of its link, names one place of a list it does not give.
+const knownLocation = (row) => (row.check === 'location' || row.places === 'partial' || isLinkPlace(row) ? '' : row.location ?? '');
+
 export async function planRow(row, ctx) {
   const { root, dataDir, today, answers, candidate, cv } = ctx;
   const agent = ctx.config?.agent ?? 'claude';
@@ -1171,8 +1176,7 @@ export async function planRow(row, ctx) {
   // the form route, never the posting link alone.
   const tab = { url: formUrlOf(ctx.form?.url ?? row.url) };
   const rules = { rules: readRules(answers), handling: readHandling(answers), referral: referralFor(dataDir, row.company, ctx.config), cvNamesCompany: namesCompany(cv, row.company), company: row.company ?? '' };
-  // A row marked check=location names one city of a list it does not give, so its location counts as unknown.
-  const postingLocation = row.check === 'location' ? '' : row.location ?? '';
+  const postingLocation = knownLocation(row);
   const resolved = resolveFields({ url: row.url, fields: form.fields }, { answers, candidate, location: ctx.location ?? null, comp: ctx.comp ?? {}, intern: internOf(row.track, role), posted: postedRange(cleaned), postingLocation, ...rules });
   const { blocked } = resolved;
   let { fields, unknown } = resolved;

@@ -248,7 +248,7 @@ export function withHistory(jobs, seenRows, today = '') {
 
 const cell = (s) => String(s ?? '').replace(/[|;\n]/g, ',').trim();
 const historyNotes = (j) =>
-  [j.posted && `posted=${j.posted}`, j.reposts > 0 && `reposts=${j.reposts}`, j.reposts > 0 && j.titleSince && `title_since=${j.titleSince}`, isDay(j.closes) && `closes=${j.closes}`, j.check === 'location' && 'check=location']
+  [j.posted && `posted=${j.posted}`, j.reposts > 0 && `reposts=${j.reposts}`, j.reposts > 0 && j.titleSince && `title_since=${j.titleSince}`, isDay(j.closes) && `closes=${j.closes}`, j.places && `places=${j.places}`, j.check === 'location' && 'check=location']
     .filter(Boolean)
     .map((n) => `; ${n}`)
     .join('');

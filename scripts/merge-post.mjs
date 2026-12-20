@@ -42,6 +42,8 @@ import { blacklistDomains } from '../lib/shared/board-proposals.mjs';
 import { CYCLE_START_RE, DEFAULT_CYCLE_START, companyTitleKey, cycleStart as cycleFromDay, parseTracker, trackerIndex } from '../lib/shared/job-filters.mjs';
 import { isShortLink, resolveShortLink } from '../lib/shared/short-links.mjs';
 import { postingId } from '../lib/shared/url-key.mjs';
+import { isLinkPlace } from '../lib/ats-boards.mjs';
+import { usOnlyLocation } from '../lib/jd-rules.mjs';
 import { loadSidecar, lookup } from '../lib/sidecar.mjs';
 import { escapeCell } from '../lib/tsv.mjs';
 import { urlKey } from '../lib/url-key.mjs';
@@ -480,6 +482,8 @@ export function plan({ doc, stagingText, applicationsText, blacklistText, sideca
       held.notes.delete('check');
       if (alertRow) for (const k of ['triage', 'reason', 'missing', 'url', 'flagged', 'tried']) held.notes.delete(k);
       for (const [k, v] of row.notes) if (!held.notes.has(k)) held.notes.set(k, v);
+      // The held row keeps its own location cell, so a posting that names a place outside the US is marked on it.
+      if (!usOnlyLocation(row.location) || isLinkPlace(row)) held.notes.set('places', 'partial');
       pendingLines[at] = formatRow(held);
       stats.replaced++;
       history.push(row);
