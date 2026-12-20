@@ -342,6 +342,34 @@ test('answer: a visa answer in words never answers an open question about where 
   }
 });
 
+test('a Yes to one threshold, window or field of study never answers another one', async () => {
+  for (const [saved, other, same] of [
+    ['Is your GPA 3.0 or higher?', 'Is your GPA 3.5 or higher?', 'Is your current GPA 3.0 or higher?'],
+    ['Do you have 2+ years of experience?', 'Do you have 5+ years of experience?', 'Do you have at least 2 years of experience?'],
+    ['Is your major Computer Science?', 'Is your major Mechanical Engineering?', null],
+    ['Is your graduation date between May 2027 and August 2027?', 'Is your graduation date between December 2027 and May 2028?', null],
+  ]) {
+    const entry = [{ question: saved.toLowerCase().replace(/[^a-z0-9 ]/g, ' ').replace(/ +/g, ' ').trim(), value: 'Yes' }];
+    assert.equal(findSavedByCanonical(entry, other), null, other);
+    if (same?.includes('current')) assert.equal(findSavedByCanonical(entry, same)?.value, 'Yes', same);
+    assert.deepEqual(await answerAll([saved, other], 'Yes'), ['Yes', undefined], other);
+    const r = await answer({ label: other, kind: 'radio', options: ['Yes', 'No'], value: 'Yes', source: `saved:questions.${entry[0].question}`, profile: withQuestions({ [entry[0].question]: 'Yes' }) });
+    assert.equal(r.code, 3, `${other}: ${r.said}`);
+  }
+  assert.equal(findSavedByCanonical([{ question: 'do you have a linkedin profile', value: 'https://www.linkedin.com/in/example' }], 'Can you share your LinkedIn URL?')?.value, 'https://www.linkedin.com/in/example');
+});
+
+test('answer: the sponsorship answer for now or later does not say whether it is needed now, and 18 or over says nothing about minors', async () => {
+  const profile = withQuestions({ x: 'y' }, '  requires_sponsorship: "Yes"\n  age_18: "Yes"\n  travel: "Yes"\n  previously_employed: "No"\n');
+  const run = async (label, source, value = 'Yes') => (await answer({ label, kind: 'radio', options: ['Yes', 'No'], value, source, profile })).code;
+  for (const label of ['Do you now require sponsorship?', 'Do you require visa sponsorship now?']) assert.equal(await run(label, 'saved:requires_sponsorship'), 3, label);
+  for (const label of [SPONSOR, 'Do you now or will you in the future require sponsorship?']) assert.equal(await run(label, 'saved:requires_sponsorship'), 0, label);
+  assert.equal(await run('If you are under 18 years old, can you furnish a work permit?', 'saved:age_18'), 3);
+  assert.equal(await run('Are you at least 18 years old?', 'saved:age_18'), 0);
+  assert.equal(await run('Are you free to travel?', 'saved:travel'), 0);
+  assert.equal(await run('Have you previously worked for Example Robotics?', 'saved:previously_employed', 'No'), 0);
+});
+
 test('answer: a match the student confirmed (a field keyed to a saved question) still takes that saved question', async () => {
   const r = await answer({ label: 'Forklift ticket held?', key: 'questions.do you have a forklift license', kind: 'radio', options: ['Yes', 'No'], value: 'Yes', source: 'saved:questions.do you have a forklift license', profile: profileOf('Yes', 'No', 'Yes') });
   assert.equal(r.code, 0, r.said);
