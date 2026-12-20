@@ -481,4 +481,4 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
   return { poll: cmdPoll, linkedin: cmdLinkedin, gmail: cmdGmail }[command](args);
 }
 
-if (isMain(import.meta.url)) await runCli(() => main());
+if (isMain(import.meta.url)) runCli(() => main());

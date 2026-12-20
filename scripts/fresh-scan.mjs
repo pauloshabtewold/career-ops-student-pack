@@ -1011,4 +1011,4 @@ async function main() {
   return 0;
 }
 
-if (isMain(import.meta.url)) await runCli(main);
+if (isMain(import.meta.url)) runCli(main);

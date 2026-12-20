@@ -496,5 +496,5 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
   return COMMANDS[command]({ paths, config, flags, now: clock.now(), today: clock.today(), deps, say });
 }
 
-if (isMain(import.meta.url)) await runCli(() => main());
+if (isMain(import.meta.url)) runCli(() => main());
 
