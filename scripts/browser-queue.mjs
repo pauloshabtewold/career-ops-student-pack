@@ -22,6 +22,7 @@ import { withLock } from '../lib/dir-lock.mjs';
 import {
   LINKEDIN_ACCEPTED_URL, LINKEDIN_FEED_URL, LINKEDIN_MESSAGING_URL, beginFastLane, beginFresh, fastLaneDue, finishAccepted, finishFastLane, finishFresh, finishMessages, finishPeople, finishProbe,
 } from '../lib/linkedin-read.mjs';
+import { easyApplyCards } from '../lib/easy-apply-cards.mjs';
 import { fastLaneSettings } from '../lib/shared/fast-lane.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { readSkips, recordSkip } from '../lib/read-runner.mjs';
@@ -191,8 +192,10 @@ function lastChanceRow(rows, today) {
 const flaggedGate = (id) => `find this posting on the employer's own careers page, or read the page once through the read gate (modes/browser-queue.md, Flagged rows); then node student/scripts/flagged.mjs resolve --id ${id} --employer-url '<employer posting URL>', or node student/scripts/flagged.mjs drop --id ${id} --reason '<why>'`;
 
 // Up to FLAGGED_MAX 'flagged:' items, highest flaggedRank first; a tie goes nearest expiry first: the oldest flagged= day
-// first (a row with no day has its 14 days start at the next expire run, so it sorts last).
-export function flaggedItems(dataDir, today = new Date().toISOString().slice(0, 10)) {
+// first (a row with no day has its 14 days start at the next expire run, so it sorts last). forFiller(row): an Easy Apply
+// card the filler could still pick (easyApplyCards); a scored one (flag=browser-jd) waits for it, so it is no browser work
+// here, and is listed once the filler can no longer pick it (over 24 hours old, or the filler off).
+export function flaggedItems(dataDir, today = new Date().toISOString().slice(0, 10), forFiller = () => false) {
   const file = join(dataDir, 'pipeline.md');
   if (!existsSync(file)) return [];
   const day = ({ row }) => row.notes.get('flagged') ?? '';
@@ -201,7 +204,7 @@ export function flaggedItems(dataDir, today = new Date().toISOString().slice(0, 
     if (!rank.has(x)) rank.set(x, flaggedRank(x.row, today));
     return rank.get(x);
   };
-  const rows = flaggedRows(parsePipeline(readFileSync(file, 'utf8'))).filter(({ row }) => !row.notes.has('ea_batch')).sort((a, b) => rankOf(b) - rankOf(a) || (!day(a) - !day(b)) || day(a).localeCompare(day(b)));
+  const rows = flaggedRows(parsePipeline(readFileSync(file, 'utf8'))).filter(({ row }) => !row.notes.has('ea_batch') && !(row.notes.get('flag') === 'browser-jd' && forFiller(row))).sort((a, b) => rankOf(b) - rankOf(a) || (!day(a) - !day(b)) || day(a).localeCompare(day(b)));
   const shown = rows.slice(0, FLAGGED_MAX);
   const last = lastChanceRow(rows, today);
   if (last && shown.length === FLAGGED_MAX && !shown.includes(last)) shown[FLAGGED_MAX - 1] = last;
@@ -281,7 +284,7 @@ export async function collect({ paths, config, deps = {} }) {
       items.push(linkedinItem({ id: `contacts:${company}`, kind: 'read', target: `contact search: ${company}`, url: laneSearch(company, { school, companyId: companyIdFor(paths.dataDir, company) }), args: { target: 'contact-search', company }, ctx, windowed: true }));
     }
   }
-  items.push(...flaggedItems(paths.dataDir, now.toISOString().slice(0, 10)), ...waitingAlertItems(paths.dataDir));
+  items.push(...flaggedItems(paths.dataDir, now.toISOString().slice(0, 10), easyApplyCards(config, () => now.getTime())), ...waitingAlertItems(paths.dataDir));
   for (const s of readSkips(paths)) {
     if (!s?.id || s.handRead || listed.has(s.id) || items.some((i) => i.id === s.id) || String(s.id).startsWith('form:') || !listableSkip(s)) continue;
     // A skipped catch-up is listed only while a saved search is still due today; the item above already carries it.

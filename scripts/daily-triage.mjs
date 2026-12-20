@@ -28,6 +28,9 @@
 // eligibility, location and pay sections of each posting, batch_size sends the tested rows per call, and T2 scores in two
 // steps (a cheaper model pre-screens every row, the standard tier makes the final score of every PASS and MARGINAL row).
 // No lever lowers the tier of a final score below budget.mjs triage_tier_min (standard).
+// A row with no job text makes no model call and gets a neutral 'fit unknown' PASS. The one exception is a LinkedIn Easy
+// Apply card the filler could pick today (easyApplyCards: the filler is on and the LinkedIn notice acknowledged): it is
+// scored from its company, title and location, never fetched, and goes to Flagged browser-jd with its score.
 // Usage: daily-triage.mjs [--root R] [--data-dir D] [--today YYYY-MM-DD] [--agent claude|codex] [--agent-path PATH]
 //        [--claude PATH] [--log-file F] [--deadline EPOCH_MS] [--hourly [--limit N]]
 //        (--hourly: scheduled.mjs's hourly run; at most 20 rows, counted against today's budget)
@@ -64,9 +67,10 @@ import { createRobotsChecker } from '../lib/robots.mjs';
 import { withTempDir } from '../lib/temp-dir.mjs';
 import { EMPTY_REMOVED, addRemoved, guardPosting, removedSummary, removedTotal, withoutFlagged } from '../lib/posting-guard.mjs';
 import { oneLine } from '../lib/text.mjs';
+import { easyApplyCards } from '../lib/easy-apply-cards.mjs';
 import { awaitsHandshakeLink } from '../lib/handshake-links.mjs';
 import { CHUNK_ROWS, appendDigestLines, appendTriageUsage, readTriageUsage, resolveTriageBudget, rowsLeft } from '../lib/triage-budget.mjs';
-import { VERDICT_RE } from '../lib/triage-verdict.mjs';
+import { VERDICT_RE, isFitUnknown } from '../lib/triage-verdict.mjs';
 import { defaultRunner } from '../lib/upstream.mjs';
 import { formatCostLine } from '../lib/usage-cost.mjs';
 import { effectiveLimits } from './budget.mjs';
@@ -131,9 +135,54 @@ export const DEADLINE_RULE = 'When the job text states an application deadline, 
 // The shared job-score prompt (lib/shared/job-score.mjs): the whole bullet bank with its ids, the cv's Education lines, the
 // student's brief, the credential and deadline rules above and the postings between nonce fences. The model lists
 // requirements; code scores them (triageLinesFromReply).
+// CARD_RULE joins them only when the call holds an Easy Apply card, so every other prompt stays as it was. Each card is
+// marked by a note outside its fence, which only code writes, so a posting whose text copies a card's line gets no such rule.
 export function buildPrompt({ brief, postings, bullets = [], education = [], nonce = randomBytes(8).toString('hex') }) {
-  const marked = postings.map((p) => ({ ...p, payListed: p.payListed ?? Boolean(parsePay(p.text ?? '')) }));
-  return buildScorePrompt({ bullets, brief, education, postings: marked, rules: [TRIAGE_RULE_LINES[0], DEADLINE_RULE], nonce });
+  const marked = postings.map((p) => ({ ...p, payListed: p.payListed ?? Boolean(parsePay(p.text ?? '')), ...(p.card ? { hint: [CARD_NOTE, p.hint].filter(Boolean).join(' ') } : {}) }));
+  return buildScorePrompt({ bullets, brief, education, postings: marked, rules: [TRIAGE_RULE_LINES[0], DEADLINE_RULE, ...(postings.some((p) => p.card) ? [CARD_RULE] : [])], nonce });
+}
+
+// A card states no requirements, and an empty list is an unknown fit the filler never picks, so the model names the usual
+// ones. required is false for each: a guess from a title must not weigh as a stated must-have.
+const CARD_NOTE = 'LinkedIn Easy Apply card.';
+export const CARD_RULE = `A posting whose free rule note starts with "${CARD_NOTE}" states no requirements: list the 3 to 6 core requirements a role with that title usually has, each with required false, and mark them against the bullet bank as usual; never return an empty list for it.`;
+
+// A card as a fetched posting: no text (nothing to save or cache), its cells run through the posting guard since they are
+// web text too, one by one and then joined (the model reads them in a row, so an instruction may be split over them), and card.text, the cells joined, for the scam rules. On a row a person released
+// (guard=cleared) a flagged cell is withheld, so it still never reaches the model.
+const WITHHELD_CELL = '(withheld: posting-guard flagged this cell)';
+const CELL_JOINS = [['company', 'title'], ['title', 'location'], ['company', 'title', 'location']];
+function cardPosting(row) {
+  const cells = {};
+  const flagged = [];
+  const bad = new Set();
+  const removed = { ...EMPTY_REMOVED };
+  for (const key of ['company', 'title', 'location']) {
+    const g = guardPosting(row[key]);
+    addRemoved(removed, g.removed);
+    flagged.push(...g.flagged);
+    if (g.flagged.length) bad.add(key);
+    cells[key] = g.text;
+  }
+  for (const join of CELL_JOINS) {
+    const keys = join.filter((key) => !bad.has(key));
+    const hits = keys.length > 1 ? guardPosting(keys.map((key) => cells[key]).join(' ')).flagged : [];
+    flagged.push(...hits);
+    if (hits.length) for (const key of keys) bad.add(key);
+  }
+  if (guardCleared(row)) for (const key of bad) cells[key] = WITHHELD_CELL;
+  // Written again from the parsed time: Date.parse ignores words in parentheses, which the note could carry.
+  const postedAt = new Date(Date.parse(row.notes.get('posted_at'))).toISOString();
+  return { row, text: '', removed, flagged, card: { cells, text: Object.values(cells).join('\n'), postedAt } };
+}
+
+// A card's PASS or MARGINAL becomes BROWSER with its score and reason, so apply-triage moves it to Flagged browser-jd,
+// where only the Easy Apply picks read it, and a score guessed from a title never joins the normal ranking. An ANOMALY
+// answer stays for a person to review, and an unknown fit (isFitUnknown) stays in Pending like any row with no text.
+function cardVerdict(line) {
+  const [, verdict, url, score, reason] = VERDICT_RE.exec(line) ?? [];
+  if ((verdict !== 'PASS' && verdict !== 'MARGINAL') || /^ANOMALY/i.test(reason) || isFitUnknown(score, reason)) return line;
+  return `TRIAGE: BROWSER | ${url} | ${score}/5 | ${reason}`;
 }
 
 // The bank the requirements are checked against: data/bullet-bank.yml, else one built from cv.md in memory (nothing is
@@ -566,7 +615,7 @@ export const cacheText = (text, hint = '') => (hint ? `${text}\n\n${hint}` : tex
 // triaged) with no text, an unchanged text or a guard flag keeps its verdict and gets no line. A posting the guard
 // flagged is held for a person (a PASS 0.0 line with an `ANOMALY:` reason, which apply-triage sends to Flagged) before
 // any call, so no model call is paid for a row that is held anyway; a row a person released (guardCleared) is sent
-// without the flagged lines.
+// without the flagged lines. An Easy Apply card (cardPosting) has no text: the guard and the scam rules read its cells.
 export function preModel(open, { student, cache, t1On, t16On, recheck = new Set(), today = null, profile = null, bank = null, earlyCareer = null, titleExclude = [] }) {
   const decided = [];
   const send = [];
@@ -588,13 +637,16 @@ export function preModel(open, { student, cache, t1On, t16On, recheck = new Set(
     if (f.flagged?.length) f = { ...f, text: withoutFlagged(f.text, f.flagged), flagged: [] };
     // No job text: no model call, so no requirement list is invented for it; the neutral fit marks it fit unknown and
     // rank-queue ranks it below every scored row.
-    if (!f.text?.trim()) {
+    if (!f.text?.trim() && !f.card) {
       if (!again) decided.push(`TRIAGE: PASS | ${f.row.url} | ${NEUTRAL_FIT.toFixed(1)} | ${FIT_UNKNOWN_REASON}`);
       continue;
     }
-    const risks = f.text ? riskRules({ text: f.text, company: f.row.company, ...rowHistory(f.row, today) }) : [];
-    const risk = riskSplit(risks, f.text);
-    const hint = freeRuleHint([...free.hints, ...risk.hits]);
+    const readText = f.card ? f.card.text : f.text;
+    const risks = readText ? riskRules({ text: readText, company: f.card ? f.card.cells.company : f.row.company, ...rowHistory(f.row, today) }) : [];
+    const risk = riskSplit(risks, readText);
+    // A hint can quote the row's title, so a card's hints are read from the cells the model gets.
+    const hints = f.card ? freeRuleSplit({ ...f.row, ...f.card.cells }, '', { student, profile, earlyCareer, titleExclude }).hints : free.hints;
+    const hint = freeRuleHint([...hints, ...risk.hits]);
     const cached = t1On && f.text ? cacheStatus(cache, f.row.url, cacheText(f.text, hint), bank) : { state: 'new' };
     if (cached.state === 'unchanged') {
       // A verdict cached before modelVerdict existed may be a model SKIP, EXPIRED or BROWSER; it is read as PASS too.
@@ -722,9 +774,9 @@ export function triageChildTimeoutMs({ chunks, runLockHours }) {
 const earlyCareerOf = (config) => (config?.presets?.length ? (loadMerged(config.presets)?.early_career ?? null) : null);
 const titleExcludeOf = (config) => (config?.presets?.length ? (loadMerged(config.presets)?.title_rules?.exclude ?? []) : []);
 
-async function prepareChunk({ chunk, config, root, dataDir, runner, mayFetch, cache, recheck, today, levers, bank }) {
+async function prepareChunk({ chunk, config, root, dataDir, runner, mayFetch, cache, recheck, today, levers, bank, isCard }) {
   const fetched = [];
-  for (const row of chunk) fetched.push({ row, ...(await fetchPosting({ root, row, runner, mayFetch })) });
+  for (const row of chunk) fetched.push(isCard(row) ? cardPosting(row) : { row, ...(await fetchPosting({ root, row, runner, mayFetch })) });
   // The saved copy leaves out the lines the guard flagged; the row still carries them for the hold below.
   for (const f of fetched) if (f.text?.trim() && dataDir) saveJd(dataDir, f.row.url, f.flagged?.length ? withoutFlagged(f.text, f.flagged) : f.text);
   const closed = fetched.filter((f) => f.closed !== undefined).map((f) => expiredLine(f.row.url, f.closed));
@@ -748,8 +800,8 @@ async function finishChunk({ expired, open, lines, passed, ignored, guard, apply
 // Per-url count of unreadable answers (lib/shared/triage-retries.mjs); null without a data dir (no store to keep).
 const retriesFile = (dataDir) => (dataDir ? join(dataDir, 'triage-retries.json') : null);
 
-async function triageChunk({ chunk, configured, file, config, root, dataDir, packRoot, today, runner, platform, mayFetch, cache, recheck, levers, bank, source = 'scheduled' }) {
-  const prepared = await prepareChunk({ chunk, config, root, dataDir, runner, mayFetch, cache, recheck, today, levers, bank });
+async function triageChunk({ chunk, configured, file, config, root, dataDir, packRoot, today, runner, platform, mayFetch, cache, recheck, levers, bank, isCard, source = 'scheduled' }) {
+  const prepared = await prepareChunk({ chunk, config, root, dataDir, runner, mayFetch, cache, recheck, today, levers, bank, isCard });
   const { pre, guard } = prepared;
   // A posting whose answer was unreadable on UNREADABLE_LIMIT runs gets a held line (Flagged, for a person) and no call.
   // A recheck row keeps its verdict and a row a person released from Flagged (guard=cleared) is sent again.
@@ -764,7 +816,11 @@ async function triageChunk({ chunk, configured, file, config, root, dataDir, pac
     return reason ? { failure: { kind: 'apply', reason }, sent: 0 } : { triaged: expired.length, passed: 0, ignored: 0, guard, sent: 0 };
   }
   const words = trimWords(levers);
-  const postingsOf = (list) => list.map(({ row, text, hint }) => ({ url: row.url, company: row.company, title: row.title, location: row.location, payListed: Boolean(parsePay(text ?? '')), text: modelText(text, words), ...(hint ? { hint } : {}) }));
+  const cardText = (card) => `(no job text: score from company, title and location only; LinkedIn Easy Apply card posted ${card.postedAt})`;
+  const bodyOf = ({ row, text, card }) => (card
+    ? { ...card.cells, payListed: false, text: cardText(card), card: true }
+    : { company: row.company, title: row.title, location: row.location, payListed: Boolean(parsePay(text ?? '')), text: modelText(text, words) });
+  const postingsOf = (list) => list.map((f) => ({ url: f.row.url, ...bodyOf(f), ...(f.hint ? { hint: f.hint } : {}) }));
   const brief = readIf(join(root, 'modes', '_brief.md'));
   const twoStep = resolveLever('T2', levers).on;
   const student = studentFromConfig(config);
@@ -796,10 +852,12 @@ async function triageChunk({ chunk, configured, file, config, root, dataDir, pac
   // Two lines for one url may be a line forged from another posting's text: counted with the flagged postings, left untriaged.
   guard.flagged += kept.conflicts.length;
   const scored = twoStep ? await finalScores({ lines: kept.lines, open, call }) : kept.lines;
-  const rowOf = new Map(open.map((f) => [f.row.url, f.row]));
+  const sentOf = new Map(open.map((f) => [f.row.url, f]));
   const lines = applyRiskAfter(scored, pre.riskAfter).map((l) => {
-    const row = rowOf.get(VERDICT_RE.exec(l)?.[2]);
-    return row ? releasedVerdict(l, row) : l;
+    const f = sentOf.get(VERDICT_RE.exec(l)?.[2]);
+    if (!f) return l;
+    const released = releasedVerdict(l, f.row);
+    return f.card ? cardVerdict(released) : released;
   });
   // PASS verdicts are counted after applyRiskAfter turned risky ones into FAIL.
   const passed = lines.filter((l) => VERDICT_RE.exec(l)?.[1] === 'PASS').length;
@@ -1016,7 +1074,7 @@ async function triageToday({ config, configured, file, note, root, dataDir, pack
   const recheck = new Set(rechecks.map((r) => r.url));
   const prefs = prefsFromConfig(config);
   const bank = triageBank(root, dataDir, prefs.score, levelKey(config, prefs));
-  const run = await runChunks({ chunks, note, deadline, now, configured, file, config, root, dataDir, packRoot, today, runner, platform, mayFetch, cache, recheck, levers, bank, source });
+  const run = await runChunks({ chunks, note, deadline, now, configured, file, config, root, dataDir, packRoot, today, runner, platform, mayFetch, cache, recheck, levers, bank, isCard: easyApplyCards(config, now), source });
   const { failure } = run;
   if (failure && failure.chunk === 1) {
     note([failure.kind === 'apply' ? `daily triage ${failureText(failure)}` : `daily triage skipped: ${failureText(failure)}`]);
@@ -1125,4 +1183,4 @@ async function main() {
   return 0;
 }
 
-if (isMain(import.meta.url)) await runCli(main);
+if (isMain(import.meta.url)) runCli(main);

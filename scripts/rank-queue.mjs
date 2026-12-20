@@ -49,6 +49,7 @@ import { keyOfFromConfig, prefsFromConfig } from '../lib/job-prefs.mjs';
 import { normName, parsePay, parseTracker, trackerIndex } from '../lib/shared/job-filters.mjs';
 import { dailyCountLine, likelyGhost, rankJobs } from '../lib/shared/job-rank.mjs';
 import { compScore, locationScore } from '../lib/shared/job-score.mjs';
+import { isFitUnknown } from '../lib/triage-verdict.mjs';
 import { MIN_GROUP, earlyPart, freshnessPart, historyPart, isAggregator, likelihood, networkPart } from '../lib/shared/likelihood.mjs';
 import { holdDecision } from '../lib/shared/outreach-plan.mjs';
 import { reapplyHolds } from '../lib/shared/after-apply.mjs';
@@ -409,7 +410,7 @@ function scoreRow({ row, triage, key, age, state, closesIn }, { weights, marquee
   const tiebreak = tiebreakValue({ closesIn, pay: pay.known ? pay.score : null, location: place.known ? place.score : null });
   // track goes into the fill plan, so the submit check passes --track and budget.mjs runs its other-track check.
   return {
-    url: row.url, company: row.company, title: row.title, location: row.location, triage: triage ?? undefined, fitUnknown: /fit unknown/i.test(String(row.notes.get('reason') ?? '')), likelihood: lh.value, score: weights.triage * lh.value, nudge,
+    url: row.url, company: row.company, title: row.title, location: row.location, triage: triage ?? undefined, fitUnknown: isFitUnknown(triage, row.notes.get('reason')), likelihood: lh.value, score: weights.triage * lh.value, nudge,
     ageDays, reposts, referral, warm,
     anomaly: [...row.notes.values()].some((v) => /\bANOMALY\b/.test(String(v))), whyExtra: why, tiebreak, closesIn, key, applied: appliedBefore.has(key), track: isIntern(row.title) ? 'intern' : 'fulltime', roleType: `${roleFamily(row.title)}-${isIntern(row.title) ? 'intern' : 'fulltime'}`,
   };
