@@ -360,3 +360,11 @@ test('r7 salaryAnswer: an hourly target never fills a unitless salary number fie
   assert.equal(salaryAnswer(comp, { type: 'number', label: 'Desired hourly pay' }), '45');
   assert.equal(salaryAnswer(comp, { type: 'text', label: 'Desired salary' }), '$45/hr', 'a text answer keeps its unit');
 });
+
+test('pickOption takes a longer or shorter option only when it names the same thing', () => {
+  const pick = (value, option) => pickOption(value, [option, 'Zzz']);
+  for (const [value, option] of [['Non-citizen', 'Citizen'], ['Citizen', 'Non-citizen'], ['Example State University', 'Example State University North'], ['Example State University North', 'Example State University'], ['Kansas', 'Arkansas'],
+    ['Virginia', 'West Virginia'], ['Guinea', 'Papua New Guinea'], ['Georgia', 'Georgia (US)'], ['United States', 'United States Minor Outlying Islands'], ['Computer Science', 'Computer Science and Engineering'], ['LinkedIn', 'Job board (not LinkedIn, Indeed)'], ['US', 'Virgin Islands (US)']]) assert.equal(pick(value, option), null, `${value} -> ${option}`);
+  for (const [value, option] of [['Example State University', 'The Example State University'], ["Bachelor's", "Bachelor's Degree"], ['Texas', 'Texas (TX)'], ['TX', 'TX - Texas'], ['Texas (TX)', 'Texas'], ['United States', 'United States of America'], ['United States', 'United States (+1)'], ['+1', 'United States (+1)'],
+    ['United States', 'United States (USA)'], ['Example State University', 'Example State University (ESU)'], ['LinkedIn', 'Job board (e.g. LinkedIn, Indeed)']]) assert.equal(pick(value, option), option, `${value} -> ${option}`);
+});
