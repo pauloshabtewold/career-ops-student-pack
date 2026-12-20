@@ -213,3 +213,10 @@ test('field labels: a note about the form is never the question of a field', () 
   const asked = read('<html><body><form><div><p>Which field of study is required for this role?</p><input type="text" id="t" placeholder="Type here"></div></form></body></html>');
   assert.equal(asked.fields[0].label, 'Which field of study is required for this role?', 'a question that names a required field is still a question');
 });
+
+test('field labels: a question that holds the words of a note is still the question', () => {
+  for (const q of ['Field of study (required)*', 'Security questions (required)*', 'Mandatory field trip availability *', 'Not sure about relocation? Tell us *', 'Required: work permit*']) {
+    const r = read(`<html><body><form><div><p>${q}</p><fieldset><label><input type="radio" name="a" value="Yes">Yes</label><label><input type="radio" name="a" value="No">No</label></fieldset></div></form></body></html>`);
+    assert.deepEqual([labels(r), r.fields[0].required], [[q], true], q);
+  }
+});

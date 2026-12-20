@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { isDialogPlan, isResumePick, mergeDialogStep, questionOf, withoutResumePicks } from '../../lib/dialog-steps.mjs';
+import { fillableNow, isDialogPlan, isResumePick, isSameField, mergeDialogStep, questionOf, withoutResumePicks } from '../../lib/dialog-steps.mjs';
 
 const RESUME = 'robin-sample-harbor.pdf';
 const field = (selector, label, over = {}) => ({ selector, label, type: 'text', ...over });
@@ -92,4 +92,39 @@ test('dialog step: what counts as a dialog plan, a resume pick and the same ques
   assert.equal(isResumePick(plan, { type: 'text', value: RESUME }), false);
   assert.equal(isResumePick({}, { type: 'radio', value: '' }), false);
   assert.equal(questionOf(' Given  name * '), questionOf('given name:'));
+});
+
+test('dialog step: a question this step no longer asks leaves the plan; one of another step stays', () => {
+  const one = merge({ fields: [] }, [field('#a1', 'Port?'), field('#a2', 'Which dock?')]).plan;
+  const two = merge(one, [field('#b1', 'School')]).plan;
+  const again = merge(two, [field('#c1', 'Port?')]);
+  assert.deepEqual([again.plan.fields.map((f) => f.label), again.gone.map((f) => f.label)], [['Port?', 'School'], ['Which dock?']]);
+  const noStep = merge({ fields: [user('#x', 'Badge name', 'Robin')] }, [field('#c1', 'Port?')]);
+  assert.deepEqual([noStep.gone, noStep.plan.fields.length], [[], 2], 'a field no step read yet is kept');
+});
+
+test('dialog step: a field the page names nowhere is the same field after a reopen', () => {
+  const one = merge({ fields: [] }, [field('#a1', '#a1'), field('#a2', 'Nickname')]).plan;
+  one.fields[0] = { ...one.fields[0], value: 'Robin', source: 'user' };
+  assert.deepEqual(boxes(merge(one, [field('#b1', '#b1'), field('#b2', 'Nickname')]).plan), [['#b1', '#b1', 'Robin'], ['#b2', 'Nickname', undefined]]);
+});
+
+test('dialog step: only the fields of the step read last may be filled', () => {
+  const one = merge({ fields: [] }, [field('#a1', 'Port?')]).plan;
+  const two = merge(one, [field('#b1', 'School')]).plan;
+  assert.deepEqual(two.fields.map((f) => fillableNow(two, f)), [false, true]);
+  const bare = merge(two, []).plan;
+  assert.deepEqual(bare.fields.map((f) => fillableNow(bare, f)), [false, false], 'a step with no question');
+  assert.equal(fillableNow({ via: 'easy-apply' }, field('#a', 'A')), true, 'no step read yet');
+  assert.equal(fillableNow({ ...two, via: 'linkedin' }, two.fields[0]), true, 'any other plan fills every field');
+});
+
+test('a planned field and a shown one are the same by selector and question; a file by its selector', () => {
+  const long = `${'We ask every applicant about sailing. '.repeat(20)}`;
+  assert.equal(isSameField(field('#a', 'Port*'), field('#a', 'port')), true);
+  assert.equal(isSameField(field('#a', 'Port'), field('#a', 'Dock')), false);
+  assert.equal(isSameField(field(null, 'Port'), field(null, 'Port')), false, 'no selector');
+  assert.equal(isSameField(field('#a', long.trim().slice(0, 500)), field('#a', long)), true, 'the plan cuts a long label');
+  assert.deepEqual([isSameField(field('#a', '#a'), field('#a', '')), isSameField(field('#a', '#a'), field('#a', 'Dock'))], [true, false]);
+  assert.deepEqual([isSameField({ selector: '#a', label: 'upload x.pdf', kind: 'file' }, field('#a', 'Resume*', { type: 'file' })), isSameField({ selector: '#a', label: 'upload x.pdf', kind: 'file' }, field('#a', 'Resume*'))], [true, false]);
 });

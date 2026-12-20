@@ -337,7 +337,7 @@ test('a dialog step with no field: import-read adds nothing, and record compares
   s.lines.length = 0;
   assert.equal(await s.run(['import-read', '--read', upload, ...s.item]), 0, s.lines.join('\n'));
   assert.match(s.lines.join('\n'), /asks no question/);
-  assert.equal(s.text(), before);
+  assert.deepEqual(s.read().fields, JSON.parse(before).fields);
   const step1 = pageOf(dialog(textBox(['c1', 'Given name*', 'Robin']), 'Next'));
   const file = s.save('p1.json', step1);
   await s.run(['import-read', '--read', file, ...s.item]);
@@ -391,4 +391,72 @@ test('ordinary forms keep their rules: a file name shown as text is the attached
   const plan = { resume: `/x/work/${RESUME}`, fields: [{ selector: '#resume', label: 'Resume', type: 'file', value: `/x/work/${RESUME}` }, { selector: '#n', label: 'Name', type: 'text', value: 'Robin' }] };
   const res = compareRead(plan, { fields: [{ selector: '#resume', label: 'Resume/CV*', type: 'file', files: [RESUME], fromText: true }, { selector: '#n', label: 'Full name*', type: 'text', value: 'Robin' }] }, { tag: TAG });
   assert.deepEqual([statuses(res), res.ok], [['ok', 'ok'], true]);
+});
+
+test('a resume and a letter attached to the dialog\'s own file inputs are ok by their files, and a swap is not', async (t) => {
+  const s = easyApply(t);
+  for (const name of [RESUME, 'letter.pdf']) writeFileSync(join(s.work, name), '%PDF-1.4\n%%EOF\n');
+  writeFileSync(s.planFile, JSON.stringify({ ...s.read(), cover: join(s.work, 'letter.pdf') }));
+  const document = parse(dialog('<div><label for="u1">Resume*</label><input type="file" id="u1"></div><div><label for="u2">Cover letter</label><input type="file" id="u2"></div>'));
+  const attach = (one, two) => { document.getElementById('u1').files = [{ name: one }]; document.getElementById('u2').files = [{ name: two }]; };
+  assert.equal(await s.run(['import-read', '--read', s.save('f0.json', pageOf(document)), ...s.item]), 0, s.lines.join('\n'));
+  assert.equal(s.read().uploads.length, 2);
+  attach(RESUME, 'letter.pdf');
+  const good = await s.record(s.save('f1.json', pageOf(document)));
+  assert.equal(good.code, 0, good.text);
+  attach('letter.pdf', RESUME);
+  const swapped = await s.record(s.save('f2.json', pageOf(document)));
+  assert.equal(swapped.code, 3);
+  assert.match(swapped.text, /\| MISMATCH \|/);
+});
+
+const yesNo = (a, b, label) => `<div><p>${label}</p><fieldset><label><input type="radio" name="n-${a}" id="${a}" value="Yes">Yes</label><label><input type="radio" name="n-${a}" id="${b}" value="No">No</label></fieldset></div>`;
+const PERMIT = 'Do you need a work permit for this harbor?*';
+const EVENINGS = 'Can you work evenings?*';
+
+test('reopened dialog: a later step\'s old id on the other choice of a yes or no question never clicks it', async (t) => {
+  const s = easyApply(t);
+  const steps = (n) => [yesNo(`c${n}`, `c${n + 1}`, PERMIT), yesNo(`c${n + 2}`, `c${n + 3}`, EVENINGS)];
+  for (const [html, label, value] of [[steps(1)[0], PERMIT, 'No'], [steps(1)[1], EVENINGS, 'Yes']]) {
+    const page = pageOf(dialog(html, 'Next'));
+    await s.run(['import-read', '--read', s.save('p.json', page), ...s.item]);
+    await answer(s, page, label, value, 'radio');
+  }
+  // Ids two later: the first question's No now has the id the second question's Yes had, or the other way round.
+  for (const by of [1, 2, 3]) {
+    const document = parse(dialog(steps(by + 1)[0], 'Next'));
+    assert.equal(await s.run(['import-read', '--read', s.save('p.json', pageOf(document)), ...s.item]), 0, s.lines.join('\n'));
+    const { filled } = await fillPage(s, document);
+    assert.deepEqual([filled, [by + 1, by + 2].map((i) => document.getElementById(`c${i}`).checked)], [[PERMIT], [false, true]], `moved by ${by}`);
+  }
+});
+
+test('one question on two steps, the second answered with its second choice, is compared step by step', async (t) => {
+  const s = easyApply(t);
+  const pages = [];
+  for (const [i, [a, value]] of [['c1', 'Yes'], ['c5', 'No']].entries()) {
+    const html = dialog(textBox([`t${i}`, ['Port', 'Dock'][i]]) + yesNo(a, `${a}b`, EVENINGS), i ? 'Submit application' : 'Next');
+    const document = parse(html);
+    const page = pageOf(document);
+    await s.run(['import-read', '--read', s.save('p.json', page), ...s.item]);
+    await answer(s, page, EVENINGS, value, 'radio');
+    document.getElementById(value === 'Yes' ? a : `${a}b`).checked = true;
+    pages.push(s.save(`page${i}.json`, pageOf(document)));
+  }
+  await shownResume(s);
+  assert.equal((await s.record(pages[0], 1)).code, 0);
+  const res = await s.record(pages[1], 2);
+  assert.equal(res.code, 0, res.text);
+});
+
+test('import-read: an ordinary form under a dialog with no question is not taken as a step with nothing to ask', async (t) => {
+  const s = sessionRoot();
+  t.after(s.cleanup);
+  const before = s.text();
+  const read = { ...pageOf(dialog('<p>Fill in from your resume?</p>', 'Upload resume')), url: s.read().url };
+  const file = join(s.root, 'o.json');
+  writeFileSync(file, JSON.stringify(read));
+  assert.equal(await s.run(['import-read', '--read', file, '--batch-id', BATCH, '--item', '1']), 3);
+  assert.match(s.lines.join('\n'), /Close the dialog/);
+  assert.equal(s.text(), before);
 });

@@ -54,7 +54,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { detailValue, readActionLog } from '../lib/action-log.mjs';
-import { RESUME_AS_SHOWN, isDialogPlan, questionOf } from '../lib/dialog-steps.mjs';
+import { RESUME_AS_SHOWN, isDialogPlan, isSameField } from '../lib/dialog-steps.mjs';
 import { UsageError, isMain, parseArgs, runCli } from '../lib/args.mjs';
 import { addFinishYourself, clearFinishYourself, readBatch, setItemShot } from '../lib/batch-file.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
@@ -305,7 +305,7 @@ export function compareRead(plan, read, { tag = null, place = {} } = {}) {
   };
   // The ids of a dialog's fields move when it is opened again (lib/dialog-steps.mjs), so there a selector names a planned
   // field only together with its label.
-  const isAt = (p, f) => p.selector && f.selector === p.selector && (!isDialogPlan(plan) || questionOf(f.label) === questionOf(p.label));
+  const isAt = (p, f) => (isDialogPlan(plan) ? isSameField(p, f) : p.selector && f.selector === p.selector);
   const rows = [...resume.rows];
   // The plan lists a resume choice it holds by code as an upload too, and the resume's own file field always.
   const settled = new Set([...resume.planned, ...resume.used.map((i) => fields[i])].map((f) => f.selector).filter(Boolean));
@@ -319,7 +319,9 @@ export function compareRead(plan, read, { tag = null, place = {} } = {}) {
     let got = null;
     if (kind === 'radio') {
       // The plan names one option of the group; the page's answer is whichever option of that group (by name) is checked.
-      const anchor = fields.find((f) => isAt(p, f)) ?? fields.find((f) => low(f.label) === low(p.label));
+      // One question may stand on two pages of the read: a group an earlier plan field settled is not this one's.
+      const isNamed = (f) => low(f.label) === low(p.label);
+      const anchor = fields.find((f) => isAt(p, f)) ?? fields.find((f, i) => !used.has(i) && isNamed(f)) ?? fields.find(isNamed);
       const members = fields.map((f, i) => [f, i]).filter(([f]) => f === anchor || (anchor?.name && kindOf(f) === 'radio' && f.name === anchor.name));
       for (const [, i] of members) used.add(i);
       got = members.find(([f]) => f.checked)?.[0] ?? (anchor ? { ...anchor, checked: false } : null);

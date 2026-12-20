@@ -89,7 +89,7 @@ import { EXIT_WAIT, renderLetter } from './build-resume.mjs';
 import { canReuseProtected } from '../lib/shared/protected-answer.mjs';
 import { otherPostingForm } from '../lib/shared/form-url.mjs';
 import { savedPageUrl } from './apply-gate.mjs';
-import { isDialogPlan, isResumePick, mergeDialogStep, withoutResumePicks } from '../lib/dialog-steps.mjs';
+import { fillableNow, isDialogPlan, isResumePick, mergeDialogStep, withoutResumePicks } from '../lib/dialog-steps.mjs';
 import { formReadFromPage, pageFillScript, pageReadFormScript } from '../lib/shared/page-read-form.mjs';
 import { assembleSaved } from '../lib/shared/page-capture.mjs';
 import { checkSessionAnswer, markSession, parseSource } from '../lib/shared/session-answer.mjs';
@@ -932,7 +932,7 @@ function pageScript({ paths, flags, positionals, say }) {
 function planFillScript(plan) {
   // A resume confirmed by its file name is never filled: two stored resumes may have that name, and the fill would pick the
   // first one over the student's choice.
-  const fields = (plan.fields ?? []).filter((f) => f.selector && !empty(f.value) && f.key !== SENSITIVE_KEY && !isResumePick(plan, f) && !(Boolean(f.slot) || String(f.kind ?? f.type ?? '').toLowerCase() === 'file' || /^upload\./.test(String(f.key ?? ''))));
+  const fields = (plan.fields ?? []).filter((f) => f.selector && !empty(f.value) && f.key !== SENSITIVE_KEY && !isResumePick(plan, f) && fillableNow(plan, f) && !(Boolean(f.slot) || String(f.kind ?? f.type ?? '').toLowerCase() === 'file' || /^upload\./.test(String(f.key ?? ''))));
   // A saved authorization ("US citizen") is read as its Yes for a dropdown whose options say yes or no at length.
   return pageFillScript(fields.map((f) => ({ ...f, yesNo: authorizationYesNo(f.key, f.value) ?? undefined })));
 }
@@ -1122,6 +1122,15 @@ async function importRead({ paths, flags, say, now }) {
     return EXIT.refused;
   }
   if (!read.fields.length) {
+    if (!planned || !isDialogPlan(planned.plan)) {
+      say('session-fill: a dialog with no question stands over this page, so its form was not read; nothing saved. Close the dialog with the student, then read the form again');
+      return EXIT.refused;
+    }
+    const { plan } = mergeDialogStep(planned.plan, { fields: [], uploads: [] });
+    if (JSON.stringify(plan) !== JSON.stringify(planned.plan)) {
+      backupOnce(planned.file);
+      writePlan(planned.file, plan);
+    }
     say('session-fill: this step of the dialog asks no question, so there is nothing to add to the plan');
     return EXIT.ok;
   }
@@ -1144,18 +1153,18 @@ async function dialogStepIntoPlan({ paths, planned, read, item, at, say }) {
   const answered = merged.added.filter((f) => !f.slot && !empty(f.value)).map((f) => f.label || f.selector);
   const next = {
     ...merged.plan,
-    unknown: [...new Set([...(plan.unknown ?? []), ...got.unknown.filter((l) => labels.has(l))])],
+    unknown: [...new Set([...(plan.unknown ?? []).filter((l) => !merged.gone.some((f) => f.label === l)), ...got.unknown.filter((l) => labels.has(l))])],
     blocked: [...new Set([...(plan.blocked ?? []), ...got.blocked])],
     notes: [...new Set([...(plan.notes ?? []), ...got.notes])],
   };
   const same = (a, b) => JSON.stringify(a ?? []) === JSON.stringify(b ?? []);
-  if (['fields', 'uploads', 'unknown', 'blocked', 'notes'].every((k) => same(next[k], plan[k]))) {
+  if (['fields', 'uploads', 'unknown', 'blocked', 'notes', 'dialogStep'].every((k) => same(next[k], plan[k]))) {
     say(`session-fill: item ${item} (${flat(plan.company)}): the plan already holds every question of this step`);
     return;
   }
   backupOnce(file);
   writePlan(file, markSession(next, answered, at));
-  say(`session-fill: item ${item} (${flat(plan.company)}): added the ${merged.added.length} new field(s) of this step to the plan, ${answered.length} answered by code${merged.moved ? `; ${merged.moved} field(s) the plan held stand at a new place on the page and keep their answers` : ''}; run leftovers for the rest, then page-script`);
+  say(`session-fill: item ${item} (${flat(plan.company)}): added the ${merged.added.length} new field(s) of this step to the plan, ${answered.length} answered by code${merged.moved ? `; ${merged.moved} field(s) the plan held stand at a new place on the page and keep their answers` : ''}${merged.gone.length ? `; ${merged.gone.length} question(s) this step no longer asks left the plan` : ''}; run leftovers for the rest, then page-script`);
 }
 
 // The key a plan field is held by: its selector, else its label.
