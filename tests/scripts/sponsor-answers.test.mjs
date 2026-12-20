@@ -241,8 +241,8 @@ test('answer: a yes or no still reaches a question worded with a neutral word mo
 });
 
 // Records one answer for every open field that asks the same question, and returns the value each field got.
-async function answerAll(labels, value) {
-  const fields = labels.map((label, i) => ({ selector: `#q${i}`, label, type: 'radio', options: ['Yes', 'No'], required: true }));
+async function answerAll(labels, value, type = 'radio') {
+  const fields = labels.map((label, i) => ({ selector: `#q${i}`, label, type, required: true, ...(type === 'radio' ? { options: ['Yes', 'No'] } : {}) }));
   const s = sessionRoot({ plan: (dir) => ({ ...PLAN(dir), fields }) });
   try {
     assert.equal(await s.run(['answer', '--batch-id', BATCH, '--all-items', '--label', labels[0], '--value', value, '--source', 'user']), 0, s.lines.join(' | '));
@@ -368,6 +368,16 @@ test('answer: the sponsorship answer for now or later does not say whether it is
   assert.equal(await run('Are you at least 18 years old?', 'saved:age_18'), 0);
   assert.equal(await run('Are you free to travel?', 'saved:travel'), 0);
   assert.equal(await run('Have you previously worked for Example Robotics?', 'saved:previously_employed', 'No'), 0);
+});
+
+test('a number that is only a note on a text fact or on the 18 question splits nothing', async () => {
+  for (const [label, noted, value] of [['GPA', 'GPA (out of 4.0)', '3.8'], ['Phone number', 'Phone number (10 digits)', '5550100000'], ['Expected graduation date', 'Expected graduation date (e.g. 05/2027)', '05/2027'], ['Years of experience', 'Years of experience (0-10)', '2']]) {
+    assert.deepEqual(await answerAll([label, noted], value, 'text'), [value, value], noted);
+  }
+  assert.deepEqual(await answerAll(['GPA 3.0 or higher', 'GPA 3.5 or higher', 'GPA of at least 3.5'], 'Yes'), ['Yes', undefined, undefined]);
+  const ask = async (label, source, profile) => (await answer({ label, kind: 'radio', options: ['Yes', 'No'], value: 'Yes', source, profile })).code;
+  assert.equal(await ask('Are you at least 18 years old? (If under 18, parental consent is required)', 'saved:age_18', withQuestions({ x: 'y' }, '  age_18: "Yes"\n')), 0);
+  assert.equal(await ask('Is your current GPA 3.0 or higher?', 'saved:questions.is your gpa 3 0 or higher', withQuestions({ 'is your gpa 3 0 or higher': 'Yes' })), 0);
 });
 
 test('answer: a match the student confirmed (a field keyed to a saved question) still takes that saved question', async () => {
