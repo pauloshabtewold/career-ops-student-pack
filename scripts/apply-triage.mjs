@@ -3,7 +3,8 @@
 // Input lines: TRIAGE: PASS|MARGINAL|FAIL|SKIP|EXPIRED|BROWSER | url | X.X[/5] | reason   (extra columns tolerated)
 // PASS and MARGINAL stay in Pending with triage= and reason=, and a trailing 'missing: a / b / c' in the reason becomes a
 // missing= note. FAIL, SKIP and EXPIRED go to Skipped. BROWSER moves
-// the row to Flagged because the JD must be read in the browser. EXPIRED and BROWSER also act on Flagged rows;
+// the row to Flagged because the JD must be read in the browser (its score, when above 0, becomes triage= and a trailing
+// missing: segment missing=, as for PASS). EXPIRED and BROWSER also act on Flagged rows;
 // dead is dead wherever the row sits.
 // When one verdict key names two or more open rows (Pending and Flagged) the verdict cannot say which row it scored, so
 // it is refused, every row it names stays as it is and the refusal line names them (port of the personal rule, DIF-061).
@@ -51,6 +52,9 @@ const intoFlagged = (row, notes, today) => moved(row, [...notes, ...(row.notes.h
 function browserRow(row, v, inFlagged, acc) {
   if (Number(v.score) > 0) row.notes.set('triage', v.score);
   row.notes.set('reason', v.reason);
+  // A scored Easy Apply card carries its unbacked requirements to the batch page, as a PASS row does.
+  if (v.missing) row.notes.set('missing', v.missing);
+  else row.notes.delete('missing');
   if (inFlagged) {
     row.notes.set('flag', 'browser-jd');
     return [formatRow(row)];

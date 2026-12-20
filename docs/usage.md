@@ -203,7 +203,7 @@ Codex: file upload through the Codex Chrome plugin is not verified yet; when an 
 
 ## Easy Apply filler (off by default)
 
-The fast lane can fill LinkedIn Easy Apply forms in your own Chrome (`fast_lane.easy_apply: on`, "turn on easy apply filling"). Filling Easy Apply with an agent is against LinkedIn's terms and can get your LinkedIn account restricted, so it is off by default and picks nothing until the LinkedIn risk notice is acknowledged. It fills at most 5 a day by default (`fast_lane.easy_apply_per_day`, at most 12), at a fixed 5 minutes apart (`easy_apply_gap_s`), inside the daily submit cap. You click Submit application yourself on every one; see `modes/fast-lane.md`.
+The fast lane can fill LinkedIn Easy Apply forms in your own Chrome (`fast_lane.easy_apply: on`, "turn on easy apply filling"). Filling Easy Apply with an agent is against LinkedIn's terms and can get your LinkedIn account restricted, so it is off by default and picks nothing until the LinkedIn risk notice is acknowledged. It fills at most 5 a day by default (`fast_lane.easy_apply_per_day`, at most 12), at a fixed 5 minutes apart (`easy_apply_gap_s`), inside the daily submit cap. While it is on, daily triage scores each Easy Apply card of the last 24 hours from its company, title and location, and each scored card counts against your triage budget. You click Submit application yourself on every one; see `modes/fast-lane.md`.
 
 ## Fresh-context review, the research cache and the usage cap
 
