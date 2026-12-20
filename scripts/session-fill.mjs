@@ -42,7 +42,11 @@
 //   answer for one question; rule saves a general answer for a category, only after the student said yes to it (--yes).
 //   letter writes a missing cover letter through cover.mjs, resume names the upload First_Last_resume.pdf, draft writes
 //   the why-us and open answers through fill-plan's drafting and checks.
-//        session-fill.mjs read-script [--batch-id ID --item N] | import-read --read FILE (--url URL | --batch-id ID --item N) [--yes]
+//        session-fill.mjs read-script [--batch-id ID --item N] | import-read --read FILE (--url URL | --batch-id ID --item N [--page P [--again]]) [--yes]
+//        session-fill.mjs upload-hook --batch-id ID --item N | upload-hook --remove
+//   upload-hook prints the page script for an application dialog that shows no file input: it clicks the dialog's one
+//   "Upload resume" button and catches the file input that makes, tagged for this item, so file_upload can fill it
+//   (lib/upload-hook.mjs); --remove prints the script that undoes it once the step is recorded.
 //        session-fill.mjs page-script <batchId> <item> | change <batchId> <item> --label Q --value V [--save exact | --save rule --category C --yes | --save handle --category C --yes]
 //   page-script prints the code-first in-page fill of the plan's values (text, textarea, select, radio, checkbox, and an
 //   ARIA combobox or listbox picker, which is clicked only on an option equal to the plan value; the only other click is
@@ -75,6 +79,7 @@ import { cleanJobText } from '../lib/posting-guard.mjs';
 import { isOn, readOverrides } from '../lib/levers.mjs';
 import { ProfileAnswerError, ProfileParseError, isSensitive, learn, learnHandling, learnRule, matchQuestion, mergeProfileAnswers, normalize, readProfileAnswers, valueAt } from '../lib/profile-answers.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
+import { uploadHookScript, uploadRemoveScript, uploadTag } from '../lib/upload-hook.mjs';
 import { writeAtomic } from '../lib/tsv.mjs';
 import * as answerRules from '../lib/shared/answer-rules.mjs';
 import { commonPhrases } from '../lib/shared/application-writing.mjs';
@@ -84,6 +89,7 @@ import { EXIT_WAIT, renderLetter } from './build-resume.mjs';
 import { canReuseProtected } from '../lib/shared/protected-answer.mjs';
 import { otherPostingForm } from '../lib/shared/form-url.mjs';
 import { savedPageUrl } from './apply-gate.mjs';
+import { fillableNow, isDialogPlan, isResumePick, mergeDialogStep, withoutResumePicks } from '../lib/dialog-steps.mjs';
 import { formReadFromPage, pageFillScript, pageReadFormScript } from '../lib/shared/page-read-form.mjs';
 import { assembleSaved } from '../lib/shared/page-capture.mjs';
 import { checkSessionAnswer, markSession, parseSource } from '../lib/shared/session-answer.mjs';
@@ -460,6 +466,11 @@ function afterUserAnswer({ paths, deps, say }, field, value, plan, asked = []) {
   const eeo = eeoOf(field);
   if (eeo || isProtectedQuestion(field.label) || isSensitive({ label: field.label, name: field.name, type: field.type })) {
     say('session-fill: next: form only: a protected or sensitive answer is not saved automatically; save a protected one only if the student asks');
+    return null;
+  }
+  // The label of a resume choice is a file name, so a saved answer would answer no later question.
+  if (plan.resume && flat(value) === basename(plan.resume)) {
+    say('session-fill: next: this-only: this application only; it confirms the resume of this form');
     return null;
   }
   const decide = saveDecisionOf(deps);
@@ -919,7 +930,9 @@ function pageScript({ paths, flags, positionals, say }) {
 }
 
 function planFillScript(plan) {
-  const fields = (plan.fields ?? []).filter((f) => f.selector && !empty(f.value) && f.key !== SENSITIVE_KEY && !(Boolean(f.slot) || String(f.kind ?? f.type ?? '').toLowerCase() === 'file' || /^upload\./.test(String(f.key ?? ''))));
+  // A resume confirmed by its file name is never filled: two stored resumes may have that name, and the fill would pick the
+  // first one over the student's choice.
+  const fields = (plan.fields ?? []).filter((f) => f.selector && !empty(f.value) && f.key !== SENSITIVE_KEY && !isResumePick(plan, f) && fillableNow(plan, f) && !(Boolean(f.slot) || String(f.kind ?? f.type ?? '').toLowerCase() === 'file' || /^upload\./.test(String(f.key ?? ''))));
   // A saved authorization ("US citizen") is read as its Yes for a dropdown whose options say yes or no at length.
   return pageFillScript(fields.map((f) => ({ ...f, yesNo: authorizationYesNo(f.key, f.value) ?? undefined })));
 }
@@ -1053,6 +1066,28 @@ function readScript({ paths, flags, say }) {
   return EXIT.ok;
 }
 
+// The page scripts of a resume upload in a dialog with no file input (lib/upload-hook.mjs).
+function uploadHook({ paths, flags, say }) {
+  if (flags.remove) {
+    say(uploadRemoveScript());
+    return EXIT.ok;
+  }
+  if (!flags.batchId || !Number.isInteger(flags.item)) throw new UsageError('upload-hook needs --batch-id ID --item N, or --remove');
+  const got = loadItem(paths, flags.batchId, flags.item);
+  if (!got) {
+    say(`session-fill: no plan for item ${flags.item} of ${flags.batchId}`);
+    return EXIT.missing;
+  }
+  // A new upload is a new choice, so an earlier confirmation of the resume no longer stands for it.
+  const unconfirmed = withoutResumePicks(got.plan);
+  if (unconfirmed !== got.plan) {
+    backupOnce(got.file);
+    writePlan(got.file, unconfirmed);
+  }
+  say(uploadHookScript(uploadTag(flags.batchId, flags.item)));
+  return EXIT.ok;
+}
+
 // Saves a page read (the read script's JSON, saved to --read FILE) as the form read of a posting, where fill-plan looks
 // for it: under --url, else under the plan URL of --batch-id/--item. Only the form's shape is kept (formReadFromPage);
 // nothing the page held is saved. A read that does not parse writes nothing (exit 2).
@@ -1061,6 +1096,9 @@ async function importRead({ paths, flags, say, now }) {
   const planned = !flags.url && flags.batchId && Number.isInteger(flags.item) ? loadItem(paths, flags.batchId, flags.item) : null;
   const url = flags.url ?? planned?.plan?.url;
   if (!url) throw new UsageError('import-read needs --url URL, or --batch-id ID --item N of a plan');
+  // Two steps of a dialog may ask the very same questions, so only the number says which step a read is.
+  const isDialog = Boolean(planned) && isDialogPlan(planned.plan);
+  if (isDialog && !(flags.page >= 1)) throw new UsageError("import-read needs --page P for an Easy Apply item: the number of the dialog step that was read, 1 for the first, the same one apply-gate.mjs record takes");
   let doc;
   try {
     doc = JSON.parse(readFileSync(flags.read, 'utf8'));
@@ -1086,12 +1124,55 @@ async function importRead({ paths, flags, say, now }) {
     say(`session-fill: the read is from ${read.url}, which names none of the job ids of ${url}: it looks like another posting's form on the same site, so nothing was saved. Read the tab of this posting's form; only if the student confirms ${read.url} is this posting's form, rerun with --yes`);
     return EXIT.refused;
   }
+  if (!read.fields.length) {
+    if (!isDialog) {
+      say('session-fill: a dialog with no question stands over this page, so its form was not read; nothing saved. Close the dialog with the student, then read the form again');
+      return EXIT.refused;
+    }
+    const { plan, away } = mergeDialogStep(planned.plan, { fields: [], uploads: [] }, flags.page, { again: flags.again, last: read.submit });
+    if (JSON.stringify(plan) !== JSON.stringify(planned.plan)) {
+      backupOnce(planned.file);
+      writePlan(planned.file, plan);
+    }
+    say(`session-fill: this step of the dialog asks no question, so there is nothing to add to the plan${setAside(away)}`);
+    return EXIT.ok;
+  }
   const file = formFieldsFile(join(paths.dataDir, FIELDS_DIR), url);
   writeAtomic(file, `${JSON.stringify({ ats: atsOf(read.url || url), url, ...(read.url && read.url !== url ? { pageUrl: read.url } : {}), form: read.form, submit: read.submit, ...(read.submitText ? { submitText: read.submitText } : {}), fields: read.fields }, null, 2)}\n`);
   say(`session-fill: saved the page read of ${read.fields.length} field(s) as the form read of ${url}${read.submit ? '' : ' (no submit button found)'}; fill-plan builds the plan's fields from it; a plan already in a batch is filled in the session from the page (session-fill.mjs answer)`);
-  if (planned && !(planned.plan.fields ?? []).length && read.fields.length) await fieldsIntoPlan({ paths, planned, read, item: flags.item, at: now(), say });
-  else if (planned && read.fields.length) await laterPageIntoPlan({ paths, planned, read, item: flags.item, at: now(), say });
+  if (isDialog) await dialogStepIntoPlan({ paths, planned, read, item: flags.item, flags, at: now(), say });
+  else if (planned && !(planned.plan.fields ?? []).length) await fieldsIntoPlan({ paths, planned, read, item: flags.item, at: now(), say });
+  else if (planned) await laterPageIntoPlan({ paths, planned, read, item: flags.item, at: now(), say });
   return EXIT.ok;
+}
+
+const labelsOf = (fields) => fields.map((f) => JSON.stringify(flat(f.label) || '(unlabelled field)')).join(', ');
+const setAside = (away) => (away.length ? `; this step does not show ${labelsOf(away)} now, so the answer is set aside: when the question appears, run import-read on that step with --again and it gets its answer back` : '');
+const askFor = (ask, again) => (ask.length ? `; ask the student for ${labelsOf(ask)}: the same question has an answer from another step or an earlier entry, or stands more than once here, so no earlier or saved answer was used${again ? '' : '. Only when this is the same form as before (the dialog was closed, the page reloaded or you went Back) run import-read again now with --again, before any new answer, and its answers come back'}` : '');
+
+// One step of an application dialog read into its plan (lib/dialog-steps.mjs): new questions are added and answered by code,
+// and the ones the plan holds keep their answers where the step shows them now.
+async function dialogStepIntoPlan({ paths, planned, read, item, flags, at, say }) {
+  const { file, plan } = planned;
+  const got = await planFieldsFromRead({ paths, plan, read });
+  const merged = mergeDialogStep(plan, got, flags.page, { again: flags.again, last: read.submit });
+  const labels = new Set(merged.added.map((f) => f.label).filter(Boolean));
+  const answered = merged.added.filter((f) => !f.slot && !empty(f.value)).map((f) => f.label || f.selector);
+  const left = new Set((plan.fields ?? []).map((f) => f.label).filter((l) => !merged.plan.fields.some((f) => f.label === l)));
+  const next = {
+    ...merged.plan,
+    unknown: [...new Set([...(plan.unknown ?? []).filter((l) => !left.has(l)), ...got.unknown.filter((l) => labels.has(l))])],
+    blocked: [...new Set([...(plan.blocked ?? []), ...got.blocked])],
+    notes: [...new Set([...(plan.notes ?? []), ...got.notes])],
+  };
+  const same = (a, b) => JSON.stringify(a ?? []) === JSON.stringify(b ?? []);
+  if (['fields', 'uploads', 'away', 'unknown', 'blocked', 'notes', 'dialogStep'].every((k) => same(next[k], plan[k]))) {
+    say(`session-fill: item ${item} (${flat(plan.company)}): the plan already holds every question of this step${askFor(merged.ask, flags.again)}`);
+    return;
+  }
+  backupOnce(file);
+  writePlan(file, markSession(next, answered, at));
+  say(`session-fill: item ${item} (${flat(plan.company)}): added the ${merged.added.length} new field(s) of this step to the plan, ${answered.length} answered by code${merged.moved.length ? `; ${labelsOf(merged.moved)} stand at a new place on the page and keep their answers (when this is a blank form for a further entry they are wrong: run import-read again without --again)` : ''}${setAside(merged.away.filter((f) => !f.earlier))}${askFor(merged.ask, flags.again)}; run leftovers for the rest, then page-script`);
 }
 
 // The key a plan field is held by: its selector, else its label.
@@ -1139,8 +1220,8 @@ async function fieldsIntoPlan({ paths, planned, read, item, at, say }) {
   say(`session-fill: item ${item} (${flat(plan.company)}): the plan now holds the ${got.fields.length} field(s) of this read, ${answered.length} answered by code; run letter for a cover slot, draft for why-us boxes, then page-script`);
 }
 
-export const HANDLERS = { leftovers, 'saved-answers': savedAnswers, answer: (ctx) => (ctx.flags.allItems ? answerAllItems(ctx) : answerItem(ctx)), save: saveAnswer, rule: saveRule, handle: saveHandling, rules: listRules, letter, resume, draft, 'read-script': readScript, 'import-read': importRead, 'page-script': pageScript, 'fill-summary': fillSummary, change: changeAnswer };
-export const FLAGS = { how: 'string', 'batch-id': 'string', item: 'int', field: 'string', value: 'string', source: 'string', label: 'string', kind: 'string', question: 'string', url: 'string', yes: 'boolean', read: 'string', save: 'string', category: 'string', input: 'string', merged: 'boolean', 'all-items': 'boolean' };
+export const HANDLERS = { leftovers, 'saved-answers': savedAnswers, answer: (ctx) => (ctx.flags.allItems ? answerAllItems(ctx) : answerItem(ctx)), save: saveAnswer, rule: saveRule, handle: saveHandling, rules: listRules, letter, resume, draft, 'read-script': readScript, 'upload-hook': uploadHook, 'import-read': importRead, 'page-script': pageScript, 'fill-summary': fillSummary, change: changeAnswer };
+export const FLAGS = { how: 'string', 'batch-id': 'string', item: 'int', field: 'string', value: 'string', source: 'string', label: 'string', kind: 'string', question: 'string', url: 'string', yes: 'boolean', read: 'string', save: 'string', category: 'string', input: 'string', merged: 'boolean', 'all-items': 'boolean', remove: 'boolean', page: 'int', again: 'boolean' };
 
 const INPUT_KEYS = ['label', 'question', 'value', 'field', 'how'];
 const INPUT_COMMANDS = ['answer', 'save', 'rule', 'handle', 'change'];

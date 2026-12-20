@@ -1,0 +1,24 @@
+<!-- Synthetic fixture: an application in a modal with no form element. The page around it has its own search box, a
+     language select and an Easy Apply button. Invented names and wording. -->
+<html><body>
+<main>
+ <div><input type="text" id="site-search" placeholder="Search jobs"></div>
+ <select id="site-language" aria-label="Page language"><option value="en" selected>English</option><option value="fr">French</option></select>
+ <h1>Harbor Data Intern</h1>
+ <button type="button" id="open-apply"><span>Easy Apply</span></button>
+</main>
+<dialog open aria-labelledby="dlg-title" id="dlg">
+ <header><h2 id="dlg-title">Apply to Northwind Harbor Labs</h2></header>
+ <section>
+  <h3>Contact</h3>
+  <div><label for="f-given">Given name*</label><input type="text" id="f-given" value="Robin"></div>
+  <div><label for="f-family">Family name*</label><input type="text" id="f-family" value="Sample"></div>
+  <div><h4>Phone</h4><p>We only call about this role.</p><input type="text" id="f-phone" placeholder="Phone number"></div>
+  <div>
+   <p>City you live in*</p>
+   <div><div><input type="text" role="combobox" aria-expanded="false" id="f-city" placeholder="Start typing a city" aria-label="Start typing a city"></div></div>
+  </div>
+ </section>
+ <footer><button type="button" aria-label="Continue to next step"><span>Next</span></button></footer>
+</dialog>
+</body></html>

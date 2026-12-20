@@ -1,0 +1,25 @@
+<!-- Synthetic fixture: the questions step of an application modal. Each radio has an empty label element, repeats the
+     question in its aria-label, and shows its option in a paragraph beside it; the question is a paragraph before the
+     fieldset. Invented names and wording. -->
+<html><body>
+<main><div><input type="text" id="site-search" placeholder="Search jobs"></div><button type="button"><span>Easy Apply</span></button></main>
+<dialog open aria-labelledby="dlg-title" id="dlg">
+ <header><h2 id="dlg-title">Apply to Northwind Harbor Labs</h2></header>
+ <section>
+  <div>
+   <p>Can you work evenings at the harbor site?*</p>
+   <fieldset>
+    <div><div><input type="radio" name="q1" id="q1-a" value="on" aria-label="Can you work evenings at the harbor site?"><label for="q1-a"></label></div><p>Yes</p></div>
+    <div><div><input type="radio" name="q1" id="q1-b" value="on" aria-label="Can you work evenings at the harbor site?"><label for="q1-b"></label></div><p>No</p></div>
+   </fieldset>
+   <p>Do you hold a forklift permit?*</p>
+   <fieldset>
+    <div><div><input type="radio" name="q2" id="q2-a" value="on" aria-label="Do you hold a forklift permit?"><label for="q2-a"></label></div><p>Yes</p></div>
+    <div><div><input type="radio" name="q2" id="q2-b" value="on" aria-label="Do you hold a forklift permit?" checked><label for="q2-b"></label></div><p>No</p></div>
+   </fieldset>
+   <div><label for="q3">Which shift suits you best?*</label><select id="q3"><option value="">Select an option</option><option value="d">Day</option><option value="n">Night</option></select></div>
+  </div>
+ </section>
+ <footer><button type="button"><span>Back</span></button><button type="button"><span>Review</span></button></footer>
+</dialog>
+</body></html>
