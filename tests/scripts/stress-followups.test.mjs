@@ -210,12 +210,15 @@ test('years: a company line stays a blurb with no heading, or under any other on
 
 test('years: any heading ends the requirements section, whatever its wording or case; an item keeps it open', () => {
   const ITEMS = "Currently pursuing a bachelor's degree in Computer Science or a related field\nFamiliar with Python and SQL";
-  for (const heading of ['Nice to haves', 'Additional qualifications', 'Good to have', 'Great to have', 'Plus points', 'What sets you apart', 'What will set you apart', 'Ways to stand out from the crowd', 'Extra credit', 'Even better if you have', 'Optional skills', 'Desirable skills', 'Additional skills', 'Not required but helpful', 'Strong candidates may also have', 'Experience with any of these is a plus', 'More about us', 'A little about us', 'Employee benefits', 'Total rewards', 'Meet the team', 'Additional information', 'Acme is an equal opportunity employer']) {
+  for (const heading of ['Nice to haves', 'Additional qualifications', 'Good to have', 'Good-to-have skills', 'Great to have', 'Experience with any of the following would be nice', 'Plus points', 'What sets you apart', 'What will set you apart', 'Ways to stand out from the crowd', 'Extra credit', 'Even better if you have', 'Optional skills', 'Desirable skills', 'Additional skills', 'Not required but helpful', 'Strong candidates may also have', 'Experience with any of these is a plus', 'More about us', 'A little about us', 'Employee benefits', 'Total rewards', 'Meet the team', 'Additional information', 'Acme is an equal opportunity employer']) {
     assert.equal(requiredYears(`Requirements\n${ITEMS}\n${heading}\n3+ years with React or Vue`), 0, heading);
   }
   for (const item of [ITEMS, 'Pursuing a BS in Computer Science', 'Excellent written and verbal communication skills', 'Ability to work in a team', 'Hands-on experience with cloud tools', '- Nice handwriting', '']) {
     assert.equal(requiredYears(`Requirements\n${item}\n6+ years in analytics`), 6, item);
   }
+  const started = Date.now();
+  for (const run of [' ', '_', ':']) requiredYears(`Requirements\nA${run.repeat(60000)}b`);
+  assert.ok(Date.now() - started < 2000, 'one long line stays fast');
 });
 
 const JOB = 'https://www.linkedin.com/jobs/view/4400000001/';
