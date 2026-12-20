@@ -131,6 +131,8 @@ const STATUS_ELSEWHERE = [
   'Are you on a student visa (e.g., F-1)?',
   'Are you authorized to work (citizen, green card holder, etc.)?',
   'Do you have a green card or other work authorization?',
+  'Do you hold a green card or Stamp 1G?',
+  'Do you hold a green card or P.R.?',
   'Do you need an H-1B to work in the country where this job is located?',
   'Do you need an H-1B to work in this country?',
   'Do you need an H-1B to work at this location?',
