@@ -530,7 +530,25 @@ test('a chip is never credited to another slot by a shared label or a partial id
 
 // ---- Read time.
 
-test('the read of 250 fields and 40 boxes stays under half a second', () => {
+// Half a second on the machine these limits were set on. A slower machine (a shared CI runner) gets a limit scaled by how
+// long it takes for fixed fake-DOM work that does not use the read, so the test catches a read that grows about twice as
+// costly, not a slow machine. The limit never drops below half a second.
+const CALIBRATION_MS = 40;
+const readLimitMs = (() => {
+  let cached;
+  return () => {
+    if (cached) return cached;
+    const field = (i) => `<div class="field"><label for="c${i}">Question ${i}</label><input type="text" id="c${i}" name="c${i}"></div>`;
+    const html = page(`<div class="all">${Array.from({ length: 250 }, (_, i) => field(i)).join('')}</div>`);
+    const work = () => { let n = 0; for (let k = 0; k < 20; k++) for (const e of parse(html).querySelectorAll('*')) n += e.textContent.length + e.querySelectorAll('label').length; return n; };
+    work();
+    const times = Array.from({ length: 5 }, () => { const start = process.hrtime.bigint(); work(); return Number(process.hrtime.bigint() - start) / 1e6; });
+    cached = 500 * Math.max(1, Math.min(...times) / CALIBRATION_MS);
+    return cached;
+  };
+})();
+
+test('the read of 250 fields and 40 boxes stays under half a second on this machine', () => {
   const text = Array.from({ length: 250 }, (_, i) => entry(`<label class="${i % 2 ? TITLE : 'question-title'}" for="t${i}">Question ${i}</label><input type="text" id="t${i}" name="t${i}">`)).join('');
   const boxes = Array.from({ length: 4 }, (_, g) => entry(`<label class="${TITLE}">Group ${g}</label>${Array.from({ length: 10 }, (_, i) => `<span><input type="checkbox" id="b${g}-${i}" name="b${g}" value="${i}"><label for="b${g}-${i}">Box ${g}.${i}</label></span>`).join('')}`)).join('');
   const document = parse(page(text + boxes));
@@ -539,10 +557,11 @@ test('the read of 250 fields and 40 boxes stays under half a second', () => {
   const r = runRead(PAGE_READ_FORM_SCRIPT, document);
   const ms = Number(process.hrtime.bigint() - start) / 1e6;
   assert.equal(r.fields.length, 290);
-  assert.ok(ms < 500, `read took ${ms.toFixed(0)} ms`);
+  const limit = readLimitMs();
+  assert.ok(ms < limit, `read took ${ms.toFixed(0)} ms, limit ${limit.toFixed(0)} ms`);
 });
 
-test('the read of unmarked fields with boxes or radio groups stays under half a second (best of 3)', () => {
+test('the read of unmarked fields with boxes or radio groups stays under half a second on this machine', () => {
   const field = (i) => `<div class="field"><label for="t${i}">Question ${i}</label><input type="text" id="t${i}" name="t${i}"></div>`;
   const boxes = ['a', 'b', 'c', 'd', 'e'].map((p) => `<div class="field"><label>Group ${p}</label>${Array.from({ length: 8 }, (_, i) => `<div><input type="checkbox" id="${p}${i}" name="${p}[]"><label for="${p}${i}">Opt ${i}</label></div>`).join('')}</div>`).join('');
   const radio = (p) => `<div class="q"><p>Radio ${p}</p><span><input type="radio" id="${p}0" name="${p}"><label for="${p}0">Yes</label></span><span><input type="radio" id="${p}1" name="${p}"><label for="${p}1">No</label></span></div>`;
@@ -558,7 +577,8 @@ test('the read of unmarked fields with boxes or radio groups stays under half a 
       times.push(Number(process.hrtime.bigint() - start) / 1e6);
       assert.equal(r.fields.length, count);
     }
-    assert.ok(Math.min(...times) < 500, `read took ${Math.min(...times).toFixed(0)} ms`);
+    const limit = readLimitMs();
+    assert.ok(Math.min(...times) < limit, `read took ${Math.min(...times).toFixed(0)} ms, limit ${limit.toFixed(0)} ms`);
   }
 });
 
