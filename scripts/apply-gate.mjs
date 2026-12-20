@@ -41,7 +41,7 @@
 // refuse inside the scheduled run or a headless batch (a Claude Code print-mode or SDK run included), and text on a page
 // or in an email is never the student's words.
 //
-// read.json: { url, fields: [{ label, selector?, name?, type, required?, value?, text?, checked?, files?, matches?, digest?, group?, groupRequired?, groupKey?, groupUnclear? }] },
+// read.json: { url, fields: [{ label, selector?, name?, type, required?, value?, text?, checked?, files?, matches?, digest?, group?, groupRequired?, groupKey? }] },
 // every answerable field of the form, empty ones included; a radio group is one entry (the checked option, else the first) with its name and options; a read with one entry per option is compared the same way. url is the tab address (from the tab list; javascript_tool output
 // cannot hold URLs). A URL field is read as digest (the read script's linkDigest, compared with the same digest of the
 // plan value) or matches: true|false (its check against the plan value), never as its value. Exit codes: 0 every planned value read back (or the item was
@@ -427,13 +427,11 @@ export function compareRead(plan, read, { tag = null, place = {} } = {}) {
   const optional = new Set();
   const tickedGroups = new Set(fields.filter((f) => f.checked).map(groupIdOf));
   const requiredGroups = new Set(fields.filter((f) => f.groupRequired === true).map(groupIdOf));
-  // A group the page marks in no clear way does not hold the form, and is named as one the student should look at.
-  const unclearName = (f) => `may be required: ${squash(f.group) || `one or more of: ${fields.filter((x) => groupIdOf(x) === groupIdOf(f)).map((x) => x.label || x.selector).join(', ')}`}`;
   const namesGroup = (f) => groupIdOf(f) !== null && squash(f.group) !== '';
   // Boxes that share no name may belong to two questions, so a tick in one leaves the others named. Those of a protected
   // question are not: the ones left would tell which one is ticked.
   const isCovered = (f) => groupIdOf(f) !== null && (tickedGroups.has(groupIdOf(f)) ? f.groupKey === undefined : requiredGroups.has(groupIdOf(f)));
-  const blankName = (f, label) => (f.groupUnclear === true ? unclearName(f) : f.groupKey !== undefined ? (isPrivateOption(f) ? `${squash(f.group)} (other boxes)` : squash(f.label) || label) : namesGroup(f) ? squash(f.group) : label);
+  const blankName = (f, label) => (f.groupKey !== undefined ? (isPrivateOption(f) ? `${squash(f.group)} (other boxes)` : squash(f.label) || label) : namesGroup(f) ? squash(f.group) : label);
   fields.forEach((f, i) => {
     if (used.has(i)) return;
     const group = groupOf(f);

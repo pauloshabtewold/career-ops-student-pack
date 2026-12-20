@@ -312,7 +312,7 @@ test('checkbox groups, a cut list and a link digest read the same in a real brow
 // Required groups whose question is plain text, whose boxes share no name or are ARIA boxes, and an optional group after
 // them: the same page and expectations in the fake DOM and in a real browser.
 const PLAIN_GROUPS_PAGE = `<!doctype html><html><body><form id="f"><label>Phone *</label><input id="ph" type="text" value="555-0100">
-<div>Which days can you work? <b>*</b><br><label><input type="checkbox" id="d0" name="days"> Monday</label> <label><input type="checkbox" id="d1" name="days"> Tuesday</label></div>
+<div>Which days can you work? <b>*</b><br><label><input type="checkbox" id="d0" name="mon"> Monday</label> <label><input type="checkbox" id="d1" name="tue"> Tuesday</label></div>
 <h4>Which shifts suit you? * (select all that apply)</h4><input type="checkbox" id="s0" name="early"><label for="s0">Early</label><input type="checkbox" id="s1" name="late"><label for="s1">Late</label>
 <p>Which tools do you know? *</p><div role="checkbox" aria-checked="false" tabindex="0" id="t0">Drill</div><div role="checkbox" aria-checked="false" tabindex="0" id="t1">Saw</div>
 <h4>Hobbies</h4><div><input type="checkbox" id="h0" name="hobby"><label for="h0">Chess</label><input type="checkbox" id="h1" name="hobby"><label for="h1">Rowing</label></div>

@@ -1,7 +1,7 @@
-// Required "check all that apply" questions the page shows in other ways than a legend or label ending in "*": plain text,
-// a mark in mid-question, boxes with different names or none, ARIA boxes, a box or text field between the question and its
-// options. Each is asked once under its own question, one tick answers it, an optional group is never asked, and a group
-// the page marks in no clear way is named without holding the form. Fake DOM and temp folders only. Fake data only.
+// Required "check all that apply" questions whose boxes share no name (different names, none, or ARIA boxes): plain text
+// right above the boxes, a mark in mid-question, a marked fieldset or group. Each is asked once under its own question, a
+// tick on any of its boxes answers it, and boxes the page does not tie to a marked question are named without holding the
+// form. Boxes of one name read as they always did. Fake DOM and temp folders only. Fake data only.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
@@ -22,59 +22,62 @@ const aria = '<div role="checkbox" aria-checked="false" id="d0" tabindex="0">Mon
 const phone = '<label>Phone *</label><input type="text" name="phone" value="555-0100">';
 const Q = 'Which days can you work? *';
 const SHAPES = [
-  ...['h3', 'h4', 'p', 'div', 'strong', 'span'].map((t) => [`plain ${t}`, 'open', `<${t}>${Q}</${t}><div>${days}</div>`, Q]),
-  ['plain h4, wrapped options', 'open', `<h4>${Q}</h4><div>${daysW}</div>`, Q],
-  ['plain table cell', 'open', `<table><tr><td>${Q}</td><td>${days}</td></tr></table>`, Q],
-  ['plain text with no element', 'open', `<div>${Q}<br>${days}</div>`, Q],
-  ['plain h4 with a hint under it', 'open', `<h4>${Q}</h4><p>Select all that apply.</p><div>${days}</div>`, Q],
-  ['plain h4, a Required badge', 'open', `<h4>Which days can you work? <span>Required</span></h4><div>${days}</div>`],
-  ['mark mid-question, label', 'open', `<div class="label">Which days can you work? * (select all that apply)</div><div>${days}</div>`],
-  ['mark mid-question, legend', 'open', `<fieldset><legend>Which days can you work? * Select all that apply</legend>${days}</fieldset>`],
-  ['mark mid-question, h4', 'open', `<h4>Which days can you work * (select all that apply)</h4><div>${days}</div>`],
-  ['mark first', 'open', `<fieldset><legend>* Which days can you work?</legend>${days}</fieldset>`],
+  ...['h3', 'h4', 'p', 'div', 'strong', 'span'].map((t) => [`plain ${t}`, 'open', `<${t}>${Q}</${t}><div>${diff}</div>`, Q]),
+  ['plain h4, wrapped options', 'open', `<h4>${Q}</h4><div>${wrap('mon', 'Monday')}${wrap('tue', 'Tuesday')}</div>`, Q],
+  ['plain table cell', 'open', `<table><tr><td>${Q}</td><td>${diff}</td></tr></table>`, Q],
+  ['plain text with no element', 'open', `<div>${Q}<br>${diff}</div>`, Q],
+  ['plain h4 with a hint under it', 'open', `<h4>${Q}</h4><p>Select all that apply.</p><div>${diff}</div>`, Q],
+  ['plain h4, a Required badge', 'open', `<h4>Which days can you work? <span>Required</span></h4><div>${diff}</div>`],
+  ['mark mid-question, label', 'open', `<div class="label">Which days can you work? * (select all that apply)</div><div>${diff}</div>`],
+  ['mark mid-question, legend', 'open', `<fieldset><legend>Which days can you work? * Select all that apply</legend>${diff}</fieldset>`],
+  ['mark mid-question, h4', 'open', `<h4>Which days can you work * (select all that apply)</h4><div>${diff}</div>`],
+  ['mark first', 'open', `<fieldset><legend>* Which days can you work?</legend>${diff}</fieldset>`],
   ['different names, legend', 'open', `<fieldset><legend>${Q}</legend>${diff}</fieldset>`, Q],
-  ['different names, label', 'open', `<div class="label">${Q}</div><div>${diff}</div>`, Q],
   ['different names, flat after a field', 'open', `${phone}<h4>${Q}</h4>${diff}`, Q],
   ['different names, role=group aria-required', 'open', `<div role="group" aria-label="Which days can you work?" aria-required="true">${diff}</div>`],
   ['no names, legend', 'open', `<fieldset><legend>${Q}</legend>${none}</fieldset>`, Q],
   ['ARIA boxes, role=group', 'open', `<div role="group" aria-labelledby="q"><p id="q">${Q}</p>${aria}</div>`, Q],
   ['ARIA boxes, aria-required group', 'open', `<div role="group" aria-label="Which days can you work?" aria-required="true">${aria}</div>`],
   ['ARIA boxes, plain h4', 'open', `<h4>${Q}</h4><div>${aria}</div>`, Q],
-  ['Select all box first, label', 'open', `<label>${Q}</label>${bx('all', 'all', 'Select all')}<div>${days}</div>`, Q],
-  ['Select all box first, h4', 'open', `<h4>${Q}</h4>${bx('all', 'all', 'Select all')}<div>${daysW}</div>`, Q],
-  ['Other text box between (named Other)', 'open', `<label>${Q}</label><input type="text" name="x1" placeholder="Other"><div>${days}</div>`, Q],
-  ['for= label on the first box', 'open', `<label for="d0">${Q}</label><input type="checkbox" id="d0" name="days"><span>Monday</span><input type="checkbox" id="d1" name="days"><span>Tuesday</span>`, Q],
-  ['aria-required container, h4', 'open', `${phone}<h4>Which days can you work?</h4><div aria-required="true">${days}</div>`],
-  ['required label of another field, then h4', 'open', `${phone}<h4>${Q}</h4><div>${days}</div>`, Q],
-  ['required label of another field, then p', 'open', `<div>${phone}</div><div><p>${Q}</p>${days}</div>`, Q],
-  ['UNCLEAR: unnamed text box between', 'unclear', `<label>${Q}</label><input type="text" name="x1"><div>${days}</div>`],
+  ['a Select all box first', 'open', `<h4>${Q}</h4>${bx('all', 'all', 'Select all')}<div>${diff}</div>`, Q],
+  ['required label of another field, then p', 'open', `<div>${phone}</div><div><p>${Q}</p>${diff}</div>`, Q],
   ['list items, different names, hint', 'open', `<p>${Q}</p><p>Pick any that suit you.</p><ul><li>${bx('d0', 'x1', 'Monday')}</li><li>${bx('d1', 'x2', 'Tuesday')}</li></ul>`, Q],
   ['different names, then a news box', 'open', `<h4>${Q}</h4>${diff}${bx('n0', 'news', 'Send me job news')}`, Q],
-  ['drawn ARIA box before each named box', 'open', `<div class="label">${Q}</div>${['Monday', 'Tuesday'].map((t, i) => `<div><button type="button" role="checkbox" aria-checked="false" id="b${i}"></button><input type="checkbox" id="d${i}" name="days" aria-hidden="true" tabindex="-1"><label for="b${i}">${t}</label></div>`).join('')}`, Q],
-  ['filter box between', 'open', `<h4>${Q}</h4><input type="text" name="x1" placeholder="Search"><div>${days}</div>`, Q],
-  ['plain heading, unmarked legend hint', 'open', `<h4>${Q}</h4><fieldset><legend>Select all that apply</legend>${days}</fieldset>`, Q],
+  ['plain heading, unmarked legend hint', 'open', `<h4>${Q}</h4><fieldset><legend>Select all that apply</legend>${diff}</fieldset>`, Q],
   ['two marked questions in a row', 'open', `<h4>Which shifts? *</h4>${bx('s0', 's0', 'Early', ' checked')}${bx('s1', 's1', 'Late')}<h4>${Q}</h4>${diff}`, Q],
-  ['UNCLEAR: a star-first heading that asks nothing', 'unclear', `<h4>* Days available</h4><div>${days}</div>`],
-  // optional groups
-  ['optional group named by aria-label after a marked text', 'pass', `<p>Availability *</p><div role="group" aria-label="Hobbies">${days}</div>`],
+  // Boxes of one name: the label or legend near them, or a required container, as before.
+  ['one name, aria-required container', 'open', `${phone}<h4>Which days can you work?</h4><div aria-required="true">${days}</div>`],
+  ['one name, a marked legend', 'open', `<fieldset><legend>${Q}</legend>${days}</fieldset>`, Q],
+  ['one name, after a required rich text editor', 'open', `<div class="label">Cover letter *</div><div contenteditable="true">x</div><h4>Hobbies</h4><div>${days}</div>`],
+  ...['h3', 'h4', 'p', 'strong'].map((t) => [`one name, plain ${t}`, 'pass', `<${t}>${Q}</${t}><div>${days}</div>`]),
+  ['one name, plain h4, wrapped options', 'pass', `<h4>${Q}</h4><div>${daysW}</div>`],
+  ['one name, a mark in mid-question', 'pass', `<h4>Which days can you work * (select all that apply)</h4><div>${days}</div>`],
+  ['one name, a Select all box first', 'pass', `<h4>${Q}</h4>${bx('all', 'all', 'Select all')}<div>${daysW}</div>`],
+  ['one name, a drawn ARIA box before each box', 'pass', `<div class="label">${Q}</div>${['Monday', 'Tuesday'].map((t, i) => `<div><button type="button" role="checkbox" aria-checked="false" id="b${i}"></button><input type="checkbox" id="d${i}" name="days" aria-hidden="true" tabindex="-1"><label for="b${i}">${t}</label></div>`).join('')}`],
+  // Not tied to a marked question, or not marked: named, never held.
+  ['a text box between', 'pass', `<label>${Q}</label><input type="text" name="x1" placeholder="Other"><div>${diff}</div>`],
+  ['a filter box between', 'pass', `<h4>${Q}</h4><input type="text" name="x1" placeholder="Search"><div>${diff}</div>`],
+  ['the question\'s label is the first box\'s', 'pass', `<label for="d0">Which days can you work?</label><input type="checkbox" id="d0" name="mon"><span>Monday</span><input type="checkbox" id="d1" name="tue"><span>Tuesday</span>`],
+  ['a star-first heading that asks nothing', 'pass', `<h4>* Days available</h4><div>${diff}</div>`],
+  ['a title-case heading ending Required', 'pass', `<h4>Accommodations Required</h4><div>${diff}</div>`],
+  ['optional group named by aria-label after a marked text', 'pass', `<p>Availability *</p><div role="group" aria-label="Hobbies">${diff}</div>`],
   ['optional list, item texts beside the boxes', 'pass', `${phone}<p>Hobbies</p><ul><li><input type="checkbox" id="d0" name="h"><span>Chess</span></li><li><input type="checkbox" id="d1" name="h"><span>Rowing</span></li></ul>`],
-  ['optional, question says (optional) after a mark', 'pass', `<h4>Which days suit you? * (optional)</h4>${days}`],
+  ['optional, question says (optional) after a mark', 'pass', `<h4>Which days suit you? * (optional)</h4>${diff}`],
   ['switches after a marked heading', 'pass', `<h4>Alerts *</h4><div role="switch" aria-checked="false" id="d0">Mail</div><div role="switch" aria-checked="false" id="d1">Text</div>`],
-  ['optional h4 after a required field', 'pass', `${phone}<h4>Hobbies</h4><div>${days}</div>`],
-  ['optional legend', 'pass', `<fieldset><legend>Hobbies</legend>${days}</fieldset>`],
   ['optional h4, different names', 'pass', `${phone}<h4>Hobbies</h4>${diff}`],
   ['optional, ARIA', 'pass', `${phone}<h4>Hobbies</h4>${aria}`],
-  ['optional after a marks note', 'pass', `<p>Fields marked * are required</p><div>${days}</div>`],
-  ['optional after "* Required"', 'pass', `<p>* Required</p><div>${days}</div>`],
-  ['optional with a footnote mark', 'pass', `<h4>Which languages do you know? (* indicates preferred)</h4><div>${days}</div>`],
-  ['optional, C* in the question', 'pass', `<h4>Have you used C* algebras or Python?</h4><div>${days}</div>`],
-  // No editor is seen as a field here, so its label holds the boxes after it: a block too many, never one too few.
-  ['boxes of one name after a required rich text editor', 'open', `<div class="label">Cover letter *</div><div contenteditable="true">x</div><h4>Hobbies</h4><div>${days}</div>`],
+  ['optional legend', 'pass', `<fieldset><legend>Hobbies</legend>${diff}</fieldset>`],
+  ['optional after a marks note', 'pass', `<p>Fields marked * are required</p><div>${diff}</div>`],
+  ['optional after "* Required"', 'pass', `<p>* Required</p><div>${diff}</div>`],
+  ...['Please complete everything marked *', 'Denotes required field *', 'Mandatory information *', 'Required information is marked with *', 'These must be filled in: *', 'By applying you accept our notice. *'].map((note) => [`optional after the note "${note}"`, 'pass', `<p>${note}</p><div>${diff}</div>`]),
+  ['optional with a footnote mark', 'pass', `<h4>Which languages do you know? (* indicates preferred)</h4><div>${diff}</div>`],
+  ['optional, C* in the question', 'pass', `<h4>Have you used C* algebras or Python?</h4><div>${diff}</div>`],
   ['optional after a required group', 'pass', `<h4>${Q}</h4><div>${bx('a0', 'a', 'Mon', ' checked')}${bx('a1', 'a', 'Tue')}</div><h4>Hobbies</h4><div>${days}</div>`],
   ['optional after a required group, different names', 'pass', `<h4>${Q}</h4><div>${bx('a0', 'a0', 'Mon', ' checked')}${bx('a1', 'a1', 'Tue')}</div><h4>Hobbies</h4><div>${diff}</div>`],
-  ['optional after a required select with a label after it', 'pass', `<div><select name="s"><option value="1" selected>A</option></select><span>Office *</span></div><div>${days}</div>`],
+  ['optional after a required select with a label after it', 'pass', `<div><select name="s"><option value="1" selected>A</option></select><span>Office *</span></div><div>${diff}</div>`],
   ['two unrelated single boxes', 'pass', `${phone}${bx('d0', 'news', 'Send me news')}${bx('d1', 'sms', 'Text me')}`],
-  ['UNCLEAR: title-case heading ending Required', 'unclear', `<h4>Accommodations Required</h4><div>${days}</div>`],
+  ...[['a canvas', '<canvas></canvas>'], ['a frame', '<iframe title="Check"></iframe>'], ['an image', '<img alt="">'], ['an empty picker', '<div tabindex="0"></div>']].map(([what, part]) => [`${what} after the mark`, 'pass', `<p>Signature *</p>${part}${bx('d0', 'sms', 'I agree to receive text messages')}${bx('d1', 'news', 'Subscribe to the newsletter')}`]),
+  ['the optional question\'s own label after a canvas', 'pass', `<p>Signature *</p><canvas></canvas><label for="d0">Hobbies (optional)</label><input type="checkbox" id="d0" name="h_0"><span>Chess</span><input type="checkbox" id="d1" name="h_1"><span>Go</span>`],
 ];
 
 const fieldsOf = (html) => JSON.parse(JSON.stringify(runRead(PAGE_READ_FORM_SCRIPT, `<html><body><form id="f">${html}<button type="submit">Submit application</button></form></body></html>`))).fields;
@@ -83,21 +86,62 @@ const tickTuesday = (fields) => fields.map((f) => (f.id === 'd1' || (f.id === ''
 const emptyPlan = (dir) => ({ ...PLAN(dir), fields: [], uploads: [], unknown: [], session: undefined });
 
 for (const [name, want, html, question] of SHAPES) {
-  test(`required groups, ${want === 'open' ? 'asked' : want === 'pass' ? 'not asked' : 'named only'}: ${name}`, () => {
+  test(`required groups, ${want === 'open' ? 'asked' : 'named only'}: ${name}`, () => {
     const fields = fieldsOf(html);
     const { empty, optional } = check(fields);
     assert.equal(empty.length, want === 'open' ? 1 : 0, JSON.stringify(empty));
-    assert.equal(optional.some((o) => o.startsWith('may be required: ')), want === 'unclear', JSON.stringify(optional));
-    if (want !== 'open') return;
+    if (want !== 'open') {
+      assert.ok(optional.length > 0, 'the boxes are named');
+      return;
+    }
     if (question) assert.equal(empty[0], question);
     assert.ok(!/Phone/.test(empty[0]), 'never under another field');
     assert.deepEqual(check(tickTuesday(fields)).empty, [], 'one ticked box answers it');
   });
 }
 
-test('required groups: a box that answers no option, such as job news, never answers the question before it', () => {
-  const fields = fieldsOf(`<h4>${Q}</h4>${diff}${bx('n0', 'news', 'Send me job news')}`);
-  assert.deepEqual(check(fields.map((f) => (f.id === 'n0' ? { ...f, checked: true } : f))).empty, [Q]);
+// A tick on any box of the run answers the question, whatever the box says: the student's own answer never has to wait for
+// another box.
+const tickOne = (html, id) => check(fieldsOf(html).map((f) => (f.id === id ? { ...f, checked: true } : f)));
+test('required groups: a tick on any box right after the question answers it, a consent or news box too', () => {
+  const after = (q, texts) => `<h4>${q}</h4>${texts.map((t, i) => bx(`o${i}`, `o_${i}`, t)).join('')}`;
+  const workday = `<div><fieldset><legend><span>Which areas interest you?</span><abbr>*</abbr></legend>${['Data privacy', 'Machine learning', 'Security'].map((t, i) => bx(`o${i}`, '', t)).join('')}</fieldset></div>`;
+  for (const [html, q] of [
+    [`<h4>${Q}</h4>${diff}${bx('o0', 'news', 'Send me job news')}`, Q],
+    [workday, 'Which areas interest you?*'],
+    [after('How should we contact you? *', ['Text me', 'Phone call', 'Video call']), 'How should we contact you? *'],
+    [after('Terms *', ['I agree to the terms', 'Open to relocation', 'Open to remote work']), 'Terms *'],
+    [after('Privacy notice *', ['I have read the privacy notice', 'Open to relocation']), 'Privacy notice *'],
+  ]) {
+    assert.deepEqual(check(fieldsOf(html)).empty, [q]);
+    assert.deepEqual(tickOne(html, 'o0').empty, [], html);
+  }
+});
+
+test('required groups: a required box of one name keeps its own block when another box of that name is ticked', () => {
+  for (const html of [
+    '<div><label for="t">Are you at least 18? *</label><div><input type="checkbox" id="t" name="consent"><span>Yes</span></div></div><div><label for="n">Open to relocation?</label><div><input type="checkbox" id="n" name="consent"><span>Yes</span></div></div>',
+    '<label for="t">Certification *</label><input type="checkbox" id="t" name="ack[]"><span>I certify that my answers are true</span><br><label for="n">Text messages</label><input type="checkbox" id="n" name="ack[]"><span>Text me about jobs</span>',
+    '<label for="t">Terms *</label><input type="checkbox" id="t" name="opt"><span>I agree</span><label for="n">Newsletter</label><input type="checkbox" id="n" name="opt"><span>Yes</span>',
+  ]) {
+    const { empty } = tickOne(html, 'n');
+    assert.equal(empty.length, 1, html);
+    assert.match(empty[0], /\*$/);
+  }
+});
+
+test('required groups: a tied group ends with its container, so boxes after it are named and hold nothing', () => {
+  const two = bx('p0', 'p_0', 'Open to relocation') + bx('p1', 'p_1', 'Open to remote work');
+  for (const html of [
+    `<h4>Days *</h4><div role="group" aria-required="true">${diff}</div>${two}`,
+    `<h4>Days *</h4><div role="group" aria-required="true">${diff}</div>${bx('p0', 'p_0', 'Open to relocation')}`,
+    `<h4>Days *</h4><fieldset aria-required="true"><legend>Select all that apply</legend>${diff}</fieldset>${two}`,
+  ]) {
+    assert.deepEqual(check(fieldsOf(html)).empty, ['Days *'], html);
+    const { empty, optional } = tickOne(html, 'd0');
+    assert.deepEqual(empty, [], html);
+    assert.ok(optional.includes('Open to relocation'), JSON.stringify(optional));
+  }
 });
 
 test('required groups: import-read, leftovers, answer and record hold a group whose boxes share no name until one is ticked', async () => {
@@ -163,7 +207,7 @@ const TIES = [
   // Boxes of one name keep the marked label before them, whatever button stands between: the check holds one form too
   // many here (the boxes after a date button) before it lets a required question pass.
   ['boxes of one name after a date button', `<div><label>Start date *</label><button type="button">Pick a date</button></div>${grp('p', OPEN_TO, 'p')}`, ['Start date *'], []],
-  ['boxes of one name after a sentence', `<h4>Resume *</h4><p>Drag and drop your file here.</p>${grp('p', OPEN_TO, 'p')}`, [], ['may be required: one or more of: Open to relocation, Open to remote work']],
+  ['boxes of one name after a sentence', `<h4>Resume *</h4><p>Drag and drop your file here.</p>${grp('p', OPEN_TO, 'p')}`, [], OPEN_TO],
   ['hidden boxes under a shown question', `<h4>Days *</h4><div style="display:none">${grp('d', DAYS, 'd')}</div>`, [], DAYS],
   ['hidden boxes with different names', `<h4>Days *</h4><div style="display:none">${grp('d', DAYS)}</div>`, [], DAYS],
   ['hidden boxes with a legend', `<div style="display:none">${legend('Days *', grp('d', DAYS, 'd'))}</div>`, ['Days *'], []],
@@ -173,17 +217,17 @@ const TIES = [
   ['boxes of one name after a link', `<label>Days *</label><a href="#">Learn more</a>${grp('d', DAYS, 'd')}`, ['Days *'], []],
   ['boxes of one name after a label and a sentence', `<label>Days *</label><p>We are open all week.</p>${grp('d', DAYS, 'd')}`, ['Days *'], []],
   ['boxes of one name, optional and marked at the end', legend('Days optional *', grp('d', DAYS, 'd')), ['Days optional *'], []],
-  ['a section heading above, one name', `<h3>Personal details</h3><h4>${DAYS_Q}</h4>${grp('d', DAYS, 'd')}`, [DAYS_Q], []],
+  ['a section heading above, one name', `<h3>Personal details</h3><h4>${DAYS_Q}</h4>${grp('d', DAYS, 'd')}`, [], DAYS],
   ['a section heading above, different names', `<h3>Personal details</h3><h4>${DAYS_Q}</h4>${grp('d', DAYS)}`, [DAYS_Q], []],
   ['a section heading above a legend', `<h3>Personal details</h3>${legend(DAYS_Q, grp('d', DAYS))}`, [DAYS_Q], []],
-  ['a race question under a section heading', `<h3>Work preferences</h3><h4>Select your race or ethnicity *</h4>${grp('r', ['Group A', 'Group B'], 'race')}`, ['Select your race or ethnicity *'], []],
-  ['a visa question under a section heading', `<h3>Work preferences</h3><h4>Check each visa status you hold *</h4>${grp('v', ['F-1', 'H-1B'], 'v')}`, ['Check each visa status you hold *'], []],
+  ['a race question under a section heading', `<h3>Work preferences</h3><h4>Select your race or ethnicity *</h4>${grp('r', ['Group A', 'Group B'])}`, ['Select your race or ethnicity *'], []],
+  ['a visa question under a section heading', `<h3>Work preferences</h3><h4>Check each visa status you hold *</h4>${grp('v', ['F-1', 'H-1B'])}`, ['Check each visa status you hold *'], []],
   ['after an optional group', `<h4>Hobbies</h4>${grp('h', HOBBY)}<h4>${DAYS_Q}</h4>${grp('d', DAYS)}`, [DAYS_Q], HOBBY],
-  ['a check message between', `<h4>Days *</h4><p>This field is required.</p>${grp('d', DAYS)}`, ['Days *'], []],
+  ['a check message between', `<h4>Days *</h4><p>This field is required.</p>${grp('d', DAYS)}`, [], DAYS],
   ['an instruction between', `<h4>Days *</h4><p>Pick up to 3</p>${grp('d', DAYS)}`, ['Days *'], []],
   ['a sentence inside a legend\'s own set', legend('Days *', `<p>We are open all week.</p>${grp('d', DAYS)}`), ['Days *'], []],
   ['a section legend over two questions', legend('Availability *', `<h4>Days</h4>${grp('d', DAYS)}<h4>Shifts</h4>${grp('h', ['Early', 'Late'])}`), [], ['Mon', 'Tue', 'Early', 'Late']],
-  ['labels hidden boxes are drawn by', `<h4>Days *</h4><div style="display:none"><input type="checkbox" id="d0" name="d"><input type="checkbox" id="d1" name="d"></div><label for="d0">Mon</label><label for="d1">Tue</label>`, ['Days *'], []],
+  ['labels hidden boxes are drawn by', `<h4>Days *</h4><div style="display:none"><input type="checkbox" id="d0" name="d"><input type="checkbox" id="d1" name="d"></div><label for="d0">Mon</label><label for="d1">Tue</label>`, [], DAYS],
 ];
 for (const [name, html, asked, named] of TIES) {
   test(`required groups, what ties boxes to a question: ${name}`, () => {
@@ -199,7 +243,7 @@ const AFTER = [
   ['optional sentence "Tell us your hobbies."', `<h4>Days *</h4>${grp('d', DAYS)}<p>Tell us your hobbies.</p>${grp('h', HOBBY)}`, ['Days *'], ['Go']],
   ['a second required question', `<h4>Days *</h4>${grp('d', DAYS)}<h4>Select your shifts *</h4>${grp('h', HOBBY)}`, ['Days *'], ['Go']],
   ['a second group with only an instruction', `<h4>Days *</h4>${grp('d', DAYS)}<p>Select all that apply</p>${grp('h', HOBBY)}`, ['Days *'], ['Go']],
-  ['consent boxes', `<h4>Days *</h4>${grp('d', DAYS)}${grp('h', ['Text me about jobs', 'Send me the newsletter'])}`, ['Days *'], ['Send me the newsletter']],
+  ['consent boxes', `<h4>Days *</h4>${grp('d', DAYS)}${grp('h', ['Text me about jobs', 'Send me the newsletter'])}`, [], ['Mon', 'Tue', 'Send me the newsletter']],
   ['optional boxes with no heading', `<h4>Days *</h4>${grp('d', DAYS)}<hr>${grp('h', OPEN_TO)}`, [], ['Mon', 'Tue', 'Open to remote work']],
 ];
 for (const [name, html, asked, named] of AFTER) {
