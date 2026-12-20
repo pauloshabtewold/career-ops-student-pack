@@ -76,6 +76,7 @@ test('form read: text in a closed typeahead is marked typed; a chosen node or a 
   const closed = read('<input id="loc" role="combobox" aria-expanded="false" value="Testville">');
   assert.deepEqual([closed.value, closed.typed], ['Testville', true]);
   assert.equal(read('<input id="loc" role="combobox" aria-expanded="false" value="">').typed, undefined);
+  assert.equal(read('<input id="loc" role="combobox" aria-expanded="false" readonly value="Testville">').typed, undefined, 'nobody types in a read-only box');
   const listed = read('<input id="loc" role="combobox" aria-expanded="false" aria-controls="m" value="Testville"><ul id="m" role="listbox"><li role="option">Testville</li></ul>');
   assert.deepEqual([listed.value, listed.typed], ['Testville', undefined]);
 });
@@ -118,6 +119,77 @@ test('fill-summary keeps the pickers the script picked, and record then takes th
   assert.equal(second.code, 0, second.text);
 });
 
+// One picker School on a plan whose answer comes from a saved source, so only a pick mark can settle its typed text.
+const SCHOOL = { selector: '#f-11', label: 'School', type: 'combobox', value: 'Example State University', source: 'saved:school' };
+const part = (c, doc) => JSON.stringify({ r: '0123456789abcdef', c, part: 1, of: 1, d: JSON.stringify(doc) });
+const PICKED = { filled: ['School'], skipped: [] };
+const NO_MATCH = { filled: [], skipped: [{ label: 'School', reason: 'picker-no-match' }] };
+const DIALOG_JOB = 'https://www.linkedin.com/jobs/view/4400000001/';
+function schoolRun(t, fields, over = {}) {
+  const url = over.url ?? FORM;
+  const s = sessionRoot({ plan: (dir) => ({ ...PLAN(dir), unknown: [], uploads: [], resume: undefined, fields, ...over, ...(over.url ? { link: url } : {}) }) });
+  t.after(s.cleanup);
+  if (over.url) {
+    const batch = join(s.dataDir, 'batches', `${BATCH}.json`);
+    const doc = JSON.parse(readFileSync(batch, 'utf8'));
+    doc.items[0].link = url;
+    writeFileSync(batch, JSON.stringify(doc));
+  }
+  const file = (name, text) => {
+    writeFileSync(join(s.root, name), text);
+    return join(s.root, name);
+  };
+  const on = (selector, value) => ({ selector, label: 'School', type: 'combobox', value, text: value, ...(value ? { typed: true } : {}) });
+  const page = (...shown) => file('read.json', JSON.stringify({ url, fields: shown, submit: '#go', submitText: 'Submit application' }));
+  return {
+    s, on,
+    summary: (text) => s.run(['fill-summary', BATCH, '1', '--read', file('fill.txt', typeof text === 'string' ? text : JSON.stringify(text))]),
+    importRead: (shown, ...flags) => s.run(['import-read', '--batch-id', BATCH, '--item', '1', '--read', page(...shown), ...flags]),
+    record: async (shown, ...flags) => {
+      const lines = [];
+      const code = await gate(['record', '--batch-id', BATCH, '--item', '1', '--read', page(...shown), '--root', s.root, ...flags], { env: {}, say: (l) => lines.push(l) });
+      return { code, isCheck: lines.join('\n').includes(`| ${PICK_CHECK}`) };
+    },
+  };
+}
+
+test('a pick mark ends with a later fill that did not pick, and one from another page of the form stays', async (t) => {
+  const r = schoolRun(t, [SCHOOL]);
+  const typed = [r.on('#f-11', SCHOOL.value)];
+  await r.summary(PICKED);
+  assert.deepEqual(await r.record(typed), { code: 0, isCheck: false });
+  await r.summary({ filled: [], skipped: [{ label: 'School', reason: 'not found on the page' }] });
+  assert.deepEqual(await r.record(typed), { code: 0, isCheck: false }, 'the fill ran on another page of the form');
+  await r.summary(NO_MATCH);
+  assert.deepEqual(await r.record(typed), { code: 3, isCheck: true });
+});
+
+test('a reopened dialog: the old pick counts no more, not even when the old result is handed out again', async (t) => {
+  const r = schoolRun(t, [], { url: DIALOG_JOB, via: 'easy-apply', kind: 'easy-apply', easyApplyGate: { result: 'pass' } });
+  await r.importRead([r.on('#f-11', '')], '--page', '1');
+  const plan = r.s.read();
+  Object.assign(plan.fields[0], { value: SCHOOL.value, source: SCHOOL.source });
+  writeFileSync(r.s.planFile, JSON.stringify(plan));
+  const typed = [r.on('#f-11', SCHOOL.value)];
+  await r.summary(part('run1', PICKED));
+  assert.deepEqual(await r.record(typed, '--page', '1'), { code: 0, isCheck: false });
+  await r.importRead(typed, '--page', '1', '--again');
+  assert.deepEqual(await r.record(typed, '--page', '1'), { code: 0, isCheck: false }, 'the page still holds the pick');
+  await r.importRead([r.on('#f-11', '')], '--page', '1', '--again');
+  assert.equal((await r.record(typed, '--page', '1')).isCheck, true, 'the form came back blank');
+  await r.summary(part('run1', PICKED));
+  assert.equal((await r.record(typed, '--page', '1')).isCheck, true, 'the result of the run before the reopen');
+  await r.summary(part('run2', PICKED));
+  assert.deepEqual(await r.record(typed, '--page', '1'), { code: 0, isCheck: false }, 'a new run picked it');
+});
+
+test('a pick on one dialog step says nothing about the same question on another', () => {
+  const at = (step, selector) => ({ ...SCHOOL, selector, step });
+  const plan = { via: 'easy-apply', fields: [at(1, '#a'), at(2, '#b')], scriptPicked: [{ label: 'School', value: SCHOOL.value, step: 1 }] };
+  const shown = (selector) => ({ selector, label: 'School', type: 'combobox', value: SCHOOL.value, text: SCHOOL.value, typed: true });
+  assert.deepEqual(compareRead(plan, { fields: [shown('#a'), shown('#b')] }).rows.map((row) => row.status), ['ok', PICK_CHECK]);
+});
+
 test('years: a line that opens with them counts under a requirements heading', () => {
   for (const [text, years] of [
     ['Experience\n6-8+ years in data engineering', 8],
@@ -132,6 +204,18 @@ test('years: a company line stays a blurb with no heading, or under any other on
   const BLURB = '25+ years at the forefront of fintech innovation';
   for (const before of ['', 'About us', 'Benefits', 'Why Acme?', 'Requirements\n- BS in CS\nAbout Acme Inc.', 'Requirements\nAbout Acme, LLC', 'Qualifications\nLife at Acme', 'Qualifications\nInnovation at Acme', 'Requirements\nWhy you will love building your career here', 'Company Profile', 'Profile', 'Requirements\nPreferred qualifications', 'Requirements\n**Our story**', 'Requirements\nBenefits and perks']) assert.equal(requiredYears(`${before}\n${BLURB}`), 0, before);
   assert.equal(requiredYears('Requirements\n12+ years of age'), 0);
+  assert.equal(requiredYears('Requirements\nAcme is growing. 25+ years as a market leader in logistics.'), 0, 'a second sentence');
+  assert.equal(requiredYears("Qualifications\nBachelor's degree in finance, or\n4+ years in a finance role"), 0, 'either one');
+});
+
+test('years: any heading ends the requirements section, whatever its wording or case; an item keeps it open', () => {
+  const ITEMS = "Currently pursuing a bachelor's degree in Computer Science or a related field\nFamiliar with Python and SQL";
+  for (const heading of ['Nice to haves', 'Additional qualifications', 'Good to have', 'Great to have', 'Plus points', 'What sets you apart', 'What will set you apart', 'Ways to stand out from the crowd', 'Extra credit', 'Even better if you have', 'Optional skills', 'Desirable skills', 'Additional skills', 'Not required but helpful', 'Strong candidates may also have', 'Experience with any of these is a plus', 'More about us', 'A little about us', 'Employee benefits', 'Total rewards', 'Meet the team', 'Additional information', 'Acme is an equal opportunity employer']) {
+    assert.equal(requiredYears(`Requirements\n${ITEMS}\n${heading}\n3+ years with React or Vue`), 0, heading);
+  }
+  for (const item of [ITEMS, 'Pursuing a BS in Computer Science', 'Excellent written and verbal communication skills', 'Ability to work in a team', 'Hands-on experience with cloud tools', '- Nice handwriting', '']) {
+    assert.equal(requiredYears(`Requirements\n${item}\n6+ years in analytics`), 6, item);
+  }
 });
 
 const JOB = 'https://www.linkedin.com/jobs/view/4400000001/';

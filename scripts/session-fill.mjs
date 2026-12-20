@@ -962,18 +962,31 @@ function unquoteLines(text) {
   }).join('\n');
 }
 
-// The pickers the fill script picked, as { label, value }: it lists one as filled only after it clicked the option, which
-// the page cannot show afterwards, so apply-gate record reads them here (isPickSeen). The value tells a pick of an earlier
-// answer from one of this answer; a label that was also skipped names two fields, so it proves neither.
+// The pickers the fill script picked, as { label, value, step }: it lists one as filled only after it clicked the option,
+// which the page cannot show afterwards, so apply-gate record reads them here (isPickSeen). The value tells a pick of an
+// earlier answer from one of this answer; a label that was also skipped names two fields, so it proves neither. A mark
+// speaks for the page as it was filled, so a later result for the same question replaces it: a reloaded form whose picker
+// found no match holds no pick. A field that is not on this page (another page of the form) says nothing about its mark.
 const PICKERS = ['combobox', 'listbox'];
+const NOT_HERE = ['no selector', 'not found on the page'];
+const labelKey = (v) => flat(v).toLowerCase();
 function scriptPicked(plan, filled, skipped) {
-  const key = (v) => flat(v).toLowerCase();
-  const left = new Set(skipped.map((x) => key(x.label)));
-  const done = new Set(filled.map(key).filter((l) => l && !left.has(l)));
-  const picked = (plan.fields ?? []).filter((f) => PICKERS.includes(String(f.kind ?? f.type ?? '').toLowerCase()) && !empty(f.value) && done.has(key(f.label))).map(({ label, value }) => ({ label, value }));
-  const held = plan.scriptPicked ?? [];
-  return [...held, ...picked.filter((p) => !held.some((h) => h.label === p.label && h.value === p.value))];
+  const left = new Set(skipped.map((x) => labelKey(x.label)));
+  const done = new Set(filled.map(labelKey).filter((l) => l && !left.has(l)));
+  const told = new Set([...done, ...skipped.filter((x) => !NOT_HERE.includes(x.reason)).map((x) => labelKey(x.label))]);
+  const isHere = (x) => fillableNow(plan, x);
+  const picked = (plan.fields ?? []).filter((f) => isHere(f) && PICKERS.includes(String(f.kind ?? f.type ?? '').toLowerCase()) && !empty(f.value) && done.has(labelKey(f.label))).map(({ label, value, step }) => ({ label, value, ...(step === undefined ? {} : { step }) }));
+  return [...(plan.scriptPicked ?? []).filter((h) => !(isHere(h) && told.has(labelKey(h.label)))), ...picked];
 }
+
+// The marks a page read leaves standing: a picker of this page (the dialog step, when the plan has steps) that the read
+// shows blank or with another text was emptied after its pick, by a reload or a reopened dialog.
+const standingPicks = (plan, fields, step) => (plan.scriptPicked ?? []).filter((h) => h.step !== step
+  || !fields.some((f) => labelKey(f.label) === labelKey(h.label) && labelKey(f.text || f.value) !== labelKey(h.value)));
+
+// The id of the run a saved result came from (part.c of chunkedScript). A run is counted once: a dialog opened again with
+// no page load hands its old result out again, which says nothing about the blank form now on the page.
+const runIdOf = (text) => [...text.matchAll(/\\?"c\\?"\s*:\s*\\?"([a-z0-9]+)/g)].at(-1)?.[1] ?? null;
 
 // The fill script's result ({ filled: [labels], skipped: [{ label, reason }] }) as the fill summary the session shows.
 function fillSummary({ paths, flags, positionals, say }) {
@@ -985,8 +998,11 @@ function fillSummary({ paths, flags, positionals, say }) {
     return EXIT.missing;
   }
   let res;
+  let runId;
   try {
-    const saved = assembleSaved(unquoteLines(readFileSync(flags.read, 'utf8')));
+    const text = unquoteLines(readFileSync(flags.read, 'utf8'));
+    runId = runIdOf(text);
+    const saved = assembleSaved(text);
     if (saved.problem) {
       say(`session-fill: ${saved.problem}. ${planFillScript(got.plan).includes(PARTS_SLOT) ? RERUN_GIVES_PARTS : CHECK_THE_PAGE}`);
       return EXIT.usage;
@@ -1006,10 +1022,12 @@ function fillSummary({ paths, flags, positionals, say }) {
   }
   const { filled } = res;
   const skipped = res.skipped.filter((x) => x && typeof x === 'object');
-  const picked = scriptPicked(got.plan, filled, skipped);
-  if (picked.length > (got.plan.scriptPicked ?? []).length) {
+  const runs = got.plan.scriptRuns ?? [];
+  const isCounted = runId !== null && runs.includes(runId);
+  const picked = isCounted ? got.plan.scriptPicked ?? [] : scriptPicked(got.plan, filled, skipped);
+  if ((runId !== null && !isCounted) || JSON.stringify(picked) !== JSON.stringify(got.plan.scriptPicked ?? [])) {
     backupOnce(got.file);
-    writePlan(got.file, { ...got.plan, scriptPicked: picked });
+    writePlan(got.file, { ...got.plan, scriptPicked: picked, ...(runId === null ? {} : { scriptRuns: [...runs, runId] }) });
   }
   say(`session-fill: item ${item}: ${filled.length} field(s) filled by the script, ${skipped.length} left`);
   for (const x of skipped) say(x.reason === 'picker-no-match' ? `left for you: ${flat(x.label)}` : `skipped: ${flat(x.label)} (${flat(x.reason, 120)})`);
@@ -1142,6 +1160,14 @@ async function importRead({ paths, flags, say, now }) {
   if (read.url && otherPostingForm([url, planned?.plan?.link, planned?.plan?.tab?.url], read.url, [savedPage].filter(Boolean)) && !flags.yes) {
     say(`session-fill: the read is from ${read.url}, which names none of the job ids of ${url}: it looks like another posting's form on the same site, so nothing was saved. Read the tab of this posting's form; only if the student confirms ${read.url} is this posting's form, rerun with --yes`);
     return EXIT.refused;
+  }
+  // Compared with the values on the page, which the form read itself does not keep.
+  const onPage = Array.isArray(doc.fields) ? doc.fields.filter((f) => f && typeof f === 'object') : [];
+  const picks = planned ? standingPicks(planned.plan, onPage, isDialog ? flags.page : undefined) : [];
+  if (planned && picks.length < (planned.plan.scriptPicked ?? []).length) {
+    backupOnce(planned.file);
+    planned.plan = { ...planned.plan, scriptPicked: picks };
+    writePlan(planned.file, planned.plan);
   }
   if (!read.fields.length) {
     if (!isDialog) {

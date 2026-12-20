@@ -238,7 +238,7 @@ export function kept(planned, got, place = {}) {
 
 // The planned values: every field with a value, plus the uploads no field names (the package resume and cover).
 export function plannedValues(plan) {
-  const fields = (plan.fields ?? []).filter((f) => hasValue(f.value)).map((f) => ({ label: f.label || f.selector, selector: f.selector ?? null, kind: f.kind ?? f.type ?? 'text', value: f.value, key: f.key ?? null, ...(Array.isArray(f.options) ? { options: f.options } : {}) }));
+  const fields = (plan.fields ?? []).filter((f) => hasValue(f.value)).map((f) => ({ label: f.label || f.selector, selector: f.selector ?? null, kind: f.kind ?? f.type ?? 'text', value: f.value, key: f.key ?? null, ...(f.step === undefined ? {} : { step: f.step }), ...(Array.isArray(f.options) ? { options: f.options } : {}) }));
   for (const up of plan.uploads ?? []) {
     if (up.path && !fields.some((f) => f.selector && f.selector === up.selector)) fields.push({ label: up.label || `upload ${baseName(up.path)}`, selector: up.selector ?? null, kind: 'file', value: up.path });
   }
@@ -259,7 +259,7 @@ const MISSING = 'MISSING from the read';
 const isPickSeen = (plan, p, got, place) => {
   const same = (x) => low(x.label || x.selector) === low(p.label) && low(x.value) === low(p.value);
   const isCompleted = low(pageValue(got)) !== low(p.value) && cityOf(p, got, place) === 'ok';
-  return isCompleted || (plan.scriptPicked ?? []).some(same) || [...(plan.fields ?? []), ...(plan.away ?? [])].some((f) => fromUser(f.source) && same(f));
+  return isCompleted || (plan.scriptPicked ?? []).some((x) => x.step === p.step && same(x)) || [...(plan.fields ?? []), ...(plan.away ?? [])].some((f) => fromUser(f.source) && same(f));
 };
 
 // The resume of an application dialog, which the page shows as a choice among file names (a radio per stored resume) or
@@ -353,7 +353,7 @@ export function compareRead(plan, read, { tag = null, place = {} } = {}) {
   // whose input is gone is the student's to confirm; the resume has its own rows.
   const unseen = [];
   for (const a of isDialogPlan(plan) ? plan.away ?? [] : []) {
-    const p = { label: a.label || '(unlabelled field)', kind: a.kind ?? a.type ?? 'text', value: a.path ?? a.value, key: a.key ?? null, ...(Array.isArray(a.options) ? { options: a.options } : {}) };
+    const p = { label: a.label || '(unlabelled field)', kind: a.kind ?? a.type ?? 'text', value: a.path ?? a.value, key: a.key ?? null, step: a.step, ...(Array.isArray(a.options) ? { options: a.options } : {}) };
     // An earlier entry of a form was replaced by the questions the student answered for the next one.
     const at = a.earlier ? -1 : fields.findIndex((f, i) => !used.has(i) && isAskedAgain(a, f));
     if (at !== -1) {
