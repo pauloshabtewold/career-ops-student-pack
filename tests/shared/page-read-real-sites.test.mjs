@@ -407,16 +407,18 @@ const NEIGHBOURS = {
   'an uploaded file chip': '<div class="file-upload"><div class="label" id="cv-l">Resume/CV *</div><div class="chip"><p>sample_resume.pdf</p><button type="button" aria-label="Remove file"></button></div></div>',
   'a signature canvas': '<div><label>Signature</label><canvas></canvas></div>',
 };
-// Protected (veteran, EEO) and legal (citizenship, sponsorship) questions shown as plain text, not as a label.
-const ASKED = [['h4', 'Are you a protected veteran?'], ['p', 'Do you identify as Hispanic or Latino?'], ['p', 'Are you a U.S. citizen? *'], ['p', 'Will you require visa sponsorship to work here?']];
+// Protected (veteran, EEO), legal (citizenship, sponsorship) and ordinary (relocation) questions shown as plain text, not
+// as a label.
+const ASKED = [['h4', 'Are you a protected veteran?'], ['p', 'Do you identify as Hispanic or Latino?'], ['p', 'Are you a U.S. citizen? *'], ['p', 'Will you require visa sponsorship to work here?'], ['p', 'Are you open to relocation?']];
 const yesNo = ([tag, q], checked = false) => `<${tag}>${q}</${tag}><input type="radio" id="g0" name="g" value="Yes"><label for="g0">Yes</label><input type="radio" id="g1" name="g" value="No"${checked ? ' checked' : ''}><label for="g1">No</label>`;
-// The neighbour after the options in their block, or in its own block before or after the group's.
+// The neighbour before the question or after the options in their block, or in its own block before or after the group's.
 const SPOTS = {
+  'before the question in their block': (nb, r) => `<div class="q">${nb}${r}</div>`,
   'after the options in their block': (nb, r) => `<div class="q">${r}${nb}</div>`,
   'in the block before': (nb, r) => `<div class="section">${nb}<div class="q">${r}</div></div>`,
   'in the block after': (nb, r) => `<div class="section"><div class="q">${r}</div>${nb}</div>`,
 };
-const SAVED = PROFILE.replace('  work_authorization: "Yes"\n', '  work_authorization: "Yes"\n  requires_sponsorship: "No"\n');
+const SAVED = PROFILE.replace('  work_authorization: "Yes"\n', '  work_authorization: "Yes"\n  requires_sponsorship: "No"\n  relocation: "Yes"\n');
 const bare = (dir) => ({ ...PLAN(dir), location: 'New York, NY', fields: [], unknown: [], uploads: [], resume: undefined, consents: [] });
 
 test('a radio group beside a hidden, disabled, rich-text, file-chip or canvas field is named by its option, never by that field', () => {
@@ -439,6 +441,35 @@ test('import-read of such a group fills nothing: no saved legal answer lands on 
       const group = s.read().fields.find((x) => x.selector === '#g0');
       assert.ok(group, `${asked[1]} with ${nk} ${pk}: ${JSON.stringify(s.read().fields)}`);
       assert.deepEqual([group.label, group.value ?? null, group.key ?? null], ['Yes', null, null], `${asked[1]} with ${nk} ${pk}`);
+    } finally {
+      s.cleanup();
+    }
+  }
+});
+
+// Pressed-state buttons and ARIA radios with the same neighbour before the question in their block. Each reads as it does
+// with no neighbour: the pressed-state group has no question it can read and so no name; the ARIA radio group is named by
+// the question shown before it. The buttons sit a level deeper than an editor's toolbar would, so they stay answer buttons
+// beside a rich-text editor.
+const WIDGET_GROUPS = {
+  'pressed-state buttons': ['<div class="opts"><div class="_yn"><button type="button" id="g0" aria-pressed="false">Yes</button><button type="button" id="g1" aria-pressed="false">No</button></div></div>', () => ''],
+  'ARIA radios': ['<div role="radiogroup"><div role="radio" id="g0" aria-checked="false" tabindex="0">Yes</div><div role="radio" id="g1" aria-checked="false" tabindex="0">No</div></div>', (q) => q],
+};
+
+test('a pressed-state or ARIA radio group with such a field before its question reads as it does alone, and import-read fills nothing into it', async () => {
+  for (const [nk, nb] of Object.entries(NEIGHBOURS)) for (const [tag, q] of ASKED) for (const [gk, [group, name]] of Object.entries(WIDGET_GROUPS)) {
+    const r = read(page(`<div class="q">${nb}<${tag}>${q}</${tag}>${group}</div>`));
+    const f = r.fields.find((x) => x.widget && x.type === 'radio');
+    assert.deepEqual([f.label, f.selector], [name(q), '#g0'], `${q} as ${gk} with ${nk}`);
+    const s = sessionRoot({ profile: SAVED, plan: bare });
+    try {
+      delete r.host;
+      delete r.pathParts;
+      const file = join(s.root, 'read.json');
+      writeFileSync(file, JSON.stringify({ ...r, url: FORM_URL }));
+      assert.equal(await s.run(['import-read', '--read', file, '--batch-id', BATCH, '--item', '1']), 0, s.lines.join('\n'));
+      const filled = s.read().fields.filter((x) => x.value !== undefined && x.value !== null && x.value !== '');
+      assert.deepEqual(filled.map((x) => [x.label, x.value]), [], `${q} as ${gk} with ${nk}`);
     } finally {
       s.cleanup();
     }
