@@ -235,6 +235,16 @@ test('a typeahead that keeps its answer in the input, a react-select and a stand
     ['Which office would you prefer? *', 'combobox', 'Remote'],
     ['Which team? *', 'combobox', ''],
   ]);
+  assert.deepEqual(await answers('pickers-menus'), [
+    ['Sponsor *', 'combobox', ''],
+    ['Loading city *', 'combobox', ''],
+    ['Keep two ids *', 'combobox', 'Alpha'],
+    ['Keep closed menu *', 'combobox', 'Testville, Region'],
+    ['Keep named menu *', 'combobox', 'Gamma'],
+    ['Keep team *', 'select', 'Platform'],
+    ['Keep region *', 'listbox', 'South'],
+    ['Passport number *', 'listbox', ''],
+  ]);
   assert.deepEqual((await answers('pickers-listbox')).sort(), [
     ['Start month *', 'listbox', 'July'],
     ['Which office would you prefer? *', 'combobox', 'Remote'],

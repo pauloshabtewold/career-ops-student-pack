@@ -1,0 +1,27 @@
+<!-- Typeaheads caught before a pick, and menus that belong to another control. Synthetic fixture. Only the labels that
+     start with "Keep" hold an answer; no listbox here is a question of its own except "Keep region". -->
+<form id="apply">
+  <label for="react-select-9-input">Sponsor *</label>
+  <div class="select__control"><div class="select__input-container"><input id="react-select-9-input" role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls="sponsor-list" value="Yes"></div></div>
+  <div role="listbox" id="sponsor-list"><div role="option" aria-selected="false">Yes</div><div role="option" aria-selected="false">No</div></div>
+  <label for="loading">Loading city *</label>
+  <input role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls="loading-list" id="loading" value="Testville, Region">
+  <ul role="listbox" id="loading-list"><li>No results</li></ul>
+  <label for="two">Keep two ids *</label>
+  <input role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls="two-list two-status" id="two" value="Alpha">
+  <ul role="listbox" id="two-list" aria-label="Two ids menu"><li role="option" aria-selected="true">Alpha</li><li role="option" aria-selected="false">Beta</li></ul>
+  <label id="closed-label" for="closed">Keep closed menu *</label>
+  <input role="combobox" aria-autocomplete="list" aria-expanded="false" id="closed" value="Testville, Region">
+  <ul role="listbox" id="closed-list" aria-labelledby="closed-label"></ul>
+  <label id="named-label" for="named">Keep named menu *</label>
+  <input role="combobox" aria-autocomplete="list" aria-expanded="false" id="named" value="Gamma">
+  <ul role="listbox" id="named-list" aria-labelledby="named-label"><li role="option">Gamma</li><li role="option">Delta</li></ul>
+  <span id="team-label">Keep team *</span>
+  <button type="button" id="team" aria-haspopup="listbox" aria-labelledby="team-label">Platform</button>
+  <ul role="listbox" id="team-list" aria-labelledby="team-label"><li role="option">Platform</li><li role="option">Tools</li></ul>
+  <label id="region-label" for="region-value">Keep region *</label>
+  <ul role="listbox" id="region" tabindex="0" aria-labelledby="region-label" data-input="region-value"><li role="option">North</li><li role="option">South</li></ul>
+  <input type="hidden" id="region-value" name="region" value="South">
+  <p id="passport-label">Passport number *</p>
+  <ul role="listbox" id="passport" aria-labelledby="passport-label"><li role="option" aria-selected="true">X0000000</li></ul>
+</form>

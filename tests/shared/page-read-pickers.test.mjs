@@ -49,6 +49,37 @@ test('page read, standalone listbox: read as a field with its label, options and
   assert.equal(byLabel(r, 'Which office would you prefer? *').value, 'Remote');
 });
 
+test('page read, menus: text in an open typeahead counts only when its option is selected, and no control\'s menu is a field', () => {
+  const r = read('pickers-menus.html');
+  assert.deepEqual(r.fields.map((f) => [f.label, f.type, f.value]), [
+    ['Sponsor *', 'combobox', ''],
+    ['Loading city *', 'combobox', ''],
+    ['Keep two ids *', 'combobox', 'Alpha'],
+    ['Keep closed menu *', 'combobox', 'Testville, Region'],
+    ['Keep named menu *', 'combobox', 'Gamma'],
+    ['Keep team *', 'select', 'Platform'],
+    ['Keep region *', 'listbox', 'South'],
+    ['Passport number *', 'listbox', ''],
+  ]);
+  const passport = byLabel(r, 'Passport number *');
+  assert.deepEqual([passport.text, passport.secret, passport.present, passport.options], ['', true, true, []]);
+});
+
+test('page read, menus: an open popup that its button does not name is not a field', () => {
+  const html = (expanded) => `<form><button type="button" id="b" aria-haspopup="listbox" aria-expanded="${expanded}" aria-label="Team *">Select one</button><ul role="listbox" aria-label="Choices"><li role="option">Platform</li></ul></form>`;
+  const labels = (h) => JSON.parse(JSON.stringify(runRead(PAGE_READ_FORM_SCRIPT, h))).fields.map((f) => f.type);
+  assert.deepEqual(labels(html('true')), ['select']);
+  assert.deepEqual(labels(html('false')), ['select', 'listbox']);
+});
+
+test('page read, long lists: an answer past the 200 listed options is still read', () => {
+  const items = Array.from({ length: 250 }, (_, i) => `<li role="option">Country ${i}</li>`).join('');
+  const html = `<form><label for="c">Country *</label><input role="combobox" aria-expanded="false" aria-controls="cl" id="c" value="Country 233"><ul role="listbox" id="cl">${items}</ul>
+    <p id="rl">Region *</p><ul role="listbox" id="r" aria-labelledby="rl" data-input="rv">${items}</ul><input type="hidden" id="rv" value="Country 240"></form>`;
+  const r = JSON.parse(JSON.stringify(runRead(PAGE_READ_FORM_SCRIPT, html)));
+  assert.deepEqual(r.fields.map((f) => [f.value, f.options.length]), [['Country 233', 200], ['Country 240', 200]]);
+});
+
 test('apply-gate compareRead: a filled office and term read back equal to the plan; an empty picker is still flagged', () => {
   const combo = read('pickers-input-combobox.html');
   const list = read('pickers-listbox.html');

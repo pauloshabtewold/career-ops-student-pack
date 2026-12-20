@@ -1,7 +1,7 @@
 // A small fake DOM for running the in-page read script (lib/shared/page-read-form.mjs) on a fixture with no browser: a
 // parser for simple, well-formed fixture HTML and the element and document members the read script touches. Selectors
 // cover what the script and fixtures use: comma lists, descendant compounds of a tag, #id, .class and attribute tests
-// ([a], [a=v], [a="v"], [a*=v], [a^=v]). Every element is laid out (getClientRects has one box) unless it is a hidden
+// ([a], [a=v], [a="v"], [a*=v], [a^=v], [a~=v]). Every element is laid out (getClientRects has one box) unless it is a hidden
 // input. Fixtures only; it is no general HTML parser.
 import vm from 'node:vm';
 
@@ -43,7 +43,7 @@ class Node {
 // One compound: { tag, id, classes, attrs: [{ name, op, value }] }; a chain is compounds joined by descendant spaces.
 function parseCompound(text) {
   const out = { tag: null, id: null, classes: [], attrs: [] };
-  const re = /^([a-zA-Z*][\w-]*)|#([\w-]+)|\.([\w-]+)|\[([\w-]+)(?:([*^]?=)(?:"([^"]*)"|([^\]]*)))?\]/g;
+  const re = /^([a-zA-Z*][\w-]*)|#([\w-]+)|\.([\w-]+)|\[([\w-]+)(?:([*^~]?=)(?:"([^"]*)"|([^\]]*)))?\]/g;
   let m;
   let used = 0;
   while ((m = re.exec(text)) && m.index === used) {
@@ -65,7 +65,7 @@ function matchCompound(n, c) {
   return c.attrs.every(({ name, op, value }) => {
     const v = n.getAttribute(name);
     if (v === null) return false;
-    return op === null ? true : op === '=' ? v === value : op === '*=' ? v.includes(value) : v.startsWith(value);
+    return op === null ? true : op === '=' ? v === value : op === '*=' ? v.includes(value) : op === '~=' ? v.split(/\s+/).includes(value) : v.startsWith(value);
   });
 }
 function matchChain(n, chain) {
