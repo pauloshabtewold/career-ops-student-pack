@@ -50,11 +50,14 @@ const moved = (row, notes) => {
 const intoFlagged = (row, notes, today) => moved(row, [...notes, ...(row.notes.has('flagged') ? [] : [['flagged', today]])]);
 
 function browserRow(row, v, inFlagged, acc) {
-  if (Number(v.score) > 0) row.notes.set('triage', v.score);
   row.notes.set('reason', v.reason);
-  // A scored Easy Apply card carries its unbacked requirements to the batch page, as a PASS row does.
-  if (v.missing) row.notes.set('missing', v.missing);
-  else row.notes.delete('missing');
+  // A scored Easy Apply card carries its unbacked requirements to the batch page, as a PASS row does. A line with no score
+  // (0.0) judged nothing, so the row keeps the score and the list it has.
+  if (Number(v.score) > 0) {
+    row.notes.set('triage', v.score);
+    if (v.missing) row.notes.set('missing', v.missing);
+    else row.notes.delete('missing');
+  }
   if (inFlagged) {
     row.notes.set('flag', 'browser-jd');
     return [formatRow(row)];

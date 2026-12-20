@@ -409,7 +409,7 @@ function scoreRow({ row, triage, key, age, state, closesIn }, { weights, marquee
   const tiebreak = tiebreakValue({ closesIn, pay: pay.known ? pay.score : null, location: place.known ? place.score : null });
   // track goes into the fill plan, so the submit check passes --track and budget.mjs runs its other-track check.
   return {
-    url: row.url, company: row.company, title: row.title, location: row.location, triage: triage ?? undefined, fitUnknown: /fit unknown/i.test(String(row.notes.get('reason') ?? '')), likelihood: lh.value, score: weights.triage * lh.value, nudge,
+    url: row.url, company: row.company, title: row.title, location: row.location, triage: triage ?? undefined, fitUnknown: /^fit unknown/i.test(String(row.notes.get('reason') ?? '')), likelihood: lh.value, score: weights.triage * lh.value, nudge,
     ageDays, reposts, referral, warm,
     anomaly: [...row.notes.values()].some((v) => /\bANOMALY\b/.test(String(v))), whyExtra: why, tiebreak, closesIn, key, applied: appliedBefore.has(key), track: isIntern(row.title) ? 'intern' : 'fulltime', roleType: `${roleFamily(row.title)}-${isIntern(row.title) ? 'intern' : 'fulltime'}`,
   };

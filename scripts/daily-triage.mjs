@@ -67,6 +67,7 @@ import { createRobotsChecker } from '../lib/robots.mjs';
 import { withTempDir } from '../lib/temp-dir.mjs';
 import { EMPTY_REMOVED, addRemoved, guardPosting, removedSummary, removedTotal, withoutFlagged } from '../lib/posting-guard.mjs';
 import { oneLine } from '../lib/text.mjs';
+import { easyApplyCards } from '../lib/easy-apply-cards.mjs';
 import { awaitsHandshakeLink } from '../lib/handshake-links.mjs';
 import { CHUNK_ROWS, appendDigestLines, appendTriageUsage, readTriageUsage, resolveTriageBudget, rowsLeft } from '../lib/triage-budget.mjs';
 import { VERDICT_RE } from '../lib/triage-verdict.mjs';
@@ -82,8 +83,6 @@ import { NEUTRAL_FIT, PROMPT_VERSION, bankFingerprint, buildScorePrompt, cachedM
 import * as likelihood from '../lib/shared/likelihood.mjs';
 import { heldLine, namedUrl, overLimit, readRetries, recordAnswers, strikeUrls } from '../lib/shared/triage-retries.mjs';
 import { amazonJobId, amazonJobText, amazonSearchUrl } from '../lib/shared/amazon-jobs.mjs';
-import { easyApplyEligibility, fastLaneSettings, isLinkedinJob } from '../lib/shared/fast-lane.mjs';
-import { ackGiven } from '../lib/shared/linkedin-guard.mjs';
 import { reapplyHolds } from '../lib/shared/after-apply.mjs';
 import { readStore } from './rank-queue.mjs';
 import { earlyCareerHint, excludeHint, titleLevel } from './prefilter.mjs';
@@ -136,47 +135,42 @@ export const DEADLINE_RULE = 'When the job text states an application deadline, 
 // The shared job-score prompt (lib/shared/job-score.mjs): the whole bullet bank with its ids, the cv's Education lines, the
 // student's brief, the credential and deadline rules above and the postings between nonce fences. The model lists
 // requirements; code scores them (triageLinesFromReply).
-// CARD_RULE joins them only when the call holds an Easy Apply card, so every other prompt stays as it was.
+// CARD_RULE joins them only when the call holds an Easy Apply card, so every other prompt stays as it was. Each card is
+// marked by a note outside its fence, which only code writes, so a posting whose text copies a card's line gets no such rule.
 export function buildPrompt({ brief, postings, bullets = [], education = [], nonce = randomBytes(8).toString('hex') }) {
-  const marked = postings.map((p) => ({ ...p, payListed: p.payListed ?? Boolean(parsePay(p.text ?? '')) }));
+  const marked = postings.map((p) => ({ ...p, payListed: p.payListed ?? Boolean(parsePay(p.text ?? '')), ...(p.card ? { hint: [CARD_NOTE, p.hint].filter(Boolean).join(' ') } : {}) }));
   return buildScorePrompt({ bullets, brief, education, postings: marked, rules: [TRIAGE_RULE_LINES[0], DEADLINE_RULE, ...(postings.some((p) => p.card) ? [CARD_RULE] : [])], nonce });
 }
 
 // A card states no requirements, and an empty list is an unknown fit the filler never picks, so the model names the usual
 // ones. required is false for each: a guess from a title must not weigh as a stated must-have.
-export const CARD_RULE = 'A posting whose whole text is one "(no job text: ...; LinkedIn Easy Apply card ...)" line states no requirements: list the 3 to 6 core requirements a role with that title usually has, each with required false, and mark them against the bullet bank as usual; never return an empty list for it.';
+const CARD_NOTE = 'LinkedIn Easy Apply card.';
+export const CARD_RULE = `A posting whose free rule note starts with "${CARD_NOTE}" states no requirements: list the 3 to 6 core requirements a role with that title usually has, each with required false, and mark them against the bullet bank as usual; never return an empty list for it.`;
 
-/**
- * easyApplyCards(config, now) -> (row) => whether the row is an Easy Apply card the filler could pick now, on the terms
- * rank-queue uses: the fast lane and its filler on, the LinkedIn notice acknowledged, and a card that passes
- * easyApplyEligibility but for its score. Any other card could never be picked, so a call for it would be wasted.
- */
-export function easyApplyCards(config, now = Date.now) {
-  const settings = fastLaneSettings(config?.fast_lane);
-  if (!settings.enabled || !settings.easyApply || !ackGiven(config?.outreach?.linkedin_risk_ack)) return () => false;
-  return (row) => easyApplyEligibility({
-    triage: 5, likelihood: 5,
-    easyApply: row.notes?.get('easy_apply') === '1',
-    linkedinJob: isLinkedinJob(row.url),
-    postedAt: row.notes?.get('posted_at') ?? null,
-    reposted: row.notes?.get('li_reposted') === '1',
-  }, { now: new Date(now()), settings }).ok;
-}
-
-// A card as a fetched posting: no text (nothing to save or cache), its cells run through the posting guard one by one
-// since they are web text too, and card.text, the cells joined, for the scam rules. On a row a person released
+// A card as a fetched posting: no text (nothing to save or cache), its cells run through the posting guard since they are
+// web text too, one by one and then joined (the model reads them in a row, so an instruction may be split over them), and card.text, the cells joined, for the scam rules. On a row a person released
 // (guard=cleared) a flagged cell is withheld, so it still never reaches the model.
 const WITHHELD_CELL = '(withheld: posting-guard flagged this cell)';
+const CELL_JOINS = [['company', 'title'], ['title', 'location'], ['company', 'title', 'location']];
 function cardPosting(row) {
   const cells = {};
   const flagged = [];
+  const bad = new Set();
   const removed = { ...EMPTY_REMOVED };
   for (const key of ['company', 'title', 'location']) {
     const g = guardPosting(row[key]);
     addRemoved(removed, g.removed);
     flagged.push(...g.flagged);
-    cells[key] = g.flagged.length && guardCleared(row) ? WITHHELD_CELL : g.text;
+    if (g.flagged.length) bad.add(key);
+    cells[key] = g.text;
   }
+  for (const join of CELL_JOINS) {
+    const keys = join.filter((key) => !bad.has(key));
+    const hits = keys.length > 1 ? guardPosting(keys.map((key) => cells[key]).join(' ')).flagged : [];
+    flagged.push(...hits);
+    if (hits.length) for (const key of keys) bad.add(key);
+  }
+  if (guardCleared(row)) for (const key of bad) cells[key] = WITHHELD_CELL;
   // Written again from the parsed time: Date.parse ignores words in parentheses, which the note could carry.
   const postedAt = new Date(Date.parse(row.notes.get('posted_at'))).toISOString();
   return { row, text: '', removed, flagged, card: { cells, text: Object.values(cells).join('\n'), postedAt } };
@@ -184,10 +178,11 @@ function cardPosting(row) {
 
 // A card's PASS or MARGINAL becomes BROWSER with its score and reason, so apply-triage moves it to Flagged browser-jd,
 // where only the Easy Apply picks read it, and a score guessed from a title never joins the normal ranking. An ANOMALY
-// answer stays for a person to review, and an unknown fit stays in Pending like any row with no text.
+// answer stays for a person to review, and an unknown fit (the words scorePosting starts such a reason with, never the
+// model's own words later in it) stays in Pending like any row with no text.
 function cardVerdict(line) {
   const [, verdict, url, score, reason] = VERDICT_RE.exec(line) ?? [];
-  if ((verdict !== 'PASS' && verdict !== 'MARGINAL') || /^ANOMALY/i.test(reason) || /fit unknown/i.test(reason)) return line;
+  if ((verdict !== 'PASS' && verdict !== 'MARGINAL') || /^ANOMALY/i.test(reason) || /^fit unknown/i.test(reason)) return line;
   return `TRIAGE: BROWSER | ${url} | ${score}/5 | ${reason}`;
 }
 
