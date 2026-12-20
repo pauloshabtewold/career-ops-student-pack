@@ -204,22 +204,23 @@ const ASKED = ['Are you legally authorized to work in the country for which you 
 const radio = (label, i) => ({ selector: `#q${i}`, name: `q${i}`, label, type: 'radio', required: true, options: ['Yes', 'No'] });
 const withSponsorship = (value, authorization = 'Yes') => PROFILE.replace('  work_authorization: "Yes"', `  work_authorization: ${JSON.stringify(authorization)}${value === null ? '' : `\n  requires_sponsorship: ${JSON.stringify(value)}`}`);
 
-test('sponsorship: the stock wordings map to requires_sponsorship; the country and permanent wordings map to nothing', () => {
+// The stock wordings name no country, so they ask about the posting's (tests/scripts/posting-country.test.mjs).
+const STOCK_KEYS = new Map([...SPONSOR.map((l) => [l, 'requires_sponsorship_posting_country']), ...ASKED.slice(0, 2).map((l) => [l, 'work_authorization_posting_country']), [ASKED[2], null]]);
+test('sponsorship: the stock sponsorship and country wordings map to posting-country keys; the permanent wording maps to nothing', () => {
   for (const ats of ['lever', 'ashby', 'greenhouse', 'workday']) {
-    for (const label of SPONSOR) assert.equal(maps.mapField({ label, type: 'radio' }, { ats }).key, 'requires_sponsorship', label);
-    for (const label of ASKED) assert.equal(maps.mapField({ label, type: 'radio' }, { ats }).key, null, label);
+    for (const [label, key] of STOCK_KEYS) assert.equal(maps.mapField({ label, type: 'radio' }, { ats }).key, key, label);
   }
-  for (const label of SPONSOR) assert.equal(maps.knownLabelKey(label), 'requires_sponsorship', label);
-  for (const label of ASKED) assert.equal(maps.knownLabelKey(label), null, label);
+  for (const [label, key] of STOCK_KEYS) assert.equal(maps.knownLabelKey(label), key, label);
 });
 
-test('sponsorship: import-read fills the stock wordings from the saved sponsorship answer and asks the others', async () => {
-  for (const saved of ['Yes', 'No']) {
+test('sponsorship: import-read fills the stock wordings from the saved sponsorship answer on a US-only posting and asks them anywhere else', async () => {
+  for (const saved of ['Yes', 'No']) for (const location of ['Austin, TX', 'London, UK', undefined]) {
+    const us = location === 'Austin, TX';
     await imported([...SPONSOR, ...ASKED].map(radio), (r, plan) => {
-      assert.deepEqual(plan.fields.map((f) => f.value ?? null), [saved, saved, saved, null, null, null]);
+      assert.deepEqual(plan.fields.map((f) => f.value ?? null), us ? [saved, saved, saved, 'Yes', 'Yes', null] : Array(6).fill(null));
       const asked = leftoversOf(plan).rows.map((x) => x.label);
-      assert.deepEqual(asked, ASKED);
-    }, { profile: withSponsorship(saved) });
+      assert.deepEqual(asked, us ? ASKED.slice(2) : [...SPONSOR, ...ASKED]);
+    }, { profile: withSponsorship(saved), plan: (dir) => ({ ...emptyPlan(dir), location }) });
   }
 });
 
@@ -230,7 +231,7 @@ test('sponsorship: a work authorization never answers a stock sponsorship wordin
       for (const [i] of SPONSOR.entries()) {
         for (const value of ['Yes', 'No']) assert.notEqual(await r.run(['answer', '--batch-id', BATCH, '--item', '1', '--field', `#q${i}`, '--value', value, '--source', 'saved:work_authorization']), 0, `${authorization} ${value}`);
       }
-    }, { profile: withSponsorship(null, authorization) });
+    }, { profile: withSponsorship(null, authorization), plan: (dir) => ({ ...emptyPlan(dir), location: 'Austin, TX' }) });
   }
 });
 

@@ -7,15 +7,16 @@
 //   questions fill-plan matched to a saved answer (the student says "show my question matches"); confirm makes one a
 //   learned map (asked once), reject drops it for good.
 //   keys: work_authorization, requires_sponsorship (yes|no), start_date (YYYY-MM|immediately), relocation
-//   (yes|no|within-locations), how_did_you_hear, eeo.gender, eeo.race_ethnicity, eeo.hispanic_latino, eeo.veteran,
+//   (yes|no|within-locations), how_did_you_hear, preferred_name, current_employer, languages_spoken (the languages alone,
+//   separated by commas), eeo.gender, eeo.race_ethnicity, eeo.hispanic_latino, eeo.veteran,
 //   eeo.disability, eeo.pronouns, eeo.sexual_orientation, eeo.transgender (a value, or decline). The EEO values are voluntary and are never copied anywhere else.
 // Exit 0 on success, 1 when config/profile.yml does not exist or does not parse, 2 for an unknown key or a bad value.
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { UsageError, parseArgs, runCli, isMain } from '../lib/args.mjs';
-import { CANONICAL_KEYS, ProfileAnswerError, ProfileParseError, blank, cvAnswers, learn, matchQuestion, mergeProfileAnswers, needsConfirmation, normalize, patchFor, readProfileAnswers, validateAnswer, valueAt } from '../lib/profile-answers.mjs';
+import { CANONICAL_KEYS, OPTIONAL_KEYS, ProfileAnswerError, ProfileParseError, blank, cvAnswers, learn, matchQuestion, mergeProfileAnswers, needsConfirmation, normalize, patchFor, readProfileAnswers, validateAnswer, valueAt } from '../lib/profile-answers.mjs';
 import { readMatches, resolveMatch } from '../lib/shared/form-answers.mjs';
-import { atsOf, learnField } from '../lib/ats-fields.mjs';
+import { atsOf, isPostingCountryQuestion, learnField } from '../lib/ats-fields.mjs';
 import { isOn } from '../lib/levers.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { writeAtomic } from '../lib/tsv.mjs';
@@ -24,7 +25,7 @@ const MISSING = 'run the interview first: config/profile.yml does not exist';
 
 // Saved answers as 'key: value' pairs in canonical order; eeo items appear as eeo.<item>.
 function savedPairs(answers) {
-  return CANONICAL_KEYS.map((key) => [key, valueAt(answers, key)]).filter(([, value]) => !blank(value));
+  return [...CANONICAL_KEYS, ...OPTIONAL_KEYS].map((key) => [key, valueAt(answers, key)]).filter(([, value]) => !blank(value));
 }
 
 // learn saves an answered question once; match prints the saved answer or exits 1. Learned questions never hold EEO
@@ -32,6 +33,7 @@ function savedPairs(answers) {
 function questionCommand({ command, positionals, file, root, print, url, dataDir }) {
   if (command === 'learn') {
     if (positionals.length !== 2) throw new UsageError('usage: profile-answers.mjs learn <question> <answer>');
+    if (isPostingCountryQuestion(positionals[0])) throw new UsageError("this question asks about the posting's country, so its answer is saved only from a form whose posting is in the US only (session-fill.mjs answer or change --save exact)");
     let patch;
     try {
       patch = learn(positionals[0], positionals[1]);

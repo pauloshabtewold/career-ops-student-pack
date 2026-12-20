@@ -33,6 +33,8 @@ import { loadStudentConfig, writeConfigKey } from '../lib/config.mjs';
 import { isOn, readOverrides } from '../lib/levers.mjs';
 import { SIGN_IN_SITES, guidedFooter, nextStep } from '../lib/next-step.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
+import { answerLocation } from '../lib/ats-boards.mjs';
+import { savedPostingAnswer } from '../lib/ats-fields.mjs';
 import { cvAnswers, matchQuestion, normalize, readProfileAnswers } from '../lib/profile-answers.mjs';
 import { bankFromCv } from '../lib/shared/bullet-bank.mjs';
 import { fillCheck } from '../lib/shared/fill-check.mjs';
@@ -100,8 +102,9 @@ export function pipelineState(dataDir, { answers = null } = {}) {
   for (const it of [...toFill, ...waiting.flatMap((b) => b.items)]) {
     if (!it.plan || !existsSync(it.plan)) continue;
     try {
-      for (const q of JSON.parse(readFileSync(it.plan, 'utf8')).unknown ?? []) {
-        if (!unknown.has(normalize(q)) && (!answers || matchQuestion(answers, q) === undefined)) unknown.set(normalize(q), q);
+      const plan = JSON.parse(readFileSync(it.plan, 'utf8'));
+      for (const q of plan.unknown ?? []) {
+        if (!unknown.has(normalize(q)) && (!answers || (matchQuestion(answers, q) ?? savedPostingAnswer(answers, q, answerLocation(plan))) === undefined)) unknown.set(normalize(q), q);
       }
     } catch {
       // an unreadable plan adds no question

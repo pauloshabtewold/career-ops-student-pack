@@ -49,7 +49,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import * as yaml from 'js-yaml';
 import { UsageError, isMain, parseArgs, runCli } from '../lib/args.mjs';
-import { MULTI_PAGE_KINDS, boardOf, readBoard } from '../lib/ats-boards.mjs';
+import { MULTI_PAGE_KINDS, boardOf, hidesPlaces, readBoard } from '../lib/ats-boards.mjs';
 import { createClock } from '../lib/clock.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { readCycle } from '../lib/cycle-file.mjs';
@@ -248,7 +248,7 @@ export function withHistory(jobs, seenRows, today = '') {
 
 const cell = (s) => String(s ?? '').replace(/[|;\n]/g, ',').trim();
 const historyNotes = (j) =>
-  [j.posted && `posted=${j.posted}`, j.reposts > 0 && `reposts=${j.reposts}`, j.reposts > 0 && j.titleSince && `title_since=${j.titleSince}`, isDay(j.closes) && `closes=${j.closes}`, j.check === 'location' && 'check=location']
+  [j.posted && `posted=${j.posted}`, j.reposts > 0 && `reposts=${j.reposts}`, j.reposts > 0 && j.titleSince && `title_since=${j.titleSince}`, isDay(j.closes) && `closes=${j.closes}`, j.places && `places=${j.places}`, j.check === 'location' && 'check=location']
     .filter(Boolean)
     .map((n) => `; ${n}`)
     .join('');
@@ -357,9 +357,18 @@ export function linkedinJobs(readOutput) {
   });
 }
 
-// Adds the new rows to Pending and, for each title repeated in this scan, refreshes the reposts= and title_since= notes of
+// hides(row) for the postings a scan read: true when one of them is the row's posting, or repeats its title on its site, and
+// is in places the row's location cell leaves out. Such a posting is not queued again, so the row in the queue takes the mark.
+function hiddenPlaces(jobs) {
+  const keysOf = (r) => [urlKey(r.url), siteTitleKey(r)].filter(Boolean);
+  const byKey = Map.groupBy(jobs.flatMap((job) => keysOf(job).map((key) => ({ key, job }))), (x) => x.key);
+  return (row) => !row.notes.has('places') && keysOf(row).some((key) => (byKey.get(key) ?? []).some(({ job }) => hidesPlaces(job, row.location)));
+}
+const MARKED_SECTIONS = ['Pending', 'Flagged'];
+
+// Adds the new rows to Pending, marks the Pending and Flagged rows hides() names places=partial and, for each title repeated in this scan, refreshes the reposts= and title_since= notes of
 // that title's Pending row, the one that still reaches triage. Rows already triaged keep their verdict and notes.
-async function mergeRows(dataDir, rows, today, { repeatTitles = new Set(), allSeen = [] } = {}) {
+async function mergeRows(dataDir, rows, today, { repeatTitles = new Set(), allSeen = [], hides = () => false } = {}) {
   const file = join(dataDir, 'pipeline.md');
   return withLock(file, () => {
     const doc = ensureSections(parsePipeline(existsSync(file) ? readFileSync(file, 'utf8') : SKELETON));
@@ -374,6 +383,13 @@ async function mergeRows(dataDir, rows, today, { repeatTitles = new Set(), allSe
       pending.lines[index] = formatRow(row);
     }
     appendLines(doc, 'Pending', fresh.map((r) => rowLine(r, today)));
+    for (const name of MARKED_SECTIONS) {
+      for (const { index, row } of sectionRows(doc, name)) {
+        if (!hides(row)) continue;
+        row.notes.set('places', 'partial');
+        getSection(doc, name).lines[index] = formatRow(row);
+      }
+    }
     writeAtomic(file, serializePipeline(doc));
     return fresh.length;
   });
@@ -814,8 +830,9 @@ async function runPrefilter(paths, config, today) {
 // free rules run on what was added. The fresh scan and a LinkedIn page read in a session (lib/linkedin-read.mjs) both
 // end here, so a job card is queued the same way whichever read found it. Returns { fresh, seed, added, failed }.
 // Postings a filter kept out never get here, so they are read and judged again on the next scan: a widened filter, a
-// changed preset or the next cycle brings them back.
-export async function ingestJobs({ paths, config, today, jobs: all, seedOnly = [], seenRows: given = null }) {
+// changed preset or the next cycle brings them back. read is every posting the scan read, those included: a row already in the
+// queue is marked when its posting is in more places than the row shows.
+export async function ingestJobs({ paths, config, today, jobs: all, seedOnly = [], seenRows: given = null, read = all }) {
   const seenFile = join(paths.dataDir, SEEN_FILE);
   const seenRows = given ?? (await readTsv(seenFile)).rows;
   const seen = new Set(seenRows.map((r) => r.url_key));
@@ -824,12 +841,15 @@ export async function ingestJobs({ paths, config, today, jobs: all, seedOnly = [
   // postings in on the next run.
   const blacklistFile = join(paths.dataDir, 'blacklist.md');
   const jobs = notBlacklisted(all, existsSync(blacklistFile) ? readFileSync(blacklistFile, 'utf8') : '');
-  const split = freshOf(jobs, { seen, pipelineRows: readPipelineRows(paths.dataDir) });
+  const pipelineRows = readPipelineRows(paths.dataDir);
+  const split = freshOf(jobs, { seen, pipelineRows });
+  const hides = hiddenPlaces(read);
   const fresh = withHistory(split.fresh, seenRows, today);
   const seed = seedOnly.filter((j) => !seen.has(urlKey(j.url)));
   const newSeen = [...fresh, ...split.repeats, ...seed].map((j) => seenRow(j, today));
   const repeatTitles = new Set(split.repeats.map(siteTitleKey).filter(Boolean));
-  const added = fresh.length || repeatTitles.size ? await mergeRows(paths.dataDir, fresh, today, { repeatTitles, allSeen: [...seenRows, ...newSeen] }) : 0;
+  const toMark = pipelineRows.some((row) => MARKED_SECTIONS.includes(row.section) && hides(row));
+  const added = fresh.length || repeatTitles.size || toMark ? await mergeRows(paths.dataDir, fresh, today, { repeatTitles, allSeen: [...seenRows, ...newSeen], hides }) : 0;
   await appendTsv(seenFile, SEEN_HEADER, newSeen);
   const failed = added ? await runPrefilter(paths, config, today) : 0;
   return { fresh, seed, added, failed, blacklisted: all.length - jobs.length };
@@ -911,7 +931,7 @@ export async function freshScan({ paths, today, deps = {}, linkedinOnly = false,
   const probe = deps.probe !== undefined ? deps.probe : readProbeRecord(paths);
   const linkedin = await linkedinFresh({ paths, config, runner, notes, sleep, rng: deps.rng, nowFn: deps.now ?? (() => new Date()), force: linkedinOnly, linkedinGuard: deps.linkedinGuard ?? null, explicit: linkedinSearch ? explicitSearch({ config, ...linkedinSearch }) : null, probe, today, deps });
   // finishFresh already queued the LinkedIn cards and appended them to the seen file, so the boards re-read it.
-  const { seed, added: boardAdded, failed } = await ingestJobs({ paths, config, today, jobs, seedOnly, seenRows: linkedin.pages ? null : seenRows });
+  const { seed, added: boardAdded, failed } = await ingestJobs({ paths, config, today, jobs, seedOnly, seenRows: linkedin.pages ? null : seenRows, read: read.jobs });
   const newLinkedin = linkedin.added ?? 0;
   const github = linkedinOnly ? { added: 0, failed: 0 } : await githubHourly({ paths, config, today, runner, notes });
   const added = boardAdded + newLinkedin + github.added;

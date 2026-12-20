@@ -42,6 +42,8 @@ import { blacklistDomains } from '../lib/shared/board-proposals.mjs';
 import { CYCLE_START_RE, DEFAULT_CYCLE_START, companyTitleKey, cycleStart as cycleFromDay, parseTracker, trackerIndex } from '../lib/shared/job-filters.mjs';
 import { isShortLink, resolveShortLink } from '../lib/shared/short-links.mjs';
 import { postingId } from '../lib/shared/url-key.mjs';
+import { hidesPlaces, isLinkPlace } from '../lib/ats-boards.mjs';
+import { usOnlyLocation } from '../lib/jd-rules.mjs';
 import { loadSidecar, lookup } from '../lib/sidecar.mjs';
 import { escapeCell } from '../lib/tsv.mjs';
 import { urlKey } from '../lib/url-key.mjs';
@@ -197,6 +199,7 @@ function parseStaging(text) {
 function reviewPending(doc, sidecar, known, stats, changes, today, expansions = new Map(), tried = new Set(), robots = new Set()) {
   const pending = getSection(doc, 'Pending');
   const flagged = [];
+  const dropped = [];
   const existing = pendingKeys(pending.lines, sidecar, known);
   pending.lines = pending.lines.flatMap((line) => {
     const row = parseLoose(line);
@@ -210,6 +213,7 @@ function reviewPending(doc, sidecar, known, stats, changes, today, expansions = 
     // requisition, applied company+title or a twin on another board) is dropped instead of kept as a second row.
     if (fresh && listRepeat(row, known, existing)) {
       stats.listDup++;
+      dropped.push(row);
       changes.push(`list-dup ${row.url}`);
       return [];
     }
@@ -226,6 +230,7 @@ function reviewPending(doc, sidecar, known, stats, changes, today, expansions = 
     known.remember(row);
     return [changed ? formatRow(row) : line];
   });
+  for (const row of dropped) keepPlacesMark(row, [pending.lines, flagged, getSection(doc, 'Flagged').lines]);
   // Flagged rows count for company+title too, as in the personal merge: a needs-url alert row has no url key, so without
   // this every later alert repeating the job added it to Flagged again (FD-3). A Flagged row has no employer board, so it
   // never knocks out an employer posting of the same title (repeatsTwin).
@@ -289,6 +294,12 @@ function joinSidecar(row, sidecar, stats) {
     row.company = listCompany;
     changed = true;
   }
+  // Every place the employer's board lists for the posting, from the list plugin: the row holds only the list's own.
+  const boardPlaces = /(?:^|;\s*)board_places=(.*?)(?=;\s*\w+=|$)/.exec(hit.notes ?? '')?.[1];
+  if (boardPlaces && !row.notes.has('places') && hidesPlaces({ url: row.url, location: boardPlaces }, row.location)) {
+    row.notes.set('places', 'partial');
+    changed = true;
+  }
   for (const col of ['src', 'imported', 'extid']) {
     if (hit[col] && !row.notes.has(col)) {
       row.notes.set(col, hit[col]);
@@ -311,6 +322,28 @@ function skipReason(row, known, blacklisted) {
   const req = workdayReq(row.url);
   if (req && known.req.has(req)) return 'workdayRepost';
   return null;
+}
+
+// True when a kept row is the posting a skipped one repeats, by the keys skipReason skips on.
+function repeats(row, kept) {
+  if (!isPlaceholder(row.url) && !isPlaceholder(kept.url) && urlKey(row.url) === urlKey(kept.url)) return true;
+  const id = postingId(row.url);
+  if (id !== null && id === postingId(kept.url)) return true;
+  const req = workdayReq(row.url);
+  return (req !== '' && req === workdayReq(kept.url)) || (ctKey(row.company, row.title) === ctKey(kept.company, kept.title) && repeatsTwin(row, [kept]));
+}
+
+// A skipped row marked places=partial, or whose own cell names a place the kept row's leaves out, says what the kept row
+// cannot show, so the kept row takes the mark.
+function keepPlacesMark(row, lists) {
+  for (const lines of lists) {
+    lines.forEach((line, i) => {
+      const kept = parseLoose(line);
+      if (!kept?.url || kept.notes.has('places') || !repeats(row, kept) || !hidesPlaces(row, kept.location)) return;
+      kept.notes.set('places', 'partial');
+      lines[i] = formatRow(kept);
+    });
+  }
 }
 
 // A Pending short link this merge tried (pendingShortLinks) becomes its posting the same way as a staged one, so the
@@ -468,6 +501,7 @@ export function plan({ doc, stagingText, applicationsText, blacklistText, sideca
     const skip = skipReason(row, known, blacklisted);
     if (skip) {
       stats[skip]++;
+      keepPlacesMark(row, [pendingLines, added, flagged, getSection(doc, 'Flagged').lines]);
       continue;
     }
     known.remember(row);
@@ -480,6 +514,8 @@ export function plan({ doc, stagingText, applicationsText, blacklistText, sideca
       held.notes.delete('check');
       if (alertRow) for (const k of ['triage', 'reason', 'missing', 'url', 'flagged', 'tried']) held.notes.delete(k);
       for (const [k, v] of row.notes) if (!held.notes.has(k)) held.notes.set(k, v);
+      // The held row keeps its own location cell, so a posting that names a place outside the US is marked on it.
+      if (!usOnlyLocation(row.location) || isLinkPlace(row)) held.notes.set('places', 'partial');
       pendingLines[at] = formatRow(held);
       stats.replaced++;
       history.push(row);

@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { LIMITS } from './_limits.mjs';
-import { appendStats, loadSeededKeys, loadSidecarKeys, readJson, readTsvRows, upsertSidecar, urlKey, writeJsonAtomic } from './_io.mjs';
+import { appendStats, listNotes, loadSeededKeys, loadSidecarKeys, readJson, readTsvRows, upsertSidecar, urlKey, writeJsonAtomic } from './_io.mjs';
 import { parseSource } from './_parsers.mjs';
 import { isEligible } from './_eligibility.mjs';
 import { resolveAggregator } from './_resolve.mjs';
@@ -117,7 +117,7 @@ function collectUnique(resolved, source, stat, env, acc) {
     if (env.known.has(key)) stat.already_queued++;
     if (!env.known.has(key)) stat.unique_new++;
     acc.jobs.push({ title: row.title, url: row.url, company: row.company, location: row.location, date: row.date, key, source: source.name, isNew: !env.known.has(key) });
-    acc.sidecarRows.push({ url: row.url, src: `github:${source.name}`, imported: env.today, extid: row.extid ?? '', notes: row.company ? `company=${row.company}` : '' });
+    acc.sidecarRows.push({ url: row.url, src: `github:${source.name}`, imported: env.today, extid: row.extid ?? '', notes: listNotes(row) });
   }
 }
 

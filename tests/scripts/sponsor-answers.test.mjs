@@ -60,7 +60,8 @@ const KINDS = [['radio', ['Yes', 'No']], ['combobox', undefined], ['text', undef
 async function answer({ label, key, kind, options, value, source, profile }) {
   const plan = (dir) => {
     const p = PLAN(dir);
-    return { ...p, fields: [...p.fields, { selector: '#asked', label, type: kind, required: true, ...(key ? { key } : {}), ...(options ? { options } : {}) }] };
+    // A US-only posting, so a wording that names no country is the US question (posting-country.test.mjs has the rest).
+    return { ...p, location: 'Austin, TX', fields: [...p.fields, { selector: '#asked', label, type: kind, required: true, ...(key ? { key } : {}), ...(options ? { options } : {}) }] };
   };
   const s = sessionRoot({ plan, profile });
   try {
@@ -243,7 +244,7 @@ test('answer: a yes or no still reaches a question worded with a neutral word mo
 // Records one answer for every open field that asks the same question, and returns the value each field got.
 async function answerAll(labels, value, type = 'radio') {
   const fields = labels.map((label, i) => ({ selector: `#q${i}`, label, type, required: true, ...(type === 'radio' ? { options: ['Yes', 'No'] } : {}) }));
-  const s = sessionRoot({ plan: (dir) => ({ ...PLAN(dir), fields }) });
+  const s = sessionRoot({ plan: (dir) => ({ ...PLAN(dir), location: 'Austin, TX', fields }) });
   try {
     assert.equal(await s.run(['answer', '--batch-id', BATCH, '--all-items', '--label', labels[0], '--value', value, '--source', 'user']), 0, s.lines.join(' | '));
     return s.read().fields.map((f) => f.value);
@@ -386,7 +387,7 @@ test('answer: a match the student confirmed (a field keyed to a saved question) 
 });
 
 test('shared check: the same rule with no caller in front of it, and a caller that passes no lookups is refused more, never less', () => {
-  const known = { knownKey: ats.knownLabelKey, canonicalKey: canonicalQuestionKey };
+  const known = { knownKey: (label) => ats.usKeyOf(ats.knownLabelKey(label)), canonicalKey: canonicalQuestionKey };
   const ask = (label, key, source, saved, value, extra, kind = 'radio', options = ['Yes', 'No']) => checkSessionAnswer({ field: { label, type: kind, ...(options ? { options } : {}), ...(key ? { key } : {}) }, value, source, lookup: { saved: () => saved, profile: () => saved, ...extra } }).ok;
   for (const extra of [known, {}]) for (const saved of ['Yes', 'No', true, false, 'Authorized to work in the US', 'No sponsorship needed']) for (const value of ['Yes', 'No']) for (const [kind, options] of [['radio', ['Yes', 'No']], ['combobox', null], ['text', null]]) {
     for (const label of ['Will you require sponsorship for work authorization?', 'Do you need a visa to work in the US?', 'Will you require an H-1B visa?', 'Can you be employed in the US?', SPONSOR]) {

@@ -76,6 +76,13 @@ export function loadSeededKeys(file) {
   return new Set(readTsvRows(file).filter((r) => /(?:^|;\s*)seeded=/.test(r.notes ?? '')).map((r) => r.url_key));
 }
 
+// A list row's sidecar notes: its company, and board_places, every place the employer's board lists for the posting the row
+// was resolved to. The upstream host writes only the row's own location, so merge-post reads the rest from here.
+export function listNotes({ company, loc, more = [] }) {
+  const places = [loc, ...more].filter(Boolean).join(' / ').replace(/[;\s]+/g, ' ');
+  return [company && `company=${company}`, loc !== undefined && `board_places=${places || 'not stated'}`].filter(Boolean).join('; ');
+}
+
 // Same merge as lib/sidecar.mjs upsertRows: the first imported date wins, so a re-import never makes an old posting look new.
 export async function upsertSidecar(file, rows) {
   const byKey = new Map(readTsvRows(file).map((r) => [r.url_key, r]));

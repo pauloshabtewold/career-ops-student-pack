@@ -170,6 +170,13 @@ export function pickPosting(candidates, title, location, { guessed = false } = {
   return hits.length === 1 ? hits[0] : null;
 }
 
+// The further places a board lists beside a posting's own, as text; one that names nothing reads as "unknown".
+const furtherPlaces = (list) => (Array.isArray(list) ? list : []).map((l) => {
+  if (typeof l === 'string') return l;
+  const address = l?.address?.postalAddress ?? {};
+  return l?.location || [address.addressLocality, address.addressRegion, address.addressCountry].filter(Boolean).join(', ') || 'unknown';
+});
+
 // Counting gate: at most `limit` tasks run at once; waiting tasks start in arrival order.
 export function createGate(limit) {
   let active = 0;
@@ -195,7 +202,8 @@ export function createGate(limit) {
 
 /**
  * fetch(url) must return a Response-like object (ctx.fetch). sleep(ms) is injectable for tests.
- * Returns resolve(row) -> { url, how }, with url null when the posting was not confirmed. After `deadline` (epoch ms)
+ * Returns resolve(row) -> { url, how, loc?, more? }, with url null when the posting was not confirmed; loc and more are
+ * the posting's location and further places, when a board was read. After `deadline` (epoch ms)
  * no further request is made, so a row that is not an employer link is left unconfirmed.
  */
 export function createResolver({ fetch, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), limits = LIMITS, deadline = Infinity }) {
@@ -260,8 +268,8 @@ export function createResolver({ fetch, sleep = (ms) => new Promise((r) => setTi
     const { body: d } = await get(BOARD_URL[kind](slug), true);
     let jobs = null;
     if (kind === 'greenhouse' && d?.jobs) jobs = d.jobs.map((j) => ({ title: j.title ?? '', url: j.absolute_url ?? '', loc: j.location?.name ?? '', id: String(j.id ?? '') }));
-    else if (kind === 'lever' && Array.isArray(d)) jobs = d.map((j) => ({ title: j.text ?? '', url: j.hostedUrl ?? '', loc: j.categories?.location ?? '', id: String(j.id ?? '') }));
-    else if (kind === 'ashby' && d?.jobs) jobs = d.jobs.filter((j) => j.isListed !== false).map((j) => ({ title: j.title ?? '', url: j.jobUrl ?? '', loc: j.location ?? '', id: String(j.id ?? '') }));
+    else if (kind === 'lever' && Array.isArray(d)) jobs = d.map((j) => ({ title: j.text ?? '', url: j.hostedUrl ?? '', loc: j.categories?.location ?? '', more: furtherPlaces(j.categories?.allLocations), id: String(j.id ?? '') }));
+    else if (kind === 'ashby' && d?.jobs) jobs = d.jobs.filter((j) => j.isListed !== false).map((j) => ({ title: j.title ?? '', url: j.jobUrl ?? '', loc: j.location ?? '', more: furtherPlaces(j.secondaryLocations), id: String(j.id ?? '') }));
     return jobs;
   }
 
@@ -282,7 +290,7 @@ export function createResolver({ fetch, sleep = (ms) => new Promise((r) => setTi
     if (m) {
       const jobs = (await board(m[1].toLowerCase(), m[2].toLowerCase())) ?? [];
       const hit = jobs.find((j) => j.id === m[3] && j.url);
-      if (hit && titlesMatch(hit.title, title)) return { url: hit.url, how: `zapply-id+${m[1].toLowerCase()}` };
+      if (hit && titlesMatch(hit.title, title)) return { url: hit.url, how: `zapply-id+${m[1].toLowerCase()}`, loc: hit.loc, more: hit.more ?? [] };
     }
     return findAtEmployer({ company, title, location });
   }
@@ -295,7 +303,7 @@ export function createResolver({ fetch, sleep = (ms) => new Promise((r) => setTi
         const jobs = await board(k, slug);
         if (!jobs) continue;
         const hit = pickPosting(jobs, title, location, { guessed: true });
-        if (hit) return { url: hit.url, how: `board-${k}` };
+        if (hit) return { url: hit.url, how: `board-${k}`, loc: hit.loc, more: hit.more ?? [] };
       }
     }
     // A search the deadline cut short proves nothing about the employer, so it is deferred rather than reported as a miss.
@@ -322,8 +330,8 @@ export async function resolveAggregator(rows, { fetch, sleep, dataRoot, today, d
   const unresolved = [];
   let deferred = 0;
   rows.forEach((row, i) => {
-    const { url, how } = verdicts[i];
-    if (url) out.push({ ...row, url });
+    const { url, how, loc, more } = verdicts[i];
+    if (url) out.push({ ...row, url, ...(loc === undefined ? {} : { loc, more }) });
     else if (how === DEFERRED) deferred++;
     else unresolved.push({ date: today, company: row.company, title: row.title, source: row.source || how });
   });

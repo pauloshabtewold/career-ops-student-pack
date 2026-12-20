@@ -31,7 +31,10 @@
 //   follows saveDecision for that answer: a stable answer is saved as the exact answer with no question asked, a
 //   per-application kind with no saved handling asks the student once how to handle that kind (saved with handle), and
 //   one whose handling is saved is for this form only. A protected or never-stored answer is for the form only and is
-//   never saved automatically: a protected one is saved as an exact answer only when the student asks (save). When
+//   never saved automatically: a protected one is saved as an exact answer only when the student asks (save). A work
+//   authorization or sponsorship question about the posting's country (lib/ats-fields.mjs isPostingCountryQuestion) is
+//   saved only from a plan whose location is US only, and read only on such a plan; on any other plan answer takes source
+//   user alone and save refuses it. When
 //   lib/shared/answer-rules.mjs exports no saveDecision, one notice line names it and save, rule and change are offered.
 //        session-fill.mjs letter --batch-id ID --item N | resume --batch-id ID --item N | draft --batch-id ID --item N
 //   leftovers lists, per item, the required fields still blank (kind, options as quoted data, protected or trap flag,
@@ -71,7 +74,9 @@ import { copyFileSync, existsSync, readFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import * as yaml from 'js-yaml';
 import { UsageError, isMain, parseArgs, runCli } from '../lib/args.mjs';
-import { AUTHORIZATION_KEY, COVER_TEXT_KEY, EDUCATION_KEY, FIELDS_DIR, PROFILE_FIELD_KEYS, SALARY_KEY, SEASON_KEY, SENSITIVE_KEY, SPONSORSHIP_KEY, atsOf, authorizationYesNo, eeoKeyFor, formFieldsFile, knownLabelKey, legalExtras, legalQuestion, mapField, mapForm, pickEducation, pickLegal, sameLegalQuestion } from '../lib/ats-fields.mjs';
+import { AUTHORIZATION_KEY, COVER_TEXT_KEY, EDUCATION_KEY, FIELDS_DIR, PROFILE_FIELD_KEYS, SALARY_KEY, SEASON_KEY, SENSITIVE_KEY, SPONSORSHIP_KEY, asksPostingCountry, atsOf, authorizationYesNo, eeoKeyFor, formFieldsFile, isPostingCountryEntry, isPostingCountryQuestion, knownLabelKey, legalExtras, legalQuestion, mapField, mapForm, pickEducation, pickLegal, sameLegalQuestion, savedPostingAnswer, usKeyOf, usPostingQuestion } from '../lib/ats-fields.mjs';
+import { answerLocation } from '../lib/ats-boards.mjs';
+import { usOnlyLocation } from '../lib/jd-rules.mjs';
 import { readBatch } from '../lib/batch-file.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { runHeadless, usageCapStatus } from '../lib/headless.mjs';
@@ -84,7 +89,7 @@ import { uploadHookScript, uploadRemoveScript, uploadTag } from '../lib/upload-h
 import { writeAtomic } from '../lib/tsv.mjs';
 import * as answerRules from '../lib/shared/answer-rules.mjs';
 import { commonPhrases } from '../lib/shared/application-writing.mjs';
-import { addMatches, canonicalQuestionKey, groupKeyOf, isProtectedQuestion, isSalaryQuestion, mergeLeftovers, questionKind, readLimit, resumeFileName, savedKeyRefusal } from '../lib/shared/form-answers.mjs';
+import { COMPANY_SPECIFIC_KEYS, addMatches, canonicalQuestionKey, groupKeyOf, isProtectedQuestion, isSalaryQuestion, mergeLeftovers, otherWords, questionKind, readLimit, resumeFileName, savedKeyRefusal } from '../lib/shared/form-answers.mjs';
 import { coverFileName } from '../lib/shared/app-package.mjs';
 import { EXIT_WAIT, renderLetter } from './build-resume.mjs';
 import { canReuseProtected } from '../lib/shared/protected-answer.mjs';
@@ -184,19 +189,21 @@ function flagOf(field, eeo) {
 
 // What happens to the student's answer to one leftover, with no value: 'saved' (a stable answer, saved when given),
 // 'ask-handling' (ask once how to handle its kind), 'this-only' (its saved handling applies), 'form-only' (a protected
-// or never-stored question: not saved automatically), or 'save-rule-change' when saveDecision is not exported.
-function offerOf(field, flag, { company, handling, decide }) {
+// or never-stored question: not saved automatically), 'posting-only' (it asks about the posting's country, and its
+// location does not read as US only: never saved nor merged with another item), or 'save-rule-change' when saveDecision is not exported.
+function offerOf(field, flag, { plan, handling, decide }) {
   if (flag?.startsWith('protected') || isSensitive({ label: field.label, name: field.name, type: field.type })) return { offer: 'form-only' };
+  if (asksPostingCountry(field) && !usOnlyLocation(answerLocation(plan))) return { offer: 'posting-only' };
   if (!decide) return { offer: 'save-rule-change' };
-  const d = decide({ label: field.label, type: field.type, value: 'answer', company, handling });
+  const d = decide({ label: field.label, type: field.type, value: 'answer', company: plan.company, handling });
   return d.action === 'refused' ? { offer: 'form-only' } : { offer: d.action, ...(d.category ? { offerCategory: d.category } : {}) };
 }
 
-// One leftover line's data: what the session must still answer, with no value.
-function leftoverOf(field, rules, company, handling = {}, decide = null) {
+// One leftover line's data: what the session must still answer, with no value. The plan gives its company and location.
+function leftoverOf(field, rules, plan, handling = {}, decide = null) {
   const eeo = eeoOf(field);
   const options = (Array.isArray(field.options) ? field.options : []).map((o) => flat(typeof o === 'object' && o ? (o.text ?? o.label ?? o.value) : o, OPTION_CHARS));
-  const match = ruleCategoryOf(field.label, { type: field.type, eeo, options: field.options, company });
+  const match = ruleCategoryOf(field.label, { type: field.type, eeo, options: field.options, company: plan.company });
   // A company-tied question about another organization, or not said to be about this company, has no rule.
   const rule = match && (!match.about || match.about === 'this') ? match : null;
   return {
@@ -205,7 +212,7 @@ function leftoverOf(field, rules, company, handling = {}, decide = null) {
     ...(field.optionsCut === true && Number(field.optionCount) > options.length ? { optionsCut: true, optionCount: Number(field.optionCount), optionsRead: options.length } : {}),
     flag: flagOf(field, eeo), rule: rule?.category ?? null, ruleSaved: Boolean(rule && rules[rule.category]),
     ...handlingOf(field, handling, rule),
-    ...offerOf(field, flagOf(field, eeo), { company, handling, decide }),
+    ...offerOf(field, flagOf(field, eeo), { plan, handling, decide }),
   };
 }
 
@@ -237,11 +244,11 @@ const boxList = (r) => r.boxes.map((b) => `${JSON.stringify(flat(b.label, OPTION
 
 export function leftoversOf(plan, rules = {}, handling = {}, decide = null) {
   const fields = leftoverFields(plan);
-  const rows = [...fields.map((f) => leftoverOf(f, rules, plan.company, handling, decide)), ...groupLeftovers(plan)];
+  const rows = [...fields.map((f) => leftoverOf(f, rules, plan, handling, decide)), ...groupLeftovers(plan)];
   // A plan.unknown question with no field of its own has no required flag to read, so it is asked rather than missed;
   // a label that belongs to an optional field stays blank.
   const labels = new Set((plan.fields ?? []).map((f) => f.label));
-  for (const label of plan.unknown ?? []) if (!labels.has(label)) rows.push(leftoverOf({ label }, rules, plan.company, handling, decide));
+  for (const label of plan.unknown ?? []) if (!labels.has(label)) rows.push(leftoverOf({ label }, rules, plan, handling, decide));
   const slot = coverSlot(plan);
   const cover = slot && !slotHoldsLetter(plan, slot) ? { label: flat(slot.label || slot.selector), kind: slot.slot === 'cover' ? 'file upload' : 'text box', required: Boolean(slot.required) } : null;
   return { rows, cover };
@@ -263,7 +270,7 @@ function sourcesFor(resolved, key, label) {
   const src = String(resolved.source ?? '');
   const out = /^(rule|handling) /.test(src) ? [src.replace(' ', ':')] : [];
   if (resolved.reusedFrom) out.push(`saved:questions.${resolved.reusedFrom}`);
-  if (key) out.push(...(PROFILE_FIELD_KEYS[key] ?? [key]).map((name) => `saved:${name}`));
+  if (key) out.push(...(PROFILE_FIELD_KEYS[key] ?? [usKeyOf(key)]).map((name) => `saved:${name}`));
   out.push(`saved:questions.${normalize(label)}`);
   return [...new Set(out)];
 }
@@ -285,7 +292,7 @@ export async function savedAnswersOf({ paths, plan, answers = {}, deps = {} }) {
     const type = f.kind ?? f.type ?? 'text';
     const blankField = { ...f, type, value: undefined, source: undefined };
     const key = f.key ?? mapForm([blankField], { url: plan.url, dataDir: paths.dataDir, learnedOn: deps.learnedOn ?? learnedOn }).fields[0].key;
-    const info = leftoverOf(f, ctx.rules, plan.company, ctx.handling);
+    const info = leftoverOf(f, ctx.rules, plan, ctx.handling);
     const why = [info.flag, info.handling ? `handling ${info.handling} ${info.handlingSaved ? 'saved' : 'not saved'}` : null].filter(Boolean).join('; ');
     if (key === SALARY_KEY || isSalaryQuestion(f.label)) return ask(why || 'a salary expectation is not a saved answer');
     const [resolved] = f.label ? resolveFields({ url: plan.url, fields: [{ ...blankField, key }] }, ctx).fields : [];
@@ -345,6 +352,7 @@ const OFFER_TEXT = {
   'ask-handling': 'I ask once how to handle this kind of question, then save that',
   'this-only': 'this application only (your saved handling applies)',
   'form-only': 'this form only; not saved automatically (a protected answer is saved only if you ask)',
+  'posting-only': "this application only; it asks about the posting's country, and the pack cannot tell from its location that it is in the US only, so it is not saved",
   'save-rule-change': 'offer session-fill save, rule or change',
 };
 
@@ -452,7 +460,11 @@ const handlingValueOf = (field, handling, category) => (category !== 'salary' &&
 // A dotted path into a map ("candidate.phone", "general_answers.us_citizen"), or undefined.
 const pathValue = (doc, key) => String(key).split('.').reduce((v, k) => (v && typeof v === 'object' ? v[k] : undefined), doc);
 
+// The saved question a source key names (questions.<text>, under any map), or null.
+const citedQuestion = (key) => /(?:^|\.)questions\.(.+)$/s.exec(String(key ?? ''))?.[1] ?? null;
+
 // The lookups the grounding check reads: saved answers, profile fields, cv.md, the rule answer and the sensitive test.
+// A saved question about the posting's country is read only as given for a US-only posting, and only on a US-only plan.
 // config is the student's config, so the referral comes from contacts.tsv the way fill-plan reads it.
 function lookupFor({ paths, plan, answers, config }) {
   const profile = readProfileDoc(paths);
@@ -460,9 +472,13 @@ function lookupFor({ paths, plan, answers, config }) {
   const rules = readRules(answers);
   const handling = readHandling(answers);
   const referral = referralFor(paths.dataDir, plan.company, config ?? {});
+  const ofPosting = (key, read) => {
+    const question = citedQuestion(key);
+    return question !== null && isPostingCountryEntry(question) ? savedPostingAnswer(answers, question, answerLocation(plan)) : read();
+  };
   return {
-    saved: (key) => (key.startsWith('questions.') ? exactQuestion(answers, key.slice(10)) : key.startsWith('eeo.') ? valueAt(answers, key) : pathValue(answers, key)),
-    profile: (key) => pathValue(profile, key),
+    saved: (key) => ofPosting(key, () => (key.startsWith('questions.') ? exactQuestion(answers, key.slice(10)) : key.startsWith('eeo.') ? valueAt(answers, key) : pathValue(answers, key))),
+    profile: (key) => ofPosting(key, () => pathValue(profile, key)),
     cvText: cv,
     handlingValue: (field, category) => handlingValueOf(field, handling, category),
     ruleValue: (field) => ruleAnswer(field, rules, { referral, cvNamesCompany: namesCompany(cv, plan.company), eeo: eeoOf(field), company: plan.company })?.value ?? null,
@@ -470,7 +486,7 @@ function lookupFor({ paths, plan, answers, config }) {
     // The option a saved answer means on a combobox read with no options, as apply-gate's kept() reads it.
     means: authorizationYesNo,
     // What a label asks and which saved names answer it, so a saved Yes or No grounds only its own question.
-    knownKey: knownLabelKey,
+    knownKey: (label) => usKeyOf(knownLabelKey(label)),
     canonicalKey: canonicalQuestionKey,
     keyNames: (key) => PROFILE_FIELD_KEYS[key] ?? [],
     sameQuestion: (question, label) => {
@@ -500,6 +516,10 @@ function afterUserAnswer({ paths, deps, say }, field, value, plan, asked = []) {
     say('session-fill: next: this-only: this application only; it confirms the resume of this form');
     return null;
   }
+  if (asksPostingCountry(field) && !usOnlyLocation(answerLocation(plan))) {
+    say("session-fill: next: form only: this question asks about the posting's country, and the pack cannot tell from its location that it is in the US only, so the answer is not saved");
+    return null;
+  }
   const decide = saveDecisionOf(deps);
   if (!decide) {
     say(`session-fill: ${NO_SAVE_DECISION}`);
@@ -508,7 +528,7 @@ function afterUserAnswer({ paths, deps, say }, field, value, plan, asked = []) {
   const d = decide({ label: field.label, type: field.type, value, company: plan.company, handling: readHandling(readProfileAnswers(paths.root) ?? {}) });
   if (d.action === 'saved') {
     say(`session-fill: next: saved: ${d.reason}`);
-    saveAnswer({ paths, flags: { question: field.label, value }, say, deps });
+    saveAnswer({ paths, flags: { question: field.label, value }, say, deps, plan });
     return null;
   }
   if (d.action === 'ask-handling' && !asked.includes(d.category)) {
@@ -520,24 +540,39 @@ function afterUserAnswer({ paths, deps, say }, field, value, plan, asked = []) {
   return null;
 }
 
+// True when a question about relatives or earlier jobs names somebody other than the posting's company, so an answer saved
+// under a key ("relatives"), which is about the company applied to, says nothing about it.
+const namesAnotherCompany = (label, company) => {
+  const key = canonicalQuestionKey(label);
+  const own = normalize(company).split(' ');
+  return COMPANY_SPECIFIC_KEYS.includes(key) && otherWords(label, key).some((w) => !own.includes(w));
+};
+
 // The grounding check of one answer for one plan field, writing nothing. A work authorization or sponsorship question
 // takes a saved answer only when that answer is about the same question (the saved US answer for the plain US question, or
 // a saved question asking the same thing), and a picker takes only the option the text plainly says (pickLegal): the
 // shared check reads the text itself, so it would take "No" from "No sponsorship needed, authorized to work in the US".
 // No other question is answered from those two saved keys, and the shared check holds every other saved key to its own
-// question. A highest education picker is read the same way (pickEducation).
-function checkAnswer({ paths, config }, plan, field, value, source) {
+// question. A highest education picker is read the same way (pickEducation). A question about the posting's country takes
+// only the student's own answer unless the posting is US only, where it is checked as the US question; a saved answer to
+// such a question answers no other kind.
+function checkAnswer({ paths, config }, plan, planField, value, source) {
+  const field = { ...planField, key: usKeyOf(planField.key) };
   const lookup = lookupFor({ paths, plan, answers: readProfileAnswers(paths.root) ?? {}, config });
   const check = (over = {}) => checkSessionAnswer({ field, value, source, lookup: { ...lookup, ...over }, eeo: eeoOf(field), asker: 'the student' });
   const src = parseSource(source);
-  const key = field.key ?? mapField(field, { ats: atsOf(plan.url) }).key;
+  const refuse = (why) => ({ ok: false, reason: `${JSON.stringify(flat(field.label, 120))}: ${why}; ask the student` });
+  const posting = asksPostingCountry(planField);
+  if (posting && src && src.kind !== 'user' && !usOnlyLocation(answerLocation(plan))) return refuse("it asks about the posting's country, and the pack cannot tell from its location that it is in the US only, so no saved answer is used (source user)");
+  if (!posting && isPostingCountryEntry(citedQuestion(src?.key) ?? '')) return refuse(`${source} is an answer about a posting's country, not this question`);
+  if (['saved', 'profile'].includes(src?.kind) && citedQuestion(src.key) === null && namesAnotherCompany(field.label, plan.company)) return refuse(`${source} is not about the company this question names`);
+  const key = usKeyOf(field.key ?? mapField(field, { ats: atsOf(plan.url) }).key);
   const legal = legalQuestion({ ...field, key });
   const name = ['saved', 'profile'].includes(src?.kind) ? src.key.replace(/^application_answers\./, '') : null;
   const own = [AUTHORIZATION_KEY, SPONSORSHIP_KEY].includes(name);
   const education = key === EDUCATION_KEY && name !== null;
   const saved = name !== null && (legal || own || education) ? lookup[src.kind](src.key) : null;
   if (empty(saved)) return check();
-  const refuse = (why) => ({ ok: false, reason: `${JSON.stringify(flat(field.label, 120))}: ${why}; ask the student` });
   const question = name.startsWith('questions.') ? name.slice(10) : null;
   const same = own ? name === legal && !legalExtras(legal, field.label)
     : education ? PROFILE_FIELD_KEYS[key].includes(name) || normalize(question) === normalize(field.label)
@@ -600,10 +635,12 @@ export function answerItem({ paths, flags, config, deps = {}, now = () => new Da
     const asked = afterUserAnswer({ paths, deps, say }, field, res.value, next, next.handlingAsked ?? []);
     if (asked) writePlan(file, { ...next, handlingAsked: [...(next.handlingAsked ?? []), asked] });
   }
-  // A saved question used for another wording waits for one confirmation, as fill-plan's reworded matches do.
+  // A saved question used for another wording waits for one confirmation, as fill-plan's reworded matches do, whichever of
+  // saved: and profile: named it.
   const src = parseSource(source);
-  if (src.kind === 'saved' && src.key.startsWith('questions.') && !isProtectedQuestion(field.label) && flat(src.key.slice(10)).toLowerCase() !== flat(field.label).toLowerCase()) {
-    const [id] = addMatches(paths.dataDir, [{ ats: atsOf(plan.url), label: field.label, key: src.key, saved: src.key.slice(10), url: plan.url, date: now().slice(0, 10) }]);
+  const reused = ['saved', 'profile'].includes(src.kind) ? citedQuestion(src.key) : null;
+  if (reused !== null && !isProtectedQuestion(field.label) && !asksPostingCountry(field) && normalize(reused) !== normalize(field.label)) {
+    const [id] = addMatches(paths.dataDir, [{ ats: atsOf(plan.url), label: field.label, key: `questions.${reused}`, saved: reused, url: plan.url, date: now().slice(0, 10) }]);
     // With T3 off a confirmation saves nothing (profile-answers.mjs exits 1), so the line does not ask for one.
     const learnedOn = deps.learnedOn ?? isOn('T3', { overrides: readOverrides(paths.root) });
     if (id) say(learnedOn
@@ -620,8 +657,15 @@ function profileFile(paths, say) {
   return null;
 }
 
-function saveAnswer({ paths, flags, say, deps = {} }) {
+// plan is the plan the answer was given on (answer, change --save exact), absent for save: an answer about the posting's
+// country is saved only from a US-only plan, under the mark that says so.
+function saveAnswer({ paths, flags, say, deps = {}, plan = null }) {
   if (!flags.question || flags.value === undefined) throw new UsageError('save needs --question Q --value V');
+  const posting = isPostingCountryQuestion(flags.question);
+  if (posting && !usOnlyLocation(answerLocation(plan))) {
+    say(`session-fill: not saved: ${JSON.stringify(flat(flags.question))} asks about the posting's country; its answer is saved only from a form whose posting is in the US only (answer, or change <batchId> <item> --save exact)`);
+    return EXIT.usage;
+  }
   // saveDecision: a stable answer is saved; a per-application one never is (its handling is asked once, or it is for
   // this form only). Every refused save exits 2 and writes nothing. Without saveDecision, learn refuses those itself.
   const decide = saveDecisionOf(deps);
@@ -634,7 +678,7 @@ function saveAnswer({ paths, flags, say, deps = {} }) {
   if (!file) return EXIT.missing;
   let patch;
   try {
-    patch = learn(flags.question, flags.value);
+    patch = learn(posting ? usPostingQuestion(flags.question) : flags.question, flags.value);
   } catch (err) {
     if (!(err instanceof ProfileAnswerError)) throw err;
     say(`session-fill: not saved: ${err.message}`);
@@ -964,7 +1008,7 @@ function planFillScript(plan) {
   // first one over the student's choice.
   const fields = (plan.fields ?? []).filter((f) => f.selector && !empty(f.value) && f.key !== SENSITIVE_KEY && !isResumePick(plan, f) && fillableNow(plan, f) && !(Boolean(f.slot) || String(f.kind ?? f.type ?? '').toLowerCase() === 'file' || /^upload\./.test(String(f.key ?? ''))));
   // A saved authorization ("US citizen") is read as its Yes for a dropdown whose options say yes or no at length.
-  return pageFillScript(fields.map((f) => ({ ...f, yesNo: authorizationYesNo(f.key, f.value) ?? undefined })));
+  return pageFillScript(fields.map((f) => ({ ...f, key: usKeyOf(f.key), yesNo: authorizationYesNo(usKeyOf(f.key), f.value) ?? undefined })));
 }
 
 // A fill with a picker keeps its result on the page under this name and hands it out in parts; any other fill returns
@@ -1090,7 +1134,7 @@ function changeAnswer(ctx) {
     return EXIT.refused;
   }
   if (flags.save === 'exact') {
-    const code = saveAnswer({ ...ctx, flags: { ...flags, question: field.label } });
+    const code = saveAnswer({ ...ctx, flags: { ...flags, question: field.label }, plan: got.plan });
     if (code !== EXIT.ok) return code;
   }
   if (flags.save === 'rule') {

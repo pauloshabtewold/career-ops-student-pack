@@ -115,11 +115,12 @@ export function employerUrlRefusal(url) {
 // Pipeline URL keys outside the row being moved, so a resolve never adds a posting already queued.
 const otherKeys = (doc, except) => new Set(doc.blocks.filter((b) => b.kind === 'section').flatMap((b) => b.lines.map((l, i) => ({ row: parseFlaggedRow(l), b, i }))).filter((x) => x.row && !(x.b === except.block && x.i === except.index) && /^https?:\/\//.test(x.row.url)).map((x) => urlKey(x.row.url)));
 
-// Moves one row: returns { line } of the outcome or { refused }.
-export function resolveRow(doc, url, employerUrl) {
+// Moves one row: returns { line } of the outcome or { refused }. places ('partial') is what the lookup that found
+// employerUrl read about the posting's places (lib/employer-lookup.mjs); the row keeps it as its places= note.
+export function resolveRow(doc, url, employerUrl, { places } = {}) {
   ensureSections(doc);
   // A ref naming a Pending alert row still waiting (pendingLookupRows) gets its URL in place, as resolvePendingRow does.
-  if (pick(pendingLookupRows(doc), url).hit) return resolvePendingRow(doc, url, employerUrl);
+  if (pick(pendingLookupRows(doc), url).hit) return resolvePendingRow(doc, url, employerUrl, { places });
   const why = employerUrlRefusal(employerUrl);
   if (why) return { refused: `employer URL refused (${why}); the row stays in Flagged` };
   const flagged = getSection(doc, 'Flagged');
@@ -139,6 +140,7 @@ export function resolveRow(doc, url, employerUrl) {
   for (const key of ['flag', 'flagged', 'reason', 'triage', 'tried']) row.notes.delete(key);
   if (row.notes.get('check') === 'employer-url') row.notes.delete('check');
   if (/^https?:\/\//.test(row.url)) row.notes.set('orig', row.url);
+  if (places) row.notes.set('places', places);
   // A flag=review row is one the posting guard held and the student read: guard=cleared keeps any guard flag from
   // holding it again when daily-triage fetches it next, which would loop it back here and expire it to Skipped.
   if (guardHeld) row.notes.set('guard', 'cleared');
@@ -156,23 +158,25 @@ export const pendingLookupRows = (doc) => (getSection(doc, 'Pending')?.lines ?? 
   .filter(({ row }) => row && !/^[xX]$/.test(row.checkbox ?? '') && row.notes.get('check') === 'employer-url' && /^needs-url/.test(row.url));
 
 /**
- * resolvePendingRow(doc, ref, employerUrl) -> { line } or { refused }. Gives one Pending alert row (pendingLookupRows)
+ * resolvePendingRow(doc, ref, employerUrl, { places }) -> { line } or { refused }. Gives one Pending alert row (pendingLookupRows)
  * its employer posting in place: the URL cell becomes employerUrl, and check= and any triage verdict notes are dropped,
- * so the next daily triage scores the row on the employer's job text instead of its title. Same refusals as resolveRow.
+ * so the next daily triage scores the row on the employer's job text instead of its title. Same refusals and places as
+ * resolveRow.
  */
-export function resolvePendingRow(doc, ref, employerUrl) {
+export function resolvePendingRow(doc, ref, employerUrl, { places } = {}) {
   ensureSections(doc);
   const why = employerUrlRefusal(employerUrl);
   if (why) return { refused: `employer URL refused (${why}); the row stays in Pending` };
   const found = pick(pendingLookupRows(doc), ref);
   if (found.refused) return { refused: found.refused };
   // Not waiting in Pending: an alert row that expired to Skipped can still be resolved, as resolveRow does.
-  if (!found.hit) return resolveRow(doc, ref, employerUrl);
+  if (!found.hit) return resolveRow(doc, ref, employerUrl, { places });
   const block = getSection(doc, 'Pending');
   const { hit } = found;
   if (otherKeys(doc, { block, index: hit.index }).has(urlKey(employerUrl))) return { refused: `${employerUrl} is already in the pipeline; the alert row stays in Pending` };
   const { row } = hit;
   for (const key of ['check', 'triage', 'reason', 'missing', 'flagged', 'tried']) row.notes.delete(key);
+  if (places) row.notes.set('places', places);
   block.lines[hit.index] = formatRow({ ...row, url: employerUrl });
   return { line: `pending: ${row.company} | ${row.title} now points at its employer posting ${employerUrl}` };
 }
@@ -288,7 +292,7 @@ async function lookupWithRetry(lookup, row, opts, today) {
   const loose = !res.url && lastChance(row, today) ? relaxTitle(row.title) : null;
   if (!loose) return res;
   const again = await ask(loose);
-  return again.url ? { url: again.url, how: `${again.how}; relaxed title "${loose}", before expiry` } : { url: null, how: `${res.how}; relaxed title "${loose}" before expiry: ${again.how}` };
+  return again.url ? { ...again, how: `${again.how}; relaxed title "${loose}", before expiry` } : { url: null, how: `${res.how}; relaxed title "${loose}" before expiry: ${again.how}` };
 }
 
 export async function autoResolve({ dataDir, portalsFile, fetch: fetchFn = politeFetch(), lookup = findEmployerPosting, deadline = Date.now() + 10 * 60000, say = console.log, today = new Date().toISOString().slice(0, 10) }) {
@@ -304,7 +308,7 @@ export async function autoResolve({ dataDir, portalsFile, fetch: fetchFn = polit
   let left = 0;
   for (const { row, pending } of rows) {
     const res = await lookupWithRetry(lookup, row, { portals, fetch: fetchFn, deadline }, today);
-    if (res.url) hits.push({ id: pending ? row.url : rowId(row), url: res.url, how: res.how, pending });
+    if (res.url) hits.push({ id: pending ? row.url : rowId(row), url: res.url, places: res.places, how: res.how, pending });
     else {
       left++;
       if (pending && !DEFERRED.test(res.how)) tried.push(row.url);
@@ -316,7 +320,7 @@ export async function autoResolve({ dataDir, portalsFile, fetch: fetchFn = polit
     let n = 0;
     const stamped = markTried(doc, tried, today);
     for (const h of hits) {
-      const res = h.pending ? resolvePendingRow(doc, h.id, h.url) : resolveRow(doc, h.id, h.url);
+      const res = h.pending ? resolvePendingRow(doc, h.id, h.url, h) : resolveRow(doc, h.id, h.url, h);
       if (res.refused) {
         left++;
         say(`flagged: ${h.id} left in ${h.pending ? 'Pending' : 'Flagged'}: ${res.refused}`);

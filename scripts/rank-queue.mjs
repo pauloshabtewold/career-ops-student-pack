@@ -410,6 +410,10 @@ function scoreRow({ row, triage, key, age, state, closesIn }, { weights, marquee
   const tiebreak = tiebreakValue({ closesIn, pay: pay.known ? pay.score : null, location: place.known ? place.score : null });
   // track goes into the fill plan, so the submit check passes --track and budget.mjs runs its other-track check.
   return {
+    // check=location: the cell holds one city of a longer list (a Workday "3 Locations" row), so fill-plan does not read it.
+    // places=partial: the board lists further places the cell leaves out (lib/ats-boards.mjs withMorePlaces).
+    ...(row.notes.get('check') === 'location' ? { check: 'location' } : {}),
+    ...(row.notes.get('places') === 'partial' ? { places: 'partial' } : {}),
     url: row.url, company: row.company, title: row.title, location: row.location, triage: triage ?? undefined, fitUnknown: isFitUnknown(triage, row.notes.get('reason')), likelihood: lh.value, score: weights.triage * lh.value, nudge,
     ageDays, reposts, referral, warm,
     anomaly: [...row.notes.values()].some((v) => /\bANOMALY\b/.test(String(v))), whyExtra: why, tiebreak, closesIn, key, applied: appliedBefore.has(key), track: isIntern(row.title) ? 'intern' : 'fulltime', roleType: `${roleFamily(row.title)}-${isIntern(row.title) ? 'intern' : 'fulltime'}`,
