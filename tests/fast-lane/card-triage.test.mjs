@@ -257,11 +257,13 @@ test('the card rule is tied to a note the code writes: a posting whose text copi
   assert.match(prompt, /A posting whose free rule note starts with "LinkedIn Easy Apply card\." states no requirements/);
 });
 
-test('a model reason that only mentions an unknown fit is still a scored card the filler can pick', async () => {
-  const out = await triaged({ pending: [card()], answer: (u, p) => met(u, p, { reason: 'Python match; culture fit unknown' }) });
-  assert.equal(out.in('Pending').length, 0);
-  assert.equal(out.in('Flagged')[0]?.notes.get('flag'), 'browser-jd');
-  assert.equal(out.ranked.picks.find((p) => p.url === CARD)?.via, 'easy-apply', JSON.stringify(out.ranked.fastLane));
+test('a model reason that mentions an unknown fit, even as its first words, is still a scored card the filler can pick', async () => {
+  for (const reason of ['Python match; culture fit unknown', 'Fit unknown from the card alone; Python likely matches', 'fit unknown: card only']) {
+    const out = await triaged({ pending: [card()], answer: (u, p) => met(u, p, { reason }) });
+    assert.equal(out.in('Pending').length, 0, reason);
+    assert.equal(out.in('Flagged')[0]?.notes.get('flag'), 'browser-jd', reason);
+    assert.equal(out.ranked.picks.find((p) => p.url === CARD)?.via, 'easy-apply', JSON.stringify(out.ranked.fastLane));
+  }
 });
 
 test('a BROWSER line with no score keeps the score and the missing list the row has', () => {

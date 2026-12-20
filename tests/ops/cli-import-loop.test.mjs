@@ -28,12 +28,12 @@ function reach(file, seen = new Set()) {
 }
 // Every 'entry -> file with the import() -> its target' where the target statically imports the awaiting entry back.
 function loops(entry) {
-  if (!/^if \(isMain\(import\.meta\.url\)\) await/m.test(read(entry))) return [];
+  if (!/^if \(isMain\(import\.meta\.url\)\)\s*(?:\{\s*)?await/m.test(read(entry))) return [];
   return [...reach(entry)].flatMap((file) => dynamicImports(file).filter((t) => t !== entry && reach(t).has(entry)).map((t) => [entry, file, t].map((f) => basename(f)).join(' -> ')));
 }
 
 test('no entry script awaits main() while a dynamic import leads back to it', () => {
-  const entries = ['scripts', 'tools'].flatMap((dir) => readdirSync(join(PACK_ROOT, dir)).filter((f) => f.endsWith('.mjs')).map((f) => join(PACK_ROOT, dir, f)));
+  const entries = ['', 'scripts', 'tools'].flatMap((dir) => readdirSync(join(PACK_ROOT, dir)).filter((f) => f.endsWith('.mjs')).map((f) => join(PACK_ROOT, dir, f)));
   assert.ok(entries.length > 50, `${entries.length} scripts read`);
   assert.deepEqual(entries.flatMap(loops), []);
 });
@@ -70,7 +70,10 @@ test('runCli without await keeps the exit code and the error output', () => {
     const broken = run("throw new Error('disk full');");
     assert.equal(broken.status, 1);
     assert.match(broken.stderr, /disk full/);
-    assert.equal(run('await new Promise(() => {});').status, 1, 'a main that never settles is not a success');
+    const stuck = run('await new Promise(() => {});');
+    assert.equal(stuck.status, 1, 'a main that never settles is not a success');
+    assert.match(stuck.stderr, /stopped before it finished/);
+    assert.deepEqual([run('process.exit(4);').status, run('process.exit(4);').stderr], [4, ''], 'a deliberate exit is left alone');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

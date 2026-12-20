@@ -70,7 +70,7 @@ import { oneLine } from '../lib/text.mjs';
 import { easyApplyCards } from '../lib/easy-apply-cards.mjs';
 import { awaitsHandshakeLink } from '../lib/handshake-links.mjs';
 import { CHUNK_ROWS, appendDigestLines, appendTriageUsage, readTriageUsage, resolveTriageBudget, rowsLeft } from '../lib/triage-budget.mjs';
-import { VERDICT_RE } from '../lib/triage-verdict.mjs';
+import { VERDICT_RE, isFitUnknown } from '../lib/triage-verdict.mjs';
 import { defaultRunner } from '../lib/upstream.mjs';
 import { formatCostLine } from '../lib/usage-cost.mjs';
 import { effectiveLimits } from './budget.mjs';
@@ -178,11 +178,10 @@ function cardPosting(row) {
 
 // A card's PASS or MARGINAL becomes BROWSER with its score and reason, so apply-triage moves it to Flagged browser-jd,
 // where only the Easy Apply picks read it, and a score guessed from a title never joins the normal ranking. An ANOMALY
-// answer stays for a person to review, and an unknown fit (the words scorePosting starts such a reason with, never the
-// model's own words later in it) stays in Pending like any row with no text.
+// answer stays for a person to review, and an unknown fit (isFitUnknown) stays in Pending like any row with no text.
 function cardVerdict(line) {
   const [, verdict, url, score, reason] = VERDICT_RE.exec(line) ?? [];
-  if ((verdict !== 'PASS' && verdict !== 'MARGINAL') || /^ANOMALY/i.test(reason) || /^fit unknown/i.test(reason)) return line;
+  if ((verdict !== 'PASS' && verdict !== 'MARGINAL') || /^ANOMALY/i.test(reason) || isFitUnknown(score, reason)) return line;
   return `TRIAGE: BROWSER | ${url} | ${score}/5 | ${reason}`;
 }
 
