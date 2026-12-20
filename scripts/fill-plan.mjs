@@ -28,7 +28,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import * as yaml from 'js-yaml';
 import { UsageError, isMain, parseArgs, runCli } from '../lib/args.mjs';
 import { atsTextProblems, htmlSections } from '../lib/ats-text.mjs';
-import { COVER_TEXT_KEY, EMPTY_READ_TRIES, FIELDS_DIR, PROFILE_FIELD_KEYS, SALARY_KEY, SENSITIVE_KEY, atsOf, authorizationYesNo, formGaveUp, mapField, mapForm, readFormDoc } from '../lib/ats-fields.mjs';
+import { AUTHORIZATION_KEY, COVER_TEXT_KEY, EDUCATION_KEY, EMPTY_READ_TRIES, FIELDS_DIR, PROFILE_FIELD_KEYS, SALARY_KEY, SEASON_KEY, SENSITIVE_KEY, atsOf, completedEducation, exactOption, formGaveUp, mapField, mapForm, pickAuthorization, pickEducation, pickSeason, readFormDoc } from '../lib/ats-fields.mjs';
 import { loadOrSync } from '../lib/bank-store.mjs';
 import { listBatches, readBatch, writeBatches, updateBatch } from '../lib/batch-file.mjs';
 import { createClock } from '../lib/clock.mjs';
@@ -133,6 +133,8 @@ function phoneCountryCode({ answers, candidate, location }) {
 // key (questions.<saved question>) reads that saved answer.
 export function answerFor(key, { answers, candidate, comp, intern, posted = null, location = null }, field = {}) {
   if (key === SALARY_KEY) return salaryAnswer(comp ?? {}, field, { intern, posted }) ?? undefined;
+  // The saved internship term answers only a posting known to be an internship.
+  if (key === SEASON_KEY && intern !== true) return undefined;
   if (key.startsWith('questions.')) return matchQuestion(answers, key.slice(10));
   if (key === 'candidate.phone_country_code') return phoneCountryCode({ answers, candidate, location });
   if (key.startsWith('candidate.')) {
@@ -146,7 +148,19 @@ export function answerFor(key, { answers, candidate, comp, intern, posted = null
   // An address or education key reads the first of its saved-answer names that holds a value; none is guessed.
   const v = PROFILE_FIELD_KEYS[key] ? PROFILE_FIELD_KEYS[key].map((name) => valueAt(answers ?? {}, name)).find((x) => !blank(x)) : valueAt(answers ?? {}, key);
   if (typeof v === 'boolean') return v ? 'Yes' : 'No';
+  if (key === EDUCATION_KEY && !blank(v)) return completedEducation(v) ?? undefined;
   return blank(v) ? undefined : v;
+}
+
+// The option a value picks for one field, or null. A work authorization, highest education or internship term is read by
+// its own allow-list (lib/ats-fields.mjs), never by pickOption's general reading; an answer saved for that exact
+// question (keyed false) may also equal an option. An EEO or protected answer (strict) takes only an exact option, a
+// decline or a clear yes or no, never a containment guess.
+function pickFor(f, value, { strict, keyed }) {
+  if (f.key === AUTHORIZATION_KEY) return pickAuthorization(value, f.options);
+  if (f.key === EDUCATION_KEY) return (keyed ? null : exactOption(value, f.options)) ?? pickEducation(value, f.options);
+  if (f.key === SEASON_KEY) return (keyed ? null : exactOption(value, f.options)) ?? pickSeason(value, f.options, f.label);
+  return pickOption(value, f.options, { strict });
 }
 
 const cssString = (text) => `"${String(text).replace(/["\\]/g, '\\$&')}"`;
@@ -189,6 +203,7 @@ export function resolveFields(form, ctx) {
     let source;
     let value;
     let reusedFrom;
+    let keyed = false;
     if (guarded) {
       const saved = savedProtectedAnswer(f.label, ctx.answers, { eeo: null });
       value = saved?.value;
@@ -196,6 +211,7 @@ export function resolveFields(form, ctx) {
       else notes.push(`"${f.label}" is a protected question with no exact saved answer; you answer it on this form`);
     } else {
       const mappedValue = f.key ? answerFor(f.key, ctx, f) : undefined;
+      keyed = mappedValue !== undefined;
       // A keyed field with no answer under its key (an address, education, sponsorship or how-did-you-hear field) still
       // takes a saved question with its wording; an EEO or salary field never does.
       const hit = mappedValue !== undefined || eeo || f.key === SALARY_KEY ? null : matchQuestionHit(ctx.answers, f.label, f);
@@ -250,9 +266,7 @@ export function resolveFields(form, ctx) {
     // A dropdown (a select or a combobox with read options) takes only an option the form offers, and a text never runs
     // past the field's maxlength; a saved answer that does not fit is asked instead of being filled wrong.
     if (value !== undefined && Array.isArray(f.options) && f.options.length) {
-      // An EEO or protected answer takes only an exact option, a decline or a clear yes or no, never a containment guess.
-      const strict = Boolean(eeo) || guarded;
-      const picked = pickOption(value, f.options, { strict }) ?? (guarded ? null : pickOption(authorizationYesNo(f.key, value), f.options));
+      const picked = pickFor(f, value, { strict: Boolean(eeo) || guarded, keyed });
       if (picked === null) notes.push(`saved answer for "${f.label}" is not one of the form's options; asked instead`);
       value = picked ?? undefined;
     } else if (typeof value === 'string' && Number(f.maxlength) > 0 && value.length > Number(f.maxlength)) {
@@ -1075,6 +1089,21 @@ export function internOf(track, role) {
 }
 
 /**
+ * answerContext({ paths, plan }) -> { config, learnedOn, ctx }: what resolveFields answers one plan's fields from (ctx),
+ * read from the student's files the way planRow reads them; learnedOn is the learned-maps lever (T3).
+ */
+export async function answerContext({ paths, plan }) {
+  const config = (await loadStudentConfig({ root: paths.root })) ?? {};
+  const profile = readProfileDoc(paths.root);
+  const cvFile = join(paths.root, 'cv.md');
+  const cv = existsSync(cvFile) ? readFileSync(cvFile, 'utf8') : '';
+  const answers = readProfileAnswers(paths.root) ?? {};
+  const rules = { rules: readRules(answers), handling: readHandling(answers), referral: referralFor(paths.dataDir, plan.company, config), cvNamesCompany: namesCompany(cv, plan.company), company: plan.company ?? '' };
+  const ctx = { answers, candidate: profile.candidate ?? {}, location: profile.location ?? null, comp: { ...(profile.compensation ?? {}), ...(config.compensation ?? {}) }, intern: internOf(plan.track, plan.role), posted: postedRange(loadJd(paths.dataDir, plan.url)), ...rules };
+  return { config, learnedOn: isOn('T3', { overrides: readOverrides(paths.root) }), ctx };
+}
+
+/**
  * planFieldsFromRead({ paths, plan, read }) -> { fields, unknown, blocked, notes, uploads } for a plan built before its
  * form was read (it carries no fields): the read's fields mapped and answered by code the way planRow does (saved
  * answers, rules, handling, salary), with the package resume and letter as uploads. Without them session-fill letter
@@ -1082,14 +1111,9 @@ export function internOf(track, role) {
  * letter and draft.
  */
 export async function planFieldsFromRead({ paths, plan, read }) {
-  const config = (await loadStudentConfig({ root: paths.root })) ?? {};
-  const profile = readProfileDoc(paths.root);
-  const cvFile = join(paths.root, 'cv.md');
-  const cv = existsSync(cvFile) ? readFileSync(cvFile, 'utf8') : '';
-  const answers = readProfileAnswers(paths.root) ?? {};
-  const form = mapForm(read.fields ?? [], { url: plan.url, dataDir: paths.dataDir, learnedOn: isOn('T3', { overrides: readOverrides(paths.root) }) });
-  const rules = { rules: readRules(answers), handling: readHandling(answers), referral: referralFor(paths.dataDir, plan.company, config), cvNamesCompany: namesCompany(cv, plan.company), company: plan.company ?? '' };
-  const resolved = resolveFields({ url: plan.url, fields: form.fields }, { answers, candidate: profile.candidate ?? {}, location: profile.location ?? null, comp: { ...(profile.compensation ?? {}), ...(config.compensation ?? {}) }, intern: internOf(plan.track, plan.role), posted: postedRange(loadJd(paths.dataDir, plan.url)), ...rules });
+  const { learnedOn, ctx } = await answerContext({ paths, plan });
+  const form = mapForm(read.fields ?? [], { url: plan.url, dataDir: paths.dataDir, learnedOn });
+  const resolved = resolveFields({ url: plan.url, fields: form.fields }, ctx);
   const onDisk = (p) => (typeof p === 'string' && p && existsSync(p) ? p : null);
   const uploads = resolved.fields.filter((f) => f.slot && f.selector).map((f) => ({ selector: f.selector, path: f.slot === 'resume' ? onDisk(plan.resume) : onDisk(plan.cover) })).filter((u) => u.path);
   return { fields: resolved.fields, unknown: resolved.unknown, blocked: resolved.blocked, notes: resolved.notes, uploads };

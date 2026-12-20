@@ -60,7 +60,7 @@ import { resolvePaths } from '../lib/paths.mjs';
 import { isSensitive as isSensitiveField } from '../lib/profile-answers.mjs';
 import { writeAtomic } from '../lib/tsv.mjs';
 import { YES_NO_KEYS, attestsFact, comboPickFits, commitsTo, firstWordOf, isProtectedQuestion, yesNoOption } from '../lib/shared/form-answers.mjs';
-import { FIELDS_DIR, authorizationYesNo, formFieldsFile } from '../lib/ats-fields.mjs';
+import { AUTHORIZATION_KEY, FIELDS_DIR, authorizationMeaning, authorizationYesNo, formFieldsFile } from '../lib/ats-fields.mjs';
 import { formUrlOf, otherPostingForm } from '../lib/shared/form-url.mjs';
 import { readAddress } from '../lib/shared/page-read-form.mjs';
 import { submitApprovalRefusal } from '../lib/shared/submit-words.mjs';
@@ -193,7 +193,10 @@ export function kept(planned, got) {
   // the full list would.
   if (kind === 'combobox' && !(Array.isArray(planned.options) && planned.options.length)) {
     const picked = squash(got.text) || squash(got.value);
-    return [planned.value, authorizationYesNo(planned.key, planned.value)].some((v) => v && comboPickFits(v, picked, planned.label));
+    // A work authorization counts by its plain meaning, never by comboPickFits on its own text, whose leading "No" would
+    // keep a picked "No" for "No sponsorship needed, authorized to work in the US".
+    if (planned.key === AUTHORIZATION_KEY) return low(picked) === low(planned.value) || comboPickFits(authorizationMeaning(planned.value), picked, planned.label);
+    return comboPickFits(planned.value, picked, planned.label);
   }
   // A phone box that reformats the number as typed kept it when the digits are the same.
   if (kind === 'tel' || /phone|mobile/i.test(planned.label ?? '')) {

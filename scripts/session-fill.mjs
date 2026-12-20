@@ -6,6 +6,12 @@
 // click. Every write that changes a value marks plan.session (changed, at, field labels) and drops any earlier
 // plan.session.commit, so a form the session changed is shown to the student again before it goes.
 // Usage: session-fill.mjs leftovers --batch-id ID [--item N] [--merged] [--json]
+//        session-fill.mjs saved-answers --batch-id ID [--item N]
+//   saved-answers, for when the student says an answer is already saved: per item, each blank required field with the
+//   saved answer that answers it (saved key, saved text, the option it takes, and the --source answer accepts for it),
+//   or why none does; then the consent boxes the plan lists. Read only. For an EEO, protected or address answer, and for
+//   any value the answer check refuses, it names only the saved key, never the text or option; the one exception is the
+//   internship term, whose picked season is shown for the student to confirm.
 //        session-fill.mjs answer --batch-id ID --item N --field SELECTOR --value V --source S [--label L] [--kind K]
 //        session-fill.mjs answer --batch-id ID --all-items --label L --value V --source S
 //   leftovers --merged lists each blank required question once for the whole batch, grouped by its canonical key
@@ -59,19 +65,19 @@ import { copyFileSync, existsSync, readFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import * as yaml from 'js-yaml';
 import { UsageError, isMain, parseArgs, runCli } from '../lib/args.mjs';
-import { COVER_TEXT_KEY, EEO_PATTERNS, FIELDS_DIR, SENSITIVE_KEY, atsOf, authorizationYesNo, formFieldsFile } from '../lib/ats-fields.mjs';
+import { AUTHORIZATION_KEY, COVER_TEXT_KEY, EEO_PATTERNS, FIELDS_DIR, PROFILE_FIELD_KEYS, SALARY_KEY, SEASON_KEY, SENSITIVE_KEY, atsOf, authorizationMeaning, authorizationYesNo, formFieldsFile, mapField, mapForm, pickAuthorization } from '../lib/ats-fields.mjs';
 import { readBatch } from '../lib/batch-file.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { runHeadless, usageCapStatus } from '../lib/headless.mjs';
 import { load as loadJd } from '../lib/jd-store.mjs';
 import { cleanJobText } from '../lib/posting-guard.mjs';
 import { isOn, readOverrides } from '../lib/levers.mjs';
-import { ProfileAnswerError, ProfileParseError, isSensitive, learn, learnHandling, learnRule, matchQuestion, mergeProfileAnswers, readProfileAnswers, valueAt } from '../lib/profile-answers.mjs';
+import { ProfileAnswerError, ProfileParseError, isSensitive, learn, learnHandling, learnRule, matchQuestion, mergeProfileAnswers, normalize, readProfileAnswers, valueAt } from '../lib/profile-answers.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { writeAtomic } from '../lib/tsv.mjs';
 import * as answerRules from '../lib/shared/answer-rules.mjs';
 import { commonPhrases } from '../lib/shared/application-writing.mjs';
-import { addMatches, eeoKey, groupKeyOf, isProtectedQuestion, mergeLeftovers, questionKind, readLimit, resumeFileName, savedKeyRefusal } from '../lib/shared/form-answers.mjs';
+import { addMatches, eeoKey, groupKeyOf, isProtectedQuestion, isSalaryQuestion, mergeLeftovers, questionKind, readLimit, resumeFileName, savedKeyRefusal } from '../lib/shared/form-answers.mjs';
 import { coverFileName } from '../lib/shared/app-package.mjs';
 import { EXIT_WAIT, renderLetter } from './build-resume.mjs';
 import { canReuseProtected } from '../lib/shared/protected-answer.mjs';
@@ -83,7 +89,7 @@ import { checkSessionAnswer, markSession, parseSource } from '../lib/shared/sess
 import { remainingCalls } from '../lib/shared/usage-cap.mjs';
 import { ensureBaseLetter, personalTies, writeCover, writingRules } from './cover.mjs';
 import { runReview } from './review-app.mjs';
-import { namesCompany, planFieldsFromRead, previousLetters, referralFor, sessionDraft } from './fill-plan.mjs';
+import { answerContext, namesCompany, planFieldsFromRead, previousLetters, resolveFields, referralFor, sessionDraft } from './fill-plan.mjs';
 
 const { HANDLING_CATEGORIES, RULE_CATEGORIES, handlingCategoryOf, readHandling, readRules, ruleAnswer, ruleCategoryOf, ruleProblems } = answerRules;
 
@@ -205,9 +211,13 @@ function handlingOf(field, handling, rule = null) {
 // The required fields still blank that are not slots, file pickers or hand-offs (never an optional one, never a sensitive
 // one), each plan.unknown question with no field of its own, and the cover slot with no letter.
 // decide is saveDecision, or null when the shared module does not export it.
-export function leftoversOf(plan, rules = {}, handling = {}, decide = null) {
+const leftoverFields = (plan) => {
   const handoff = new Set([...(plan.handoff ?? []), ...(plan.blocked ?? [])]);
-  const fields = (plan.fields ?? []).filter((f) => !f.slot && String(f.kind ?? f.type ?? '').toLowerCase() !== 'file' && f.key !== SENSITIVE_KEY && !handoff.has(f.label) && f.required && empty(f.value) && (f.label || f.selector));
+  return (plan.fields ?? []).filter((f) => !f.slot && String(f.kind ?? f.type ?? '').toLowerCase() !== 'file' && f.key !== SENSITIVE_KEY && !handoff.has(f.label) && f.required && empty(f.value) && (f.label || f.selector));
+};
+
+export function leftoversOf(plan, rules = {}, handling = {}, decide = null) {
+  const fields = leftoverFields(plan);
   const rows = fields.map((f) => leftoverOf(f, rules, plan.company, handling, decide));
   // A plan.unknown question with no field of its own has no required flag to read, so it is asked rather than missed;
   // a label that belongs to an optional field stays blank.
@@ -216,6 +226,91 @@ export function leftoversOf(plan, rules = {}, handling = {}, decide = null) {
   const slot = coverSlot(plan);
   const cover = slot && !slotHoldsLetter(plan, slot) ? { label: flat(slot.label || slot.selector), kind: slot.slot === 'cover' ? 'file upload' : 'text box', required: Boolean(slot.required) } : null;
   return { rows, cover };
+}
+
+// The address block, and an address asked under any wording (a saved question "What is your home address?" has no key).
+const ADDRESS_KEYS = new Set(['address_line1', 'address_line2', 'city', 'state', 'postal_code', 'candidate.location']);
+const ADDRESS_LABEL = /\b(address|street|apartment|zip|postal code|postcode|city|county|state|live|living|located|location|reside\w*|residence)\b/;
+
+// The --source values a code answer could be recorded from, most specific first: the source resolveFields gave it
+// (rule X, handling X, or the reworded saved question), each saved name of its key, then the exact saved question.
+function sourcesFor(resolved, key, label) {
+  const src = String(resolved.source ?? '');
+  const out = /^(rule|handling) /.test(src) ? [src.replace(' ', ':')] : [];
+  if (resolved.reusedFrom) out.push(`saved:questions.${resolved.reusedFrom}`);
+  if (key) out.push(...(PROFILE_FIELD_KEYS[key] ?? [key]).map((name) => `saved:${name}`));
+  out.push(`saved:questions.${normalize(label)}`);
+  return [...new Set(out)];
+}
+
+/**
+ * savedAnswersOf({ paths, plan, answers, deps }) -> { rows, consents, unplanned } for one item's blank required fields.
+ * Each field is answered the way fill-plan would answer it now (its plan key, else the key its label maps to today, so
+ * a plan built before a key existed is covered), and a value is a match only when answer's own check accepts it from a
+ * source, so every printed match can be recorded as printed. An EEO, protected, trap or address answer is never returned, only the
+ * name of its source (in why); found holds the one refused value shown, a picked season.
+ * rows: { label, selector, match: { source, key, value, option } | null, found, why }.
+ */
+export async function savedAnswersOf({ paths, plan, answers = {}, deps = {} }) {
+  const { config, learnedOn, ctx } = await answerContext({ paths, plan });
+  const lookup = lookupFor({ paths, plan, answers, config });
+  const rows = leftoverFields(plan).map((f) => {
+    const ask = (why, found = null) => ({ label: flat(f.label || f.selector), selector: f.selector ?? null, match: null, found, why });
+    const type = f.kind ?? f.type ?? 'text';
+    const blankField = { ...f, type, value: undefined, source: undefined };
+    const key = f.key ?? mapForm([blankField], { url: plan.url, dataDir: paths.dataDir, learnedOn: deps.learnedOn ?? learnedOn }).fields[0].key;
+    const info = leftoverOf(f, ctx.rules, plan.company, ctx.handling);
+    const why = [info.flag, info.handling ? `handling ${info.handling} ${info.handlingSaved ? 'saved' : 'not saved'}` : null].filter(Boolean).join('; ');
+    if (key === SALARY_KEY || isSalaryQuestion(f.label)) return ask(why || 'a salary expectation is not a saved answer');
+    const [resolved] = f.label ? resolveFields({ url: plan.url, fields: [{ ...blankField, key }] }, ctx).fields : [];
+    if (!resolved || empty(resolved.value)) return ask(why || 'no saved answer answers it');
+    const sources = sourcesFor(resolved, key, f.label);
+    const source = sources.find((s) => !savedKeyRefusal(f.label, parseSource(s), 'the student') && checkAnswer({ paths, config }, plan, f, resolved.value, s).ok);
+    const eeo = eeoOf(f) ?? (String(key ?? '').startsWith('eeo.') ? key : null);
+    if (source) {
+      const parsed = parseSource(source);
+      if (eeo || info.flag || ADDRESS_KEYS.has(key) || ADDRESS_LABEL.test(normalize(f.label))) return ask(`a saved answer exists (${parsed.key}) and is not printed here; ask the student and record their answer with --source ${source}`);
+      const saved = parsed.kind === 'saved' ? lookup.saved(parsed.key) : null;
+      const value = saved === null ? null : flat(typeof saved === 'boolean' ? (saved ? 'Yes' : 'No') : saved, 120);
+      return { ...ask(null), match: { source, key: parsed.key, value, option: flat(resolved.value, 120) } };
+    }
+    if (eeo || isProtectedQuestion(f.label)) return ask(why || "protected question: only the student's answer on this form is taken");
+    if (key === SEASON_KEY) return ask('the answer check accepts it from no saved source', flat(resolved.value, 120));
+    return ask('a saved value exists that the answer check does not accept for this question; it is not printed here, ask the student');
+  });
+  const labels = new Set((plan.fields ?? []).map((f) => f.label));
+  const unplanned = (plan.unknown ?? []).filter((l) => !labels.has(l)).map((l) => flat(l));
+  const consents = (plan.consents ?? []).map((c) => ({ label: flat(c.label || c.selector), selector: c.selector ?? null }));
+  return { rows, consents, unplanned };
+}
+
+async function savedAnswers({ paths, flags, say, deps }) {
+  const batch = readBatch(paths.dataDir, flags.batchId);
+  if (!batch) {
+    say(`session-fill: no batch ${flags.batchId}`);
+    return EXIT.missing;
+  }
+  const answers = readProfileAnswers(paths.root) ?? {};
+  const items = flags.item ? [flags.item] : batch.items.map((_, i) => i + 1);
+  say('session-fill: saved answers for the blank required fields. Record each match with session-fill.mjs answer and the --source shown, then fill it; ask the student only the rest');
+  for (const item of items) {
+    const got = loadItem(paths, flags.batchId, item);
+    if (!got) {
+      say(`session-fill: no plan for item ${item} of ${flags.batchId}`);
+      return EXIT.missing;
+    }
+    const { rows, consents, unplanned } = await savedAnswersOf({ paths, plan: got.plan, answers, deps });
+    const at = (x) => `${JSON.stringify(x.label)}${x.selector ? ` [${x.selector}]` : ''}`;
+    say(`item ${item} (${flat(got.plan.company)} | ${flat(got.plan.role)}): ${rows.filter((r) => r.match).length} of ${rows.length} blank required field(s) answered by a saved answer`);
+    for (const r of rows) {
+      if (r.match) say(`  match ${at(r)}: ${r.match.value === null ? r.match.source : `saved ${r.match.key} = ${JSON.stringify(r.match.value)}`} -> ${JSON.stringify(r.match.option)}; record with --source ${r.match.source}`);
+      else if (r.found !== null) say(`  ask ${at(r)}: saved answers point to ${JSON.stringify(r.found)}, but ${r.why}; read it to the student and record their answer with --source user`);
+      else say(`  ask ${at(r)}: ${r.why}`);
+    }
+    for (const label of unplanned) say(`  ask ${JSON.stringify(label)}: no field of its own in the plan`);
+    for (const c of consents) say(`  consent ${at(c)}: listed in the plan's consents; tick it, the summary names it before submit`);
+  }
+  return EXIT.ok;
 }
 
 const OFFER_TEXT = {
@@ -379,8 +474,28 @@ function afterUserAnswer({ paths, deps, say }, field, value, plan, asked = []) {
   return null;
 }
 
-// The grounding check of one answer for one plan field, writing nothing.
-const checkAnswer = ({ paths, config }, plan, field, value, source) => checkSessionAnswer({ field, value, source, lookup: lookupFor({ paths, plan, answers: readProfileAnswers(paths.root) ?? {}, config }), eeo: eeoOf(field) });
+// The grounding check of one answer for one plan field, writing nothing. A picker answered from a saved work
+// authorization is checked against what that text plainly says for it: the shared check reads the text itself, so it
+// would take "No" from "No sponsorship needed, authorized to work in the US" and refuse the "Yes" that text means. A
+// field that does not ask about work authorization must also pass on the saved text itself ("US citizen" is no Yes to a
+// sponsorship question).
+function checkAnswer({ paths, config }, plan, field, value, source) {
+  const lookup = lookupFor({ paths, plan, answers: readProfileAnswers(paths.root) ?? {}, config });
+  const check = (saved) => checkSessionAnswer({ field, value, source, lookup: { ...lookup, saved }, eeo: eeoOf(field) });
+  const src = parseSource(source);
+  const options = Array.isArray(field.options) && field.options.length ? field.options : null;
+  const picker = options || ['combobox', 'listbox', 'select', 'radio'].includes(String(field.kind ?? field.type ?? '').toLowerCase());
+  const asks = (field.key ?? mapField(field, { ats: atsOf(plan.url) }).key) === AUTHORIZATION_KEY;
+  const saved = src?.kind === 'saved' && (src.key === AUTHORIZATION_KEY || asks) ? lookup.saved(src.key) : null;
+  if (!picker || empty(saved)) return check(lookup.saved);
+  const meant = options ? pickAuthorization(saved, options) : normalize(saved) === normalize(value) ? saved : authorizationMeaning(saved);
+  if (meant === null) return { ok: false, reason: `${JSON.stringify(flat(field.label, 120))}: the saved work authorization does not plainly answer this question; ask the student` };
+  if (!asks) {
+    const raw = check(lookup.saved);
+    if (!raw.ok) return raw;
+  }
+  return check(() => meant);
+}
 
 export function answerItem({ paths, flags, config, deps = {}, now = () => new Date().toISOString(), say }) {
   for (const k of ['batchId', 'field', 'value', 'source']) if (flags[k] === undefined) throw new UsageError(`answer needs --batch-id, --item, --field, --value and --source (missing --${k.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)})`);
@@ -1009,7 +1124,7 @@ async function fieldsIntoPlan({ paths, planned, read, item, at, say }) {
   say(`session-fill: item ${item} (${flat(plan.company)}): the plan now holds the ${got.fields.length} field(s) of this read, ${answered.length} answered by code; run letter for a cover slot, draft for why-us boxes, then page-script`);
 }
 
-export const HANDLERS = { leftovers, answer: (ctx) => (ctx.flags.allItems ? answerAllItems(ctx) : answerItem(ctx)), save: saveAnswer, rule: saveRule, handle: saveHandling, rules: listRules, letter, resume, draft, 'read-script': readScript, 'import-read': importRead, 'page-script': pageScript, 'fill-summary': fillSummary, change: changeAnswer };
+export const HANDLERS = { leftovers, 'saved-answers': savedAnswers, answer: (ctx) => (ctx.flags.allItems ? answerAllItems(ctx) : answerItem(ctx)), save: saveAnswer, rule: saveRule, handle: saveHandling, rules: listRules, letter, resume, draft, 'read-script': readScript, 'import-read': importRead, 'page-script': pageScript, 'fill-summary': fillSummary, change: changeAnswer };
 export const FLAGS = { how: 'string', 'batch-id': 'string', item: 'int', field: 'string', value: 'string', source: 'string', label: 'string', kind: 'string', question: 'string', url: 'string', yes: 'boolean', read: 'string', save: 'string', category: 'string', input: 'string', merged: 'boolean', 'all-items': 'boolean' };
 
 const INPUT_KEYS = ['label', 'question', 'value', 'field', 'how'];
@@ -1050,7 +1165,7 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
   const paths = resolvePaths({ root: flags.root, dataDir: flags.dataDir });
   // The student's config, for the referral lookup the answer check shares with fill-plan.
   const config = ['answer', 'change'].includes(command) ? ((await loadStudentConfig({ root: paths.root })) ?? {}) : {};
-  if (['leftovers', 'letter', 'resume', 'draft'].includes(command) && !flags.batchId) throw new UsageError(`${command} needs --batch-id ID`);
+  if (['leftovers', 'saved-answers', 'letter', 'resume', 'draft'].includes(command) && !flags.batchId) throw new UsageError(`${command} needs --batch-id ID`);
   if (['letter', 'resume', 'draft'].includes(command) && !Number.isInteger(flags.item)) throw new UsageError(`${command} needs --item N`);
   try {
     return await HANDLERS[command]({ paths, positionals, flags, config, say, deps, now: deps.now ?? (() => new Date().toISOString()) });
