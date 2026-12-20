@@ -9,9 +9,11 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as ats from '../../lib/ats-fields.mjs';
-import { normalize } from '../../lib/profile-answers.mjs';
+import { normalize, readProfileAnswers } from '../../lib/profile-answers.mjs';
+import { addMatches } from '../../lib/shared/form-answers.mjs';
 import { resolveFields } from '../../scripts/fill-plan.mjs';
 import { kept } from '../../scripts/apply-gate.mjs';
+import { main as profileAnswers } from '../../scripts/profile-answers.mjs';
 import { BATCH, PLAN, URL, sessionRoot } from '../helpers/session-fill-fixture.mjs';
 
 const { authorizationYesNo, isSeasonQuestion, mapField, pickEducation, pickSeason } = ats;
@@ -282,6 +284,44 @@ test('a work authorization question with no key is read the same way, in the pla
   assert.equal(kept(planned(P1), page('No')), false);
   assert.equal(kept(planned(P1), page('Yes')), true);
   assert.equal(kept(planned('I have an H-1B'), page('Yes')), false);
+});
+
+// A confirmed rewording and learn --url both key the next form's field to the saved question (questions.<question>).
+test('a learned question key is read as the legal question it asks, from confirm or learn to the next form, the gate and the answer check', async () => {
+  const usQuestion = normalize(AUTH);
+  const NEED = 'Will you need us to sponsor you for a visa?';
+  const learned = (label, question, value) => resolveOne({ label, key: `questions.${normalize(question)}`, options: YES_NO }, exactly(question, value));
+  assert.equal(learned(RIGHT, AUTH, P1).value, 'Yes');
+  assert.equal(learned(RIGHT, RIGHT, P1).value, 'Yes');
+  for (const v of ['I am on OPT', 'I have an H-1B']) assert.deepEqual(learned(RIGHT, AUTH, v), ask, v);
+  assert.equal(learned(NEED, SPONSOR, 'No').value, 'No');
+  assert.deepEqual(learned(NEED, SPONSOR, 'No, but will need H-1B later'), ask);
+  for (const label of TURNED) assert.deepEqual(learned(label, AUTH, 'Yes'), ask, label);
+  assert.deepEqual(learned('Is your US work status unrestricted?', AUTH, 'Yes'), ask, 'a label the code does not know');
+  const key = `questions.${usQuestion}`;
+  const field = { label: RIGHT, key, type: 'select', options: YES_NO };
+  const profile = ['questions:', `  "${usQuestion}": "${P1}"`];
+  assert.equal(await record(field, profile, 'No', `saved:${key}`), 3);
+  assert.equal(await record(field, profile, 'Yes', `saved:${key}`), 0);
+  assert.equal(kept({ label: RIGHT, key, type: 'combobox', value: P1 }, page('No')), false);
+  assert.equal(kept({ label: RIGHT, key, type: 'combobox', value: P1 }, page('Yes')), true);
+
+  for (const by of ['confirm', 'learn']) {
+    const r = sessionRoot({ plan: PLAN, profile: profileOf(profile) });
+    try {
+      const dataDir = join(r.root, 'data');
+      const run = (args) => profileAnswers([...args, '--root', r.root], { out: () => {}, learnedOn: true });
+      if (by === 'confirm') {
+        const [id] = addMatches(dataDir, [{ ats: ats.atsOf(URL), label: RIGHT, key, saved: usQuestion, url: URL, date: '2030-01-02' }]);
+        assert.equal(await run(['confirm', id]), 0);
+      } else assert.equal(await run(['learn', RIGHT, P1, '--url', URL]), 0);
+      const [mapped] = ats.mapForm([{ id: 'q', label: RIGHT, type: 'select', options: YES_NO, required: true }], { url: URL, dataDir, learnedOn: true }).fields;
+      assert.match(String(mapped.key), /^questions\./, by);
+      assert.equal(resolveFields({ url: URL, fields: [mapped] }, ctx(readProfileAnswers(r.root))).fields[0].value, 'Yes', by);
+    } finally {
+      r.cleanup();
+    }
+  }
 });
 
 const TURNED = ['Are you not authorized to work in the US?', 'Are you unauthorized to work in the US?', "Aren't you authorized to work in the US?", 'Are you ineligible to work in the US?', 'Are you authorized to work in Canada?', 'Are you authorized to work in the US without sponsorship?'];

@@ -28,7 +28,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import * as yaml from 'js-yaml';
 import { UsageError, isMain, parseArgs, runCli } from '../lib/args.mjs';
 import { atsTextProblems, htmlSections } from '../lib/ats-text.mjs';
-import { COVER_TEXT_KEY, EDUCATION_KEY, EMPTY_READ_TRIES, FIELDS_DIR, PROFILE_FIELD_KEYS, SALARY_KEY, SEASON_KEY, SENSITIVE_KEY, SPONSORSHIP_KEY, atsOf, completedEducation, exactOption, formGaveUp, legalExtras, legalQuestion, legalYesNo, mapField, mapForm, pickEducation, pickLegal, pickSeason, readFormDoc } from '../lib/ats-fields.mjs';
+import { COVER_TEXT_KEY, EDUCATION_KEY, EMPTY_READ_TRIES, FIELDS_DIR, PROFILE_FIELD_KEYS, SALARY_KEY, SEASON_KEY, SENSITIVE_KEY, SPONSORSHIP_KEY, atsOf, completedEducation, exactOption, formGaveUp, learnedQuestion, legalExtras, legalQuestion, legalYesNo, mapField, mapForm, pickEducation, pickLegal, pickSeason, readFormDoc, sameLegalQuestion } from '../lib/ats-fields.mjs';
 import { loadOrSync } from '../lib/bank-store.mjs';
 import { listBatches, readBatch, writeBatches, updateBatch } from '../lib/batch-file.mjs';
 import { createClock } from '../lib/clock.mjs';
@@ -212,8 +212,11 @@ export function resolveFields(form, ctx) {
       if (saved) source = `saved ${saved.key}`;
       else notes.push(`"${f.label}" is a protected question with no exact saved answer; you answer it on this form`);
     } else {
-      // The saved US authorization and sponsorship never answer a question turned round or about another country.
-      const mappedValue = f.key && !(legal && legalExtras(legal, f.label)) ? answerFor(f.key, ctx, f) : undefined;
+      // The saved US authorization and sponsorship never answer a question turned round or about another country, and a
+      // learned question answers a legal one only when both ask the same thing.
+      const learned = learnedQuestion(f.key);
+      const answersIt = !legal || (learned === null ? !legalExtras(legal, f.label) : sameLegalQuestion(legal, learned, f.label));
+      const mappedValue = f.key && answersIt ? answerFor(f.key, ctx, f) : undefined;
       keyed = mappedValue !== undefined;
       // A keyed field with no answer under its key (an address, education, sponsorship or how-did-you-hear field) still
       // takes a saved question with its wording; an EEO or salary field never does.
@@ -274,7 +277,7 @@ export function resolveFields(form, ctx) {
     if (value !== undefined && legal && !(Array.isArray(f.options) && f.options.length)) {
       const said = legalYesNo(legal, value, f.label);
       if (String(f.type ?? '').toLowerCase() === 'checkbox') value = said ?? undefined;
-      else if (keyed && legal === SPONSORSHIP_KEY && said === null) value = undefined;
+      else if (keyed && f.key === SPONSORSHIP_KEY && said === null) value = undefined;
       if (value === undefined) notes.push(`saved answer for "${f.label}" is no plain yes or no; asked instead`);
     }
     // A dropdown (a select or a combobox with read options) takes only an option the form offers, and a text never runs
