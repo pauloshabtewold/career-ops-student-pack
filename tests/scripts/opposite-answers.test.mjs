@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { canonicalQuestionKey, findSavedByCanonical, readMatches, savedKeyFits } from '../../lib/shared/form-answers.mjs';
+import { canonicalQuestionKey, findSavedByCanonical, groupKeyOf, readMatches, savedKeyFits } from '../../lib/shared/form-answers.mjs';
 import { checkSessionAnswer } from '../../lib/shared/session-answer.mjs';
 import { BATCH, PLAN, URL, sessionRoot } from '../helpers/session-fill-fixture.mjs';
 
@@ -49,8 +49,8 @@ async function planned(label, saved) {
 
 const sourcesOf = (q) => [`saved:questions.${stored(q)}`, `profile:application_answers.questions.${stored(q)}`];
 
-async function asked(question, label, keys = []) {
-  const saved = { questions: question ? [question] : [], keys };
+async function asked(question, label, keys = [], value = 'Yes') {
+  const saved = { questions: question ? [question] : [], keys, value };
   for (const source of [...(question ? sourcesOf(question) : []), ...keys.map((k) => `saved:general_answers.${k}`)]) {
     const r = await answer(label, source, saved);
     assert.equal(r.code, 3, `${label} | ${source}: ${r.said}`);
@@ -103,14 +103,14 @@ const TOPICS = [
     ['Do you have at least 18 months of experience?', 'Do you have at least 18 credits in accounting?', 'Is everyone in your household over 18?', 'Will you be at least 18 years old when you join?', "Are you at least 18 years old with a valid Driver's License?"],
     ['Are you 18 or older?', 'Are you currently 18 years or older?', 'Are you over 18?']],
   ['Are you willing to travel?', 'travel',
-    ['Do you have a valid passport for international travel?', 'Do you travel for your current job?', 'Did you travel outside the US recently?', 'Do you have experience booking travel?', 'Do you prefer to travel?'],
-    ['Are you open to travel?', 'Would you travel for this role?']],
+    ['Would this position require travel?', 'Does this role require travel?', 'Will this role require travel?', 'Will travel be required?', 'Would this job require frequent travel?', 'Could you be required to travel?', 'Can this role require you to travel?', 'Would the job you are willing to do require travel?', 'Do you have a valid passport for international travel?', 'Do you travel for your current job?', 'Did you travel outside the US recently?', 'Do you have experience booking travel?', 'Do you prefer to travel?'],
+    ['Are you open to travel?', 'Would you travel for this role?', 'Can you travel?', 'Are you willing to travel if the position requires travel?']],
   ['Are you open to remote work?', 'remote_ok',
-    ['Do you only want remote work?', 'Do you have remote work experience?', 'Are you currently in a remote position?', 'Do you manage a remote position?'],
+    ['Would this position be open to remote work?', 'Is this position open to remote work?', 'Will this be a remote position?', 'Do you only want remote work?', 'Do you have remote work experience?', 'Are you currently in a remote position?', 'Do you manage a remote position?'],
     ['Are you open to working remotely?', 'Are you willing to work remotely?']],
   ['Are you willing to work on-site?', 'onsite_ok',
-    ['Do you currently work on-site?', 'Is your current job hybrid?', 'Do you have reliable transportation to commute to the office?'],
-    ['Are you able to commute to the office?']],
+    ['Will this role require you to work on-site?', 'Would this position require on-site work?', 'Will the job be hybrid?', 'Do you currently work on-site?', 'Is your current job hybrid?', 'Do you have reliable transportation to commute to the office?'],
+    ['Are you able to commute to the office?', 'Could you commute to the office?']],
   ['Do you hold a security clearance?', 'clearance_held',
     ['Do you have the ability to obtain a security clearance?', 'Did you hold a security clearance?', 'Do you have a pending security clearance?'],
     ['Do you have an active security clearance?', 'Do you currently possess a security clearance?']],
@@ -121,8 +121,8 @@ const TOPICS = [
     ['Are you willing to sign a non-compete?', 'Were you subject to a non-compete agreement?', 'Has your non-compete ended?', 'Do you enforce non-compete agreements?', 'Do you have experience drafting non-compete agreements?'],
     ['Are you bound by a non-compete?', 'Are you currently subject to any non-compete or non-solicitation agreement?', 'Are you bound by any non-compete agreement that would restrict you from working here?', 'Do you have a non-compete agreement that would prevent you from working at Example Robotics?']],
   ['Are you willing to relocate?', 'relocation',
-    ['Are you relocating?', 'Do you plan to relocate?', 'Have you relocated for a job before?', 'Will you be relocating?', 'Will you be relocating for this position?', 'Will you be required to relocate?', 'Would you be required to relocate for this job?', 'Would this role require you to relocate?', 'Can you start prior to relocating?', 'Is your start date flexible for relocation?'],
-    ['Would you be willing to relocate?', 'Are you open to relocation?', 'Are you able to relocate for this role?', 'Are you currently willing to relocate?']],
+    ['Would this position require relocation?', 'Will this role require relocation?', 'Does this position require relocation?', 'Will relocation be required?', 'Could you be required to relocate?', 'Can this role require you to relocate?', 'Will you be in a role that requires relocation?', 'Are you relocating?', 'Do you plan to relocate?', 'Have you relocated for a job before?', 'Will you be relocating?', 'Will you be relocating for this position?', 'Will you be required to relocate?', 'Would you be required to relocate for this job?', 'Would this role require you to relocate?', 'Can you start prior to relocating?', 'Is your start date flexible for relocation?'],
+    ['Would you be willing to relocate?', 'Are you open to relocation?', 'Are you able to relocate for this role?', 'Are you currently willing to relocate?', 'Could you relocate for this position?', 'Are you willing to relocate if this position requires relocation?']],
 ];
 for (const [question, key, others, same] of TOPICS) {
   test(`a saved Yes to ${JSON.stringify(question)} answers no other question on its topic and still fills a plain rewording`, async () => {
@@ -187,10 +187,27 @@ test('a stock wording that only says when or why still fills from the plain ques
   for (const [question, key, labels] of STOCK) for (const label of labels) await filled(question, label, { keys: [key] });
 });
 
+const NOW = 'Are you at least 18 years old?';
+const LATER = ['Will you be 18 or older at the time of employment?', 'Will you be at least 18 years old at the time of hire?', 'Are you 18 or older at the time of application?', 'Will you be at least 18 by the time of employment?', 'Will you be 18 or older?'];
+test('a saved No to being 18 now says nothing about a later day, and an answer about a later day says nothing about now', async () => {
+  for (const label of LATER) await asked(NOW, label, ['age_18'], 'No');
+  for (const label of LATER) for (const value of ['Yes', 'No']) for (const now of [NOW, 'Are you 18 or older?', 'Are you currently 18 years or older?']) await asked(label, now, [], value);
+  for (const value of ['Yes', 'No']) await asked('Will you be 18 or older at the time of hire?', 'Are you 18 or older at the time of application?', [], value);
+  for (const label of LATER) await filled(NOW, label, { keys: ['age_18'] });
+  await filled('Will you be 18 or older at the time of hire?', 'Will you be at least 18 years old at the time of employment?');
+  assert.equal(await planned('Are you 18 or older?', { questions: [NOW], value: 'No' }), 'No');
+});
+
+test('one answer in a batch never covers being 18 now and at a later day', () => {
+  const key = (label) => groupKeyOf({ label, kind: 'radio', offer: 'saved' });
+  assert.equal(key(NOW), key('Are you 18 or older?'));
+  for (const label of LATER) assert.notEqual(key(NOW), key(label), label);
+});
+
 test('a stock wording with a duration, a start date or an office still fills from an answer saved under a key', async () => {
   for (const [key, label] of [
     ['relocation', 'Are you willing to relocate for the duration of the internship?'], ['relocation', 'Are you willing to relocate prior to your start date?'], ['relocation', 'Are you willing to relocate to one of our offices?'],
-    ['onsite_ok', "Are you able to reliably commute to this job's location?"], ['remote_ok', 'Are you open to remote work arrangements?'], ['remote_ok', 'Are you open to remote positions?'],
+    ['onsite_ok', "Are you able to reliably commute to this job's location?"], ['onsite_ok', 'Would a hybrid schedule work for you?'], ['remote_ok', 'Are you open to remote work arrangements?'], ['remote_ok', 'Are you open to remote positions?'],
   ]) await filled(null, label, { keys: [key], plan: false });
 });
 

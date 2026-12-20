@@ -517,7 +517,7 @@ function afterUserAnswer({ paths, deps, say }, field, value, plan, asked = []) {
     return null;
   }
   if (asksPostingCountry(field) && !usOnlyLocation(answerLocation(plan))) {
-    say("session-fill: next: form only: this question asks about the posting's country, and the posting location is not US only, so the answer is not saved");
+    say("session-fill: next: form only: this question asks about the posting's country, and the pack cannot tell from its location that it is in the US only, so the answer is not saved");
     return null;
   }
   const decide = saveDecisionOf(deps);
@@ -563,7 +563,7 @@ function checkAnswer({ paths, config }, plan, planField, value, source) {
   const src = parseSource(source);
   const refuse = (why) => ({ ok: false, reason: `${JSON.stringify(flat(field.label, 120))}: ${why}; ask the student` });
   const posting = asksPostingCountry(planField);
-  if (posting && src && src.kind !== 'user' && !usOnlyLocation(answerLocation(plan))) return refuse("it asks about the posting's country, and the posting location is not US only, so no saved answer is used (source user)");
+  if (posting && src && src.kind !== 'user' && !usOnlyLocation(answerLocation(plan))) return refuse("it asks about the posting's country, and the pack cannot tell from its location that it is in the US only, so no saved answer is used (source user)");
   if (!posting && isPostingCountryEntry(citedQuestion(src?.key) ?? '')) return refuse(`${source} is an answer about a posting's country, not this question`);
   if (['saved', 'profile'].includes(src?.kind) && citedQuestion(src.key) === null && namesAnotherCompany(field.label, plan.company)) return refuse(`${source} is not about the company this question names`);
   const key = usKeyOf(field.key ?? mapField(field, { ats: atsOf(plan.url) }).key);

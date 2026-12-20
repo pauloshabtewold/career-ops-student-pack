@@ -78,13 +78,6 @@ const UNMAPPED = [
   'Do you have a valid visa?',
   'Do you hold a valid work visa?',
   'Are you on a student visa?',
-  'Are you currently on F-1 OPT?',
-  'Are you currently in OPT, CPT or on a student visa?',
-  'Do you have STEM OPT eligibility?',
-  'Will you be on CPT or OPT during this internship?',
-  'Are you eligible for OPT or CPT?',
-  'Do you currently hold an H-1B?',
-  'Are you an H-1B holder?',
   'Are you a citizen?',
   'Are you a permanent resident?',
   'Are you a citizen, national or permanent resident?',
@@ -99,6 +92,46 @@ const UNMAPPED = [
   'Employment eligibility: are you eligible?',
   '\u00cates-vous autoris\u00e9 \u00e0 travailler dans ce pays?',
 ];
+// Wordings that name a US status themselves, and no place of the job: they ask about the US whatever the posting.
+const US_STATUS = [
+  'Are you currently on F-1 OPT?',
+  'Are you currently in OPT, CPT or on a student visa?',
+  'Do you have STEM OPT eligibility?',
+  'Will you be on CPT or OPT during this internship?',
+  'Are you eligible for OPT or CPT?',
+  'Do you currently hold an H-1B?',
+  'Are you an H-1B holder?',
+  'Are you on an F-1 visa?',
+  'Do you have a green card?',
+  'Are you a green card holder?',
+  'Will you be using CPT for this internship?',
+  'Do you require H-1B sponsorship?',
+  'Will you require sponsorship for an H-1B visa?',
+  'Will you need an H-1B transfer?',
+  'Are you authorized to work on OPT?',
+  'Do you have CPT work authorization?',
+];
+// Wordings that only give a US status as an example, name it beside any other one, or name the place of the job.
+const STATUS_ELSEWHERE = [
+  'Will you now or in the future require sponsorship for a work visa, such as an H-1B?',
+  'Do you require visa sponsorship (H-1B, TN, etc.)?',
+  'Do you require visa sponsorship (H-1B)?',
+  'Will you require sponsorship now or in the future (H-1B)?',
+  'Will you require H-1B or other visa sponsorship?',
+  'Do you need sponsorship for an employment visa, for example an H-1B?',
+  'Do you need visa sponsorship or an H-1B transfer?',
+  'What is your visa status (F-1, OPT, H-1B)?',
+  'What is your immigration status (citizen, green card, H-1B)?',
+  'Are you on a student visa (e.g., F-1)?',
+  'Are you authorized to work (citizen, green card holder, etc.)?',
+  'Do you have a green card or other work authorization?',
+  'Do you need an H-1B to work in the country where this job is located?',
+  'Do you need an H-1B to work in this country?',
+  'Do you need an H-1B to work at this location?',
+  'Are you on OPT or CPT in the country of employment?',
+  'Do you hold a green card for the country?',
+  'Do you need an H-1B to work here?',
+];
 const US_AUTH = ['Are you legally authorized to work in the United States?', 'Are you authorized to work in the US?', 'Are you legally authorized to work in the U.S.? *', 'Are you legally eligible to work in the United States?'];
 const US_SPONSOR = ['Will you now or in the future require visa sponsorship to work in the United States?'];
 
@@ -108,10 +141,11 @@ const US_ONLY = [
   'Austin, Texas', 'Sunnyvale, CA', 'Sunnyvale, CA, USA', 'Paris, TX', 'Plano, TX', 'Denver, CO', 'Texas', 'New York, USA / Austin, TX', 'Remote (United States)', 'New York, NY · San Francisco, CA', 'Remote, US',
   'US-Remote', 'New York City, NY', 'San Francisco, CA 94105', 'Washington, DC', 'Portland, OR', 'Portland, OR, USA', 'Portland, OR or Seattle, WA', 'Washington', 'New Mexico', 'Indiana', 'US', 'U.S.',
   'Texas or', 'USA or', 'Seattle, WA or USA', 'New York, New York, United States',
-  // One place with its state written out and the country named, whatever the city.
+  // A known city with its state written out and the country named.
   'Dearborn, Michigan, United States', 'Fremont, California, United States', 'Winston-Salem, North Carolina, USA', "Coeur d'Alene, Idaho, United States", 'St. Cloud, Minnesota, U.S.', 'Bentonville, Arkansas, United States of America',
   // More well known cities with their state code.
   'Fremont, CA', 'Pittsburgh, PA', 'Ann Arbor, MI', 'Ithaca, NY', 'Champaign, IL', 'West Lafayette, IN', 'Waltham, MA', 'Boise, ID', 'Round Rock, TX', 'Saint Paul, MN', 'Fremont, CA; Austin, TX', 'Washington, D.C.', 'Washington D.C., USA',
+  'Emeryville, CA', 'Fort Lauderdale, FL', 'Honolulu, HI', 'Greenville, SC', 'Baton Rouge, LA', 'Albany, NY', 'Spokane, WA', 'Reno, NV', 'Arlington, TX', 'Rockville, MD', 'Storrs, CT', 'Trenton, New Jersey, United States', 'Santa Fe, New Mexico, USA',
 ];
 const NOT_US_ONLY = [
   '', undefined, null, '-', 'unknown', 'London, UK', 'Toronto, ON', 'New York or Toronto', 'Remote', 'Remote - Canada',
@@ -141,6 +175,10 @@ const NOT_US_ONLY = [
   'San Juan, PR', 'Puerto Rico, US', 'Guam, USA', 'US Virgin Islands',
   // A city and state code that is also a real place abroad under that code, and a city no list holds.
   'Richmond, CA', 'Salem, IN', 'Pasadena, CA', 'Fontana, CA',
+  // Any words before a state and a US name: a list, a region, a scope or a place abroad.
+  'London - Austin, Texas, United States', 'Toronto - Dallas, Texas, United States', 'Worldwide, California, United States', 'Toronto-Dallas, Texas, United States', 'London. Austin, Texas, United States', 'Windsor - Detroit, Michigan, United States',
+  'Toronto with travel to Austin, Texas, United States', 'Toronto..., Texas, United States', 'Anywhere, Texas, USA', 'Multiple locations, Texas, United States', 'Non-US, Texas, USA', 'Quebec, Texas, United States', 'Asia, California, United States',
+  'Toronto, California, United States', 'Bangalore, Texas, United States', 'Ontario, California, United States', 'Smallville, Kansas, United States', 'Near Austin, Texas, United States',
   // Three parts that may be a list, name a country or a work mode, or are not the whole string.
   'Toronto, New York, United States', 'Tbilisi, Georgia, United States', 'Vancouver, Washington, United States', 'Toronto or Dearborn, Michigan, United States', 'Toronto and Dearborn, Michigan, United States', 'Canada, Michigan, United States',
   'Lebanon, Ohio, United States', 'Peru, Indiana, United States', 'England, Arkansas, USA', 'Remote Toronto, Texas, United States', 'Dearborn, Michigan, Canada', 'Fontana, California', 'Dearborn, Michigan, United States; London', 'Toronto, Dearborn, Michigan, United States', 'Tōkyō, Texas, United States', 'Dearborn 2, Michigan, United States', 'Dearborn, MI, United States and Canada',
@@ -178,14 +216,15 @@ test('every wording in the map that names no country has a posting-country key; 
 
 test('a label is about the posting country by its wording, not by one list of known labels', () => {
   assert.equal(typeof ats.isPostingCountryQuestion, 'function', 'ats-fields exports isPostingCountryQuestion');
-  for (const label of [...COUNTRY, ...SPONSOR, ...UNMAPPED]) {
+  for (const label of [...COUNTRY, ...SPONSOR, ...UNMAPPED, ...STATUS_ELSEWHERE, 'Do you work for an American company, and are you authorized to work?', 'Do you hold a current visa?']) {
     assert.equal(ats.isPostingCountryQuestion(label), true, label);
     assert.equal(ats.isPostingCountryQuestion(bank.normalize(label)), true, `as saved: ${label}`);
   }
   const own = [...US_AUTH, ...US_SPONSOR, 'Will you require sponsorship to work in the US?', 'Do you have US work authorization?', 'Are you authorized to work in Canada?', 'Are you authorized to work in Switzerland?',
     'Are you a US citizen or permanent resident?', 'What is your country of citizenship?', 'Are you a citizen of any other country?', 'Are you willing to relocate to the country where this job is located?', 'Are you able to work weekends?', 'Are you able to work on site at this location?', 'Are you willing to relocate?', 'Do you hold an active security clearance?', 'Which programming language do you like best?', 'Country',
     'Are you a U.S. citizen?', 'Do you require visa sponsorship from the US?', 'Are you authorized to work from the US?', 'Do you hold a valid US work visa?', 'Do you hold a valid work visa for Canada?', 'Citizen of which country?', 'Have you ever worked for Visa?', 'Do you want to opt in to text messages?', 'Are you eligible for rehire?', 'Are you eligible to obtain a security clearance?',
-    'Do you have experience with CPT coding?', 'Are you bound by a non-compete with restrictions on working here?', 'Does the job at this location have dress requirements?'];
+    'Do you have experience with CPT coding?', 'Are you bound by a non-compete with restrictions on working here?', 'Does the job at this location have dress requirements?',
+    'Are you a current Visa employee?', 'Are you a current Visa employee or contractor?', 'Are you CPT certified?', 'Are you eligible for work-study?', 'Are you eligible for Federal Work-Study?', 'Are you an American citizen?', 'Are you an American citizen or permanent resident?', ...US_STATUS];
   for (const label of own) {
     assert.equal(ats.isPostingCountryQuestion(label), false, label);
     assert.equal(ats.isPostingCountryQuestion(bank.normalize(label)), false, `as saved: ${label}`);
@@ -244,6 +283,15 @@ test('a saved answer to a posting-country wording is reused only from one US-onl
   for (const label of [...COUNTRY, ...SPONSOR, ...UNMAPPED]) assert.equal(resolve([label], 'London, UK', plain({ [US_AUTH[0]]: 'Yes', [US_SPONSOR[0]]: 'No' })).by[label], null, label);
   // A saved answer to a wording that names its country keeps filling that very wording.
   assert.equal(resolve(['Are you authorized to work in Canada?'], 'London, UK', plain({ 'Are you authorized to work in Canada?': 'No' })).by['Are you authorized to work in Canada?'], 'No');
+});
+
+test('a question that names a US status keeps its exact saved answer on any posting; one that names it as an example does not', () => {
+  for (const place of ['New York, NY', ...ELSEWHERE]) {
+    for (const label of US_STATUS) assert.equal(resolve([label], place, plain({ [label]: 'Yes' })).by[label], 'Yes', `${label} @ ${place}`);
+    for (const label of STATUS_ELSEWHERE) assert.equal(resolve([label], place, plain({ [label]: 'Yes' })).by[label], null, `${label} @ ${place}`);
+    // Nothing but that saved answer fills them.
+    for (const label of US_STATUS) assert.equal(resolve([label], place, { ...ANSWERS, ...plain({ 'Do you require sponsorship?': 'No', 'Are you authorized to work?': 'Yes', [US_AUTH[0]]: 'Yes' }) }).by[label], null, `${label} @ ${place}: other answers`);
+  }
 });
 
 const FORGED = ['[US posting]', '[us posting]', '( US posting )', '(US posting)?', '【US posting】', '［US posting］', '〔US posting〕', 'US posting', '- us posting', '[US  posting]', '[US-posting]', '{US Posting}', '<US posting>', '* [US posting]', '"US posting"', 'US posting.', 'us_posting', 'US posting US posting'];
@@ -361,9 +409,11 @@ test('answer: abroad only the student answers a posting-country wording, and not
     try {
       const before = s.profile();
       for (const field of ['#q0', '#q1', '#q2']) for (const value of ['Yes', 'No']) for (const source of sources) assert.equal(await s.answer(field, value, source), 3, `${field} ${value} ${source} @ ${location}: ${s.lines.at(-1)}`);
+      assert.doesNotMatch(s.lines.join('\n'), /not US only/);
+      assert.match(s.lines.join('\n'), /the pack cannot tell from its location that it is in the US only, so no saved answer is used/);
       for (const field of ['#q0', '#q1', '#q2']) {
         assert.equal(await s.answer(field, 'No', 'user'), 0, s.lines.join('\n'));
-        assert.match(s.lines.at(-1), /not US only, so the answer is not saved/);
+        assert.match(s.lines.at(-1), /the pack cannot tell from its location that it is in the US only, so the answer is not saved/);
       }
       assert.equal(await s.run(['change', BATCH, '1', '--label', label, '--value', 'Yes', '--save', 'exact']), 2, s.lines.join('\n'));
       assert.equal(s.values()['#q0'], 'No', 'a refused save changes nothing');
