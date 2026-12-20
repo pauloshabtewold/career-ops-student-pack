@@ -329,6 +329,20 @@ function resumeChoice(plan, fields, tag) {
   return { rows, used, planned };
 }
 
+// The document a file slot asks for, from its label (or a plan field's key, selector and label): 'cover', 'resume' or null.
+const fileDoc = (text) => (/cover/i.test(text) ? 'cover' : /resume|\bcv\b|curriculum/i.test(text) ? 'resume' : null);
+const unstar = (t) => low(String(t ?? '').replace(/[*\u2731]/g, ''));
+// Whether a file-name chip the read lists sits in a planned file field's own slot: its slot id names the plan selector's
+// id, or its slot label is the plan's label, or both name the same document (a resume or CV, a cover letter).
+function chipInSlot(p, f) {
+  const id = /^#([\w-]+)$/.exec(String(p.selector ?? '').replace(/\\(.)/g, '$1'))?.[1];
+  const slot = String(f.slot ?? '');
+  if (id && slot && (slot === id || slot.split(/[-\s]+/).includes(id))) return true;
+  if (unstar(f.label) && unstar(f.label) === unstar(p.label)) return true;
+  const want = fileDoc(`${p.key ?? ''} ${p.selector ?? ''} ${p.label ?? ''}`);
+  return want !== null && want === fileDoc(String(f.label ?? ''));
+}
+
 // Compares the session's read with the plan: a planned field is found by selector, else by label. tag is the item's
 // upload tag and place where the student lives. Returns { rows: [{ label, status, plan, page }], ok, empty }.
 export function compareRead(plan, read, { tag = null, place = {} } = {}) {
@@ -379,7 +393,12 @@ export function compareRead(plan, read, { tag = null, place = {} } = {}) {
       for (const [, i] of members) used.add(i);
       got = members.find(([f]) => f.checked)?.[0] ?? (anchor ? { ...anchor, checked: false } : null);
     } else {
-      got = take((f) => isAt(p, f)) || take((f) => low(f.label) === low(p.label));
+      // A file slot the page swapped for a file-name chip after the upload has lost the input's selector; the chip in the
+      // planned field's own slot (chipInSlot) is that field, whatever file it holds, taken before a label match that could
+      // be another slot's input ("Attach"). A chip in another slot never answers it, so swapped uploads are MISMATCH.
+      got = take((f) => isAt(p, f))
+        || (kind === 'file' && take((f) => f.chip === true && kindOf(f) === 'file' && chipInSlot(p, f)))
+        || take((f) => low(f.label) === low(p.label));
     }
     rows.push(got ? compared(p, got) : { label: rowLabel(p), status: MISSING, plan: planCell(p), page: '' });
   }
