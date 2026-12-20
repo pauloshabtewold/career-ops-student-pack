@@ -364,14 +364,17 @@ test('r7 salaryAnswer: an hourly target never fills a unitless salary number fie
 test('pickOption takes a longer or shorter option only when it names the same thing', () => {
   const pick = (value, option) => pickOption(value, [option, 'Zzz']);
   for (const [value, option] of [['Non-citizen', 'Citizen'], ['Citizen', 'Non-citizen'], ['Example State University', 'Example State University North'], ['Example State University North', 'Example State University'], ['Kansas', 'Arkansas'],
-    ['Virginia', 'West Virginia'], ['Guinea', 'Papua New Guinea'], ['Georgia', 'Georgia (US)'], ['United States', 'United States Minor Outlying Islands'], ['Computer Science', 'Computer Science and Engineering'], ['LinkedIn', 'Job board (not LinkedIn, Indeed)'], ['US', 'Virgin Islands (US)']]) assert.equal(pick(value, option), null, `${value} -> ${option}`);
+    ['Virginia', 'West Virginia'], ['Guinea', 'Papua New Guinea'], ['Georgia', 'Georgia (US)'], ['United States', 'United States Minor Outlying Islands'], ['Computer Science', 'Computer Science and Engineering'], ['LinkedIn', 'Job board (not LinkedIn, Indeed)'], ['US', 'Virgin Islands (US)'], ['U.S.', 'Virgin Islands (U.S.)'], ['Washington', 'Washington, D.C.'], ['High School', 'High School or GED'], ['Group', 'Group S'],
+    ['Veteran', "Veteran's spouse"], ['Austin', 'Austin, TX'], ['LinkedIn', 'LinkedIn Jobs'], ['Diploma', 'High School Diploma']]) assert.equal(pick(value, option), null, `${value} -> ${option}`);
   for (const [value, option] of [['Example State University', 'The Example State University'], ["Bachelor's", "Bachelor's Degree"], ['Texas', 'Texas (TX)'], ['TX', 'TX - Texas'], ['Texas (TX)', 'Texas'], ['United States', 'United States of America'], ['United States', 'United States (+1)'], ['+1', 'United States (+1)'],
-    ['United States', 'United States (USA)'], ['Example State University', 'Example State University (ESU)'], ['LinkedIn', 'Job board (e.g. LinkedIn, Indeed)']]) assert.equal(pick(value, option), option, `${value} -> ${option}`);
+    ['United States', 'United States (USA)'], ['Example State University', 'Example State University (ESU)'], ['LinkedIn', 'Job board (e.g. LinkedIn, Indeed)'],
+    ['Master of Business Administration', 'Master of Business Administration (M.B.A.)'], ['Bachelor of Science', 'Bachelor of Science (B.S.)'], ['B.S.', 'Bachelor of Science (B.S.)'], ['Doctor of Philosophy', 'Doctor of Philosophy (Ph.D.)'], ['Associate', "Associate's Degree"], ['Associate', 'Associate\u2019s Degree'],
+    ['High School', 'High School Diploma'], ['High School Diploma', 'High School']]) assert.equal(pick(value, option), option, `${value} -> ${option}`);
 });
 
 test('a batch answer to a limit or a window covers only that limit and that window', () => {
   const key = (label) => groupKeyOf({ label, kind: 'radio', offer: 'saved' });
-  for (const [a, b] of [['GPA 3.0 and above', 'GPA 3.5 and above'], ['3.0 GPA minimum', '3.5 GPA minimum'], ['GPA >= 3.0', 'GPA >= 3.5'], ['GPA 3.0 or higher', 'GPA 3.3 or higher'],
+  for (const [a, b] of [['GPA 3.0 and above', 'GPA 3.5 and above'], ['3.0 GPA minimum', '3.5 GPA minimum'], ['GPA >= 3.0', 'GPA >= 3.5'], ['GPA 3.0 or higher', 'GPA 3.3 or higher'], ['GPA 3.0 or lower', 'GPA 3.5 or lower'], ['GPA under 3.0', 'GPA under 2.5'], ['GPA no less than 3.0', 'GPA no less than 3.5'],
     ['Graduation date (December 2026 - May 2027)', 'Graduation date (May 2026 - December 2027)'], ['Is your expected graduation date between December 2026 and May 2027?', 'Is your expected graduation date between May 2026 and December 2027?']]) assert.notEqual(key(a), key(b), a);
   assert.equal(key('GPA'), key('What is your GPA?'));
   const saved = { 'is your expected graduation date between december 2026 and may 2027': 'Yes' };

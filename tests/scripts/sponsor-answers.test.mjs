@@ -405,7 +405,7 @@ test('shared check: the same rule with no caller in front of it, and a caller th
 
 test('answer: a saved key that names a limit answers only a question with that limit', async () => {
   const profile = withQuestions({ x: 'y' }, '  gpa_above_3: "Yes"\n');
-  for (const [label, code] of [['Is your GPA above 3?', 0], ['Is your GPA above 3.0?', 0], ['Is your GPA 3.5 or above?', 3], ['GPA 3.5 and above', 3], ['Is your GPA below 3?', 3]]) {
+  for (const [label, code] of [['Is your GPA above 3?', 0], ['Is your GPA above 3.0?', 0], ['Is your GPA above 3.0 on a 4.0 scale?', 0], ['Is your GPA above 3.0 (out of 4.0)?', 0], ['Is your GPA above 3.0 on a 5.0 scale?', 3], ['Is your GPA above 3.5 on a 4.0 scale?', 3], ['Is your GPA 3.5 or above?', 3], ['GPA 3.5 and above', 3], ['Is your GPA below 3?', 3]]) {
     const r = await answer({ label, kind: 'radio', options: ['Yes', 'No'], value: 'Yes', source: 'saved:gpa_above_3', profile });
     assert.equal(r.code, code, `${label}: ${r.said}`);
   }
