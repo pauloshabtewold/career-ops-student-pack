@@ -134,3 +134,84 @@ test('required groups: the options of a protected question found as plain text s
   const { rows } = check(fields);
   assert.deepEqual(rows.map((r) => [r.label, r.page]), [['Race/Ethnicity (select all that apply) *', '(hidden)']]);
 });
+
+// Where the page does not tie boxes to a question, nothing blocks and every box is named as left blank; a group that
+// blocks has its own question. Each row: the page, the questions asked, the fields named as left blank.
+const grp = (p, texts, name) => texts.map((t, i) => `<div>${bx(`${p}${i}`, name ?? `${p}_${i}`, t)}</div>`).join('');
+const legend = (q, html) => `<fieldset><legend>${q}</legend>${html}</fieldset>`;
+const DAYS = ['Mon', 'Tue'];
+const HOBBY = ['Chess', 'Go'];
+const OPEN_TO = ['Open to relocation', 'Open to remote work'];
+const open2 = grp('p', OPEN_TO);
+const DAYS_Q = 'Select the days you can work *';
+const TIES = [
+  ['a date button between', `<div><label>Start date *</label><button type="button">Pick a date</button></div>${open2}`, [], OPEN_TO],
+  ['a date button inside the marked text', `<p>When can you start? * <button type="button">Pick a date</button></p>${open2}`, [], OPEN_TO],
+  ['a date button named only for screen readers', `<label>Start date *</label><button type="button" aria-label="Choose date"></button>${open2}`, [], OPEN_TO],
+  ['a "Select..." box between', `<div><p>Country *</p><div class="dropdown">Select...</div></div>${open2}`, [], OPEN_TO],
+  ['a "Select one" box between', `<p>Country *</p><div>Select one</div>${open2}`, [], OPEN_TO],
+  ['a file link between', `<p>Transcript *</p><a href="#">Select a file</a>${open2}`, [], OPEN_TO],
+  ['a dropzone sentence between', `<div><p>Resume *</p><div>Drag and drop your file here.</div></div>${open2}`, [], OPEN_TO],
+  ['a location picker between', `<label>Location *</label><div tabindex="0">Select location</div>${open2}`, [], OPEN_TO],
+  ['a tags box between', `<p>Skills *</p><div>Choose up to 5 skills</div>${open2}`, [], OPEN_TO],
+  ['a section heading and a sentence', `<h3>Additional information *</h3><p>Tell us more.</p>${open2}`, [], OPEN_TO],
+  ['a check message after a field', `<label>Phone *</label><input type="text" id="ph" value="555-0100"><p>This field is required *</p>${open2}`, [], OPEN_TO],
+  ['the text under a field', `<div><input type="text" id="ph" value="555-0100"><span>Phone *</span></div>${open2}`, [], OPEN_TO],
+  ['a star with no words', `<h4>Extras</h4><p>*</p>${open2}`, [], OPEN_TO],
+  ['a named group after a marked text', `<p>Availability *</p><div role="group" aria-label="Hobbies">${grp('h', HOBBY)}</div>`, [], HOBBY],
+  ['boxes of one name after a date button', `<div><label>Start date *</label><button type="button">Pick a date</button></div>${grp('p', OPEN_TO, 'p')}`, [], ['may be required: one or more of: Open to relocation, Open to remote work']],
+  ['boxes of one name after a sentence', `<h4>Resume *</h4><p>Drag and drop your file here.</p>${grp('p', OPEN_TO, 'p')}`, [], ['may be required: one or more of: Open to relocation, Open to remote work']],
+  ['hidden boxes under a shown question', `<h4>Days *</h4><div style="display:none">${grp('d', DAYS, 'd')}</div>`, [], DAYS],
+  ['hidden boxes with different names', `<h4>Days *</h4><div style="display:none">${grp('d', DAYS)}</div>`, [], DAYS],
+  ['hidden boxes with a legend', `<div style="display:none">${legend('Days *', grp('d', DAYS, 'd'))}</div>`, [], ['Days *']],
+  ['a section heading above, one name', `<h3>Personal details</h3><h4>${DAYS_Q}</h4>${grp('d', DAYS, 'd')}`, [DAYS_Q], []],
+  ['a section heading above, different names', `<h3>Personal details</h3><h4>${DAYS_Q}</h4>${grp('d', DAYS)}`, [DAYS_Q], []],
+  ['a section heading above a legend', `<h3>Personal details</h3>${legend(DAYS_Q, grp('d', DAYS))}`, [DAYS_Q], []],
+  ['a race question under a section heading', `<h3>Work preferences</h3><h4>Select your race or ethnicity *</h4>${grp('r', ['Group A', 'Group B'], 'race')}`, ['Select your race or ethnicity *'], []],
+  ['a visa question under a section heading', `<h3>Work preferences</h3><h4>Check each visa status you hold *</h4>${grp('v', ['F-1', 'H-1B'], 'v')}`, ['Check each visa status you hold *'], []],
+  ['after an optional group', `<h4>Hobbies</h4>${grp('h', HOBBY)}<h4>${DAYS_Q}</h4>${grp('d', DAYS)}`, [DAYS_Q], HOBBY],
+  ['a check message between', `<h4>Days *</h4><p>This field is required.</p>${grp('d', DAYS)}`, ['Days *'], []],
+  ['an instruction between', `<h4>Days *</h4><p>Pick up to 3</p>${grp('d', DAYS)}`, ['Days *'], []],
+  ['a sentence inside a legend\'s own set', legend('Days *', `<p>We are open all week.</p>${grp('d', DAYS)}`), ['Days *'], []],
+  ['a section legend over two questions', legend('Availability *', `<h4>Days</h4>${grp('d', DAYS)}<h4>Shifts</h4>${grp('h', ['Early', 'Late'])}`), [], ['Mon', 'Tue', 'Early', 'Late']],
+  ['labels hidden boxes are drawn by', `<h4>Days *</h4><div style="display:none"><input type="checkbox" id="d0" name="d"><input type="checkbox" id="d1" name="d"></div><label for="d0">Mon</label><label for="d1">Tue</label>`, ['Days *'], []],
+];
+for (const [name, html, asked, named] of TIES) {
+  test(`required groups, what ties boxes to a question: ${name}`, () => {
+    const { empty, optional } = check(fieldsOf(html).filter((f) => f.type === 'checkbox'));
+    assert.deepEqual([empty, optional], [asked, named]);
+  });
+}
+
+// A required question, then other boxes: a tick in those may end the block, but the question's own boxes stay named.
+const AFTER = [
+  ['optional legend "Select your hobbies"', legend('Days *', grp('d', DAYS, '')) + legend('Select your hobbies', grp('h', HOBBY, '')), ['Days *'], ['Go']],
+  ['optional heading "Select any hobbies"', `<h4>Days *</h4>${grp('d', DAYS)}<h4>Select any hobbies</h4>${grp('h', HOBBY)}`, ['Days *'], ['Go']],
+  ['optional sentence "Tell us your hobbies."', `<h4>Days *</h4>${grp('d', DAYS)}<p>Tell us your hobbies.</p>${grp('h', HOBBY)}`, ['Days *'], ['Go']],
+  ['a second required question', `<h4>Days *</h4>${grp('d', DAYS)}<h4>Select your shifts *</h4>${grp('h', HOBBY)}`, ['Days *'], ['Go']],
+  ['a second group with only an instruction', `<h4>Days *</h4>${grp('d', DAYS)}<p>Select all that apply</p>${grp('h', HOBBY)}`, ['Days *'], ['Go']],
+  ['consent boxes', `<h4>Days *</h4>${grp('d', DAYS)}${grp('h', ['Text me about jobs', 'Send me the newsletter'])}`, ['Days *'], ['Send me the newsletter']],
+  ['optional boxes with no heading', `<h4>Days *</h4>${grp('d', DAYS)}<hr>${grp('h', OPEN_TO)}`, [], ['Mon', 'Tue', 'Open to remote work']],
+];
+for (const [name, html, asked, named] of AFTER) {
+  test(`required groups, a tick in the boxes after the question: ${name}`, () => {
+    const fields = fieldsOf(html);
+    assert.ok(check(fields).empty.includes('Days *'));
+    const { empty, optional } = check(fields.map((f) => (f.id === 'h0' ? { ...f, checked: true } : f)));
+    assert.deepEqual([empty, optional], [asked, named]);
+  });
+}
+
+test('required groups: the boxes left in a ticked protected question are never named, only the question', () => {
+  const fields = fieldsOf(`<h4>Race/Ethnicity *</h4>${grp('r', ['Group A', 'Group B'])}`).map((f, i) => ({ ...f, checked: i === 0 }));
+  const { optional } = check(fields);
+  assert.deepEqual(optional, ['Race/Ethnicity * (other boxes)']);
+});
+
+test('required groups: a long form with many differently named boxes is read in time', () => {
+  const text = Array.from({ length: 250 }, (_, i) => `<div><label for="t${i}">Question ${i} *</label><input type="text" id="t${i}" name="t${i}" value="x"></div>`).join('');
+  const started = performance.now();
+  fieldsOf(`${text}<h4>Skills *</h4>${grp('k', Array.from({ length: 40 }, (_, i) => `Skill ${i}`))}`);
+  // Far over the usual time, so a slow machine passes and a search per pair of boxes does not.
+  assert.ok(performance.now() - started < 2500, `${Math.round(performance.now() - started)} ms`);
+});

@@ -430,6 +430,10 @@ export function compareRead(plan, read, { tag = null, place = {} } = {}) {
   // A group the page marks in no clear way does not hold the form, and is named as one the student should look at.
   const unclearName = (f) => `may be required: ${squash(f.group) || `one or more of: ${fields.filter((x) => groupIdOf(x) === groupIdOf(f)).map((x) => x.label || x.selector).join(', ')}`}`;
   const namesGroup = (f) => groupIdOf(f) !== null && squash(f.group) !== '';
+  // Boxes that share no name may belong to two questions, so a tick in one leaves the others named. Those of a protected
+  // question are not: the ones left would tell which one is ticked.
+  const isCovered = (f) => groupIdOf(f) !== null && (tickedGroups.has(groupIdOf(f)) ? f.groupKey === undefined : requiredGroups.has(groupIdOf(f)));
+  const blankName = (f, label) => (f.groupUnclear === true ? unclearName(f) : f.groupKey !== undefined ? (isPrivateOption(f) ? `${squash(f.group)} (other boxes)` : squash(f.label) || label) : namesGroup(f) ? squash(f.group) : label);
   fields.forEach((f, i) => {
     if (used.has(i)) return;
     const group = groupOf(f);
@@ -446,7 +450,7 @@ export function compareRead(plan, read, { tag = null, place = {} } = {}) {
     const filledStatus = () => (mine ? HANDOFF_FILLED : isPlannedConsent(f) ? CONSENT_TICKED : isUnapprovedConsent(f) ? CHECK_CONSENT : 'EXTRA');
     const status = !blank ? filledStatus() : f.required ? 'required, empty' : HANDOFF_OPEN;
     if (!blank || f.required || mine) rows.push({ label, status, plan: '', page: blank ? '' : mine ? '(hidden)' : shown(label, kindOf(f), value) });
-    else if (kindOf(f) !== 'file' && !(groupIdOf(f) !== null && (tickedGroups.has(groupIdOf(f)) || requiredGroups.has(groupIdOf(f))))) optional.add(f.groupUnclear === true ? unclearName(f) : namesGroup(f) ? squash(f.group) : label);
+    else if (kindOf(f) !== 'file' && !isCovered(f)) optional.add(blankName(f, label));
   });
   // No single box of a "check all that apply" group is required, so the group is listed while none is ticked.
   for (const g of openRequiredGroups(fields)) {
