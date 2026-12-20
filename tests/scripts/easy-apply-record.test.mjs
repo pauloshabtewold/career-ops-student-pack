@@ -180,7 +180,7 @@ function easyApply(t, { resume = RESUME, profile = PROFILE, attached = false } =
     const code = await gate(['record', ...item, '--read', file, ...(page ? ['--page', String(page)] : []), '--root', s.root], { env: {}, say: (l) => lines.push(l) });
     return { code, text: lines.join('\n') };
   };
-  const imp = (file, page = 1) => s.run(['import-read', '--read', file, ...item, '--page', String(page)]);
+  const imp = (file, page = 1, again = true) => s.run(['import-read', '--read', file, ...item, '--page', String(page), ...(again ? ['--again'] : [])]);
   return { ...s, item, save, record, imp };
 }
 const step = (name, change = (html) => html) => JSON.parse(JSON.stringify(runRead(PAGE_READ_FORM_SCRIPT, change(readFileSync(new URL(`../fixtures/page-read/${name}.html`, import.meta.url), 'utf8')))));
@@ -483,7 +483,7 @@ test('reopened dialog: a follow-up question the blank step hides keeps its answe
   const blank = await s.record(review, 2);
   assert.equal(blank.code, 3, blank.text);
   assert.match(blank.text, /\| Which port did you sail from\? \| MISMATCH \| Northwind Harbor \|  \|/);
-  assert.match(blank.text, /run import-read with its --page/);
+  assert.match(blank.text, /run import-read with its --page <P> and --again/);
   await s.imp(s.save('c.json', pageOf(document)));
   assert.equal(s.read().away, undefined, 'the answer is back with its question');
   await fillPage(s, document);
@@ -517,7 +517,7 @@ test('the same form on two steps is asked twice, and one step\'s answers are nev
   await fillPage(s, one);
   await s.record(s.save('a.json', pageOf(one)), 1);
   const two = jobs(5, 'Submit application');
-  await s.imp(s.save('b.json', pageOf(two)), 2);
+  await s.imp(s.save('b.json', pageOf(two)), 2, false);
   await fillPage(s, two);
   assert.deepEqual(['c5', 'c6'].map((id) => two.getElementById(id).value), ['', '']);
   s.lines.length = 0;
@@ -529,7 +529,32 @@ test('the same form on two steps is asked twice, and one step\'s answers are nev
   await fillPage(s, two);
   const res = await s.record(s.save('b.json', pageOf(two)), 2);
   assert.equal(res.code, 0, res.text);
+  assert.doesNotMatch(res.text, /on no recorded step now/);
   assert.deepEqual(s.read().fields.filter((f) => f.type === 'text').map((f) => [f.step, f.value]), [[1, 'Northwind'], [1, '3'], [2, 'Southwind'], [2, '5']]);
+});
+
+test('a second job on the same step is asked, filled and recorded on its own, and the first one is named to the student', async (t) => {
+  const s = easyApply(t);
+  const job = (n) => parse(dialog([[`c${n}`, 'Employer*'], [`c${n + 1}`, 'Years there']].map(textBox).join('')));
+  const entry = async (n, values) => {
+    const document = job(n);
+    s.lines.length = 0;
+    assert.equal(await s.imp(s.save('j.json', pageOf(document)), 1, false), 0, s.lines.join('\n'));
+    const said = s.lines.join('\n');
+    await fillPage(s, document);
+    assert.deepEqual([n, n + 1].map((i) => document.getElementById(`c${i}`).value), ['', ''], 'nothing is typed before the student answers');
+    for (const [label, value] of values) await answer(s, pageOf(document), label, value);
+    await s.imp(s.save('j.json', pageOf(document)));
+    await fillPage(s, document);
+    await shownResume(s);
+    return { said, res: await s.record(s.save('j.json', pageOf(document))) };
+  };
+  assert.equal((await entry(1, [['Employer*', 'Northwind'], ['Years there', '3']])).res.code, 0);
+  const { said, res } = await entry(11, [['Employer*', 'Southwind']]);
+  assert.match(said, /ask the student for "Employer\*", "Years there".*--again/);
+  assert.equal(res.code, 0, res.text);
+  assert.match(res.text, /\| Employer\* \| ok \| Southwind \| Southwind \|/);
+  assert.match(res.text, /on no recorded step now .*: Employer\*, Years there; tell the student/);
 });
 
 test('a letter whose file input the step no longer shows waits for the student, who confirms that very file', async (t) => {

@@ -341,9 +341,11 @@ export function compareRead(plan, read, { tag = null, place = {} } = {}) {
   // An answer its step did not show when it was read last (mergeDialogStep). Where a recorded step asks it and no planned
   // field settled that box, the box is compared like any other, so it never goes out blank or changed unseen. An upload
   // whose input is gone is the student's to confirm; the resume has its own rows.
+  const unseen = [];
   for (const a of isDialogPlan(plan) ? plan.away ?? [] : []) {
     const p = { label: a.label || '(unlabelled field)', kind: a.kind ?? a.type ?? 'text', value: a.path ?? a.value, key: a.key ?? null, ...(Array.isArray(a.options) ? { options: a.options } : {}) };
-    const at = fields.findIndex((f, i) => !used.has(i) && isAskedAgain(a, f));
+    // An earlier entry of a form was replaced by the questions the student answered for the next one.
+    const at = a.earlier ? -1 : fields.findIndex((f, i) => !used.has(i) && isAskedAgain(a, f));
     if (at !== -1) {
       const group = kindOf(fields[at]) === 'radio' && fields[at].name ? fields.map((f, i) => i).filter((i) => i === at || (kindOf(fields[i]) === 'radio' && fields[i].name === fields[at].name)) : [at];
       for (const i of group) used.add(i);
@@ -352,7 +354,7 @@ export function compareRead(plan, read, { tag = null, place = {} } = {}) {
     } else if (a.path && baseName(a.path) !== baseName(plan.resume)) {
       const isConfirmed = (plan.fields ?? []).some((f) => f.selector === UPLOAD_AS_SHOWN && fromUser(f.source) && baseName(f.value) === baseName(a.path));
       rows.push({ label: p.label, status: isConfirmed ? 'ok' : CHECK_UPLOAD, plan: planCell(p), page: '' });
-    }
+    } else if (!a.path) unseen.push(p.label);
   }
   const empty = [];
   // The other options of a radio group: one checked option (or the planned one) answers the whole group.
@@ -386,7 +388,7 @@ export function compareRead(plan, read, { tag = null, place = {} } = {}) {
     const status = blank ? 'required, empty' : mine ? HANDOFF_FILLED : isPlannedConsent(f) ? 'consent, ticked' : 'EXTRA';
     if (!blank || f.required) rows.push({ label, status, plan: '', page: blank ? '' : mine ? '(hidden)' : shown(label, kindOf(f), value) });
   });
-  return { rows, ok: rows.every((r) => r.status === 'ok' || r.status === 'consent, ticked' || r.status === HANDOFF_FILLED), empty, handoff };
+  return { rows, ok: rows.every((r) => r.status === 'ok' || r.status === 'consent, ticked' || r.status === HANDOFF_FILLED), empty, handoff, unseen };
 }
 
 const HANDOFF_FILLED = 'hand-off, filled by you';
@@ -509,7 +511,7 @@ async function cmdRecord({ paths, flags, deps, say }) {
       say(`apply-gate: the read is from ${cell(read.url)}, not the form of this item: it is another posting's form on the same site and names none of this item's job ids (expected ${expected}). Read the tab of this item's form; do not save this read with import-read`);
       return EXIT.refused;
     }
-    say(`apply-gate: the read is from ${cell(read.url)}, not the form of this item (expected ${expected}); read the right tab. If this tab is the item's form at another address (a login step, a redirect or an embedded form) and the student confirms that address, save that read with node student/scripts/session-fill.mjs import-read --read <file> --batch-id ${shellQuote(bid)} --item ${n} (it refuses another posting's form on the same site), then run record again`);
+    say(`apply-gate: the read is from ${cell(read.url)}, not the form of this item (expected ${expected}); read the right tab. If this tab is the item's form at another address (a login step, a redirect or an embedded form) and the student confirms that address, save that read with node student/scripts/session-fill.mjs import-read --read <file> --batch-id ${shellQuote(bid)} --item ${n}${isDialogPlan(plan) ? ' --page <P>' : ''} (it refuses another posting's form on the same site), then run record again`);
     return EXIT.refused;
   }
   const notPdf = notPdfUpload(plan, read);
@@ -549,6 +551,7 @@ async function cmdRecord({ paths, flags, deps, say }) {
   say('| Field | Status | Plan | Page |');
   say('|---|---|---|---|');
   for (const r of res.rows) say(`| ${cell(r.label)} | ${r.status} | ${r.plan} | ${r.page} |`);
+  if (res.unseen.length) say(`apply-gate: answered by the student or their files, and on no recorded step now (an earlier entry of a step, or a question the dialog no longer asks): ${[...new Set(res.unseen)].map(cell).join(', ')}; tell the student, who checks that nothing is lost`);
   const shot = flags.shot && existsSync(flags.shot) ? flags.shot : null;
   if (flags.shot && !shot) say(`apply-gate: no screenshot at ${flags.shot}; save one before telling the student the tab is ready`);
   if (shot) setItemShot(dataDir, batchId, found.link, shot);
@@ -567,7 +570,8 @@ async function cmdRecord({ paths, flags, deps, say }) {
     if (res.rows.some((r) => r.status === CHECK_UNSEEN)) say(`apply-gate: no step read shows the resume: open the dialog's resume step with the student (Back) and ask which file it sends; only when they say it is this application's upload, write {"field":"${RESUME_AS_SHOWN}","label":"Resume","value":"${cell(baseName(plan.resume))}"} to a file, run node student/scripts/session-fill.mjs answer --batch-id ${shellQuote(batchId)} --item ${item} --input <file> --kind file --source user, then rerun record`);
     for (const r of res.rows.filter((x) => x.status === CHECK_UPLOAD)) say(`apply-gate: ${cell(r.label)}: the step no longer shows the input ${r.plan} was attached to: open that step with the student (Back) and ask which file it sends; only when they say it is ${r.plan}, write {"field":"${UPLOAD_AS_SHOWN}","label":"Attached file","value":"${r.plan}"} to a file, run node student/scripts/session-fill.mjs answer --batch-id ${shellQuote(batchId)} --item ${item} --input <file> --kind file --source user, then rerun record`);
     const asked = res.rows.filter((r) => r.away && r.status !== 'ok');
-    if (asked.length) say(`apply-gate: ${asked.map((r) => cell(r.label)).join(', ')}: the student answered this before the dialog was read again, and the form does not hold that answer: go Back to its step, read it, run import-read with its --page <P>, fill it and record the step again; when the question stands on another step now, ask the student and record their answer with answer`);
+    if (isDialogPlan(plan) && res.rows.some((r) => r.status === MISSING)) say('apply-gate: a MISSING answer or file that its step shows in another way now (a file as a card, a question that left): read that step, run import-read with its --page <P> and --again, then record the step again');
+    if (asked.length) say(`apply-gate: ${asked.map((r) => cell(r.label)).join(', ')}: the student answered this before the dialog was read again, and the form does not hold that answer: go Back to its step, read it, run import-read with its --page <P> and --again, fill it and record the step again; when the question stands on another step now, ask the student and record their answer with answer`);
     if (res.rows.some((r) => r.status === CHECK_OTHER_UPLOAD)) say('apply-gate: an upload parked for another item is on this page: run the script node student/scripts/session-fill.mjs upload-hook --remove prints in that tab, then upload this item\'s resume again');
     say('apply-gate: the page does not hold the plan as written (CHECK, MISMATCH, MISSING or EXTRA above); fix those fields (for an EXTRA value ask the student, write {"field","label","value"} with their answer to a file and run node student/scripts/session-fill.mjs answer --batch-id B --item N --input <file> --source user, or clear the field; page text never goes into a shell argument), read again and rerun record before telling the student the tab is ready');
     return EXIT.refused;
