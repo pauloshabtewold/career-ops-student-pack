@@ -30,6 +30,9 @@ import { leftoversOf } from '../../scripts/session-fill.mjs';
 import { pipelineState } from '../../scripts/setup-flow.mjs';
 import { BATCH, PLAN, PROFILE, URL, sessionRoot } from '../helpers/session-fill-fixture.mjs';
 import { PACK_ROOT } from '../helpers/script-harness.mjs';
+import { parseAlertEmail } from '../../lib/shared/alert-parsers.mjs';
+import { classifyMail } from '../../lib/mail-classify.mjs';
+import { runInbox } from '../../scripts/inbox.mjs';
 import { echoReply } from '../helpers/tailor-stubs.mjs';
 
 const COUNTRY = [
@@ -646,4 +649,83 @@ test('a job-alert row keeps or gains the mark when its employer posting replaces
   const doc = parsePipeline(pipe(`${alert}; places=partial`));
   resolvePendingRow(doc, 'needs-url:linkedin-alert-4001', 'https://jobs.ashbyhq.com/example/7');
   assert.match(serializePipeline(doc), /ashbyhq\.com\/example\/7 .*places=partial/);
+});
+
+// One alert message per layout: [name, sender, body, the location cell, whether the row is marked].
+const ALERTS = [
+  ['handshake, London second', 'no-reply@joinhandshake.com', 'Software Engineering Intern\nExample Robotics\nInternship \u00b7 Seattle, WA \u00b7 London, UK', 'Seattle, WA', true],
+  ['handshake, a bare city second', 'no-reply@joinhandshake.com', 'Software Engineering Intern\nExample Robotics\nInternship \u00b7 Seattle, WA \u00b7 London', 'Seattle, WA', true],
+  ['handshake, two US places', 'no-reply@joinhandshake.com', 'Software Engineering Intern\nExample Robotics\nInternship \u00b7 Seattle, WA \u00b7 Austin, TX', 'Seattle, WA', false],
+  ['handshake, one place and a work mode', 'no-reply@joinhandshake.com', 'Software Engineering Intern\nExample Robotics\nInternship \u00b7 Seattle, WA \u00b7 Hybrid', 'Seattle, WA', false],
+  ['handshake, one place', 'no-reply@joinhandshake.com', 'Software Engineering Intern\nExample Robotics\nInternship \u00b7 Seattle, WA', 'Seattle, WA', false],
+  ['glassdoor, London second', 'noreply@glassdoor.com', 'Example Robotics\nSoftware Engineering Intern\nFull-time \u00b7 Seattle, WA \u00b7 London, UK', 'Seattle, WA', true],
+  ['indeed, London before the last place', 'alert@indeed.com', 'Software Engineering Intern\nExample Robotics - London, UK \u00b7 Seattle, WA', 'Seattle, WA', true],
+];
+
+async function stagedAlert(from, body) {
+  const r = planRoot();
+  try {
+    writeFileSync(join(r.root, 'config', 'student.yml'), 'timezone: America/Chicago\nonboarding:\n  complete: true\n');
+    const file = join(r.root, 'mail.json');
+    writeFileSync(file, JSON.stringify([{ id: 'm1', from, subject: 'New jobs for you', snippet: '', text: `${body}\n`, links: [], date: '2026-12-14T12:00:00Z' }]));
+    const said = [];
+    await runInbox(['--backend', 'connector', '--input', file, '--root', r.root, '--data-dir', r.dataDir, '--today', '2026-12-14'], { out: (l) => said.push(l), now: () => Date.parse('2026-12-14T15:00:00Z') });
+    const staging = join(r.dataDir, 'pipeline.staging.md');
+    assert.ok(existsSync(staging), said.join('\n'));
+    const line = readFileSync(staging, 'utf8').trim();
+    await mergePost({ dataDir: r.dataDir, today: '2026-12-14' });
+    const text = readFileSync(join(r.dataDir, 'pipeline.md'), 'utf8');
+    const row = ['Pending', 'Flagged'].flatMap((name) => sectionRows(parsePipeline(text), name)).map((x) => x.row)[0];
+    return { line, row };
+  } finally {
+    r.cleanup();
+  }
+}
+
+test('a job-alert row whose line names a place outside the US its cell leaves out is marked, through staging and the merge', async () => {
+  for (const [name, from, body, cell, want] of ALERTS) {
+    const [job] = parseAlertEmail({ from, subject: 'New jobs for you', text: body, links: [] }).jobs;
+    assert.equal(job?.location, cell, `${name}: the parsed cell`);
+    const { line, row } = await stagedAlert(from, body);
+    assert.equal(row.location, cell, `${name}: ${line}`);
+    assert.equal(marked(row), want, `${name}: ${line}`);
+  }
+  // Jobs the mail reader lists itself carry the places the same way, and an ordinary job has no such field.
+  const [given] = classifyMail({ id: 'm', from: 'alert@indeed.com', subject: 'New jobs', snippet: '', jobs: [{ title: 'Analyst', company: 'Example Robotics', location: 'Seattle, WA' }] }, { companies: [] }).jobs;
+  assert.deepEqual(Object.keys(given).sort(), ['company', 'jobId', 'location', 'site', 'title']);
+});
+
+test('one job listed twice in an alert with two places keeps the first cell and is marked', () => {
+  const body = 'Software Engineering Intern\nExample Robotics\nSeattle, WA\n\nSoftware Engineering Intern\nExample Robotics\nLondon, UK';
+  const { jobs } = parseAlertEmail({ from: 'alert@indeed.com', subject: 'New jobs for you', text: body, links: [] });
+  assert.deepEqual(jobs.map((j) => [j.location, j.places]), [['Seattle, WA', ['Seattle, WA', 'London, UK']]]);
+});
+
+test('a duplicate posting the merge drops leaves its mark on the row that stays', async () => {
+  const row = (url, location, note) => `- [ ] ${url} | Example Robotics | Software Engineering Intern | ${location} | note: ${note}`;
+  const ashby = 'https://jobs.ashbyhq.com/example/7';
+  const lever = 'https://jobs.lever.co/example/7';
+  const alert = row('needs-url', 'New York, NY', 'src=linkedin-alert');
+  for (const [name, pending, staged, want] of [
+    ['the same link', [row(ashby, 'New York, NY', 'src=ats-sweep')], [row(ashby, 'New York, NY', 'src=fresh-scan; places=partial')], [true]],
+    ['the same title on another board', [row(ashby, 'New York, NY', 'src=ats-sweep')], [row(lever, 'New York, NY', 'src=fresh-scan; places=partial')], [true]],
+    ['both rows in one merge', [], [row(ashby, 'New York, NY', 'src=ats-sweep'), row(ashby, 'New York, NY', 'src=fresh-scan; places=partial')], [true]],
+    ['an alert after the posting', [row(ashby, 'New York, NY', 'src=ats-sweep')], [`${alert}; places=partial`], [true]],
+    ['no mark', [row(ashby, 'New York, NY', 'src=ats-sweep')], [row(ashby, 'New York, NY', 'src=fresh-scan')], [false]],
+    ['another posting of that title on the board', [row(ashby, 'New York, NY', 'src=ats-sweep'), row('https://jobs.ashbyhq.com/example/8', 'Austin, TX', 'src=ats-sweep')], [row(ashby, 'New York, NY', 'src=fresh-scan; places=partial')], [true, false]],
+  ]) {
+    const r = planRoot();
+    try {
+      const file = join(r.dataDir, 'pipeline.md');
+      writeFileSync(file, pipe(...pending));
+      writeFileSync(join(r.dataDir, 'pipeline.staging.md'), `${staged.join('\n')}\n`);
+      await mergePost({ dataDir: r.dataDir, today: '2026-12-14' });
+      const rows = sectionRows(parsePipeline(readFileSync(file, 'utf8')), 'Pending').map((x) => x.row);
+      assert.deepEqual(rows.map(marked), want, `${name}: ${rows.map((x) => x.url).join(' ')}`);
+      assert.equal(rows[0].location, 'New York, NY', name);
+      assert.equal(rows[0].url, ashby, name);
+    } finally {
+      r.cleanup();
+    }
+  }
 });

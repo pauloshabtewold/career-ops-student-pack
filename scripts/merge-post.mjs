@@ -315,6 +315,26 @@ function skipReason(row, known, blacklisted) {
   return null;
 }
 
+// True when a kept row is the posting a skipped one repeats, by the keys skipReason skips on.
+function repeats(row, kept) {
+  if (!isPlaceholder(row.url) && !isPlaceholder(kept.url) && urlKey(row.url) === urlKey(kept.url)) return true;
+  const req = workdayReq(row.url);
+  return (req !== '' && req === workdayReq(kept.url)) || (ctKey(row.company, row.title) === ctKey(kept.company, kept.title) && repeatsTwin(row, [kept]));
+}
+
+// A skipped row marked places=partial says the posting has places its cell leaves out, which the kept row cannot show.
+function keepPlacesMark(row, lists) {
+  if (row.notes.get('places') !== 'partial') return;
+  for (const lines of lists) {
+    lines.forEach((line, i) => {
+      const kept = parseLoose(line);
+      if (!kept?.url || kept.notes.has('places') || !repeats(row, kept)) return;
+      kept.notes.set('places', 'partial');
+      lines[i] = formatRow(kept);
+    });
+  }
+}
+
 // A Pending short link this merge tried (pendingShortLinks) becomes its posting the same way as a staged one, so the
 // url-key dedupe below and daily-triage's T13 duplicate check see the employer address. One the budget left over again
 // stays as it is. True when the row changed.
@@ -470,6 +490,7 @@ export function plan({ doc, stagingText, applicationsText, blacklistText, sideca
     const skip = skipReason(row, known, blacklisted);
     if (skip) {
       stats[skip]++;
+      keepPlacesMark(row, [pendingLines, added, flagged, getSection(doc, 'Flagged').lines]);
       continue;
     }
     known.remember(row);

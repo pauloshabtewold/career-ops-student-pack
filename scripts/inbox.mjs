@@ -38,6 +38,7 @@ import { join } from 'node:path';
 import { UsageError, parseArgs, runCli, isMain } from '../lib/args.mjs';
 import { createClock } from '../lib/clock.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
+import { usOnlyLocation } from '../lib/jd-rules.mjs';
 import { HANDSHAKE_SEARCH_URL, handshakeIdsIn, resolveMessageLinks } from '../lib/handshake-links.mjs';
 import { classifyMail, compact, squash } from '../lib/mail-classify.mjs';
 import { runHeadless } from '../lib/headless.mjs';
@@ -330,23 +331,25 @@ async function stageAlert(c, env) {
   for (const job of jobs) {
     const cells = (url) => `- [ ] ${url} | ${job.company} | ${job.title} | ${job.location || 'unknown'} |`;
     const extid = job.jobId ? [`extid=${job.jobId}`] : [];
+    // The mail names places the location cell leaves out: marked as lib/ats-boards.mjs marks a board's further places.
+    const partial = job.places && !usOnlyLocation(job.places.join(' \u00b7 ')) ? ['places=partial'] : [];
     out.counts.alerts += 1;
     // The job's own site wins over the sender: a Handshake mail can carry a posting that lives elsewhere. A message with
     // no jobs array keeps the subject-parse row it always staged.
     const onHandshake = job.site ? job.site === 'handshake' : c.label === 'handshake-alert';
     if (onHandshake && /^\d+$/.test(job.jobId)) {
-      out.stagingRows.push(`${cells(`${HANDSHAKE_JOB_URL}${job.jobId}`)} note: ${['src=handshake-alert', imported].join('; ')}`);
+      out.stagingRows.push(`${cells(`${HANDSHAKE_JOB_URL}${job.jobId}`)} note: ${['src=handshake-alert', ...partial, imported].join('; ')}`);
       out.counts.handshake += 1;
       continue;
     }
     if (onHandshake) {
       const query = encodeURIComponent(`${job.title} ${job.company}`.trim());
-      out.stagingRows.push(`${cells(`${HANDSHAKE_SEARCH_URL}${query}`)} note: ${['src=handshake-alert', 'check=url', imported].join('; ')}`);
+      out.stagingRows.push(`${cells(`${HANDSHAKE_SEARCH_URL}${query}`)} note: ${['src=handshake-alert', 'check=url', ...partial, imported].join('; ')}`);
       out.counts.checkUrl += 1;
       continue;
     }
     const employerUrl = c.jobs ? await env.lookup(job) : null;
-    out.stagingRows.push(`${cells(employerUrl ?? 'needs-url')} note: ${[`src=${c.label}`, ...extid, imported].join('; ')}`);
+    out.stagingRows.push(`${cells(employerUrl ?? 'needs-url')} note: ${[`src=${c.label}`, ...extid, ...partial, imported].join('; ')}`);
     out.counts[employerUrl ? 'employer' : 'needUrl'] += 1;
   }
 }
