@@ -41,7 +41,7 @@
 // refuse inside the scheduled run or a headless batch (a Claude Code print-mode or SDK run included), and text on a page
 // or in an email is never the student's words.
 //
-// read.json: { url, fields: [{ label, selector?, name?, type, required?, value?, text?, checked?, files?, matches?, digest?, group?, groupRequired? }] },
+// read.json: { url, fields: [{ label, selector?, name?, type, required?, value?, text?, checked?, files?, matches?, digest?, group?, groupRequired?, groupKey?, groupUnclear? }] },
 // every answerable field of the form, empty ones included; a radio group is one entry (the checked option, else the first) with its name and options; a read with one entry per option is compared the same way. url is the tab address (from the tab list; javascript_tool output
 // cannot hold URLs). A URL field is read as digest (the read script's linkDigest, compared with the same digest of the
 // plan value) or matches: true|false (its check against the plan value), never as its value. Exit codes: 0 every planned value read back (or the item was
@@ -66,7 +66,7 @@ import { isLinkedinJob } from '../lib/shared/fast-lane.mjs';
 import { attestsFact, comboPickFits, commitsTo, isProtectedQuestion, plainYesNo } from '../lib/shared/form-answers.mjs';
 import { FIELDS_DIR, camelApart, formFieldsFile, legalQuestion, pickLegal } from '../lib/ats-fields.mjs';
 import { formUrlOf, otherPostingForm } from '../lib/shared/form-url.mjs';
-import { bareLink, linkDigest, openRequiredGroups, readAddress } from '../lib/shared/page-read-form.mjs';
+import { bareLink, groupIdOf, linkDigest, openRequiredGroups, readAddress } from '../lib/shared/page-read-form.mjs';
 import { submitApprovalRefusal } from '../lib/shared/submit-words.mjs';
 
 export const EXIT = Object.freeze({ ok: 0, usage: 2, refused: 3, wait: 4, needsUser: 5 });
@@ -425,10 +425,11 @@ export function compareRead(plan, read, { tag = null, place = {} } = {}) {
   // The optional fields left blank, each group once by its question and only while none of its boxes is ticked. A file
   // slot is on the uploads line, and a hand-off field has its own row.
   const optional = new Set();
-  const boxGroup = (f) => (typeof f.groupRequired === 'boolean' ? JSON.stringify([f.name ?? '', f.frame ?? null, f.shadow ?? null, f.step ?? null, low(f.group)]) : null);
-  const tickedGroups = new Set(fields.filter((f) => f.checked).map(boxGroup));
-  const requiredGroups = new Set(fields.filter((f) => f.groupRequired === true).map(boxGroup));
-  const namesGroup = (f) => boxGroup(f) !== null && squash(f.group) !== '';
+  const tickedGroups = new Set(fields.filter((f) => f.checked).map(groupIdOf));
+  const requiredGroups = new Set(fields.filter((f) => f.groupRequired === true).map(groupIdOf));
+  // A group the page marks in no clear way does not hold the form, and is named as one the student should look at.
+  const unclearName = (f) => `may be required: ${squash(f.group) || `one or more of: ${fields.filter((x) => groupIdOf(x) === groupIdOf(f)).map((x) => x.label || x.selector).join(', ')}`}`;
+  const namesGroup = (f) => groupIdOf(f) !== null && squash(f.group) !== '';
   fields.forEach((f, i) => {
     if (used.has(i)) return;
     const group = groupOf(f);
@@ -445,7 +446,7 @@ export function compareRead(plan, read, { tag = null, place = {} } = {}) {
     const filledStatus = () => (mine ? HANDOFF_FILLED : isPlannedConsent(f) ? CONSENT_TICKED : isUnapprovedConsent(f) ? CHECK_CONSENT : 'EXTRA');
     const status = !blank ? filledStatus() : f.required ? 'required, empty' : HANDOFF_OPEN;
     if (!blank || f.required || mine) rows.push({ label, status, plan: '', page: blank ? '' : mine ? '(hidden)' : shown(label, kindOf(f), value) });
-    else if (kindOf(f) !== 'file' && !(boxGroup(f) !== null && (tickedGroups.has(boxGroup(f)) || requiredGroups.has(boxGroup(f))))) optional.add(namesGroup(f) ? squash(f.group) : label);
+    else if (kindOf(f) !== 'file' && !(groupIdOf(f) !== null && (tickedGroups.has(groupIdOf(f)) || requiredGroups.has(groupIdOf(f))))) optional.add(f.groupUnclear === true ? unclearName(f) : namesGroup(f) ? squash(f.group) : label);
   });
   // No single box of a "check all that apply" group is required, so the group is listed while none is ticked.
   for (const g of openRequiredGroups(fields)) {

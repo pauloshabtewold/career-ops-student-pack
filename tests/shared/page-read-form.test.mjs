@@ -308,3 +308,37 @@ test('checkbox groups, a cut list and a link digest read the same in a real brow
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+// Required groups whose question is plain text, whose boxes share no name or are ARIA boxes, and an optional group after
+// them: the same page and expectations in the fake DOM and in a real browser.
+const PLAIN_GROUPS_PAGE = `<!doctype html><html><body><form id="f"><label>Phone *</label><input id="ph" type="text" value="555-0100">
+<div>Which days can you work? <b>*</b><br><label><input type="checkbox" id="d0" name="days"> Monday</label> <label><input type="checkbox" id="d1" name="days"> Tuesday</label></div>
+<h4>Which shifts suit you? * (select all that apply)</h4><input type="checkbox" id="s0" name="early"><label for="s0">Early</label><input type="checkbox" id="s1" name="late"><label for="s1">Late</label>
+<p>Which tools do you know? *</p><div role="checkbox" aria-checked="false" tabindex="0" id="t0">Drill</div><div role="checkbox" aria-checked="false" tabindex="0" id="t1">Saw</div>
+<h4>Hobbies</h4><div><input type="checkbox" id="h0" name="hobby"><label for="h0">Chess</label><input type="checkbox" id="h1" name="hobby"><label for="h1">Rowing</label></div>
+<button type="submit">Submit application</button></form></body></html>`;
+function checkPlainGroups(read) {
+  const by = Object.fromEntries(read.fields.map((f) => [f.id, [f.group, f.groupRequired]]));
+  for (const id of ['d0', 'd1']) assert.deepEqual(by[id], ['Which days can you work? *', true], id);
+  for (const id of ['s0', 's1']) assert.deepEqual(by[id], ['Which shifts suit you? * (select all that apply)', true], id);
+  for (const id of ['t0', 't1']) assert.deepEqual(by[id], ['Which tools do you know? *', true], id);
+  for (const id of ['h0', 'h1']) assert.deepEqual(by[id], ['', false], id);
+  assert.equal(compareRead({ fields: [] }, read).empty.length, 3);
+}
+
+test('plain-text, differently named and ARIA checkbox groups read as required in the fake DOM', () => {
+  checkPlainGroups(JSON.parse(JSON.stringify(runRead(PAGE_READ_FORM_SCRIPT, PLAIN_GROUPS_PAGE.replace('<!doctype html>', '')))));
+});
+
+test('plain-text, differently named and ARIA checkbox groups read the same in a real browser, which the read leaves unchanged', { skip: !CHROME && 'no Chrome binary found' }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'pack-page-read-plain-'));
+  try {
+    const file = join(dir, 'groups.html');
+    writeFileSync(file, PLAIN_GROUPS_PAGE);
+    const { read, before, after } = await inChrome(file, async (run) => ({ before: await run('document.documentElement.outerHTML'), read: await run(PAGE_READ_FORM_SCRIPT), after: await run('document.documentElement.outerHTML') }));
+    checkPlainGroups(read);
+    assert.equal(after, before);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
