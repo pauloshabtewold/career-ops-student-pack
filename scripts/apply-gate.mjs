@@ -54,6 +54,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { detailValue, readActionLog } from '../lib/action-log.mjs';
+import { RESUME_AS_SHOWN, isDialogPlan, questionOf } from '../lib/dialog-steps.mjs';
 import { UsageError, isMain, parseArgs, runCli } from '../lib/args.mjs';
 import { addFinishYourself, clearFinishYourself, readBatch, setItemShot } from '../lib/batch-file.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
@@ -247,13 +248,15 @@ export function plannedValues(plan) {
 const CHECK_CITY = 'CHECK: the page completed the city; confirm the region';
 const CHECK_RESUME = "CHECK: confirm in the tab that the selected resume is this application's upload";
 const CHECK_OTHER_UPLOAD = 'CHECK: a parked upload from another item';
+const CHECK_UNSEEN = 'CHECK: no recorded step shows which resume this application sends';
 const MISSING = 'MISSING from the read';
 
 // The resume of an application dialog, which the page shows as a choice among file names (a radio per stored resume) or
 // as the input the upload hook parked (lib/upload-hook.mjs). Every tailored resume has the same file name, so a name that
 // matches never proves the file: such a row is CHECK until the student confirms that choice, recorded in the plan with
-// source user and the selector the read shows. A confirmation of an earlier opening of the dialog may stay in the plan,
-// since its ids change. Returns { rows, used, planned }: its rows (one for the resume, one for an upload of another
+// source user and the selector the read shows (import-read and upload-hook drop it when the dialog is worked again). In a
+// dialog a name that is only text beside a file input (fromText) proves no more than a radio's, and a dialog that shows no
+// resume at all is CHECK too. Returns { rows, used, planned }: its rows (one for the resume, one for an upload of another
 // item), the indexes of the read fields it settled and the plan fields it took out of the ordinary comparison.
 function resumeChoice(plan, fields, tag) {
   const name = baseName(plan.resume ?? '');
@@ -264,11 +267,14 @@ function resumeChoice(plan, fields, tag) {
   const picked = fields.filter((f) => kindOf(f) === 'radio' && f.checked && [f.text, f.label, f.value].some(named));
   const parked = fields.filter(isParked);
   const own = parked.filter(isOwn);
-  const onPage = (p) => fields.some((f) => !isParked(f) && ((p.selector && f.selector === p.selector) || low(f.label) === low(p.label)));
-  const planned = (plan.fields ?? []).filter((p) => named(p.value) && (kindOf(p) === 'radio' || (kindOf(p) === 'file' && fromUser(p.source) && !onPage(p))));
+  // The file inputs of a dialog that hold nothing themselves and stand beside the resume's name.
+  const told = isDialogPlan(plan) ? fields.filter((f) => kindOf(f) === 'file' && !isParked(f) && f.fromText === true && (f.files ?? []).some(named)) : [];
+  const isFor = (p, f) => (p.selector ? p.selector === f.selector : low(p.label) === low(f.label));
+  const onPage = (p) => p.selector !== RESUME_AS_SHOWN && fields.some((f) => !isParked(f) && ((p.selector && f.selector === p.selector) || low(f.label) === low(p.label)));
+  const planned = (plan.fields ?? []).filter((p) => named(p.value) && (kindOf(p) === 'radio' || (kindOf(p) === 'file' && ((fromUser(p.source) && !onPage(p)) || told.some((f) => isFor(p, f))))));
   const confirmed = (f, kind) => planned.some((p) => kindOf(p) === kind && fromUser(p.source) && p.selector && p.selector === f.selector);
   const groups = new Set(picked.map((f) => f.name).filter(Boolean));
-  const used = fields.flatMap((f, i) => (isParked(f) || picked.includes(f) || (kindOf(f) === 'radio' && groups.has(f.name)) ? [i] : []));
+  const used = fields.flatMap((f, i) => (isParked(f) || picked.includes(f) || told.includes(f) || (kindOf(f) === 'radio' && groups.has(f.name)) ? [i] : []));
 
   const rows = [];
   const row = (label, status, page) => rows.push({ label: label || 'Resume', status, plan: cell(name), page: cell(page) });
@@ -276,7 +282,9 @@ function resumeChoice(plan, fields, tag) {
   if (picked.length) row(picked[0].label, picked.every((f) => confirmed(f, 'radio')) ? 'ok' : CHECK_RESUME, pageValue(picked[0]));
   if (wrong) row(wrong.label, 'MISMATCH', pageValue(wrong));
   else if (!picked.length && own.length) row(own[0].label, own.every((f) => confirmed(f, 'file')) ? 'ok' : CHECK_RESUME, pageValue(own[0]));
-  else if (!picked.length && planned.length) row(planned[0].label, MISSING, '');
+  else if (!picked.length && told.length) row(told[0].label, told.every((f) => confirmed(f, 'file')) ? 'ok' : CHECK_RESUME, pageValue(told[0]));
+  else if (!picked.length && planned.some((p) => p.selector !== RESUME_AS_SHOWN)) row(planned.find((p) => p.selector !== RESUME_AS_SHOWN).label, MISSING, '');
+  else if (!picked.length && isDialogPlan(plan) && name && !fields.some((f) => kindOf(f) === 'file' && (f.files ?? []).some(named))) row('Resume', planned.length ? 'ok' : CHECK_UNSEEN, '');
   const other = parked.find((f) => !isOwn(f));
   if (other) row(other.label, CHECK_OTHER_UPLOAD, pageValue(other));
   return { rows, used, planned };
@@ -295,6 +303,9 @@ export function compareRead(plan, read, { tag = null, place = {} } = {}) {
     used.add(at);
     return fields[at];
   };
+  // The ids of a dialog's fields move when it is opened again (lib/dialog-steps.mjs), so there a selector names a planned
+  // field only together with its label.
+  const isAt = (p, f) => p.selector && f.selector === p.selector && (!isDialogPlan(plan) || questionOf(f.label) === questionOf(p.label));
   const rows = [...resume.rows];
   // The plan lists a resume choice it holds by code as an upload too.
   const ordinary = {
@@ -307,12 +318,12 @@ export function compareRead(plan, read, { tag = null, place = {} } = {}) {
     let got = null;
     if (kind === 'radio') {
       // The plan names one option of the group; the page's answer is whichever option of that group (by name) is checked.
-      const anchor = fields.find((f) => p.selector && f.selector === p.selector) ?? fields.find((f) => low(f.label) === low(p.label));
+      const anchor = fields.find((f) => isAt(p, f)) ?? fields.find((f) => low(f.label) === low(p.label));
       const members = fields.map((f, i) => [f, i]).filter(([f]) => f === anchor || (anchor?.name && kindOf(f) === 'radio' && f.name === anchor.name));
       for (const [, i] of members) used.add(i);
       got = members.find(([f]) => f.checked)?.[0] ?? (anchor ? { ...anchor, checked: false } : null);
     } else {
-      got = (p.selector && take((f) => f.selector === p.selector)) || take((f) => low(f.label) === low(p.label));
+      got = take((f) => isAt(p, f)) || take((f) => low(f.label) === low(p.label));
     }
     const planShown = shown(p.label, kind, kind === 'file' ? baseName(p.value) : p.value);
     if (!got) {
@@ -533,6 +544,7 @@ async function cmdRecord({ paths, flags, deps, say }) {
     // other steps: it goes through the same Submit gate page by page, never around it.
     if (flags.page === undefined && res.rows.some((r) => /^MISSING/.test(r.status)) && multiStep(read.url, urls)) say(`apply-gate: this looks like a form of several steps (${cell(hostOf(read.url))}); the fields MISSING above may sit on other steps. Record each step as you reach it with record --page 1, then --page 2 and so on, in order; the step holding Submit compares every recorded step as one form and prints the table and the summary, which go through the same Submit gate`);
     if (res.rows.some((r) => r.status === CHECK_CITY || r.status === CHECK_RESUME)) say(`apply-gate: CHECK above: show the student that field in the tab and ask whether it is right; only when they say it is, write {"field","label","value"} with the selector, label and value the read shows to a file and run node student/scripts/session-fill.mjs answer --batch-id ${shellQuote(batchId)} --item ${item} --input <file> --kind <radio|file|combobox> --source user, then read again and rerun record; when it is not, they correct it in the tab`);
+    if (res.rows.some((r) => r.status === CHECK_UNSEEN)) say(`apply-gate: no step read shows the resume: open the dialog's resume step with the student (Back) and ask which file it sends; only when they say it is this application's upload, write {"field":"${RESUME_AS_SHOWN}","label":"Resume","value":"${cell(baseName(plan.resume))}"} to a file, run node student/scripts/session-fill.mjs answer --batch-id ${shellQuote(batchId)} --item ${item} --input <file> --kind file --source user, then rerun record`);
     if (res.rows.some((r) => r.status === CHECK_OTHER_UPLOAD)) say('apply-gate: an upload parked for another item is on this page: run the script node student/scripts/session-fill.mjs upload-hook --remove prints in that tab, then upload this item\'s resume again');
     say('apply-gate: the page does not hold the plan as written (CHECK, MISMATCH, MISSING or EXTRA above); fix those fields (for an EXTRA value ask the student, write {"field","label","value"} with their answer to a file and run node student/scripts/session-fill.mjs answer --batch-id B --item N --input <file> --source user, or clear the field; page text never goes into a shell argument), read again and rerun record before telling the student the tab is ready');
     return EXIT.refused;
