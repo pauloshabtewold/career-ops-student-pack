@@ -71,7 +71,7 @@ import { copyFileSync, existsSync, readFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import * as yaml from 'js-yaml';
 import { UsageError, isMain, parseArgs, runCli } from '../lib/args.mjs';
-import { AUTHORIZATION_KEY, COVER_TEXT_KEY, EDUCATION_KEY, EEO_PATTERNS, FIELDS_DIR, PROFILE_FIELD_KEYS, SALARY_KEY, SEASON_KEY, SENSITIVE_KEY, SPONSORSHIP_KEY, atsOf, authorizationYesNo, formFieldsFile, knownLabelKey, legalExtras, legalQuestion, mapField, mapForm, pickEducation, pickLegal, sameLegalQuestion } from '../lib/ats-fields.mjs';
+import { AUTHORIZATION_KEY, COVER_TEXT_KEY, EDUCATION_KEY, FIELDS_DIR, PROFILE_FIELD_KEYS, SALARY_KEY, SEASON_KEY, SENSITIVE_KEY, SPONSORSHIP_KEY, atsOf, authorizationYesNo, eeoKeyFor, formFieldsFile, knownLabelKey, legalExtras, legalQuestion, mapField, mapForm, pickEducation, pickLegal, sameLegalQuestion } from '../lib/ats-fields.mjs';
 import { readBatch } from '../lib/batch-file.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { runHeadless, usageCapStatus } from '../lib/headless.mjs';
@@ -84,14 +84,14 @@ import { uploadHookScript, uploadRemoveScript, uploadTag } from '../lib/upload-h
 import { writeAtomic } from '../lib/tsv.mjs';
 import * as answerRules from '../lib/shared/answer-rules.mjs';
 import { commonPhrases } from '../lib/shared/application-writing.mjs';
-import { addMatches, canonicalQuestionKey, eeoKey, groupKeyOf, isProtectedQuestion, isSalaryQuestion, mergeLeftovers, questionKind, readLimit, resumeFileName, savedKeyRefusal } from '../lib/shared/form-answers.mjs';
+import { addMatches, canonicalQuestionKey, groupKeyOf, isProtectedQuestion, isSalaryQuestion, mergeLeftovers, questionKind, readLimit, resumeFileName, savedKeyRefusal } from '../lib/shared/form-answers.mjs';
 import { coverFileName } from '../lib/shared/app-package.mjs';
 import { EXIT_WAIT, renderLetter } from './build-resume.mjs';
 import { canReuseProtected } from '../lib/shared/protected-answer.mjs';
 import { otherPostingForm } from '../lib/shared/form-url.mjs';
-import { savedPageUrl } from './apply-gate.mjs';
+import { isTicked, savedPageUrl } from './apply-gate.mjs';
 import { fillableNow, isDialogPlan, isResumePick, mergeDialogStep, withoutResumePicks } from '../lib/dialog-steps.mjs';
-import { formReadFromPage, pageFillScript, pageReadFormScript } from '../lib/shared/page-read-form.mjs';
+import { formReadFromPage, openRequiredGroups, pageFillScript, pageReadFormScript } from '../lib/shared/page-read-form.mjs';
 import { assembleSaved } from '../lib/shared/page-capture.mjs';
 import { checkSessionAnswer, markSession, parseSource } from '../lib/shared/session-answer.mjs';
 import { remainingCalls } from '../lib/shared/usage-cap.mjs';
@@ -165,7 +165,7 @@ function writePlan(file, plan) {
 const withNote = (plan, note) => ({ ...plan, notes: [...(plan.notes ?? []).filter((n) => n !== note), note] });
 const dropUnknown = (plan, label) => ({ ...plan, unknown: (plan.unknown ?? []).filter((l) => l !== label) });
 const addUnknown = (plan, label) => ({ ...plan, unknown: [...new Set([...(plan.unknown ?? []), label])] });
-const eeoOf = (field) => (String(field.key ?? '').startsWith('eeo.') ? field.key : eeoKey(field.label, EEO_PATTERNS, { type: field.type }));
+const eeoOf = (field) => (String(field.key ?? '').startsWith('eeo.') ? field.key : eeoKeyFor(field.label, field.type));
 const isTextBox = (f) => ['text', 'textarea', ''].includes(String(f.type ?? '').toLowerCase());
 
 // A cover slot of the plan: the cover file upload, else a text box asking for a cover letter.
@@ -201,6 +201,8 @@ function leftoverOf(field, rules, company, handling = {}, decide = null) {
   const rule = match && (!match.about || match.about === 'this') ? match : null;
   return {
     label: flat(field.label || field.selector), selector: field.selector ?? null, kind: field.type ?? 'text', required: Boolean(field.required), optionCount: options.length, options: options.slice(0, OPTIONS_SHOWN),
+    // A list the read cut short: its full length, and how many of its options were read.
+    ...(field.optionsCut === true && Number(field.optionCount) > options.length ? { optionsCut: true, optionCount: Number(field.optionCount), optionsRead: options.length } : {}),
     flag: flagOf(field, eeo), rule: rule?.category ?? null, ruleSaved: Boolean(rule && rules[rule.category]),
     ...handlingOf(field, handling, rule),
     ...offerOf(field, flagOf(field, eeo), { company, handling, decide }),
@@ -224,9 +226,18 @@ const leftoverFields = (plan) => {
   return (plan.fields ?? []).filter((f) => !f.slot && String(f.kind ?? f.type ?? '').toLowerCase() !== 'file' && f.key !== SENSITIVE_KEY && !handoff.has(f.label) && f.required && empty(f.value) && (f.label || f.selector));
 };
 
+// Each required checkbox group ("check all that apply") none of whose boxes the plan answers Yes: one question with every
+// box and its selector, since no single box is required. It has no selector of its own and is never saved or answered for
+// several items at once: the answer is the boxes the student names, each recorded on its own selector.
+const groupLeftovers = (plan) => openRequiredGroups(plan.fields, (f) => f.checked === true || isTicked(f.value)).map(({ label, options, boxes }) => ({
+  label: flat(label), selector: null, kind: 'checkbox group', required: true, optionCount: options.length, options: options.map((o) => flat(o, OPTION_CHARS)), boxes,
+  flag: flagOf({ label, type: 'checkbox' }, eeoKeyFor(label, 'checkbox')), rule: null, ruleSaved: false, handling: null, handlingSaved: null, offer: 'form-only',
+}));
+const boxList = (r) => r.boxes.map((b) => `${JSON.stringify(flat(b.label, OPTION_CHARS))} [${b.selector}]`).join(', ');
+
 export function leftoversOf(plan, rules = {}, handling = {}, decide = null) {
   const fields = leftoverFields(plan);
-  const rows = fields.map((f) => leftoverOf(f, rules, plan.company, handling, decide));
+  const rows = [...fields.map((f) => leftoverOf(f, rules, plan.company, handling, decide)), ...groupLeftovers(plan)];
   // A plan.unknown question with no field of its own has no required flag to read, so it is asked rather than missed;
   // a label that belongs to an optional field stays blank.
   const labels = new Set((plan.fields ?? []).map((f) => f.label));
@@ -293,6 +304,7 @@ export async function savedAnswersOf({ paths, plan, answers = {}, deps = {} }) {
     if (key === SEASON_KEY) return ask('the answer check accepts it from no saved source', flat(resolved.value, 120));
     return ask('a saved value exists that the answer check does not accept for this question; it is not printed here, ask the student');
   });
+  for (const g of groupLeftovers(plan)) rows.push({ label: g.label, selector: null, match: null, found: null, why: `one or more boxes to tick: ${boxList(g)}` });
   const labels = new Set((plan.fields ?? []).map((f) => f.label));
   const unplanned = (plan.unknown ?? []).filter((l) => !labels.has(l)).map((l) => flat(l));
   const consents = (plan.consents ?? []).map((c) => ({ label: flat(c.label || c.selector), selector: c.selector ?? null }));
@@ -366,7 +378,8 @@ function leftovers({ paths, flags, say, deps }) {
   for (const it of out) {
     say(`item ${it.item} (${flat(it.company)} | ${flat(it.role)}): ${it.rows.length} required field(s) to answer${it.cover ? ', 1 cover letter' : ''}`);
     for (const r of it.rows) {
-      const opts = r.optionCount ? `; ${r.optionCount} option(s): ${r.options.map((o) => JSON.stringify(o)).join(', ')}${r.optionCount > r.options.length ? ', ...' : ''}` : '';
+      const cut = r.optionsCut ? ` (the list was cut: the read holds only its first ${r.optionsRead}, so the answer may be past them; search the list on the page)` : '';
+      const opts = r.boxes ? `; record a Yes on each box they name: ${boxList(r)}` : r.optionCount ? `; ${r.optionCount} option(s)${cut}: ${r.options.map((o) => JSON.stringify(o)).join(', ')}${r.optionCount > r.options.length ? ', ...' : ''}` : '';
       const rule = r.rule ? `; rule ${r.rule} ${r.ruleSaved ? 'saved' : 'not saved'}` : '';
       const handled = r.handling ? `; handling ${r.handling} ${r.handlingSaved === 'how' ? 'saved (instruction)' : r.handlingSaved === 'ask' ? 'saved (ask each time)' : r.handlingSaved === 'value' ? 'saved' : 'not saved'}` : '';
       const offer = `; answer: ${OFFER_TEXT[r.offer]}${r.offerCategory ? ` (${r.offerCategory})` : ''}`;
@@ -391,7 +404,7 @@ function mergedLeftovers({ out, batchId, json, decide, say }) {
   }
   for (const it of merged.perItem) {
     say(`item ${it.item} (${flat(it.company)} | ${flat(it.role)}): ${it.rows.length} question(s) for this application only${it.cover ? ', 1 cover letter' : ''}`);
-    for (const r of it.rows) say(`  ${JSON.stringify(r.label)}${r.selector ? ` [${r.selector}]` : ''}: ${r.kind}${r.flag ? `; ${r.flag}` : ''}${r.handling ? `; handling ${r.handling}` : ''}; answer: ${OFFER_TEXT[r.offer]}`);
+    for (const r of it.rows) say(`  ${JSON.stringify(r.label)}${r.selector ? ` [${r.selector}]` : ''}: ${r.kind}${r.boxes ? `; record a Yes on each box they name: ${boxList(r)}` : ''}${r.flag ? `; ${r.flag}` : ''}${r.handling ? `; handling ${r.handling}` : ''}; answer: ${OFFER_TEXT[r.offer]}`);
     if (it.cover) say(`  cover letter: ${JSON.stringify(it.cover.label)}: session-fill.mjs letter --batch-id ${batchId} --item ${it.item}`);
   }
   return EXIT.ok;
@@ -475,6 +488,11 @@ function afterUserAnswer({ paths, deps, say }, field, value, plan, asked = []) {
   const eeo = eeoOf(field);
   if (eeo || isProtectedQuestion(field.label) || isSensitive({ label: field.label, name: field.name, type: field.type })) {
     say('session-fill: next: form only: a protected or sensitive answer is not saved automatically; save a protected one only if the student asks');
+    return null;
+  }
+  // A box of a group is named by its option alone ("Monday"), so saved without the group's question it would answer others.
+  if (typeof field.groupRequired === 'boolean') {
+    say('session-fill: next: form only: a box of a "check all that apply" question is not saved');
     return null;
   }
   // The label of a resume choice is a file name, so a saved answer would answer no later question.
@@ -1097,8 +1115,8 @@ function changeAnswer(ctx) {
 }
 
 // The page script the session runs in the student's Chrome with the browser's JavaScript tool to read the open form.
-// With --batch-id/--item it embeds the plan's link values, so each link field reads back as matches: true|false, the
-// boolean apply-gate record compares (the tool's output cannot hold a URL).
+// Each link field reads back as its digest, which apply-gate record compares with the plan's link (the tool's output
+// cannot hold a URL). With --batch-id/--item it also embeds the plan's link values, for matches: true|false.
 function readScript({ paths, flags, say }) {
   if (flags.batchId === undefined && flags.item === undefined) {
     say(pageReadFormScript([]));

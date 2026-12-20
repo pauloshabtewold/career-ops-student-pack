@@ -28,6 +28,8 @@ function setup() {
       batchId: id, item: n, url: link(n), link: link(n), company: COMPANY, role: `Software Engineering Intern ${n}`, score: 4.2, tab: { url: link(n) },
       resume: '/fake/Jordan_Testwell_resume.pdf', cover: '/fake/Jordan_Testwell_cover_letter.pdf',
       uploads: [{ selector: '#resume', label: 'Resume/CV', path: '/fake/Jordan_Testwell_resume.pdf' }, { selector: '#cover', label: 'Cover Letter', path: '/fake/Jordan_Testwell_cover_letter.pdf' }],
+      // The privacy box the read shows ticked is one the student approved: wording alone grounds no box.
+      consents: [{ selector: '#privacy', label: 'I agree to the privacy policy' }],
       fields: [
         { selector: '#name', label: 'Full name', kind: 'text', value: 'Jordan Testwell', source: 'profile:candidate.full_name' },
         { selector: '#start', label: 'Earliest start date', kind: 'text', value: 'May 2027', source: 'user' },

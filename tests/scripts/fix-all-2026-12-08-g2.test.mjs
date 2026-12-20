@@ -267,15 +267,18 @@ test('DIF-076 daily-run.md never writes the student\'s own files', () => {
   assert.match(mode('daily-run.md'), /Never write `cv\.md`, `config\/profile\.yml`, `config\/student\.yml`, `modes\/_custom\.md`, `modes\/_brief\.md`, `portals\.yml` or other files the student owns from this run; the student changes them by hand or in a session\./);
 });
 
-test('ISS-24 a filled field the plan lacks is EXTRA and blocks a clean table; a required consent box ticked is grounded', () => {
+test('ISS-24 a filled field the plan lacks is EXTRA and blocks a clean table; a required consent box ticked is grounded only by plan.consents', () => {
   const plan = { fields: [{ selector: '#first', label: 'First name', value: 'Jordan' }] };
   const read = (extra) => ({ url: 'https://jobs.lever.co/example/abc/apply', fields: [{ selector: '#first', label: 'First name', value: 'Jordan' }, ...extra] });
   const injected = compareRead(plan, read([{ selector: '#note', label: 'Anything else?', value: 'typed by someone else' }]));
   assert.equal(injected.rows.find((r) => r.label === 'Anything else?').status, 'EXTRA');
   assert.equal(injected.ok, false);
   const consent = compareRead(plan, read([{ selector: '#agree', label: 'I agree to the privacy policy', type: 'checkbox', checked: true, required: true, value: 'on' }]));
-  assert.equal(consent.rows.find((r) => r.label === 'I agree to the privacy policy').status, 'consent, ticked');
-  assert.equal(consent.ok, true);
+  assert.equal(consent.rows.find((r) => r.label === 'I agree to the privacy policy').status, 'CHECK: consent box not approved by the student; ask them');
+  assert.equal(consent.ok, false);
+  const approved = compareRead({ ...plan, consents: [{ selector: '#agree', label: 'I agree to the privacy policy' }] }, read([{ selector: '#agree', label: 'I agree to the privacy policy', type: 'checkbox', checked: true, required: true, value: 'on' }]));
+  assert.equal(approved.rows.find((r) => r.label === 'I agree to the privacy policy').status, 'consent, ticked');
+  assert.equal(approved.ok, true);
   // A required box that certifies a protected status (ITAR, U.S. person) is not grounded by its consent wording.
   const itar = compareRead(plan, read([{ selector: '#itar', label: 'I certify that I am a U.S. person under ITAR*', type: 'checkbox', checked: true, required: true, value: 'on' }]));
   assert.equal(itar.rows.find((r) => r.label === 'I certify that I am a U.S. person under ITAR*').status, 'EXTRA');
@@ -296,8 +299,9 @@ test('ISS-24 a filled field the plan lacks is EXTRA and blocks a clean table; a 
     assert.equal(r.rows.find((x) => x.label === label).status, 'EXTRA', label);
     assert.equal(r.ok, false, label);
   }
-  const notice = compareRead(plan, read([{ selector: '#n', label: 'I acknowledge that I have read the applicant privacy notice', type: 'checkbox', checked: true, required: true, value: 'on' }]));
-  assert.equal(notice.ok, true, 'agreeing to a notice is still grounded');
+  const notice = { selector: '#n', label: 'I acknowledge that I have read the applicant privacy notice', type: 'checkbox', checked: true, required: true, value: 'on' };
+  assert.equal(compareRead(plan, read([notice])).ok, false, 'a notice box nobody approved is not grounded');
+  assert.equal(compareRead({ ...plan, consents: [{ selector: '#n' }] }, read([notice])).ok, true, 'agreeing to an approved notice is grounded');
   const listed = compareRead({ ...plan, consents: [{ selector: '#terms' }] }, read([{ selector: '#terms', label: 'Terms', type: 'checkbox', checked: true, value: 'on' }]));
   assert.equal(listed.rows.find((r) => r.label === 'Terms').status, 'consent, ticked');
   assert.equal(listed.ok, true);

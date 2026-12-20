@@ -65,7 +65,9 @@ test('r5 fix consent: a commitment box that names a policy or terms is never gro
     // A plan.consents entry does not ground it either.
     assert.equal(compareRead({ ...plan, consents: [{ selector: '#c' }] }, read(box)).ok, false, label);
   }
-  const privacy = compareRead(plan, read({ selector: '#p', label: 'I have read and agree to the candidate privacy notice', type: 'checkbox', checked: true, required: true, value: 'on' }));
+  const box = { selector: '#p', label: 'I have read and agree to the candidate privacy notice', type: 'checkbox', checked: true, required: true, value: 'on' };
+  assert.equal(compareRead(plan, read(box)).ok, false, 'its wording alone grounds no privacy box');
+  const privacy = compareRead({ ...plan, consents: [{ selector: '#p' }] }, read(box));
   assert.equal(privacy.rows.find((x) => x.label === 'I have read and agree to the candidate privacy notice').status, 'consent, ticked');
   assert.equal(privacy.ok, true);
 });
