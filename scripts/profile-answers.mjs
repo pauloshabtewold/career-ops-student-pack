@@ -15,7 +15,7 @@ import { join } from 'node:path';
 import { UsageError, parseArgs, runCli, isMain } from '../lib/args.mjs';
 import { CANONICAL_KEYS, ProfileAnswerError, ProfileParseError, blank, cvAnswers, learn, matchQuestion, mergeProfileAnswers, needsConfirmation, normalize, patchFor, readProfileAnswers, validateAnswer, valueAt } from '../lib/profile-answers.mjs';
 import { readMatches, resolveMatch } from '../lib/shared/form-answers.mjs';
-import { atsOf, learnField } from '../lib/ats-fields.mjs';
+import { atsOf, isPostingCountryQuestion, learnField } from '../lib/ats-fields.mjs';
 import { isOn } from '../lib/levers.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { writeAtomic } from '../lib/tsv.mjs';
@@ -32,6 +32,7 @@ function savedPairs(answers) {
 function questionCommand({ command, positionals, file, root, print, url, dataDir }) {
   if (command === 'learn') {
     if (positionals.length !== 2) throw new UsageError('usage: profile-answers.mjs learn <question> <answer>');
+    if (isPostingCountryQuestion(positionals[0])) throw new UsageError("this question asks about the posting's country, so its answer is saved only from a form whose posting is in the US only (session-fill.mjs answer or change --save exact)");
     let patch;
     try {
       patch = learn(positionals[0], positionals[1]);

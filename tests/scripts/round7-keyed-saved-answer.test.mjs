@@ -7,7 +7,7 @@ import { resolveFields } from '../../scripts/fill-plan.mjs';
 import { learn, matchQuestionHit } from '../../lib/profile-answers.mjs';
 
 const URL = 'https://boards.greenhouse.io/examplerobotics/jobs/1001';
-const SPONSOR_Q = 'Will you now or in the future require visa sponsorship?';
+const SPONSOR_Q = 'Will you now or in the future require visa sponsorship to work in the United States?';
 const HEARD_Q = 'How did you hear about us?';
 const FIELDS = [
   { label: SPONSOR_Q, name: 'q1', type: 'select', required: true, options: ['Yes', 'No'] },

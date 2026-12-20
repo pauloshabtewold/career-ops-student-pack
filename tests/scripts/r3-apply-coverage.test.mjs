@@ -13,7 +13,8 @@ const SPONSOR = 'Will you now or in the future require sponsorship for employmen
 
 test('r3 a later page read into a plan with fields adds its new fields, answered by code, and keeps the earlier ones', async () => {
   const profile = PROFILE.replace('  work_authorization: "Yes"\n', '  work_authorization: "Yes"\n  requires_sponsorship: "No"\n');
-  const r = sessionRoot({ profile });
+  // A US-only posting: the sponsorship wording names no country, so it takes the saved answer only there.
+  const r = sessionRoot({ profile, plan: (dir) => ({ ...PLAN(dir), location: 'Austin, TX' }) });
   try {
     const before = r.read();
     const read = {
@@ -68,7 +69,7 @@ test('r3 fix: a Workday file-upload-input-ref is the resume only when its label 
 });
 
 test('r3 a trailing "(e.g. ...)" example is dropped for matching; other parentheses are kept', () => {
-  assert.equal(mapField({ label: SPONSOR, type: 'combobox' }, { ats: 'greenhouse' }).key, 'requires_sponsorship');
+  assert.equal(mapField({ label: SPONSOR, type: 'combobox' }, { ats: 'greenhouse' }).key, 'requires_sponsorship_posting_country');
   assert.equal(withoutExample('Earliest start date (for example, June 2027)'), 'Earliest start date');
   assert.equal(withoutExample('Phone (mobile)'), 'Phone (mobile)');
   assert.equal(mapField({ label: 'Do you require sponsorship (now or later)?', type: 'text' }, { ats: 'greenhouse' }).key, null);

@@ -233,7 +233,8 @@ test('P3-W6 EEO, health and accommodation questions never reach the writing call
   assert.ok(!needs.matches || needs.matches.saved.every((sv) => !/disability/.test(sv.label)), 'a protected saved question is never a match target');
   assert.ok(!needs.matches || needs.matches.unknown.every((u) => !/gender|racial|LGBTQ|accommodation|health/i.test(u.label)), 'a protected question is never offered for matching');
   const s = stubs({ replies: [(o) => reply(o.prompt, { answers: [] })] });
-  const plan = await planRow(row(), ctxFor(r, s.deps, { answers, form: { url: row().url, fields } }));
+  // US only, since the sponsorship question names no country.
+  const plan = await planRow({ ...row(), location: 'Austin, TX' }, ctxFor(r, s.deps, { answers, form: { url: row().url, fields } }));
   for (const c of writes(s.calls)) assert.doesNotMatch(c.prompt, /gender|racial|LGBTQ|accommodation|health conditions|veteran/i);
   assert.equal(plan.fields.find((f) => f.name === 'vet').value, 'No', 'a negated veteran answer picks No');
   assert.equal(plan.fields.find((f) => f.name === 'spons').value, 'No', 'a negated sponsorship answer picks No');

@@ -1,0 +1,504 @@
+// Work authorization and sponsorship questions about the posting's country. A wording that asks about "the country" of
+// the job, or that names no country, takes the saved US answer only when the posting's location names US places alone;
+// anywhere else, or with no location, it is asked. A saved answer to such a wording is reused only when it was given for
+// a US-only posting and the current one is US-only too. A wording that names the United States keeps its saved answer
+// whatever the posting. Fake people and companies only; temp roots, no model, no network.
+//
+// Run:  node --test --test-concurrency=1 tests/scripts/posting-country.test.mjs
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import * as ats from '../../lib/ats-fields.mjs';
+import * as jd from '../../lib/jd-rules.mjs';
+import * as bank from '../../lib/profile-answers.mjs';
+import { readMatches } from '../../lib/shared/form-answers.mjs';
+import { saveDecision } from '../../lib/shared/answer-rules.mjs';
+import { kept } from '../../scripts/apply-gate.mjs';
+import { againTarget, easyApplyPlan, fillPlans, formNeeds, resolveFields } from '../../scripts/fill-plan.mjs';
+import { main as answersMain } from '../../scripts/profile-answers.mjs';
+import { leftoversOf } from '../../scripts/session-fill.mjs';
+import { pipelineState } from '../../scripts/setup-flow.mjs';
+import { BATCH, PLAN, PROFILE, URL, sessionRoot } from '../helpers/session-fill-fixture.mjs';
+import { PACK_ROOT } from '../helpers/script-harness.mjs';
+import { echoReply } from '../helpers/tailor-stubs.mjs';
+
+const COUNTRY = [
+  'Are you legally authorized to work in the country for which you are applying? *',
+  'Are you legally authorized to work in the country where this job is located? *',
+  'Are you legally authorized to work in the country where this job is located (e.g., Canada)?',
+];
+const SPONSOR = [
+  'Will you now or in the future require sponsorship for employment visa status?',
+  'Will you now or in the future require visa sponsorship?',
+  'Do you require sponsorship?',
+  'Will you now or in the future require sponsorship for employment visa status (e.g. H-1B visa status)?',
+  'Will you now or in the future require immigration sponsorship?',
+  'Do you now, or will you in the future, require sponsorship?',
+  'Will you require visa sponsorship?',
+  'Do you require visa sponsorship?',
+  'Do you need visa sponsorship now or later? *',
+  'Will you require sponsorship now or in the future? *',
+  'Will you now or in the future require sponsorship for employment visa status (e.g., H-1B, etc.)? *',
+];
+// Wordings about the posting's country that no map knows.
+const UNMAPPED = [
+  'Do you have the right to work in this country?',
+  'Are you authorized to work?',
+  'Will you need a sponsor to work in this location?',
+  'Are you a citizen or permanent resident of the country where this job is located?',
+  'Can you work in this country without a visa?',
+  'Are you able to legally work in the location of this job?',
+  'Do you have permission to work here?',
+  'Will you need immigration support for this role?',
+  'Are you a national of the country of employment?',
+  'WILL YOU REQUIRE US TO SPONSOR YOU?',
+  'We are a US company. Are you legally authorized to work in the country where this job is located?',
+];
+const US_AUTH = ['Are you legally authorized to work in the United States?', 'Are you authorized to work in the US?', 'Are you legally authorized to work in the U.S.? *', 'Are you legally eligible to work in the United States?'];
+const US_SPONSOR = ['Will you now or in the future require visa sponsorship to work in the United States?'];
+
+// Every location string that an earlier reading of "US only" got wrong, plus the plain ones.
+const US_ONLY = [
+  'New York, NY', 'Remote - US', 'Austin, TX or Seattle, WA', 'United States', 'Atlanta, GA', 'Atlanta, Georgia', 'Dublin, OH', 'Seattle, WA', 'Boston, MA', 'Los Angeles, CA',
+  'Austin, Texas', 'Sunnyvale, CA', 'Sunnyvale, CA, USA', 'Paris, TX', 'Plano, TX', 'Denver, CO', 'Texas', 'New York, USA / Austin, TX', 'Remote (United States)', 'New York, NY · San Francisco, CA', 'Remote, US',
+  'US-Remote', 'New York City, NY', 'San Francisco, CA 94105', 'Washington, DC', 'Portland, OR', 'Portland, OR, USA', 'Portland, OR or Seattle, WA', 'Washington', 'New Mexico', 'Indiana', 'US', 'U.S.',
+  'Texas or', 'USA or', 'Seattle, WA or USA', 'New York, New York, United States',
+];
+const NOT_US_ONLY = [
+  '', undefined, null, '-', 'unknown', 'London, UK', 'Toronto, ON', 'New York or Toronto', 'Remote', 'Remote - Canada',
+  // Two-letter codes that are also country, province or region codes, and Georgia.
+  'Tel Aviv, IL', 'Bangalore, IN', 'Hyderabad, IN', 'Delhi, IN', 'Berlin, DE', 'Toronto, CA', 'Bogota, CO', 'Buenos Aires, AR', 'Jakarta, ID', 'Casablanca, MA', 'Perth, WA', 'Baku, AZ', 'Tunis, TN', 'Tirana, AL',
+  'Libreville, GA', 'Tbilisi, Georgia', 'Georgia', 'Georgia, USA', 'Milano, MI', 'Milan, MI', 'Amsterdam, NH', 'Utrecht, UT', 'Catania, CT', 'CA', 'Remote - CA',
+  // A soft mention of the US.
+  'Remote - Worldwide (US time zones)', 'Remote - Global (US hours)', 'Remote (US preferred)', 'Remote - Anywhere (US timezone)', 'International (US preferred)', 'Tel Aviv, IL (US hours)', 'Berlin, DE (US company)',
+  'Remote US/EU', 'US-based, EMEA', 'Remote US (excluding CA)', 'Remote - US only', 'Remote - America', 'Remote - Americas', 'North America',
+  // Several places, one of them abroad, whatever joins them.
+  'New York, USA / Tel Aviv, IL', 'Tel Aviv, IL; New York, US', 'Bangalore, IN | San Francisco, CA, USA', 'Toronto, CA or Seattle, WA, USA', 'Berlin, DE & Austin, TX, USA', 'Tbilisi, Georgia / Remote US', 'Remote - US / Perth, WA',
+  'New York, NY, USA · Tel Aviv, IL', 'Remote - US · Bangalore, IN', 'San Francisco, CA, USA · Berlin, DE', 'United States · Toronto, CA', 'Remote - US, Bangalore, IN', 'United States, Tel Aviv, IL', 'New York, USA, Tel Aviv, IL',
+  'USA, Milano, MI', 'Remote US - Tel Aviv, IL', 'US Remote, Bangalore, IN', 'Austin, TX & Mexico City, MX', 'Remote - US, Canada', 'USA, Canada', 'US or Canada', 'US/Canada', 'US or UK', 'Seattle, WA · Vancouver, BC',
+  'Austin, TX · Toronto, ON, CA', 'New York, NY or Tel Aviv, IL', 'Toronto, ON, USA', 'Remote - US; Remote - Canada',
+  // A bare city beside a US name.
+  'Seattle, WA, USA · Dublin', 'San Francisco, CA; Dublin; Remote - US', 'New York, NY, USA · Paris', 'United States or Cambridge', 'Remote US, Durham', 'USA / Dublin', 'USA · Richmond', 'Remote - US / Portland', 'US & Arlington',
+  'USA, Princeton', 'Remote - US · Boston', 'Remote US, 75001 Paris', 'Remote US, 10115 Berlin', '10115 Berlin', 'Paris 75001, US',
+  // Other scripts, look-alike letters and unusual separators.
+  'United States, Москва', 'New York, NY · תל אביב', 'USA / 北京', 'Remote - US · 東京', 'Remote - US · बेंगलुरु', 'Austin, TX ＆ 東京', 'Remote US · Dublin, ІЕ', 'Toronto, СА', 'Dublin, ОН', 'Tеl Aviv, IL, USA', 'New York, NY、Tokyo',
+  'Remote US · München', 'Berlin, ＤＥ', 'ＵＳＡ ｜ 東京', 'Seattle, W\u200bA', 'New York, NY\u200b · Tel Aviv', 'Dublin, ÓH', 'New York, NY\u3000Tokyo', 'USA，Toronto', 'Seattle, WA，London',
+  // "or" and "and".
+  'Portland or Toronto', 'Portland, OR or Toronto', 'Seattle, WA and London', 'Portland, OR and Dublin', 'Portland, OR, USA or Tel Aviv, IL', 'PORTLAND, OR OR TORONTO', 'Portland or Dublin', 'or', 'and', 'Remote or', 'Texas and Ontario',
+  'Trinidad and Tobago', 'Bosnia and Herzegovina',
+  // Names shared with a US place.
+  'Paris', 'Paris, France', 'Paris, FR', 'Paris, Texas, France', 'London, ON', 'Cambridge', 'Cambridge, UK', 'Cambridge, MA, UK', 'Portland', 'San Jose, Costa Rica', 'San Jose, CR', 'Boston, UK', 'Birmingham, UK', 'Dublin', 'Dublin, IE', 'Mexico',
+  'India', 'Jersey', 'Jersey City', 'New South Wales', 'Victoria, TX', 'Victoria, BC', 'Washington, UK', 'Washington, Tyne and Wear', 'Richmond, BC', 'Durham, UK', 'Florida, Uruguay', 'Montana, Bulgaria', 'Delaware, ON', 'Los Angeles, CL',
+  'San Juan, PR', 'Puerto Rico, US', 'Guam, USA', 'US Virgin Islands',
+];
+const ELSEWHERE = ['London, UK', 'Tel Aviv, IL', 'New York, NY, USA · Toronto, CA', 'Remote', '', undefined];
+
+const radio = (label, extra = {}) => ({ label, type: 'radio', required: true, options: ['Yes', 'No'], selector: `#${bank.normalize(label).replace(/ /g, '_')}`, ...extra });
+const ANSWERS = { work_authorization: 'Yes', requires_sponsorship: false };
+const LEVER = 'https://jobs.lever.co/example/1';
+function resolve(fields, postingLocation, answers = ANSWERS, ctx = {}) {
+  const out = resolveFields({ url: LEVER, fields: fields.map((f) => (typeof f === 'string' ? radio(f) : f)) }, { answers, candidate: {}, postingLocation, ...ctx });
+  return { by: Object.fromEntries(out.fields.map((f) => [f.label, f.value ?? null])), ...out };
+}
+const stamped = (entries) => ({ questions: Object.fromEntries(Object.entries(entries).map(([q, v]) => [bank.normalize(`${q} [US posting]`), v])) });
+const plain = (entries) => ({ questions: Object.fromEntries(Object.entries(entries).map(([q, v]) => [bank.normalize(q), v])) });
+
+test('a location is US only when it names US places and nothing else', () => {
+  assert.equal(typeof jd.usOnlyLocation, 'function', 'jd-rules exports usOnlyLocation');
+  for (const place of US_ONLY) assert.equal(jd.usOnlyLocation(place), true, String(place));
+  for (const place of NOT_US_ONLY) assert.equal(jd.usOnlyLocation(place), false, String(place));
+});
+
+test('every wording in the map that names no country has a posting-country key; the US wordings keep the US keys', () => {
+  for (const label of COUNTRY) assert.equal(ats.knownLabelKey(label), 'work_authorization_posting_country', label);
+  for (const label of SPONSOR) assert.equal(ats.knownLabelKey(label), 'requires_sponsorship_posting_country', label);
+  for (const label of US_AUTH) assert.equal(ats.knownLabelKey(label), 'work_authorization', label);
+  for (const label of US_SPONSOR) assert.equal(ats.knownLabelKey(label), 'requires_sponsorship', label);
+});
+
+test('a label is about the posting country by its wording, not by one list of known labels', () => {
+  assert.equal(typeof ats.isPostingCountryQuestion, 'function', 'ats-fields exports isPostingCountryQuestion');
+  for (const label of [...COUNTRY, ...SPONSOR, ...UNMAPPED]) {
+    assert.equal(ats.isPostingCountryQuestion(label), true, label);
+    assert.equal(ats.isPostingCountryQuestion(bank.normalize(label)), true, `as saved: ${label}`);
+  }
+  const own = [...US_AUTH, ...US_SPONSOR, 'Will you require sponsorship to work in the US?', 'Do you have US work authorization?', 'Are you authorized to work in Canada?', 'Are you authorized to work in Switzerland?',
+    'Are you a US citizen or permanent resident?', 'What is your country of citizenship?', 'Are you a citizen of any other country?', 'Are you willing to relocate to the country where this job is located?', 'Are you able to work weekends?', 'Are you able to work on site at this location?', 'Are you willing to relocate?', 'Do you hold an active security clearance?', 'Which programming language do you like best?', 'Country'];
+  for (const label of own) {
+    assert.equal(ats.isPostingCountryQuestion(label), false, label);
+    assert.equal(ats.isPostingCountryQuestion(bank.normalize(label)), false, `as saved: ${label}`);
+  }
+});
+
+test('a US-only posting fills the mapped wordings from the US answers; any other location asks them', () => {
+  for (const place of US_ONLY) {
+    const { by, unknown, fields } = resolve([...COUNTRY, ...SPONSOR], place);
+    for (const label of COUNTRY) assert.equal(by[label], 'Yes', `${label} @ ${place}`);
+    for (const label of SPONSOR) assert.equal(by[label], 'No', `${label} @ ${place}`);
+    assert.deepEqual(unknown, [], place);
+    assert.equal(fields[0].source, 'saved work_authorization (US-only posting)');
+    assert.equal(fields.at(-1).source, 'saved requires_sponsorship (US-only posting)');
+  }
+  for (const place of NOT_US_ONLY) {
+    const { by, unknown } = resolve([...COUNTRY, ...SPONSOR], place);
+    for (const label of [...COUNTRY, ...SPONSOR]) {
+      assert.equal(by[label], null, `${label} @ ${place}`);
+      assert.ok(unknown.includes(label), `${label} is asked @ ${place}`);
+    }
+  }
+});
+
+test('the US wordings fill from the US answers whatever the posting location', () => {
+  for (const place of [...US_ONLY, ...NOT_US_ONLY]) {
+    const { by } = resolve([...US_AUTH, ...US_SPONSOR], place);
+    for (const label of US_AUTH.slice(0, 2)) assert.equal(by[label], 'Yes', `${label} @ ${place}`);
+    assert.equal(by[US_SPONSOR[0]], 'No', String(place));
+  }
+});
+
+test('a worded saved authorization answers a country wording only when it plainly says yes or no', () => {
+  const text = { label: COUNTRY[0], type: 'text', selector: '#t', required: true };
+  for (const [saved, want] of [['US citizen', 'Yes'], ['No sponsorship needed, authorized to work in the US', 'Yes'], ['F-1 OPT, authorized until 2028', null], ['Authorized only with CPT', null], ['F-1 with OPT', null], ['No sponsorship needed', null], ['No', 'No']]) {
+    assert.equal(resolve([COUNTRY[0]], 'Austin, TX', { work_authorization: saved }).by[COUNTRY[0]], want, `${saved}: options`);
+    assert.equal(resolve([text], 'Austin, TX', { work_authorization: saved }).by[COUNTRY[0]], want, `${saved}: text box`);
+    assert.equal(resolve([text], 'London, UK', { work_authorization: saved }).by[COUNTRY[0]], null, `${saved}: abroad`);
+  }
+  // Nobody's authorization answers sponsorship, and the other way round.
+  assert.equal(resolve([SPONSOR[2]], 'Austin, TX', { work_authorization: 'Yes' }).by[SPONSOR[2]], null);
+  assert.equal(resolve([COUNTRY[0]], 'Austin, TX', { requires_sponsorship: false }).by[COUNTRY[0]], null);
+});
+
+test('a saved answer to a posting-country wording is reused only from one US-only posting to another', () => {
+  for (const label of [...COUNTRY, ...SPONSOR, ...UNMAPPED]) {
+    for (const place of ['New York, NY', ...ELSEWHERE]) assert.equal(resolve([label], place, plain({ [label]: 'Yes' })).by[label], null, `saved with no mark: ${label} @ ${place}`);
+    assert.equal(resolve([label], 'Remote - US', stamped({ [label]: 'Yes' })).by[label], 'Yes', `marked: ${label}`);
+    for (const place of ELSEWHERE) assert.equal(resolve([label], place, stamped({ [label]: 'Yes' })).by[label], null, `marked: ${label} @ ${place}`);
+  }
+  // Neither reaches a wording that names a country, and a US answer saved as a question does not leave the US.
+  const names = ['Are you authorized to work in Canada?', 'Will you require sponsorship to work in the US?', US_AUTH[0]];
+  for (const saved of [plain, stamped]) for (const place of ['New York, NY', 'London, UK']) for (const label of names) {
+    assert.equal(resolve([label], place, saved({ 'Are you authorized to work?': 'Yes', 'Do you require sponsorship?': 'Yes', [COUNTRY[0]]: 'Yes' })).by[label], null, `${label} @ ${place}`);
+  }
+  for (const label of [...COUNTRY, ...SPONSOR, ...UNMAPPED]) assert.equal(resolve([label], 'London, UK', plain({ [US_AUTH[0]]: 'Yes', [US_SPONSOR[0]]: 'No' })).by[label], null, label);
+  // A saved answer to a wording that names its country keeps filling that very wording.
+  assert.equal(resolve(['Are you authorized to work in Canada?'], 'London, UK', plain({ 'Are you authorized to work in Canada?': 'No' })).by['Are you authorized to work in Canada?'], 'No');
+});
+
+const FORGED = ['[US posting]', '[us posting]', '( US posting )', '(US posting)?', '【US posting】', '［US posting］', '〔US posting〕', 'US posting', '- us posting', '[US  posting]', '[US-posting]', '{US Posting}', '<US posting>', '* [US posting]', '"US posting"', 'US posting.', 'us_posting', 'US posting US posting'];
+
+test('a page label that carries the US-posting mark never reads the marked answer abroad', () => {
+  const bare = COUNTRY[0].replace(/\s*\*$/, '');
+  for (const mark of FORGED) for (const place of ELSEWHERE) {
+    const label = `${bare} ${mark}`;
+    assert.equal(resolve([label], place, { ...ANSWERS, ...stamped({ [bare]: 'Yes' }) }).by[label], null, `${label} @ ${place}`);
+  }
+  for (const label of ['Do you require sponsorship? (U.S. posting)', 'Are you authorized to work in the US posting']) assert.equal(resolve([label], 'London, UK', stamped({ 'Do you require sponsorship?': 'Yes', 'Are you authorized to work?': 'Yes' })).by[label], null, label);
+  // Neither the answer bank's own lookups read a marked or unmarked entry.
+  const answers = { questions: { ...stamped({ [bare]: 'Yes' }).questions, ...plain({ [bare]: 'Yes' }).questions } };
+  for (const q of [bare, `${bare} [US posting]`, `${bare} us posting`]) {
+    assert.equal(bank.matchQuestion(answers, q), undefined, q);
+    assert.equal(bank.exactQuestion(answers, q), undefined, q);
+  }
+});
+
+test('a learned field map follows the posting rule, whatever key it gives the label', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'pack-posting-map-'));
+  try {
+    const role = 'Will you need visa sponsorship to work in this role?';
+    const here = 'Are you authorized to work in this country?';
+    const visa = 'Can you work in this country without a visa?';
+    const us = 'Will you require sponsorship to work in the US?';
+    const map = { [role]: 'requires_sponsorship', [here]: `questions.${bank.normalize(US_AUTH[0])}`, [visa]: 'work_authorization', [us]: 'questions.do you require sponsorship', 'Work permit status': 'questions.are you authorized to work' };
+    writeFileSync(join(dir, ats.LEARNED_FILE), JSON.stringify({ lever: Object.fromEntries(Object.entries(map).map(([k, v]) => [bank.normalize(k), v])) }));
+    const answers = { ...ANSWERS, ...plain({ [US_AUTH[0]]: 'Yes', 'Do you require sponsorship?': 'No', 'Are you authorized to work?': 'Yes' }) };
+    const form = ats.mapForm(Object.keys(map).map((l) => radio(l)), { url: LEVER, dataDir: dir, learnedOn: true });
+    assert.equal(form.fields[0].key, 'requires_sponsorship', 'the learned map applies');
+    for (const place of ELSEWHERE) assert.deepEqual(resolve(form.fields, place, answers).by, Object.fromEntries(Object.keys(map).map((l) => [l, null])), String(place));
+    // A confirmation never makes such a label a learned map again.
+    assert.equal(ats.learnField(dir, { ats: 'lever', label: here, key: 'work_authorization', learnedOn: true }), false);
+    assert.equal(ats.learnField(dir, { ats: 'lever', label: us, key: 'requires_sponsorship', learnedOn: true }), true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a rule or a handling never answers a posting-country wording abroad, and no such label goes to the matching call', () => {
+  const label = 'Which location are you legally authorized to work in for this job?';
+  const field = { label, type: 'text', selector: '#w', required: true };
+  const handling = { location_preference: { value: 'Any listed location' } };
+  assert.equal(ats.isPostingCountryQuestion?.(label), true, label);
+  assert.equal(resolve([field], 'London, UK', {}, { handling }).by[label], null);
+  const needs = formNeeds([radio(UNMAPPED[1]), radio('Do you have a driving licence?')], { answers: { questions: { 'do you require sponsorship': 'No', 'are you authorized to work us posting': 'Yes', 'do you drive': 'Yes' } } });
+  assert.deepEqual(needs.matches.unknown.map((x) => x.label), ['Do you have a driving licence?']);
+  assert.deepEqual(needs.matches.saved.map((x) => x.label), ['do you drive']);
+});
+
+// One item whose plan has no fields yet; import-read answers the read's fields from the plan.
+async function imported(location, { profile = PROFILE, labels } = {}) {
+  const s = sessionRoot({ plan: (dir) => ({ ...PLAN(dir), url: URL, fields: [], uploads: [], unknown: [], session: undefined, ...(location === undefined ? {} : { location }) }), profile });
+  const file = join(s.root, 'read.json');
+  writeFileSync(file, JSON.stringify({ url: URL, form: '#f', submit: '#go', submitText: 'Submit Application', fields: labels.map((label, i) => ({ selector: `#q${i}`, name: `q${i}`, label, type: 'radio', required: true, options: ['Yes', 'No'] })) }));
+  const code = await s.run(['import-read', '--read', file, '--batch-id', BATCH, '--item', '1']);
+  assert.equal(code, 0, s.lines.join('\n'));
+  s.lines.length = 0;
+  const item = ['--batch-id', BATCH, '--item', '1'];
+  s.answer = (field, value, source) => s.run(['answer', ...item, '--field', field, '--value', value, '--source', source]);
+  s.values = () => Object.fromEntries(s.read().fields.map((f) => [f.selector, f.value ?? null]));
+  s.profile = () => readFileSync(join(s.root, 'config', 'profile.yml'), 'utf8');
+  s.item = item;
+  return s;
+}
+const withAnswers = (lines) => PROFILE.replace('  questions:\n', `  requires_sponsorship: false\n  questions:\n${lines.map(([q, v]) => `    "${bank.normalize(q)}": "${v}"\n`).join('')}`);
+const noUsAnswers = (lines = []) => withAnswers(lines).replace('  work_authorization: "Yes"\n', '').replace('  requires_sponsorship: false\n', '');
+
+test('import-read, leftovers and saved-answers follow the plan location', async () => {
+  const labels = [COUNTRY[0], SPONSOR[8], US_AUTH[0]];
+  for (const [location, want] of [['New York, NY', ['Yes', 'No', 'Yes']], ...ELSEWHERE.map((p) => [p, [null, null, 'Yes']])]) {
+    const s = await imported(location, { profile: withAnswers([]), labels });
+    try {
+      assert.deepEqual(Object.values(s.values()), want, String(location));
+      assert.equal(s.read().location, location, 'the plan keeps its location');
+      assert.equal(await s.run(['leftovers', ...s.item]), 0);
+      const asked = s.lines.join('\n');
+      for (const [i, label] of labels.entries()) assert.equal(asked.includes(JSON.stringify(label)), want[i] === null, `${label} @ ${location}: ${asked}`);
+      if (want[0] === null) assert.match(asked, /posting's country, which is not US only here, so it is not saved/);
+      s.lines.length = 0;
+      assert.equal(await s.run(['saved-answers', ...s.item]), 0);
+      assert.doesNotMatch(s.lines.join('\n'), /^  match /m, 'nothing saved is offered abroad');
+    } finally {
+      s.cleanup();
+    }
+  }
+  // A US-only plan whose fields were left blank finds the US answers, and answer takes each one it prints.
+  const fields = [COUNTRY[0], SPONSOR[2], SPONSOR[0]].map((label, i) => ({ ...radio(label), selector: `#q${i}`, ...(i === 2 ? { key: 'requires_sponsorship' } : {}) }));
+  for (const [location, found] of [['Austin, TX', 3], ['London, UK', 0], [undefined, 0]]) {
+    const s = sessionRoot({ plan: (dir) => ({ ...PLAN(dir), fields, unknown: [], ...(location ? { location } : {}) }), profile: withAnswers([]) });
+    try {
+      assert.equal(await s.run(['saved-answers', '--batch-id', BATCH, '--item', '1']), 0);
+      const hits = s.lines.filter((l) => l.startsWith('  match '));
+      assert.equal(hits.length, found, s.lines.join('\n'));
+      for (const [i, line] of hits.entries()) {
+        const [, option, source] = /-> "(\w+)"; record with --source (\S.*)$/.exec(line);
+        assert.equal(option, i === 0 ? 'Yes' : 'No', line);
+        assert.equal(await s.run(['answer', '--batch-id', BATCH, '--item', '1', '--field', `#q${i}`, '--value', option, '--source', source]), 0, s.lines.join('\n'));
+      }
+    } finally {
+      s.cleanup();
+    }
+  }
+});
+
+test('answer: abroad only the student answers a posting-country wording, and nothing is saved', async () => {
+  const label = COUNTRY[0];
+  const q = bank.normalize(label);
+  const profile = withAnswers([[label, 'Yes'], [`${label} [US posting]`, 'Yes'], [US_AUTH[0], 'Yes'], [SPONSOR[2], 'No'], [`${SPONSOR[2]} [US posting]`, 'No']]);
+  const sources = ['saved:work_authorization', 'saved:requires_sponsorship', 'profile:application_answers.work_authorization', `saved:questions.${label}`, `saved:questions.${q}`, `saved:questions.${q} us posting`, `profile:application_answers.questions.${q}`,
+    `profile:application_answers.questions.${q} us posting`, `saved:questions.${bank.normalize(US_AUTH[0])}`, 'saved:questions.do you require sponsorship', 'saved:questions.do you require sponsorship us posting', 'cv'];
+  for (const location of ['London, UK', undefined]) {
+    const s = await imported(location, { profile, labels: [label, SPONSOR[2], UNMAPPED[4]] });
+    try {
+      const before = s.profile();
+      for (const field of ['#q0', '#q1', '#q2']) for (const value of ['Yes', 'No']) for (const source of sources) assert.equal(await s.answer(field, value, source), 3, `${field} ${value} ${source} @ ${location}: ${s.lines.at(-1)}`);
+      for (const field of ['#q0', '#q1', '#q2']) {
+        assert.equal(await s.answer(field, 'No', 'user'), 0, s.lines.join('\n'));
+        assert.match(s.lines.at(-1), /not US only, so the answer is not saved/);
+      }
+      assert.equal(await s.run(['change', BATCH, '1', '--label', label, '--value', 'Yes', '--save', 'exact']), 2, s.lines.join('\n'));
+      assert.equal(s.values()['#q0'], 'No', 'a refused save changes nothing');
+      assert.equal(await s.run(['change', BATCH, '1', '--label', label, '--value', 'Yes']), 0);
+      assert.equal(s.profile(), before, 'the profile is untouched');
+    } finally {
+      s.cleanup();
+    }
+  }
+});
+
+test('answer: a forged label takes no saved answer abroad, in any spelling of the mark', async () => {
+  const bare = COUNTRY[0].replace(/\s*\*$/, '');
+  const labels = FORGED.map((mark) => `${bare} ${mark}`);
+  const s = await imported('London, UK', { profile: withAnswers([[`${bare} [US posting]`, 'Yes'], [bare, 'Yes']]), labels });
+  try {
+    for (const [i, label] of labels.entries()) {
+      assert.equal(s.values()[`#q${i}`], null, label);
+      for (const source of [`saved:questions.${label}`, `saved:questions.${bank.normalize(label)}`, `saved:questions.${bank.normalize(bare)} us posting`, `saved:questions.${bare}`]) assert.equal(await s.answer(`#q${i}`, 'Yes', source), 3, `${label} from ${source}: ${s.lines.at(-1)}`);
+    }
+  } finally {
+    s.cleanup();
+  }
+});
+
+test('answer: on a US-only plan the student answer is saved with the mark, read there, and never answers a US wording', async () => {
+  for (const label of [COUNTRY[0], SPONSOR[2], UNMAPPED[1], UNMAPPED[4], UNMAPPED[5]]) {
+    const s = await imported('New York, NY', { profile: noUsAnswers([[label, 'No']]), labels: [label, US_AUTH[0], US_SPONSOR[0]] });
+    try {
+      assert.equal(s.values()['#q0'], null, 'an answer saved earlier with no mark is not read');
+      assert.equal(await s.answer('#q0', 'No', `saved:questions.${label}`), 3, 'nor cited');
+      assert.equal(await s.answer('#q0', 'Yes', 'user'), 0, s.lines.join('\n'));
+      const saved = bank.readProfileAnswers(s.root).questions;
+      assert.equal(saved[`${bank.normalize(label)} us posting`], 'Yes', JSON.stringify(saved));
+      assert.equal(saved[bank.normalize(label)], 'No', 'the earlier saved answer is never rewritten');
+      assert.equal(await s.answer('#q0', 'Yes', `saved:questions.${label}`), 0, s.lines.join('\n'));
+      for (const field of ['#q1', '#q2']) for (const value of ['Yes', 'No']) for (const source of [`saved:questions.${label}`, `saved:questions.${bank.normalize(label)} us posting`]) assert.equal(await s.answer(field, value, source), 3, `${field} from ${source}`);
+      assert.equal(resolve([label], 'Austin, TX', { questions: saved }).by[label], 'Yes');
+      assert.equal(resolve([label], 'London, UK', { questions: saved }).by[label], null);
+    } finally {
+      s.cleanup();
+    }
+  }
+});
+
+test('change --save exact saves the marked answer on a US-only plan', async () => {
+  const s = await imported('Austin, TX', { profile: noUsAnswers(), labels: [UNMAPPED[3]] });
+  try {
+    assert.equal(await s.run(['change', BATCH, '1', '--label', UNMAPPED[3], '--value', 'Yes', '--save', 'exact']), 0, s.lines.join('\n'));
+    assert.equal(bank.readProfileAnswers(s.root).questions[`${bank.normalize(UNMAPPED[3])} us posting`], 'Yes');
+  } finally {
+    s.cleanup();
+  }
+});
+
+test('a label under a learned US key is judged by its wording in the session too', async () => {
+  const label = 'Will you need visa sponsorship to work in this role?';
+  const field = { ...radio(label), selector: '#q0', key: 'requires_sponsorship' };
+  const s = sessionRoot({ plan: (dir) => ({ ...PLAN(dir), location: 'London, UK', fields: [field], unknown: [label] }), profile: withAnswers([]) });
+  try {
+    assert.equal(await s.run(['answer', '--batch-id', BATCH, '--item', '1', '--field', '#q0', '--value', 'No', '--source', 'saved:requires_sponsorship']), 3, s.lines.join('\n'));
+  } finally {
+    s.cleanup();
+  }
+});
+
+test('save and learn refuse a posting-country wording with no posting; a US wording is still saved', async () => {
+  const s = sessionRoot({ profile: noUsAnswers() });
+  try {
+    const before = readFileSync(join(s.root, 'config', 'profile.yml'), 'utf8');
+    for (const label of [COUNTRY[0], SPONSOR[2], UNMAPPED[3], UNMAPPED[4], `${SPONSOR[2]} [US posting]`]) {
+      assert.equal(await s.run(['save', '--question', label, '--value', 'Yes']), 2, label);
+      await assert.rejects(answersMain(['learn', label, 'Yes', '--root', s.root], { out: () => {} }), /posting's country/, label);
+    }
+    assert.equal(readFileSync(join(s.root, 'config', 'profile.yml'), 'utf8'), before);
+    assert.equal(await s.run(['save', '--question', 'Will you require sponsorship to work in the US?', '--value', 'No']), 0, s.lines.join('\n'));
+  } finally {
+    s.cleanup();
+  }
+});
+
+test('one answer for the whole batch never crosses a border', async () => {
+  const label = SPONSOR[2];
+  const planOf = (location) => ({ company: 'Example Robotics', location, fields: [radio(label)], unknown: [label] });
+  const offer = (location) => leftoversOf(planOf(location), {}, {}, saveDecision).rows[0].offer;
+  assert.equal(offer('Austin, TX'), 'saved');
+  for (const place of ELSEWHERE) assert.equal(offer(place), 'posting-only', String(place));
+  const s = sessionRoot({ plan: (dir) => ({ ...PLAN(dir), ...planOf('Austin, TX') }), profile: noUsAnswers() });
+  try {
+    const second = join(s.dataDir, 'fill-plans', BATCH, '2.json');
+    writeFileSync(second, JSON.stringify({ ...planOf('London, UK'), batchId: BATCH, item: 2, url: LEVER }));
+    const file = join(s.dataDir, 'batches', `${BATCH}.json`);
+    const batch = JSON.parse(readFileSync(file, 'utf8'));
+    writeFileSync(file, JSON.stringify({ ...batch, items: [...batch.items, { company: 'Example Robotics', role: 'Intern', link: LEVER, plan: second }] }));
+    assert.equal(await s.run(['answer', '--batch-id', BATCH, '--all-items', '--label', label, '--value', 'No', '--source', 'user']), 0, s.lines.join('\n'));
+    assert.equal(s.read().fields[0].value, 'No');
+    assert.equal(JSON.parse(readFileSync(second, 'utf8')).fields[0].value, undefined, 'the London form is still asked');
+    // The open question on the London form stays in the count; one on a US-only form that a marked answer covers does not.
+    const answers = bank.readProfileAnswers(s.root);
+    assert.deepEqual(pipelineState(s.dataDir, { answers }).questions, [label]);
+    writeFileSync(second, JSON.stringify({ ...planOf('Boston, MA'), batchId: BATCH, item: 2, url: LEVER }));
+    assert.deepEqual(pipelineState(s.dataDir, { answers }).questions, []);
+  } finally {
+    s.cleanup();
+  }
+});
+
+test('a reused posting-country answer leaves no match waiting for a confirmation', async () => {
+  const s = await imported('Austin, TX', { profile: noUsAnswers([[SPONSOR[2], 'No'], [`${SPONSOR[2]} [US posting]`, 'No']]), labels: [SPONSOR[6]] });
+  try {
+    assert.equal(await s.answer('#q0', 'No', `saved:questions.${bank.normalize(SPONSOR[2])}`), 0, s.lines.join('\n'));
+    assert.deepEqual(Object.keys(readMatches(s.dataDir).pending ?? {}), []);
+  } finally {
+    s.cleanup();
+  }
+});
+
+test('the page script and the gate read a posting-country field as the US question it was answered from', async () => {
+  const options = ['Yes, I am authorized to work', 'No'];
+  const field = { ...radio(COUNTRY[0], { options, type: 'select' }), key: 'work_authorization_posting_country', value: 'Yes' };
+  assert.equal(kept({ ...field, kind: 'select' }, { kind: 'select', text: options[0], value: '1' }), true);
+  assert.equal(kept({ ...field, kind: 'combobox', options: undefined }, { kind: 'combobox', text: 'Yes, but I will require sponsorship' }), false);
+  const scriptOf = async (f) => {
+    const s = sessionRoot({ plan: (dir) => ({ ...PLAN(dir), fields: [f], location: 'Austin, TX' }) });
+    try {
+      assert.equal(await s.run(['page-script', BATCH, '1']), 0);
+      return s.lines.join('\n');
+    } finally {
+      s.cleanup();
+    }
+  };
+  assert.equal(await scriptOf(field), await scriptOf({ ...field, key: 'work_authorization' }));
+});
+
+// A root fill-plan can build a package in with stubs for the model, the render and the letter.
+const POSTING = 'Example Robotics hires a Software Engineering Intern. Requirements: Python, SQL and testing for robot tools.';
+function planRoot() {
+  const root = mkdtempSync(join(tmpdir(), 'pack-posting-plan-'));
+  const dataDir = join(root, 'data');
+  for (const dir of [dataDir, join(root, 'config')]) mkdirSync(dir, { recursive: true });
+  writeFileSync(join(root, 'config', 'student.yml'), 'timezone: America/Chicago\nonboarding:\n  complete: true\n');
+  writeFileSync(join(root, 'config', 'profile.yml'), 'candidate:\n  full_name: "Jordan Testwell"\n  email: "jordan.testwell@example.com"\napplication_answers:\n  work_authorization: "Yes"\n  requires_sponsorship: false\n');
+  writeFileSync(join(root, 'cv.md'), '# Jordan Testwell\n\njordan.testwell@example.com\n\n## Experience\n- Software Intern, Example Robotics: built a Python tool\n\n## Skills\nPython, SQL\n');
+  const deps = {
+    fieldsFor: () => [{ id: 'resume', name: 'resume', label: 'Resume/CV', type: 'file', required: true, selector: '#resume' }, radio(COUNTRY[0]), radio(SPONSOR[2]), radio(US_AUTH[0])],
+    fetchJob: () => POSTING,
+    headless: async (opts) => ({ text: opts.step === 'tailor-resume' ? echoReply(opts.prompt) : opts.step === 'review' ? 'VERDICT: CLEAN' : '', usage: null, model: 'sonnet' }),
+    buildResume: async (o) => {
+      mkdirSync(o.outDir, { recursive: true });
+      writeFileSync(join(o.outDir, 'resume.html'), '<html><body>Jordan Testwell</body></html>');
+      writeFileSync(join(o.outDir, 'resume.pdf'), '%PDF-1.4\n%%EOF\n');
+      return { code: 0, html: join(o.outDir, 'resume.html'), pdf: join(o.outDir, 'resume.pdf') };
+    },
+    atsCheck: async () => ({ ok: true, problems: [] }),
+  };
+  return { root, dataDir, paths: { root, dataDir, packRoot: PACK_ROOT }, deps, cleanup: () => rmSync(root, { recursive: true, force: true }) };
+}
+
+test('every plan carries the posting location, --again keeps it, and a row with none is asked', async () => {
+  for (const [location, want] of [['Toronto, ON', [null, null, 'Yes']], ['New York, NY', ['Yes', 'No', 'Yes']], [undefined, [null, null, 'Yes']]]) {
+    const r = planRoot();
+    try {
+      const row = { url: 'https://boards.greenhouse.io/examplerobotics/jobs/7312', company: 'Example Robotics', title: 'Software Engineering Intern', score: 41, triage: 3.8, track: 'intern', ...(location ? { location } : {}) };
+      const said = [];
+      const res = await fillPlans({ paths: r.paths, rows: [row], today: '2026-12-14', deps: r.deps, say: (l) => said.push(l) });
+      assert.equal(res.ids.length, 1, said.join('\n'));
+      const read = () => JSON.parse(readFileSync(join(r.dataDir, 'fill-plans', res.ids[0], '1.json'), 'utf8'));
+      const values = () => [COUNTRY[0], SPONSOR[2], US_AUTH[0]].map((l) => read().fields.find((f) => f.label === l).value ?? null);
+      assert.equal(read().location, location ?? '');
+      assert.deepEqual(values(), want, String(location));
+      const target = againTarget(r.dataDir, read().resume);
+      assert.equal(target.row.location, location ?? '');
+      const again = await fillPlans({ paths: r.paths, rows: [target.row], limit: 1, into: target, today: '2026-12-14', deps: r.deps, say: (l) => said.push(l) });
+      assert.ok(again.replaced, said.join('\n'));
+      assert.equal(read().location, location ?? '');
+      assert.deepEqual(values(), want, `--again ${location}`);
+      assert.ok(existsSync(read().resume));
+    } finally {
+      r.cleanup();
+    }
+  }
+});
+
+test('an Easy Apply plan answers each step from the card location', async () => {
+  const card = { url: 'https://www.linkedin.com/jobs/view/4801', company: 'Example Robotics', title: 'Software Engineer', score: 4 };
+  for (const [location, want] of [['New York, NY', 'No'], ['Toronto, ON', undefined], [undefined, undefined]]) {
+    const s = sessionRoot({ plan: () => ({ ...easyApplyPlan({ ...card, location }, { base: null, item: 1 }), batchId: BATCH }), profile: withAnswers([]) });
+    try {
+      const file = join(s.root, 'read.json');
+      writeFileSync(file, JSON.stringify({ url: card.url, form: '.jobs-easy-apply-modal', submit: null, fields: [{ selector: '#s', label: SPONSOR[0], type: 'radio', required: true, options: ['Yes', 'No'] }] }));
+      assert.equal(await s.run(['import-read', '--read', file, '--batch-id', BATCH, '--item', '1', '--page', '1']), 0, s.lines.join('\n'));
+      assert.equal(s.read().fields.find((f) => f.label === SPONSOR[0]).value, want, String(location));
+    } finally {
+      s.cleanup();
+    }
+  }
+});

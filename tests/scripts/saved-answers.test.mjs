@@ -90,8 +90,8 @@ test('P2: page-script reads a conditional authorization as no Yes', async () => 
 });
 
 const profileOf = (lines) => ['candidate:', '  full_name: "Jordan Testwell"', '  phone: "555-0100"', 'application_answers:', ...lines.map((l) => `  ${l}`), ''].join('\n');
-async function record(field, profile, value, source) {
-  const r = sessionRoot({ plan: (dir) => ({ ...PLAN(dir), fields: [{ selector: '#a', required: true, ...field }], unknown: [field.label] }), profile: profileOf(profile) });
+async function record(field, profile, value, source, location) {
+  const r = sessionRoot({ plan: (dir) => ({ ...PLAN(dir), location, fields: [{ selector: '#a', required: true, ...field }], unknown: [field.label] }), profile: profileOf(profile) });
   try {
     const file = join(r.root, 'answer.json');
     writeFileSync(file, JSON.stringify({ field: '#a', value }));
@@ -110,7 +110,7 @@ test('answer: a saved authorization backs only what it plainly says, with and wi
     assert.equal(await record(field, ['work_authorization: "Authorized only with CPT"'], 'Yes', from), 3);
     assert.equal(await record(field, ['questions:', `  "are you legally authorized to work in the us": "${P1}"`], 'No', 'saved:questions.are you legally authorized to work in the us'), 3);
   }
-  assert.equal(await record({ label: 'Will you need us to sponsor a visa?', type: 'combobox', options: YES_NO }, ['work_authorization: "US citizen"'], 'Yes', from), 3, 'another question is never answered Yes from it');
+  assert.equal(await record({ label: 'Will you need us to sponsor a visa?', type: 'combobox', options: YES_NO }, ['work_authorization: "US citizen"'], 'Yes', from, 'Austin, TX'), 3, 'another question is never answered Yes from it');
 });
 
 // Worded answers whose first word reads as a yes or no the rest takes back, or that state no authorization at all.
@@ -318,13 +318,14 @@ test('a work authorization question with no key is read the same way, in the pla
 // A confirmed rewording and learn --url both key the next form's field to the saved question (questions.<question>).
 test('a learned question key is read as the legal question it asks, from confirm or learn to the next form, the gate and the answer check', async () => {
   const usQuestion = normalize(AUTH);
-  const NEED = 'Will you need us to sponsor you for a visa?';
+  const NEED = 'Will you need us to sponsor you for a visa in the United States?';
+  const US_SPONSOR = 'Will you require sponsorship to work in the US?';
   const learned = (label, question, value) => resolveOne({ label, key: `questions.${normalize(question)}`, options: YES_NO }, exactly(question, value));
   assert.equal(learned(RIGHT, AUTH, P1).value, 'Yes');
   assert.equal(learned(RIGHT, RIGHT, P1).value, 'Yes');
   for (const v of ['I am on OPT', 'I have an H-1B']) assert.deepEqual(learned(RIGHT, AUTH, v), ask, v);
-  assert.equal(learned(NEED, SPONSOR, 'No').value, 'No');
-  assert.deepEqual(learned(NEED, SPONSOR, 'No, but will need H-1B later'), ask);
+  assert.equal(learned(NEED, US_SPONSOR, 'No').value, 'No');
+  assert.deepEqual(learned(NEED, US_SPONSOR, 'No, but will need H-1B later'), ask);
   for (const label of TURNED) assert.deepEqual(learned(label, AUTH, 'Yes'), ask, label);
   assert.deepEqual(learned('Is your US work status unrestricted?', AUTH, 'Yes'), ask, 'a label the code does not know');
   assert.deepEqual(learned('Will you maintain US employment authorization?', 'Do you require sponsorship?', 'No'), ask, 'a label with no known question takes only its own saved answer');
@@ -375,16 +376,18 @@ test('answer: the saved authorization and sponsorship back only their own plain 
   }
   assert.equal(await record({ label: RIGHT, type: 'select', options: YES_NO }, profile, 'Yes', 'saved:work_authorization'), 0);
   assert.equal(await record({ label: RIGHT, type: 'combobox' }, [`work_authorization: "${P1}"`], 'No', 'saved:work_authorization'), 3);
-  assert.equal(await record({ label: SPONSOR, type: 'select', options: YES_NO }, profile, 'No', 'saved:requires_sponsorship'), 3);
-  assert.equal(await record({ label: SPONSOR, type: 'select', options: YES_NO }, ['requires_sponsorship: false'], 'No', 'saved:requires_sponsorship'), 0);
+  // SPONSOR names no country, so the posting is a US one here.
+  assert.equal(await record({ label: SPONSOR, type: 'select', options: YES_NO }, profile, 'No', 'saved:requires_sponsorship', 'Austin, TX'), 3);
+  assert.equal(await record({ label: SPONSOR, type: 'select', options: YES_NO }, ['requires_sponsorship: false'], 'No', 'saved:requires_sponsorship', 'Austin, TX'), 0);
 });
 
 test('sponsorship fills from a plain yes or no or "no sponsorship needed"; a condition is asked', () => {
-  const says = (saved, options = YES_NO) => resolveOne({ label: SPONSOR, options }, { requires_sponsorship: saved });
+  const us = { postingLocation: 'Austin, TX' };
+  const says = (saved, options = YES_NO) => resolveOne({ label: SPONSOR, options }, { requires_sponsorship: saved }, us);
   for (const v of [false, 'No', 'No sponsorship needed', 'I do not require sponsorship', 'No, I will not require sponsorship']) assert.equal(says(v).value, 'No', String(v));
   for (const v of [true, 'Yes']) assert.equal(says(v).value, 'Yes', String(v));
   for (const v of ['No, but will need H-1B later', 'No, not until 2029', 'No for now', 'Not now', 'No?', 'Maybe', 'US citizen']) assert.deepEqual(says(v), ask, v);
-  for (const type of ['text', 'combobox']) assert.deepEqual(resolveOne({ label: SPONSOR, type }, { requires_sponsorship: 'No, but will need H-1B later' }), ask, type);
+  for (const type of ['text', 'combobox']) assert.deepEqual(resolveOne({ label: SPONSOR, type }, { requires_sponsorship: 'No, but will need H-1B later' }, us), ask, type);
   assert.equal(says('No, but will need H-1B later', ['No, but will need H-1B later', 'No']).value, 'No, but will need H-1B later');
   assert.equal(says(false, ['Yes, I will require sponsorship', 'No, I do not require sponsorship']).value, 'No, I do not require sponsorship');
   assert.deepEqual(says(false, ['No, but I will in the future', 'Yes']), ask);

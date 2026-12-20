@@ -79,7 +79,7 @@ test('round5 draft: a REVISE naming one draft keeps the clean draft and holds on
 // ---- item 3: ATS coverage and the yes/no option match ----
 test('round5 ATS maps: stock address, education, source, authorization and sponsorship fields get a key', () => {
   const key = (field, url = GH) => mapField(field, { ats: mapForm([], { url }).ats }).key;
-  const labels = { 'Address Line 1': 'address_line1', 'Address Line 2': 'address_line2', City: 'city', State: 'state', 'Zip Code': 'postal_code', 'Postal Code': 'postal_code', School: 'school', Degree: 'degree', 'Field of Study': 'major', Discipline: 'major', 'Expected Graduation Date': 'grad_date', 'How did you hear about this position?': 'how_did_you_hear', 'Are you legally authorized to work in the US?': 'work_authorization', 'Will you require visa sponsorship?': 'requires_sponsorship' };
+  const labels = { 'Address Line 1': 'address_line1', 'Address Line 2': 'address_line2', City: 'city', State: 'state', 'Zip Code': 'postal_code', 'Postal Code': 'postal_code', School: 'school', Degree: 'degree', 'Field of Study': 'major', Discipline: 'major', 'Expected Graduation Date': 'grad_date', 'How did you hear about this position?': 'how_did_you_hear', 'Are you legally authorized to work in the US?': 'work_authorization', 'Will you require visa sponsorship?': 'requires_sponsorship_posting_country' };
   for (const [label, want] of Object.entries(labels)) assert.equal(key({ label, type: 'text' }), want, label);
   const wd = 'https://acme.wd5.myworkdayjobs.com/en-US/careers/job/1';
   assert.equal(key({ label: 'City', automation: 'formField-addressSection_city' }, wd), 'city');

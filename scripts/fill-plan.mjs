@@ -28,7 +28,8 @@ import { basename, dirname, join, resolve } from 'node:path';
 import * as yaml from 'js-yaml';
 import { UsageError, isMain, parseArgs, runCli } from '../lib/args.mjs';
 import { atsTextProblems, htmlSections } from '../lib/ats-text.mjs';
-import { COVER_TEXT_KEY, EDUCATION_KEY, EMPTY_READ_TRIES, FIELDS_DIR, PROFILE_FIELD_KEYS, SALARY_KEY, SEASON_KEY, SENSITIVE_KEY, SPONSORSHIP_KEY, atsOf, completedEducation, exactOption, formGaveUp, learnedQuestion, legalExtras, legalQuestion, legalYesNo, mapField, mapForm, pickEducation, pickLegal, pickSeason, readFormDoc, sameLegalQuestion } from '../lib/ats-fields.mjs';
+import { COVER_TEXT_KEY, EDUCATION_KEY, EMPTY_READ_TRIES, FIELDS_DIR, PROFILE_FIELD_KEYS, SALARY_KEY, SEASON_KEY, SENSITIVE_KEY, SPONSORSHIP_KEY, asksPostingCountry, atsOf, completedEducation, exactOption, formGaveUp, isPostingCountryEntry, isPostingCountryQuestion, learnedQuestion, legalExtras, legalQuestion, legalYesNo, mapField, mapForm, pickEducation, pickLegal, pickSeason, readFormDoc, sameLegalQuestion, savedPostingAnswer, usKeyOf } from '../lib/ats-fields.mjs';
+import { usOnlyLocation } from '../lib/jd-rules.mjs';
 import { loadOrSync } from '../lib/bank-store.mjs';
 import { listBatches, readBatch, writeBatches, updateBatch } from '../lib/batch-file.mjs';
 import { createClock } from '../lib/clock.mjs';
@@ -182,6 +183,9 @@ export function fieldSelector(field) {
 // A sensitive field (SSN, card, bank) gets no value and is listed in blocked: the student fills it, it is never asked
 // as an unknown question, so its answer never reaches the answer bank. A protected question with no EEO key (Citizenship
 // Status) fills only from an exact saved answer (lib/shared/protected-answer.mjs), never from a rule or a reworded match.
+// ctx.postingLocation is the posting's location (plan.location): a work authorization or sponsorship question about the
+// posting's country (lib/ats-fields.mjs asksPostingCountry) takes the saved US answer, or an answer saved for a US-only
+// posting, only when that location names US places alone; anywhere else, or with no location, it is asked.
 // ctx.rules, ctx.referral ({ name } or null) and ctx.cvNamesCompany feed the rules; ctx.handling (readHandling) the
 // per-application handling, after the rules.
 export function resolveFields(form, ctx) {
@@ -189,6 +193,7 @@ export function resolveFields(form, ctx) {
   const unknown = [];
   const blocked = [];
   const notes = [];
+  const usOnly = usOnlyLocation(ctx.postingLocation);
   const fields = (form.fields ?? []).map((raw) => {
     const mapped = 'key' in raw ? raw : { ...raw, ...mapField(raw, { ats }) };
     const selector = fieldSelector(mapped);
@@ -202,22 +207,27 @@ export function resolveFields(form, ctx) {
     const eeo = String(f.key ?? '').startsWith('eeo.') ? f.key : null;
     const guarded = !f.key && isProtectedQuestion(f.label);
     const legal = eeo || guarded ? null : legalQuestion(f);
+    const posting = !eeo && asksPostingCountry(f);
+    const abroad = posting && !usOnly;
+    const key = usKeyOf(f.key);
+    if (abroad) notes.push(`"${f.label}" asks about the posting's country, and the posting location ${JSON.stringify(String(ctx.postingLocation ?? ''))} is not US only; asked`);
     let source;
     let value;
     let reusedFrom;
     let keyed = false;
-    if (guarded) {
+    if (guarded && !posting) {
       const saved = savedProtectedAnswer(f.label, ctx.answers, { eeo: null });
       value = saved?.value;
       if (saved) source = `saved ${saved.key}`;
       else notes.push(`"${f.label}" is a protected question with no exact saved answer; you answer it on this form`);
-    } else {
+    } else if (!guarded && !abroad) {
       // The saved US authorization and sponsorship never answer a question turned round or about another country, and a
       // learned question answers a legal one only when both ask the same thing.
       const learned = learnedQuestion(f.key);
       const answersIt = !legal || (learned === null ? !legalExtras(legal, f.label) : sameLegalQuestion(legal, learned, f.label));
-      const mappedValue = f.key && answersIt ? answerFor(f.key, ctx, f) : undefined;
+      const mappedValue = key && answersIt ? answerFor(key, ctx, f) : undefined;
       keyed = mappedValue !== undefined;
+      if (posting && keyed) source = `saved ${key} (US-only posting)`;
       // A keyed field with no answer under its key (an address, education, sponsorship or how-did-you-hear field) still
       // takes a saved question with its wording; an EEO or salary field never does.
       const found = mappedValue !== undefined || eeo || f.key === SALARY_KEY ? null : matchQuestionHit(ctx.answers, f.label, f);
@@ -240,7 +250,11 @@ export function resolveFields(form, ctx) {
         if (value !== undefined) source = 'posted';
       }
     }
-    if (value === undefined && !guarded && f.label) {
+    if (value === undefined && posting) {
+      value = savedPostingAnswer(ctx.answers, f.label, ctx.postingLocation);
+      if (value !== undefined) source = 'saved answer (US-only posting)';
+    }
+    if (value === undefined && !guarded && !abroad && f.label) {
       const rule = ruleAnswer(f, ctx.rules ?? {}, { referral: ctx.referral ?? null, cvNamesCompany: Boolean(ctx.cvNamesCompany), eeo, company: ctx.company ?? '' });
       if (rule?.unknown) notes.push(`rule ${rule.category} did not answer "${f.label}": ${rule.reason}`);
       else if (rule) {
@@ -257,7 +271,7 @@ export function resolveFields(form, ctx) {
     // saved exact answer or canonical key always wins): a fixed answer they stated fills it, an instruction or "ask"
     // goes to the session as a note and is never filled by code. Salary handling waits for a posting with no pay range
     // and a profile with no compensation target.
-    if (value === undefined && !guarded && f.label) {
+    if (value === undefined && !guarded && !abroad && f.label) {
       const comp = ctx.comp ?? {};
       const handled = handlingAnswer(f, ctx.handling ?? {}, { posted: ctx.posted ?? null, compTarget: [comp.target_range, comp.target, comp.minimum].some((v) => String(v ?? '').trim()) });
       if (handled?.ask) notes.push(`handling ${handled.category} for "${f.label}": ask the student on this form`);
@@ -277,7 +291,9 @@ export function resolveFields(form, ctx) {
     if (value !== undefined && legal && !(Array.isArray(f.options) && f.options.length)) {
       const said = legalYesNo(legal, value, f.label);
       if (String(f.type ?? '').toLowerCase() === 'checkbox') value = said ?? undefined;
-      else if (keyed && f.key === SPONSORSHIP_KEY && said === null) value = undefined;
+      else if (keyed && key === SPONSORSHIP_KEY && said === null) value = undefined;
+      // A worded US answer ("F-1 OPT, authorized until 2028") is no text for a question about a country it may not name.
+      else if (keyed && posting) value = said ?? undefined;
       if (value === undefined) notes.push(`saved answer for "${f.label}" is no plain yes or no; asked instead`);
     }
     // A dropdown (a select or a combobox with read options) takes only an option the form offers, and a text never runs
@@ -922,7 +938,8 @@ async function coverFor({ row, jobText, ctx, agent, writing = null }) {
 // question (sized from the limit the page states), the trap questions (flagged for the student, never answered), and
 // the unanswered short questions the call may
 // match to a saved answer worded differently. EEO, demographic, health, accommodation and sensitive questions never reach
-// the call: questionKind makes them traps, and a protected saved question is never offered as a match target.
+// the call: questionKind makes them traps, and a protected saved question is never offered as a match target. Neither
+// does a question about the posting's country, whose answer is never matched by wording.
 export function formNeeds(fields, { answers = {}, jobText = '' } = {}) {
   const coverField = fields.find((f) => !f.slot && f.value === undefined && (f.key === COVER_TEXT_KEY || questionKind(f) === 'cover'));
   const coverSlot = fields.some((f) => f.slot === 'cover');
@@ -938,9 +955,9 @@ export function formNeeds(fields, { answers = {}, jobText = '' } = {}) {
     const kind = questionKind(f);
     if (kind === 'trap') traps.push(f.label);
     else if (kind === 'why-us' || kind === 'open') questions.push({ id: `q${questions.length + 1}`, label: f.label, kind, shape: answerShape(readLimit(f)), selector: f.selector });
-    else if (!kind && !f.key && !isProtectedQuestion(f.label)) unmatched.push({ id: `u${unmatched.length + 1}`, label: f.label });
+    else if (!kind && !f.key && !isProtectedQuestion(f.label) && !isPostingCountryQuestion(f.label)) unmatched.push({ id: `u${unmatched.length + 1}`, label: f.label });
   }
-  const savedKeys = Object.keys(answers?.questions && typeof answers.questions === 'object' ? answers.questions : {}).filter((k) => !isProtectedQuestion(k));
+  const savedKeys = Object.keys(answers?.questions && typeof answers.questions === 'object' ? answers.questions : {}).filter((k) => !isProtectedQuestion(k) && !isPostingCountryEntry(k));
   const saved = savedKeys.map((k, i) => ({ id: `s${i + 1}`, label: k }));
   // noTie is always empty: a why-us draft is written with or without a personal tie on file (the tie is optional).
   // A cover slot is required when its text box or any cover file field is: a letter that fails for an optional slot is
@@ -1116,7 +1133,7 @@ export async function answerContext({ paths, plan }) {
   const cv = existsSync(cvFile) ? readFileSync(cvFile, 'utf8') : '';
   const answers = readProfileAnswers(paths.root) ?? {};
   const rules = { rules: readRules(answers), handling: readHandling(answers), referral: referralFor(paths.dataDir, plan.company, config), cvNamesCompany: namesCompany(cv, plan.company), company: plan.company ?? '' };
-  const ctx = { answers, candidate: profile.candidate ?? {}, location: profile.location ?? null, comp: { ...(profile.compensation ?? {}), ...(config.compensation ?? {}) }, intern: internOf(plan.track, plan.role), posted: postedRange(loadJd(paths.dataDir, plan.url)), ...rules };
+  const ctx = { answers, candidate: profile.candidate ?? {}, location: profile.location ?? null, comp: { ...(profile.compensation ?? {}), ...(config.compensation ?? {}) }, intern: internOf(plan.track, plan.role), posted: postedRange(loadJd(paths.dataDir, plan.url)), postingLocation: plan.location, ...rules };
   return { config, learnedOn: isOn('T3', { overrides: readOverrides(paths.root) }), ctx };
 }
 
@@ -1154,7 +1171,7 @@ export async function planRow(row, ctx) {
   // the form route, never the posting link alone.
   const tab = { url: formUrlOf(ctx.form?.url ?? row.url) };
   const rules = { rules: readRules(answers), handling: readHandling(answers), referral: referralFor(dataDir, row.company, ctx.config), cvNamesCompany: namesCompany(cv, row.company), company: row.company ?? '' };
-  const resolved = resolveFields({ url: row.url, fields: form.fields }, { answers, candidate, location: ctx.location ?? null, comp: ctx.comp ?? {}, intern: internOf(row.track, role), posted: postedRange(cleaned), ...rules });
+  const resolved = resolveFields({ url: row.url, fields: form.fields }, { answers, candidate, location: ctx.location ?? null, comp: ctx.comp ?? {}, intern: internOf(row.track, role), posted: postedRange(cleaned), postingLocation: row.location, ...rules });
   const { blocked } = resolved;
   let { fields, unknown } = resolved;
   const outDir = ctx.outDir ?? join(dataDir, 'fill-plans', ctx.batchId ? `${ctx.batchId}-work` : `${today}-work`, String(ctx.item ?? 1));
@@ -1330,6 +1347,8 @@ export async function planRow(row, ctx) {
     batchId: ctx.batchId ?? null, item: ctx.item ?? null, url: row.url, link: row.url, tab, company: row.company, role, score: fit, ...(row.triage !== undefined ? { rank: row.score } : {}), track: row.track,
     // The apply lane the ranked list gave the row (fast24: the LinkedIn last-24-hours fast lane), for the batch tag and the tracker note.
     ...(row.lane === 'fast24' ? { lane: 'fast24' } : {}),
+    // Decides whether a question about the posting's country takes the US answer; import-read and --again read it back.
+    location: row.location ?? '',
     fields: check.plan.fields, ...formRead, unknown, blocked, uploads, consents, cover: pkg.cover, ...(letterText ? { letter: letterText } : {}), resume: pkg.resume ?? resume.path, ...(resume.html ? { resumeHtml: resume.html } : {}), resumeText: resume.text, resumeChecks: resume.checks, tailoring: resume.tailoring, jd,
     drafted, traps, notes, talk, package: pkg.manifest, ...(pkg.full ? { full: pkg.full } : {}), ...(base?.shownNow ? { baseLetter: { path: base.path, text: base.text } } : {}), ...(needsAccount(row.url) ? { account: true } : {}),
     writingCalls: counter.calls + (cover.calls ?? 0),
@@ -1682,7 +1701,7 @@ export function againTarget(dataDir, file) {
     const state = itemState(dataDir, batch, id, k + 1);
     if (state) throw new UsageError(`--again: item ${k + 1} of ${id} is ${state}, so it is not prepared again; a new package now would not be the one ${state === 'already submitted' ? 'that was sent' : 'the batch shows'}`);
     const old = it.plan && existsSync(it.plan) ? JSON.parse(readFileSync(it.plan, 'utf8')) : {};
-    return { batchId: id, item: k + 1, row: { url, company: it.company, role: it.role, title: it.role, score: old.score ?? it.score } };
+    return { batchId: id, item: k + 1, row: { url, company: it.company, role: it.role, title: it.role, score: old.score ?? it.score, ...(typeof old.location === 'string' ? { location: old.location } : {}) } };
   }
   throw new UsageError(`--again: no apply batch item links ${url}`);
 }
