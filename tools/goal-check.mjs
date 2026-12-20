@@ -409,17 +409,18 @@ async function main() {
   const { flags } = parseArgs(process.argv.slice(2), { common: false, flags: { upstream: 'string', scratch: 'string', feeds: 'string', today: 'date', report: 'string' } });
   const { up, scr, feeds } = checkArgs(flags);
   const today = flags.today ?? '2026-10-29';
-  mkdirSync(scr, { recursive: true });
-  // Child scripts compare their real path with argv[1], so the working copies live under the resolved directory.
-  const work = realpathSync(scr);
   // spawnSync blocks until a child ends, so a signal removes the copy as soon as control returns.
   const remove = () => rmSync(scr, { recursive: true, force: true });
   const onSignal = (code) => () => {
     remove();
     process.exit(code);
   };
+  // Before the folder exists: a signal between its creation and the handlers would leave it behind.
   process.on('SIGINT', onSignal(130));
   process.on('SIGTERM', onSignal(143));
+  mkdirSync(scr, { recursive: true });
+  // Child scripts compare their real path with argv[1], so the working copies live under the resolved directory.
+  const work = realpathSync(scr);
   let text;
   let allMet = false;
   try {
