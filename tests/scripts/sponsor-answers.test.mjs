@@ -402,3 +402,20 @@ test('shared check: the same rule with no caller in front of it, and a caller th
   assert.equal(ask('Visa status', 'location.visa_status', 'profile:location.visa_status', 'No sponsorship needed', 'No sponsorship needed', known, 'text', null), true);
   assert.equal(ask('Visa status', 'location.visa_status', 'profile:location.visa_status', 'No sponsorship needed', 'No', known, 'text', null), false);
 });
+
+test('answer: a saved key that names a limit answers only a question with that limit', async () => {
+  const profile = withQuestions({ x: 'y' }, '  gpa_above_3: "Yes"\n');
+  for (const [label, code] of [['Is your GPA above 3?', 0], ['Is your GPA above 3.0?', 0], ['Is your GPA 3.5 or above?', 3], ['GPA 3.5 and above', 3], ['Is your GPA below 3?', 3]]) {
+    const r = await answer({ label, kind: 'radio', options: ['Yes', 'No'], value: 'Yes', source: 'saved:gpa_above_3', profile });
+    assert.equal(r.code, code, `${label}: ${r.said}`);
+  }
+});
+
+test('answer: the countries the student can work in take only the answer saved for that question', async () => {
+  const [label, value] = ['Which countries can you work in?', 'No restrictions at all'];
+  const profile = withQuestions({ 'which places do you prefer': value, 'which countries can you work in': value });
+  for (const [source, code] of [['saved:questions.which places do you prefer', 3], ['saved:questions.which countries can you work in', 0]]) {
+    const r = await answer({ label, kind: 'text', value, source, profile });
+    assert.equal(r.code, code, `${source}: ${r.said}`);
+  }
+});

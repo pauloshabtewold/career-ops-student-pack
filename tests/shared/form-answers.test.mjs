@@ -10,7 +10,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  addMatches, readMatches, resolveMatch, RESUME_MAX_BYTES, cleanLabel, consistencyProblems, isProtectedQuestion, matchId, proposeMatches, takeMatch, eeoKey, isSalaryQuestion, needsAccount, pickOption, questionKind, readLimit, resumeFileName, salaryAnswer, sizeLimitBytes, postedRange,
+  addMatches, findSavedByCanonical, groupKeyOf, readMatches, resolveMatch, RESUME_MAX_BYTES, cleanLabel, consistencyProblems, isProtectedQuestion, matchId, proposeMatches, takeMatch, eeoKey, isSalaryQuestion, needsAccount, pickOption, questionKind, readLimit, resumeFileName, salaryAnswer, sizeLimitBytes, postedRange,
 } from '../../lib/shared/form-answers.mjs';
 
 const EEO = [
@@ -367,4 +367,14 @@ test('pickOption takes a longer or shorter option only when it names the same th
     ['Virginia', 'West Virginia'], ['Guinea', 'Papua New Guinea'], ['Georgia', 'Georgia (US)'], ['United States', 'United States Minor Outlying Islands'], ['Computer Science', 'Computer Science and Engineering'], ['LinkedIn', 'Job board (not LinkedIn, Indeed)'], ['US', 'Virgin Islands (US)']]) assert.equal(pick(value, option), null, `${value} -> ${option}`);
   for (const [value, option] of [['Example State University', 'The Example State University'], ["Bachelor's", "Bachelor's Degree"], ['Texas', 'Texas (TX)'], ['TX', 'TX - Texas'], ['Texas (TX)', 'Texas'], ['United States', 'United States of America'], ['United States', 'United States (+1)'], ['+1', 'United States (+1)'],
     ['United States', 'United States (USA)'], ['Example State University', 'Example State University (ESU)'], ['LinkedIn', 'Job board (e.g. LinkedIn, Indeed)']]) assert.equal(pick(value, option), option, `${value} -> ${option}`);
+});
+
+test('a batch answer to a limit or a window covers only that limit and that window', () => {
+  const key = (label) => groupKeyOf({ label, kind: 'radio', offer: 'saved' });
+  for (const [a, b] of [['GPA 3.0 and above', 'GPA 3.5 and above'], ['3.0 GPA minimum', '3.5 GPA minimum'], ['GPA >= 3.0', 'GPA >= 3.5'], ['GPA 3.0 or higher', 'GPA 3.3 or higher'],
+    ['Graduation date (December 2026 - May 2027)', 'Graduation date (May 2026 - December 2027)'], ['Is your expected graduation date between December 2026 and May 2027?', 'Is your expected graduation date between May 2026 and December 2027?']]) assert.notEqual(key(a), key(b), a);
+  assert.equal(key('GPA'), key('What is your GPA?'));
+  const saved = { 'is your expected graduation date between december 2026 and may 2027': 'Yes' };
+  assert.equal(findSavedByCanonical(saved, 'Is your expected graduation date between May 2026 and December 2027?'), null);
+  assert.equal(findSavedByCanonical(saved, 'Is your expected graduation date between December 2026 and May 2027?')?.value, 'Yes');
 });
