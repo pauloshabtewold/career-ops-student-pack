@@ -10,12 +10,15 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import vm from 'node:vm';
 import { compareRead } from '../../scripts/apply-gate.mjs';
 import { assembleParts } from '../../lib/shared/page-capture.mjs';
 import { PAGE_READ_FORM_SCRIPT, formReadFromPage, pageFillScript } from '../../lib/shared/page-read-form.mjs';
 import { Node, parse, runRead } from '../helpers/fake-dom.mjs';
 import { isLast, ticks } from '../helpers/page-parts.mjs';
+import { BATCH, PLAN, PROFILE, URL as FORM_URL, sessionRoot } from '../helpers/session-fill-fixture.mjs';
 
 const read = (page) => JSON.parse(JSON.stringify(runRead(PAGE_READ_FORM_SCRIPT, page)));
 const byLabel = (r, label) => r.fields.find((f) => f.label === label);
@@ -92,7 +95,7 @@ test('a question nested five levels deep is required from its title label', () =
   assert.equal(byLabel(r, 'Can you work on site?')?.required, true, JSON.stringify(r.fields));
 });
 
-test('a fieldset legend marked required by class covers its one choice group, a write-in box included, and never a labelled text field', () => {
+test('a fieldset legend marked required by class covers the fieldset\'s one question, a write-in box included, and never a labelled text field', () => {
   const LEG = `<legend class="${TITLE}">How did you find us?</legend>`;
   const radio = read(page(`<fieldset>${LEG}<span><input type="radio" id="h0" name="hear" value="friend"><label for="h0">Friend</label></span><span><input type="radio" id="h1" name="hear" value="other"><label for="h1">Other</label><input type="text" aria-label="Other, specify"></span></fieldset>`));
   assert.equal(radio.fields.find((f) => f.name === 'hear').required, true, JSON.stringify(radio.fields));
@@ -100,8 +103,8 @@ test('a fieldset legend marked required by class covers its one choice group, a 
   assert.equal(boxes.fields.find((f) => f.name === 'langs').groupRequired, true, JSON.stringify(boxes.fields));
   assert.ok(compareRead({ fields: [] }, { fields: boxes.fields }).empty.includes('Languages'));
   const own = read(page(`<fieldset><legend class="t _required_x">How did you find out?</legend><div><input type="radio" id="g0" name="h"><label for="g0">Friend</label></div><div><input type="radio" id="g1" name="h"><label for="g1">Other</label></div><label for="hx">If other, please specify</label><input type="text" id="hx"></fieldset><div><label for="o">Other q</label><input id="o"></div>`));
-  assert.equal(own.fields.find((f) => f.name === 'h').required, true, JSON.stringify(own.fields));
-  assert.equal(byLabel(own, 'If other, please specify').required, false, 'the write-in keeps its own state');
+  assert.equal(own.fields.find((f) => f.name === 'h').required, false, `a legend over a group and a labelled follow-up field is a section's: ${JSON.stringify(own.fields)}`);
+  assert.equal(byLabel(own, 'If other, please specify').required, false, 'the labelled follow-up keeps its own state');
   assert.equal(byLabel(own, 'Other q').required, false);
   const section = read(page(`<fieldset><legend class="section-title required">About you</legend><div><label for="n9">Nickname</label><input id="n9"></div><div><label for="t9">Town</label><input id="t9"></div></fieldset>`));
   for (const label of ['Nickname', 'Town']) assert.equal(byLabel(section, label).required, false, `${label}: a section legend marks no labelled text field`);
@@ -355,24 +358,28 @@ test('a Remove button beside an input that still shows the file adds no second f
 
 // ---- A radio group keeps one identity whether or not an option is checked.
 
-const GROUP = (checked, title) => page(`<div class="application-form-field-entry">${title ? `<label class="application-form-question-title">${title}</label>` : ''}<div class="_radios">`
-  + ['Mornings', 'Afternoons', 'Either is fine'].map((o, i) => `<span><input type="radio" id="when-${i}" name="when-q1" value="${i}"${checked === i ? ' checked' : ''}><label for="when-${i}">${o}</label></span>`).join('')
-  + '</div></div>');
+// inner: the title sits beside the options in their own block; outer: it sits one level up, outside that block.
+const GROUP = (checked, title, inner = true) => {
+  const head = title ? `<label class="application-form-question-title">${title}</label>` : '';
+  const options = ['Mornings', 'Afternoons', 'Either is fine'].map((o, i) => `<span><input type="radio" id="when-${i}" name="when-q1" value="${i}"${checked === i ? ' checked' : ''}><label for="when-${i}">${o}</label></span>`).join('');
+  return page(`<div class="application-form-field-entry">${inner ? '' : head}<div class="_radios">${inner ? head : ''}${options}</div></div>`);
+};
 
-test('a radio group is read with the same selector and question whether or not an option is checked, so the gate finds the planned option', () => {
-  for (const title of ['Preferred interview time', null]) {
-    const before = read(GROUP(null, title)).fields.find((f) => f.name === 'when-q1');
-    const after = read(GROUP(1, title)).fields.find((f) => f.name === 'when-q1');
-    assert.deepEqual([after.selector, after.label], [before.selector, before.label], `title ${title}`);
-    if (title) assert.equal(before.label, title, 'the question names the group, not an option');
+test('a radio group keeps its selector whether or not an option is checked, is named by the question in its own block, and the gate finds the planned option', () => {
+  for (const [title, inner] of [['Preferred interview time', true], ['Preferred interview time', false], [null, true]]) {
+    const before = read(GROUP(null, title, inner)).fields.find((f) => f.name === 'when-q1');
+    const after = read(GROUP(1, title, inner)).fields.find((f) => f.name === 'when-q1');
+    assert.equal(after.selector, before.selector, `title ${title}, inner ${inner}`);
+    if (title && inner) assert.deepEqual([before.label, after.label], [title, title], 'the question in the options\' own block names the group');
+    else assert.deepEqual([before.label, after.label], ['Mornings', 'Afternoons'], 'with no question in that block the group is named by its option, as before');
     assert.deepEqual([after.checked, after.text], [true, 'Afternoons']);
     const plan = { fields: [{ label: before.label, selector: before.selector, kind: 'radio', value: 'Afternoons' }] };
-    const res = compareRead(plan, { fields: after ? read(GROUP(1, title)).fields : [] });
+    const res = compareRead(plan, { fields: read(GROUP(1, title, inner)).fields });
     assert.deepEqual(res.rows.map((x) => [x.label, x.status]), [[before.label, 'ok']], JSON.stringify(res.rows));
   }
 });
 
-test('a pressed-state button group is named by its first member whatever is pressed', () => {
+test('a pressed-state button group keeps its first member\'s selector and its name whatever is pressed', () => {
   const yesNo = (pressed) => page(`<div class="q"><label class="title">Open to travel?</label><div class="_yn"><button type="button" id="yn-y" aria-pressed="${pressed === 0}">Yes</button><button type="button" id="yn-n" aria-pressed="${pressed === 1}">No</button></div></div>`);
   const before = read(yesNo(null)).fields.find((f) => f.widget);
   const after = read(yesNo(1)).fields.find((f) => f.widget);
@@ -380,11 +387,112 @@ test('a pressed-state button group is named by its first member whatever is pres
 });
 
 test('when the question of a radio group is not protected but the label the read gave it before is, import keeps the protected words', () => {
-  const html = page('<div class="entry"><label class="question-title">Please choose one</label><div>'
+  const html = page('<div class="entry"><div><label class="question-title">Please choose one</label>'
     + ['I am a veteran', 'I am not a veteran'].map((o, i) => `<span><input type="radio" id="s-${i}" name="sq" value="${i}"><label for="s-${i}">${o}</label></span>`).join('') + '</div></div>');
   const f = read(html).fields.find((x) => x.name === 'sq');
+  assert.equal(f.label, 'Please choose one', JSON.stringify(f));
   const planned = formReadFromPage({ host: '127.0.0.1', pathParts: ['fixture', 'form'], fields: [f] }).read.fields[0];
   assert.match(planned.label, /veteran/i, JSON.stringify(planned));
+});
+
+// ---- A choice group never takes a neighbouring field's question.
+
+// Fields whose label holds no answerable control here: hidden or disabled, a rich-text editor, an uploaded file chip, a
+// signature canvas. The first two carry legal questions with saved answers, so taking their label would fill the group.
+const NEIGHBOURS = {
+  'a hidden follow-up select': '<div class="followup" style="display:none"><label for="nb">Will you now or in the future require visa sponsorship?</label><select id="nb"><option value="">Select</option><option>Yes</option><option>No</option></select></div>',
+  'a hidden text field': '<div style="display:none"><label for="nb">Are you legally authorized to work in the United States?</label><input type="text" id="nb"></div>',
+  'a disabled text field': '<div><label for="nb">Are you legally authorized to work in the United States?</label><input type="text" id="nb" disabled></div>',
+  'a rich-text editor': '<div class="col"><label id="nb-l">Why do you want to work here?</label><div contenteditable="true" role="textbox" aria-labelledby="nb-l"></div></div>',
+  'an uploaded file chip': '<div class="file-upload"><div class="label" id="cv-l">Resume/CV *</div><div class="chip"><p>sample_resume.pdf</p><button type="button" aria-label="Remove file"></button></div></div>',
+  'a signature canvas': '<div><label>Signature</label><canvas></canvas></div>',
+};
+// Protected (veteran, EEO) and legal (citizenship, sponsorship) questions shown as plain text, not as a label.
+const ASKED = [['h4', 'Are you a protected veteran?'], ['p', 'Do you identify as Hispanic or Latino?'], ['p', 'Are you a U.S. citizen? *'], ['p', 'Will you require visa sponsorship to work here?']];
+const yesNo = ([tag, q], checked = false) => `<${tag}>${q}</${tag}><input type="radio" id="g0" name="g" value="Yes"><label for="g0">Yes</label><input type="radio" id="g1" name="g" value="No"${checked ? ' checked' : ''}><label for="g1">No</label>`;
+// The neighbour after the options in their block, or in its own block before or after the group's.
+const SPOTS = {
+  'after the options in their block': (nb, r) => `<div class="q">${r}${nb}</div>`,
+  'in the block before': (nb, r) => `<div class="section">${nb}<div class="q">${r}</div></div>`,
+  'in the block after': (nb, r) => `<div class="section"><div class="q">${r}</div>${nb}</div>`,
+};
+const SAVED = PROFILE.replace('  work_authorization: "Yes"\n', '  work_authorization: "Yes"\n  requires_sponsorship: "No"\n');
+const bare = (dir) => ({ ...PLAN(dir), location: 'New York, NY', fields: [], unknown: [], uploads: [], resume: undefined, consents: [] });
+
+test('a radio group beside a hidden, disabled, rich-text, file-chip or canvas field is named by its option, never by that field', () => {
+  for (const [nk, nb] of Object.entries(NEIGHBOURS)) for (const asked of ASKED) for (const [pk, place] of Object.entries(SPOTS)) for (const checked of [false, true]) {
+    const f = read(page(place(nb, yesNo(asked, checked)))).fields.find((x) => x.type === 'radio');
+    assert.deepEqual([f.label, f.selector], ['Yes', '#g0'], `${asked[1]} with ${nk} ${pk}${checked ? ', No checked' : ''}`);
+  }
+});
+
+test('import-read of such a group fills nothing: no saved legal answer lands on a protected or legal question', async () => {
+  for (const [nk, nb] of Object.entries(NEIGHBOURS)) for (const asked of ASKED) for (const [pk, place] of Object.entries(SPOTS)) {
+    const s = sessionRoot({ profile: SAVED, plan: bare });
+    try {
+      const r = read(page(place(nb, yesNo(asked))));
+      delete r.host;
+      delete r.pathParts;
+      const file = join(s.root, 'read.json');
+      writeFileSync(file, JSON.stringify({ ...r, url: FORM_URL }));
+      assert.equal(await s.run(['import-read', '--read', file, '--batch-id', BATCH, '--item', '1']), 0, s.lines.join('\n'));
+      const group = s.read().fields.find((x) => x.selector === '#g0');
+      assert.ok(group, `${asked[1]} with ${nk} ${pk}: ${JSON.stringify(s.read().fields)}`);
+      assert.deepEqual([group.label, group.value ?? null, group.key ?? null], ['Yes', null, null], `${asked[1]} with ${nk} ${pk}`);
+    } finally {
+      s.cleanup();
+    }
+  }
+});
+
+test('a group is named by a shown question before its options in their own block; a hidden or later label there, or a label another field names, is no question', () => {
+  const r = (inner) => read(page(`<div class="entry"><div class="opts">${inner}</div></div>`)).fields.find((x) => x.type === 'radio');
+  const opts = '<span><input type="radio" id="o0" name="o"><label for="o0">Yes</label></span><span><input type="radio" id="o1" name="o"><label for="o1">No</label></span>';
+  assert.equal(r(`<label class="q-title">Are you open to relocation?</label>${opts}`).label, 'Are you open to relocation?');
+  assert.equal(r(`<label class="q-title" style="display:none">Are you open to relocation?</label>${opts}`).label, 'Yes', 'a hidden head');
+  assert.equal(r(`${opts}<label class="q-title">Are you open to relocation?</label>`).label, 'Yes', 'a label after the options');
+  assert.equal(r(`<label class="q-title" for="elsewhere">Are you open to relocation?</label>${opts}`).label, 'Yes', 'a label for another field');
+  assert.equal(r(`<label class="q-title">Are you open to relocation?</label>${opts}<input type="hidden" name="token" value="1">`).label, 'Yes', 'a block that holds another input');
+  const pressed = (on) => read(page(`<div class="q"><div class="_yn"><label class="title">Open to travel?</label><button type="button" aria-pressed="${on === 0}">Yes</button><button type="button" aria-pressed="${on === 1}">No</button></div></div>`)).fields.find((x) => x.widget);
+  assert.deepEqual([pressed(null).label, pressed(1).label], ['Open to travel?', 'Open to travel?'], 'a pressed-state group the same way');
+});
+
+// ---- Required marks: only a required word, never a look-alike token, a note's mark or a section legend.
+
+test('only a class token that is a required word marks a field; look-alike tokens, a mark inside a note and a legend over two questions mark nothing', () => {
+  const field = (cls, id) => entry(`<label class="${cls}" for="${id}">Question ${id}</label><input type="text" id="${id}">`);
+  const marked = { r1: 'q required', r2: 'q is-required', r3: 'q field-required', r4: 'q question_required', r5: 'q _required_ab12' };
+  const plain = { p1: 'q requiredness', p2: 'q required--false', p3: 'q required-false', p4: 'q not-required', p5: 'q optional', p6: 'q required-error', p7: 'q not_required' };
+  const r = read(page(Object.entries({ ...marked, ...plain }).map(([id, cls]) => field(cls, id)).join('')));
+  for (const id of Object.keys(marked)) assert.equal(byLabel(r, `Question ${id}`).required, true, marked[id]);
+  for (const id of Object.keys(plain)) assert.equal(byLabel(r, `Question ${id}`).required, false, plain[id]);
+  const note = read(page(entry('<label for="pet">Pet name</label><input type="text" id="pet"><p class="hint">Fields marked <span class="asterisk">*</span> are required</p>')));
+  assert.equal(byLabel(note, 'Pet name').required, false, 'a star inside a note');
+  const YN = '<div class="_yn"><button type="button" aria-pressed="false">Yes</button><button type="button" aria-pressed="false">No</button></div>';
+  const mixed = read(page(`<fieldset><legend class="required">About you</legend><div><label for="nick">Nickname</label><input type="text" id="nick"></div>${YN}</fieldset>`));
+  assert.deepEqual([byLabel(mixed, 'Nickname').required, mixed.fields.find((f) => f.widget).required], [false, false], JSON.stringify(mixed.fields));
+  const aria = read(page('<fieldset><legend class="required">About you</legend><div><input type="radio" id="w0" name="w"><label for="w0">Day</label><input type="radio" id="w1" name="w"><label for="w1">Night</label></div>'
+    + '<div role="radiogroup" aria-label="Shift length"><div role="radio" aria-checked="false">Short</div><div role="radio" aria-checked="false">Long</div></div></fieldset>'));
+  assert.deepEqual(aria.fields.filter((f) => f.type === 'radio').map((f) => f.required), [false, false], JSON.stringify(aria.fields));
+  const boxes = read(page('<fieldset><legend class="required">About you</legend><div><label>Hobbies</label><label><input type="checkbox" name="hb"> One</label><label><input type="checkbox" name="hb"> Two</label></div>'
+    + '<div class="application-question"><div class="text">Anything else?</div><textarea name="more"></textarea></div></fieldset>'));
+  assert.equal(boxes.fields.find((f) => f.name === 'hb').groupRequired, false, 'a textarea with no name of its own is a second question, not a write-in');
+});
+
+// ---- A chip credited by its label only when that label is one chip's and one planned slot's.
+
+test('a chip is never credited to another slot by a shared label or a partial id', () => {
+  const slot = (label, inner, id) => `<div class="upload"><div class="label" id="${id}">${label}</div>${inner}</div>`;
+  const chip = (file) => `<div class="chip"><p>${file}</p><button type="button" aria-label="Remove file"></button></div>`;
+  const both = read(page(slot('Attach', '', 'upload-label-resume') + slot('Attach', chip('Sample-Resume.pdf'), 'upload-label-cover_letter')));
+  const TWO = { fields: [], uploads: [{ label: 'Attach', selector: '#resume', path: '/tmp/out/Sample-Resume.pdf' }, { label: 'Attach', selector: '#cover_letter', path: '/tmp/out/Sample-Cover.pdf' }] };
+  const rows = compareRead(TWO, { fields: both.fields }).rows.filter((x) => x.label === 'Attach');
+  assert.deepEqual(rows.map((x) => x.status === 'ok'), [false, false], JSON.stringify(rows));
+  const token = read(page(slot('Resume', '', 'resume-label') + slot('Cover', chip('Sample-Resume.pdf'), 'upload-label-cover')));
+  const lone = compareRead({ fields: [], uploads: [{ label: 'Resume', selector: '#upload', path: '/tmp/out/Sample-Resume.pdf' }] }, { fields: token.fields }).rows.find((x) => x.label === 'Resume');
+  assert.notEqual(lone?.status, 'ok', JSON.stringify(lone));
+  const own = read(page(slot('Attach', chip('Sample-Resume.pdf'), 'upload-label-other')));
+  assert.equal(compareRead({ fields: [], uploads: [{ label: 'Attach', selector: '#cv', path: '/tmp/out/Sample-Resume.pdf' }] }, { fields: own.fields }).rows.find((x) => x.label === 'Attach')?.status, 'ok', 'one chip and one slot labelled Attach');
 });
 
 // ---- Read time.
@@ -399,4 +507,24 @@ test('the read of 250 fields and 40 boxes stays under half a second', () => {
   const ms = Number(process.hrtime.bigint() - start) / 1e6;
   assert.equal(r.fields.length, 290);
   assert.ok(ms < 500, `read took ${ms.toFixed(0)} ms`);
+});
+
+test('the read of unmarked fields with boxes or radio groups stays under half a second (best of 3)', () => {
+  const field = (i) => `<div class="field"><label for="t${i}">Question ${i}</label><input type="text" id="t${i}" name="t${i}"></div>`;
+  const boxes = ['a', 'b', 'c', 'd', 'e'].map((p) => `<div class="field"><label>Group ${p}</label>${Array.from({ length: 8 }, (_, i) => `<div><input type="checkbox" id="${p}${i}" name="${p}[]"><label for="${p}${i}">Opt ${i}</label></div>`).join('')}</div>`).join('');
+  const radio = (p) => `<div class="q"><p>Radio ${p}</p><span><input type="radio" id="${p}0" name="${p}"><label for="${p}0">Yes</label></span><span><input type="radio" id="${p}1" name="${p}"><label for="${p}1">No</label></span></div>`;
+  const pages = [
+    [`<div class="all">${Array.from({ length: 250 }, (_, i) => field(i)).join('')}${boxes}</div>`, 290],
+    [`<div class="all">${Array.from({ length: 200 }, (_, i) => field(i)).join('')}${Array.from({ length: 40 }, (_, i) => radio(`r${i}`)).join('')}${boxes}</div>`, 280],
+  ];
+  for (const [body, count] of pages) {
+    const times = [];
+    for (let i = 0; i < 3; i++) {
+      const start = process.hrtime.bigint();
+      const r = runRead(PAGE_READ_FORM_SCRIPT, page(body));
+      times.push(Number(process.hrtime.bigint() - start) / 1e6);
+      assert.equal(r.fields.length, count);
+    }
+    assert.ok(Math.min(...times) < 500, `read took ${Math.min(...times).toFixed(0)} ms`);
+  }
 });
