@@ -172,6 +172,74 @@ test('answer: a saved Yes or No grounds no other ordinary question', async () =>
   }
 });
 
+const withQuestions = (questions, more = '') => `candidate:\n  full_name: "Jordan Testwell"\n  last_name: "N. Kumar"\napplication_answers:\n${more}  questions:\n${Object.entries(questions).map(([q, v]) => `    "${q}": "${v}"\n`).join('')}`;
+
+test('answer: a source naming a question that was never saved holds no answer, so a negated wording never takes the opposite one', async () => {
+  for (const [saved, value, label] of [
+    ['will you require sponsorship to work in the us', 'No', 'Can you work in the US with no sponsorship?'],
+    ['are you authorized to work in the us', 'Yes', 'Are you not authorized to work in the US?'],
+    ['are you not authorized to work in the us', 'No', AUTH],
+    ['are you willing to relocate', 'Yes', 'Are you not willing to relocate?'],
+  ]) for (const [kind, options] of KINDS) {
+    const cited = label.toLowerCase().replace(/\?/g, '');
+    for (const question of [cited, cited.replace('legally ', '').replace('united states', 'us'), saved]) {
+      const r = await answer({ label, kind, options, value, source: `saved:questions.${question}`, profile: withQuestions({ [saved]: value }) });
+      assert.equal(r.code, 3, `${label} | ${question} | ${kind}: ${r.said}`);
+    }
+  }
+});
+
+test('answer --all-items: one answer never reaches a question that is turned round', async () => {
+  const turned = { selector: '#turned', label: 'Can you work in the US with no sponsorship?', type: 'radio', options: ['Yes', 'No'], required: true };
+  const asked = { selector: '#asked', label: 'Will you require sponsorship to work in the US?', type: 'radio', options: ['Yes', 'No'], required: true };
+  const hinted = { ...asked, selector: '#hinted', label: 'Will you require sponsorship to work in the US (yes or no)?' };
+  const s = sessionRoot({ plan: (dir) => ({ ...PLAN(dir), fields: [turned, asked, hinted] }) });
+  try {
+    assert.equal(await s.run(['answer', '--batch-id', BATCH, '--all-items', '--label', asked.label, '--value', 'No', '--source', 'user']), 0, s.lines.join(' | '));
+    assert.deepEqual(s.read().fields.map((f) => f.value), [undefined, 'No', 'No']);
+  } finally {
+    s.cleanup();
+  }
+});
+
+test('answer: saved text that opens like a yes or a no is still text on an ordinary question', async () => {
+  const more = '  availability: "I am available from May 2027"\n  shift_preference: "No preference"\n  residential_address: "12 Example Street"\n  middle_name: "None"\n';
+  const profile = withQuestions({ 'what is your python experience': 'I have 3 years of Python experience', 'tell us about yourself': 'I am a student who likes robots, with two internships' }, more);
+  for (const [label, value, source] of [
+    ['What is your availability?', 'I am available from May 2027', 'saved:availability'],
+    ['Which shift do you prefer?', 'No preference', 'saved:shift_preference'],
+    ['Describe your Python experience', 'I have 3 years of Python experience', 'saved:questions.what is your python experience'],
+    ['Please tell us a bit about yourself', 'I am a student who likes robots, with two internships', 'saved:questions.tell us about yourself'],
+    ['Street Address', '12 Example Street', 'saved:residential_address'],
+    ['Residential address', '12 Example Street', 'saved:residential_address'],
+    ['Family name', 'N. Kumar', 'profile:candidate.last_name'],
+    ['Other names', 'None', 'saved:middle_name'],
+  ]) assert.equal((await answer({ label, kind: 'text', value, source, profile })).code, 0, `${label} | ${source}`);
+});
+
+test('answer: text that still says only yes or no, or speaks of a visa, grounds no question the pack does not know', async () => {
+  for (const saved of ['I am not', 'No, I am not', 'Yes, I will', 'N - not needed', 'Y - needed', 'N/A', 'Nope', 'Needed', 'I will need an H-1B visa', 'No sponsorship needed']) for (const label of ['Can you be employed in the US?', 'Will you need a TN?']) {
+    const r = await answer({ label, kind: 'text', value: saved, source: 'saved:needs_h1b', profile: withQuestions({ x: 'y' }, `  needs_h1b: "${saved}"\n`) });
+    assert.equal(r.code, 3, `${label} | ${saved}: ${r.said}`);
+  }
+});
+
+test('answer: a yes or no still reaches a question worded with a neutral word more, or saved under a short name', async () => {
+  const profile = withQuestions({ 'do you have a driver s license': 'Yes', 'can you lift 50 pounds': 'Yes' }, '  drivers_license: "Yes"\n  security_clearance: "Yes"\n  remote: "Yes"\n  eligible_for_rehire: "Yes"\n  work_country: "United States"\n  relocation_assistance: "Yes"\n  not_willing_to_relocate: "Yes"\n  green_card: "Yes"\n  remote_ok: "Yes"\n  clearance_eligible: "Yes"\n');
+  const radio = { kind: 'radio', options: ['Yes', 'No'], value: 'Yes', profile };
+  for (const [label, source] of [
+    ["Do you have a valid driver's license?", 'saved:drivers_license'], ["Do you have a valid driver's license?", 'saved:questions.do you have a driver s license'],
+    ['Do you have an active security clearance?', 'saved:security_clearance'], ['Are you open to remote work?', 'saved:remote'],
+    ['Can you lift up to 50 pounds?', 'saved:questions.can you lift 50 pounds'], ['Are you eligible for rehire?', 'saved:eligible_for_rehire'],
+  ]) assert.equal((await answer({ ...radio, label, source })).code, 0, `${label} | ${source}`);
+  assert.equal((await answer({ label: 'In which country do you plan to work?', kind: 'select', options: ['United States of America', 'Canada'], value: 'United States of America', source: 'saved:work_country', profile })).code, 0);
+  for (const [label, source, key] of [
+    ['Are you willing to relocate?', 'saved:relocation_assistance'], ['Are you willing to relocate?', 'saved:not_willing_to_relocate'],
+    ['Are you a US citizen?', 'saved:green_card', 'us_citizen'],
+    ['Are you eligible for US employment and able to obtain a clearance?', 'saved:clearance_eligible'], ['Is remote work from the US permitted under your status?', 'saved:remote_ok'],
+  ]) assert.equal((await answer({ ...radio, label, source, key })).code, 3, `${label} | ${source}`);
+});
+
 test('answer: a match the student confirmed (a field keyed to a saved question) still takes that saved question', async () => {
   const r = await answer({ label: 'Forklift ticket held?', key: 'questions.do you have a forklift license', kind: 'radio', options: ['Yes', 'No'], value: 'Yes', source: 'saved:questions.do you have a forklift license', profile: profileOf('Yes', 'No', 'Yes') });
   assert.equal(r.code, 0, r.said);

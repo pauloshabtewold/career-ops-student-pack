@@ -78,7 +78,7 @@ import { runHeadless, usageCapStatus } from '../lib/headless.mjs';
 import { load as loadJd } from '../lib/jd-store.mjs';
 import { cleanJobText } from '../lib/posting-guard.mjs';
 import { isOn, readOverrides } from '../lib/levers.mjs';
-import { ProfileAnswerError, ProfileParseError, isSensitive, learn, learnHandling, learnRule, matchQuestion, mergeProfileAnswers, normalize, readProfileAnswers, valueAt } from '../lib/profile-answers.mjs';
+import { ProfileAnswerError, ProfileParseError, exactQuestion, isSensitive, learn, learnHandling, learnRule, mergeProfileAnswers, normalize, readProfileAnswers, valueAt } from '../lib/profile-answers.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { uploadHookScript, uploadRemoveScript, uploadTag } from '../lib/upload-hook.mjs';
 import { writeAtomic } from '../lib/tsv.mjs';
@@ -448,7 +448,7 @@ function lookupFor({ paths, plan, answers, config }) {
   const handling = readHandling(answers);
   const referral = referralFor(paths.dataDir, plan.company, config ?? {});
   return {
-    saved: (key) => (key.startsWith('questions.') ? matchQuestion(answers, key.slice(10)) : key.startsWith('eeo.') ? valueAt(answers, key) : pathValue(answers, key)),
+    saved: (key) => (key.startsWith('questions.') ? exactQuestion(answers, key.slice(10)) : key.startsWith('eeo.') ? valueAt(answers, key) : pathValue(answers, key)),
     profile: (key) => pathValue(profile, key),
     cvText: cv,
     handlingValue: (field, category) => handlingValueOf(field, handling, category),

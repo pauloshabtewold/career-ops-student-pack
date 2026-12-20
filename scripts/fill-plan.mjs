@@ -46,7 +46,7 @@ import { extractPdfLayout, extractPdfText } from '../lib/pdf-text.mjs';
 import { readResume, staleness } from '../lib/ats-read.mjs';
 import { formatRow, getSection, parsePipeline, sectionRows, serializePipeline } from '../lib/pipeline-md.mjs';
 import { cleanJobText } from '../lib/posting-guard.mjs';
-import { blank, matchQuestion, matchQuestionHit, readProfileAnswers, valueAt } from '../lib/profile-answers.mjs';
+import { blank, exactQuestion, matchQuestion, matchQuestionHit, readProfileAnswers, valueAt } from '../lib/profile-answers.mjs';
 import { runResult } from '../lib/run.mjs';
 import { withTempDir } from '../lib/temp-dir.mjs';
 import { INTERN_TITLE, NEWGRAD_TITLE } from '../lib/title-patterns.mjs';
@@ -135,7 +135,7 @@ export function answerFor(key, { answers, candidate, comp, intern, posted = null
   if (key === SALARY_KEY) return salaryAnswer(comp ?? {}, field, { intern, posted }) ?? undefined;
   // The saved internship term answers only a posting known to be an internship.
   if (key === SEASON_KEY && intern !== true) return undefined;
-  if (key.startsWith('questions.')) return matchQuestion(answers, key.slice(10));
+  if (key.startsWith('questions.')) return exactQuestion(answers, key.slice(10));
   if (key === 'candidate.phone_country_code') return phoneCountryCode({ answers, candidate, location });
   if (key.startsWith('candidate.')) {
     const name = String(candidate.full_name ?? '').trim().split(/\s+/);
