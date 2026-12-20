@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as ats from '../../lib/ats-fields.mjs';
-import { canonicalQuestionKey } from '../../lib/shared/form-answers.mjs';
+import { canonicalQuestionKey, findSavedByCanonical, savedKeyFits } from '../../lib/shared/form-answers.mjs';
 import { checkSessionAnswer } from '../../lib/shared/session-answer.mjs';
 import { BATCH, PLAN, sessionRoot } from '../helpers/session-fill-fixture.mjs';
 
@@ -308,6 +308,38 @@ test('answer: an open question about a region, a country or the student takes th
 test('answer: a citizenship answer reads "United States" and "US" as one country', async () => {
   const r = await answer({ label: 'Are you a citizen of the United States?', kind: 'radio', options: ['Yes', 'No'], value: 'Yes', source: 'saved:us_citizen', profile: profileOf('Yes', 'No', 'Yes') });
   assert.equal(r.code, 0, r.said);
+});
+
+test('answer --all-items: requiring sponsorship, having it and being able to get a permit stay apart, and 18 or over is not under 18', async () => {
+  assert.deepEqual(await answerAll(['Do you require H-1B sponsorship?', 'Do you currently have H-1B sponsorship?', 'Are you currently sponsored for work?', 'Do you currently have sponsorship?'], 'Yes'), ['Yes', undefined, undefined, undefined]);
+  assert.deepEqual(await answerAll(['Can you obtain a work permit for the US?', 'Do you have a work permit for the US?'], 'Yes'), ['Yes', undefined]);
+  assert.deepEqual(await answerAll(['Are you at least 18 years old?', 'Are you 18 or older?', 'Are you under 18 years old?', 'Are you younger than 18 years old?'], 'Yes'), ['Yes', 'Yes', undefined, undefined]);
+});
+
+test('saved questions: a text fact is found whatever note its label carries, and a yes or no only for the same side', () => {
+  const saved = [
+    ['what is your gpa', '3.8'], ['linkedin profile url', 'https://www.linkedin.com/in/example'], ['phone number', '555-0100'], ['school name', 'Example State University'], ['expected graduation date', 'May 2027'],
+    ['are you at least 18 years old', 'Yes'], ['are you subject to a non compete agreement', 'No'], ['do you consent to a background check', 'Yes'], ['are you willing to travel', 'Yes'],
+  ].map(([question, value]) => ({ question, value }));
+  const found = (label) => findSavedByCanonical(saved, label)?.value;
+  for (const [label, value] of [
+    ['What is your GPA (do not round)?', '3.8'], ['Phone number (no dashes)', '555-0100'], ['LinkedIn Profile (not required)', 'https://www.linkedin.com/in/example'], ['School name (do not abbreviate)', 'Example State University'], ['Expected graduation date (not required)', 'May 2027'],
+    ['Are you 18 or older?', 'Yes'], ['Are you under 18 years old?', undefined],
+    ['Are you subject to a non-compete or other agreement that may prevent or limit your employment with us?', 'No'], ['Are you bound by a non-compete or other restrictive covenants?', 'No'], ['Are you free from any non-compete agreement?', undefined],
+    ['Do you understand that you will be required to pass a background check?', 'Yes'], ['Is there anything that would come up on a background check?', undefined],
+  ]) assert.equal(found(label), value, label);
+  for (const [key, label, fits] of [['non_compete', 'Do you have a non-compete that would restrict your work here?', true], ['age_18', 'Are you under 18 years old?', false], ['gpa', 'GPA (not required)', true]]) assert.equal(savedKeyFits(key, label), fits, label);
+});
+
+test('answer: a visa answer in words never answers an open question about where or how the student may work', async () => {
+  for (const saved of ['No, I do not need an H-1B visa', 'I will need an H-1B visa after I graduate']) for (const label of ['Tell us whether you can work in the US', 'Which best describes your ability to work in the United States?', 'What is your status in the United States?', 'Which countries can you work in?']) {
+    const r = await answer({ label, kind: 'text', value: saved, source: 'saved:needs_h1b', profile: withQuestions({ x: 'y' }, `  needs_h1b: "${saved}"\n`) });
+    assert.equal(r.code, 3, `${label} | ${saved}`);
+  }
+  const why = 'I am a careful builder who likes small teams';
+  for (const label of ['Why are you a good fit for this role?', 'How have you shown leadership?']) {
+    assert.equal((await answer({ label, kind: 'text', value: why, source: 'saved:questions.why should we pick you', profile: withQuestions({ 'why should we pick you': why }) })).code, 0, label);
+  }
 });
 
 test('answer: a match the student confirmed (a field keyed to a saved question) still takes that saved question', async () => {
