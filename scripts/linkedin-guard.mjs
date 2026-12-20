@@ -20,6 +20,7 @@ import { loadStudentConfig, writeConfigKey } from '../lib/config.mjs';
 import { ping } from '../lib/outreach-ping.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { readPage, readProbeRecord } from '../lib/read-runner.mjs';
+import { FRAME_CAPTURE_SCRIPT } from '../lib/shared/page-capture.mjs';
 import { readGateOpen } from '../lib/shared/read-runner-core.mjs';
 import { CLEAR_ACTION, GUARD_ACTION, LINKEDIN_RISK_NOTICE, PROBE_ACTION, STOP_STATES, ackGiven, classifyLinkedInPage, guardMode, guardRefusal, guardTransition, pageFromHtml, probeDue } from '../lib/shared/linkedin-guard.mjs';
 
@@ -148,7 +149,7 @@ async function cmdProbe({ paths, config, now, today, deps, say }) {
     return 7;
   }
   await appendAction(logFile(paths), mkRow(paths, now, today, PROBE_ACTION));
-  const res = await (deps.readPage ?? readPage)({ paths, id: 'guard', kind: 'guard', url: FEED_URL, today, say: () => {} });
+  const res = await (deps.readPage ?? readPage)({ paths, id: 'guard', kind: 'guard', url: FEED_URL, today, say: () => {}, script: FRAME_CAPTURE_SCRIPT });
   if (!res?.ok) {
     if (res?.reason === 'sign-in') await pauseForSignIn({ paths, config, url: FEED_URL, now, today, deps });
     say(`linkedin-guard: probe could not read LinkedIn (${res?.reason ?? 'error'})`);

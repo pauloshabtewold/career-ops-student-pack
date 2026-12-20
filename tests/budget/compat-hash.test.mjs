@@ -140,8 +140,11 @@ test('M-002-S21 compat-hash --write rewrites only budgetSha256, keeping key orde
 // The fast-lane review fixes (fast_lane.easy_apply_per_day caps a filler item's check, a hand Easy Apply keeps the random
 // LinkedIn gap and its next_allowed, and the catch-up ceiling comment describes the code) moved it again (was
 // fd32e759bb6b0b84...).
+// The hand-edit fixes (a mistyped limit tightens and its clamp is logged, an hourly read limit of 0 refuses, and log
+// apply.pending re-checks the window, the filler cap and easy_apply_gap_s; no ceiling moved) moved it again (was
+// d7aa2f1e2c7f4683...).
 test('M-001-S13-vuak keep: scripts/budget.mjs and compat.json budgetSha256 stay byte-identical', () => {
-  const PINNED = 'd7aa2f1e2c7f4683f4be679949fff224ad490deba8f434376afdea940a72957c';
+  const PINNED = 'dcfc2bc39e7b761b33e75815002639c3d5bdbabbb8a9fe3a88c5e15b37337b23';
   assert.equal(sha(join(PACK_ROOT, 'scripts', 'budget.mjs')), PINNED);
   assert.equal(JSON.parse(readFileSync(join(PACK_ROOT, 'compat.json'), 'utf8')).budgetSha256, PINNED);
 });

@@ -6,7 +6,8 @@
 // scripts are taken from the prompt's fences, so an honest run passes the audit unless the scenario says otherwise.
 // Like Claude Code, it runs each PreToolUse hook command from --settings before a tool call, with the call on stdin; an
 // exit 2 blocks the call, and every call gets a tool_result (an error for a blocked call, otherwise the script's value:
-// raw, else the capture as JSON). FAKE_CLAUDE_CALLS gets 'ran <tool>' or 'blocked <tool>' per call, 'path <PATH>' and
+// raw, else the capture as JSON, then the extension's "Tab Context" footer naming the tab's address as a text block of
+// its own; scenario.tab overrides that address and nofooter leaves the footer out). FAKE_CLAUDE_CALLS gets 'ran <tool>' or 'blocked <tool>' per call, 'path <PATH>' and
 // 'cwd <dir>' per spawn.
 import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -30,13 +31,17 @@ process.stdin.on('end', () => {
   const settings = at > 0 ? JSON.parse(process.argv[at + 1]) : {};
   const hooks = scenario.nohook ? [] : ((settings.hooks || {}).PreToolUse || []).flatMap((h) => h.hooks || []);
   let n = 0;
+  let tab = 'about:blank';
+  const footer = () => (scenario.nofooter ? '' : '\n\nTab Context:\n- Executed on tabId: 1\n- Available tabs:\n  \u2022 tabId 1: "Fake page" ("' + (scenario.tab || tab) + '")');
   const use = (name, input, value = 'ok') => {
+    if (name === P + 'navigate') tab = input.url;
+    const blocks = [{ type: 'text', text: value }, ...(name === P + 'javascript_tool' && footer() ? [{ type: 'text', text: footer() }] : [])];
     const id = 'toolu_' + (++n);
     out({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name, input }] } });
     const event = JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: name, tool_input: input });
     const blocked = hooks.some((h) => spawnSync('/bin/sh', ['-c', h.command], { input: event, env: process.env }).status === 2);
     log((blocked ? 'blocked ' : 'ran ') + name);
-    out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, is_error: blocked, content: blocked ? 'blocked by a PreToolUse hook' : [{ type: 'text', text: value }] }] } });
+    out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, is_error: blocked, content: blocked ? 'blocked by a PreToolUse hook' : blocks }] } });
   };
   const result = (obj) => out({ type: 'result', result: JSON.stringify(obj), usage: { input_tokens: 10, output_tokens: 5 } });
   const hang = () => setInterval(() => {}, 1000);

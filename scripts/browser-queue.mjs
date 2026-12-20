@@ -6,7 +6,7 @@
 // lists and orders work and gates LinkedIn page reads: it never clicks, fills, submits or sends. Each item names the
 // gate that does the work (modes/run.md, modes/browser-queue.md). A LinkedIn read spends its budget at begin, before the
 // page opens, and done ingests only a page captured under a live single-use token.
-// Usage: browser-queue.mjs list [--json] | begin <item-id> | done <item-id> --token T --page FILE | script [jobs]
+// Usage: browser-queue.mjs list [--json] | begin <item-id> | done <item-id> --token T --page FILE | done <conversation-id> | script [jobs]
 //        [--root R] [--data-dir D] [--today YYYY-MM-DD]
 // Exit 0 ok, 2 usage, 3 refused, 4 wait (a budget limit; the line names the earliest time).
 import { createHash, randomBytes } from 'node:crypto';
@@ -24,12 +24,12 @@ import {
 } from '../lib/linkedin-read.mjs';
 import { fastLaneSettings } from '../lib/shared/fast-lane.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
-import { readSkips } from '../lib/read-runner.mjs';
+import { readSkips, recordSkip } from '../lib/read-runner.mjs';
 import { parsePipeline } from '../lib/pipeline-md.mjs';
 import { readTsv } from '../lib/tsv.mjs';
 import { NOTHING_WAITING, TOKEN_TTL_MS, linkedinAction, listableSkip, orderItems, renderQueue } from '../lib/shared/browser-queue.mjs';
-import { ackGiven, guardMode, guardRefusal } from '../lib/shared/linkedin-guard.mjs';
-import { CAPTURE_SCRIPT, LINKEDIN_JOBS_CAPTURE_SCRIPT, parseCapture, readOutputFromCapture } from '../lib/shared/page-capture.mjs';
+import { ackGiven, classifyLinkedInPage, guardMode, guardRefusal } from '../lib/shared/linkedin-guard.mjs';
+import { CAPTURE_SCRIPT, LINKEDIN_JOBS_CAPTURE_SCRIPT, assembleSaved, parseCapture, readOutputFromCapture } from '../lib/shared/page-capture.mjs';
 import { formUrlOf } from '../lib/shared/form-url.mjs';
 import { blockedApply, blockedWaitingLine, linkKey, submittedLinks, unsubmittedApply } from './autopilot.mjs';
 import { CEILINGS, approvedItem, evaluate } from './budget.mjs';
@@ -52,7 +52,7 @@ const SESSION = 'browser-queue';
 // The fill gate: the standard fill path lives in modes/run.md 'apply to N'; the queue only names it.
 export const fillGate = (batchId, item, tabUrl) => [
   `modes/run.md 'apply to N' or 'fill batch B': open a new tab in the Claude tab group straight to the ATS apply URL in plan.tab.url (${tabUrl || 'the ATS apply URL'}), never a short link;`,
-  `the session process is modes/apply-loop.md step 5: the code fill first (node student/scripts/session-fill.mjs page-script ${batchId} ${item}, the script it prints run once in the form's tab with javascript_tool), then Claude for the rest, recording each value with session-fill.mjs answer --input FILE --batch-id ${batchId} --item ${item} --source SOURCE (the file and the sources: modes/apply-loop.md step 5.4); upload plan.resume with file_upload on the hidden file input, and plan.cover (the letter PDF) in every cover letter file slot, optional ones included, never a .txt;`,
+  `the session process is modes/apply-loop.md step 5: the code fill first (node student/scripts/session-fill.mjs page-script ${batchId} ${item}, the script it prints run in the form's tab with javascript_tool, unchanged, until the part whose part equals its of, saving every result to a new file; the fill runs once per page load and a rerun only hands its parts out again), then Claude for the rest, recording each value with session-fill.mjs answer --input FILE --batch-id ${batchId} --item ${item} --source SOURCE (the file and the sources: modes/apply-loop.md step 5.4); upload plan.resume with file_upload on the hidden file input, and plan.cover (the letter PDF) in every cover letter file slot, optional ones included, never a .txt;`,
   `ask every blank required field in one message (session-fill.mjs leftovers --batch-id ${batchId} --item ${item}); after the resume upload read every field back with the script session-fill.mjs read-script --batch-id ${batchId} --item ${item} prints, run apply-gate.mjs record --batch-id ${batchId} --item ${item} --read FILE --shot PNG and show the student the table and the summary, which ends with Submit?;`,
   `if the student clicks Submit themselves and says submitted, run applied.mjs --batch-id ${batchId} --item ${item}; when the session judges their reply a clear go-ahead for this application (for example 'submit it'; a question, a condition or a no is not) it reads the form again into a file and runs apply-gate.mjs record --batch-id ${batchId} --item ${item} --read FILE --submit --words '<their words>' --go (it refuses a reply without --go, a go the words contradict, a page that differs from the summary and a reached cap, and otherwise logs apply.pending) and clicks Submit only after it exits 0, then reads the confirmation page and runs applied.mjs --batch-id ${batchId} --item ${item};`,
   `if the site refuses the click or no confirmation shows: apply-gate.mjs blocked --batch-id ${batchId} --item ${item} --reason '<what the page showed>', and tell the student to check first whether the application went through (a confirmation page or email) and only if it did not, to click Submit themselves in that tab or come back to it later`,
@@ -91,7 +91,7 @@ function inWindow(config, now) {
   return mins >= toMinutes(CEILINGS.window_start.value) && mins < toMinutes(CEILINGS.window_end.value);
 }
 const planFileOf = (dataDir, it) => it.plan || join(dataDir, 'fill-plans', it.batchId, `${it.item}.json`);
-const linkedinGate = (id, url) => `browser-queue.mjs begin ${id}; open ${url} in a Claude tab, run the output of browser-queue.mjs script there with javascript_tool, save the result to a file, then browser-queue.mjs done ${id} --token T --page FILE`;
+const linkedinGate = (id, url) => `browser-queue.mjs begin ${id}; open ${url} in a Claude tab, run the output of browser-queue.mjs script there with javascript_tool, unchanged, until the part whose part equals its of, save every result to a file, one per line, then browser-queue.mjs done ${id} --token T --page FILE`;
 
 // Why a LinkedIn read waits, or null: { held, reason, wait } with wait set for a budget wait.
 function linkedinHold({ id, action, args, ctx, windowed }) {
@@ -283,14 +283,14 @@ export async function collect({ paths, config, deps = {} }) {
   }
   items.push(...flaggedItems(paths.dataDir, now.toISOString().slice(0, 10)), ...waitingAlertItems(paths.dataDir));
   for (const s of readSkips(paths)) {
-    if (!s?.id || listed.has(s.id) || items.some((i) => i.id === s.id) || String(s.id).startsWith('form:') || !listableSkip(s)) continue;
+    if (!s?.id || s.handRead || listed.has(s.id) || items.some((i) => i.id === s.id) || String(s.id).startsWith('form:') || !listableSkip(s)) continue;
     // A skipped catch-up is listed only while a saved search is still due today; the item above already carries it.
     if (s.id === FAST_LANE_ITEM) continue;
     const id = String(s.id);
     if (linkedinAction(id)) {
       items.push({ ...linkedinItem({ id, kind: 'read', target: `${s.url ?? id} (skipped: ${s.reason})`, url: s.url ?? LINKEDIN_HOST, args: { target: id }, ctx }), skipped: s.reason });
     } else {
-      items.push({ id, kind: 'read', target: `${s.query ?? s.url ?? id} (skipped: ${s.reason})`, gate: s.query ? gmailGate(s.query) : `read ${s.url} in a Claude tab`, skipped: s.reason });
+      items.push({ id, kind: 'read', target: `${s.query ?? s.url ?? id} (skipped: ${s.reason})`, gate: s.query ? gmailGate(s.query) : `read ${s.url} in a Claude tab${id.includes(':thread:') ? `, then browser-queue.mjs done ${id}` : ''}`, skipped: s.reason });
     }
   }
   return orderItems(items);
@@ -345,12 +345,16 @@ async function cmdBegin({ paths, config, positionals, deps, say }) {
   say(`url: ${url}`);
   say(`token: ${token}`);
   // A job-search page renders its cards as the list scrolls, so its capture script scrolls the list first.
-  say(`capture: run the output of browser-queue.mjs script${id === 'linkedin-fresh' || id === FAST_LANE_ITEM ? ' jobs' : ''} in the page with javascript_tool and save the result to a file`);
+  say(`capture: run the output of browser-queue.mjs script${id === 'linkedin-fresh' || id === FAST_LANE_ITEM ? ' jobs' : ''} in the page with javascript_tool, unchanged, until the part whose "part" equals its "of", and save every result to a file, one per line`);
   return EXIT.ok;
 }
 
 // The token check and the used mark happen in one locked section, so two done calls with one token ingest once.
-async function claimToken({ paths, id, token, nowMs }) {
+// wrongPage(entry) names why the saved page is not the one the token was issued for, or is null; it runs inside that
+// section on a live token of this item. The first wrong page leaves the token unspent (marked wrongTries: 1), so the page
+// can be opened and read again without a new begin; a second spends it, because every reopen is a LinkedIn page load the
+// budget charged at begin did not count.
+async function claimToken({ paths, id, token, nowMs, wrongPage = () => null }) {
   const file = join(paths.dataDir, TOKENS_FILE);
   mkdirSync(dirname(file), { recursive: true });
   return withLock(file, () => {
@@ -359,11 +363,57 @@ async function claimToken({ paths, id, token, nowMs }) {
     if (!hit) return { refused: 'unknown token' };
     if (nowMs - hit.issuedMs > TOKEN_TTL_MS) return { refused: 'the token is older than one hour; run begin again' };
     if (hit.used) return { refused: 'the token was already used' };
-    // Any presentation of a live token spends it, so a token refused for another item cannot be retried.
+    const wrong = hit.id === id ? wrongPage(hit) : null;
+    if (wrong && !hit.wrongTries) {
+      atomicJson(file, all.map((t) => (t.token === token ? { ...t, wrongTries: 1 } : t)));
+      return { refused: wrong, unspent: true };
+    }
+    if (wrong) {
+      atomicJson(file, all.map((t) => (t.token === token ? { ...t, used: true, wrongTries: hit.wrongTries + 1 } : t)));
+      return { refused: `${wrong}; a second wrong page spends the token, run begin again` };
+    }
+    // Any other presentation of a live token spends it, so a token refused for another item cannot be retried.
     atomicJson(file, all.map((t) => (t.token === token ? { ...t, used: true } : t)));
     if (hit.id !== id) return { refused: `the token was issued for ${hit.id}` };
     return { entry: hit };
   });
+}
+
+// The guard states of a page LinkedIn shows instead of the one asked for; the finisher records them.
+const STOP_STATES = new Set(['logged-out', 'checkpoint', 'captcha', 'restricted']);
+const pathOf = (url) => {
+  try {
+    return new URL(url).pathname.replace(/\/+$/, '');
+  } catch {
+    return null;
+  }
+};
+// Why a captured page is not the page the token was issued for, or null. A capture carries its path only, never its
+// query (page-capture.mjs QUERY_FREE), so the path is compared: the capture's path is the token's or under it (LinkedIn
+// opens /messaging/ on the newest thread). A sign-in, checkpoint, captcha or restriction page passes, so the guard
+// records it. A token for the bare host names no page. In the page, a finished capture is handed out again only on its
+// own full address (page-capture.mjs), so one search's capture is not saved for another.
+export function captureMismatch(capture, tokenUrl) {
+  const want = pathOf(tokenUrl);
+  const got = pathOf(capture?.url);
+  if (!want) return null;
+  if (got !== null && (got === want || got.startsWith(`${want}/`))) return null;
+  if (STOP_STATES.has(classifyLinkedInPage({ url: capture?.url ?? '', title: capture?.title ?? '', text: capture?.text ?? '' }).state)) return null;
+  return `the page is not the one begin opened: path ${got ?? '(none)'}, not ${want}`;
+}
+
+// A long Gmail conversation the read runner skipped (lib/read-runner.mjs readGmail) has no token: after reading it in
+// a Claude tab the session runs done <id>, which keeps the entry, marked read by hand, so the queue stops listing it
+// while the scheduled read still leaves it out until a new message changes its list date.
+async function doneThread({ paths, id, deps, say }) {
+  const entry = readSkips(paths).find((s) => s?.id === id);
+  if (!entry) {
+    say(`browser-queue: ${id} is not a skipped conversation`);
+    return EXIT.refused;
+  }
+  await recordSkip(paths, { ...entry, handRead: (deps.now ?? new Date()).toISOString() });
+  say(`browser-queue: ${id} marked read by hand; the scheduled read opens it again when it gets a new message`);
+  return EXIT.ok;
 }
 
 const FINISH = {
@@ -376,22 +426,32 @@ const FINISH = {
 
 async function cmdDone({ paths, config, positionals, flags, deps, say }) {
   const id = positionals[0];
-  if (!id || !flags.token || !flags.page) throw new UsageError('done needs <item-id> --token T --page FILE');
-  const now = deps.now ?? new Date();
-  const claim = await claimToken({ paths, id, token: flags.token, nowMs: now.getTime() });
-  if (claim.refused) {
-    say(`browser-queue: done refused (${claim.refused}); nothing ingested`);
-    return EXIT.refused;
+  if (id && String(id).includes(':thread:')) return doneThread({ paths, id, deps, say });
+  if (!id || !flags.token || !flags.page) throw new UsageError('done needs <item-id> --token T --page FILE, or a skipped conversation id alone');
+  // The saved parts are put together before the token is claimed, so a save with a part missing does not use it up.
+  const saved = existsSync(flags.page) ? assembleSaved(readFileSync(flags.page, 'utf8')) : null;
+  if (saved?.problem) {
+    say(`browser-queue: done refused (${saved.problem}; run the same script again in the same tab, unchanged: after its last part it hands out every part again from part 1. Save every result, one per line, until the part whose "part" equals its "of", in a new file, and run done again with it); the token is still good`);
+    return EXIT.usage;
   }
+  const now = deps.now ?? new Date();
+  // The page is parsed before the token is claimed, so the host and path checks run inside the claim and a wrong page
+  // does not spend the token. A page that does not parse is refused before the claim, as a save with a part missing is.
   let capture;
   try {
-    capture = parseCapture(readFileSync(flags.page, 'utf8'));
+    capture = parseCapture(saved ? saved.text : readFileSync(flags.page, 'utf8'));
   } catch (err) {
     say(`browser-queue: done refused (${String(err.message).split('\n')[0]}); nothing ingested`);
     return EXIT.refused;
   }
-  if (!capture.url.startsWith(LINKEDIN_HOST)) {
-    say('browser-queue: done refused (the page is not on https://www.linkedin.com/); nothing ingested');
+  const wrongPage = (entry) => (capture.url.startsWith(LINKEDIN_HOST) ? captureMismatch(capture, entry.url) : 'the page is not on https://www.linkedin.com/');
+  const claim = await claimToken({ paths, id, token: flags.token, nowMs: now.getTime(), wrongPage });
+  if (claim.unspent) {
+    say(`browser-queue: done refused (${claim.refused}); nothing ingested; the token is still good for one more done`);
+    return EXIT.refused;
+  }
+  if (claim.refused) {
+    say(`browser-queue: done refused (${claim.refused}); nothing ingested`);
     return EXIT.refused;
   }
   const today = deps.today ?? createClock({ timezone: config.timezone }).localTime(now).date;
@@ -408,6 +468,8 @@ async function cmdDone({ paths, config, positionals, flags, deps, say }) {
 }
 
 // `script` prints the page capture script; `script jobs` the LinkedIn job-search one, which scrolls the results first.
+// Both are chunked (page-capture.mjs chunkedScript): run the same script until the part whose "part" equals its "of",
+// and save every result, one per line, for done. Run again after that, it hands out every part again from part 1.
 async function cmdScript({ positionals = [], say }) {
   say(positionals[0] === 'jobs' ? LINKEDIN_JOBS_CAPTURE_SCRIPT : CAPTURE_SCRIPT);
   return EXIT.ok;
@@ -424,7 +486,7 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     return EXIT.refused;
   }
   const { command, positionals: rest, flags } = parseArgs(argv, { flags: { token: 'string', page: 'string' } });
-  if (!Object.hasOwn(COMMANDS, command ?? '')) throw new UsageError('usage: browser-queue.mjs list [--json] | begin <item-id> | done <item-id> --token T --page FILE | script [jobs]');
+  if (!Object.hasOwn(COMMANDS, command ?? '')) throw new UsageError('usage: browser-queue.mjs list [--json] | begin <item-id> | done <item-id> --token T --page FILE | done <conversation-id> | script [jobs]');
   const paths = resolvePaths({ root: flags.root, dataDir: flags.dataDir });
   const config = await loadConfig(paths);
   return COMMANDS[command]({ paths, config, positionals: rest, flags, deps: { ...deps, ...(flags.today ? { today: flags.today } : {}) }, say });

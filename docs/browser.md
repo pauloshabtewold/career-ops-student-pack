@@ -29,14 +29,16 @@ The schedule can also read (never fill, submit or send) through Claude in Chrome
 you turn it on:
 
 1. Keep Chrome open with the extension signed in.
-2. Allow `127.0.0.1` in the extension once, then run `node student/tools/read-probe.mjs`. It reads three local mock pages
-   and records the result in `data/read-probe.json`; the gate opens only on a pass. `--task form` and `--task gmail` add the form and Gmail
-   reads; each opens only after its own probe passes.
+2. Allow `127.0.0.1` in the extension once, then run `node student/tools/read-probe.mjs`. It reads four local mock pages
+   and records the result in `data/read-probe.json`; the gate opens only on a pass. `--task form` and `--task gmail` add
+   the form and Gmail reads; each opens only after its own probe passes. After an update that changes how pages are read,
+   the old passes no longer count and scheduled reads stay off until you run the probe, and each task, again.
 3. Set `chrome_in_schedule: "yes"` in `config/student.yml`.
 
 A scheduled read skips (with one log line and an entry the browser queue lists) at a site-permission prompt, a sign-in
-page, a CAPTCHA, a timeout or a disconnected extension. One preflight runs per scheduled run, so a closed Chrome costs
-one check, not one per read.
+page, a CAPTCHA, a timeout, a disconnected extension or a page part the extension's filter withheld. The reason
+`permission-check` means Claude Code's own safety check gave no answer for a call, so the read stopped there. One
+preflight runs per scheduled run, so a closed Chrome costs one check, not one per read.
 
 Scheduled reads do not run on Windows. There the runner skips every read as not-connected ("scheduled reads do not run
 on Windows") and the browser queue lists it for your next session, so do the reads in a live session instead.
@@ -55,6 +57,11 @@ config/student.yml, or the `BROWSER_SLOT_CMD` variable). Any non-zero exit from 
   before the check opens nothing.
 - In a scheduled run the read runner checks the gate itself and refuses with the gate closed, so a script that forgot
   the check still cannot start a browser.
+- The extension's JavaScript tool returns at most 1000 characters and does not wait for slow scripts. So a page script hands
+  its result out in numbered parts, and the runner puts them together and names a part that is missing or was withheld.
+  Scripts send a page's host and path, never its query string.
+- One read stops at 1.2 million tokens or at what is left of the day's usage cap, whichever is lower. A long email thread
+  that does not finish is skipped by name and listed in the browser queue; the other threads are still read.
 - The browser queue only lists and orders work. It never clicks, fills, submits or sends.
 - A LinkedIn read from a session spends its budget before the page opens, so a read that fails still counts.
 - LinkedIn's terms forbid automating its site with extensions. That is why the LinkedIn guard limits and the one-time risk

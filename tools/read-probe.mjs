@@ -4,11 +4,15 @@
 // lib/shared/read-runner-core.mjs), so chrome_in_schedule yes alone never starts a scheduled read nobody has checked.
 // The preflight every probe starts with makes one deliberate unsupplied javascript_tool call that must come back blocked,
 // so a pass also proves the read hook runs and blocks on this machine under the runner's isolation flags.
-// The default run reads three pages: an ordinary page (must come back with its marker and three links), a sign-in page
-// (must be skipped as sign-in) and a CAPTCHA page (must be skipped as captcha). --task form and --task gmail each add
+// The default run reads four pages: an ordinary page (must come back with its marker and three links), a sign-in page
+// (must be skipped as sign-in), a CAPTCHA page (must be skipped as captcha), and a job list that adds cards as it
+// scrolls, read with the LinkedIn job-search script (must come back with more cards than it first showed and several KB
+// of output, which only that chunked script's parts, all of them, put back together give). --task form and --task gmail each add
 // their own entry under tasks and leave the page result as it is: form reads need the session-fill thread's in-page
 // form read script, and Gmail reads need both mock Gmail pages and one live read of the student's own Gmail, because a
 // mock page cannot prove the real one. The probe writes no config: the student sets chrome_in_schedule themselves.
+// Every record and task entry carries the sha256 of the capture scripts it ran (lib/read-runner.mjs READ_SCRIPTS_HASH);
+// after a change to those scripts the old pass reads back as stale and the gate stays shut until the probe runs again.
 // Usage: read-probe.mjs [--task form|gmail] [--root R] [--data-dir D]
 // Exit 0 pass, 1 fail, 2 usage, 3 refused inside a scheduled run (scheduled code never writes a probe record).
 import { randomBytes } from 'node:crypto';
@@ -16,9 +20,11 @@ import { createServer } from 'node:http';
 import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { UsageError, isMain, parseArgs, runCli } from '../lib/args.mjs';
+import { createClock } from '../lib/clock.mjs';
+import { loadStudentConfig } from '../lib/config.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
-import { PROBE_FILE, formReadScript, preflight, readForm, readGmail, readPage, readProbeRecord } from '../lib/read-runner.mjs';
-import { GMAIL_SELECTORS, SAFE_ID } from '../lib/shared/page-capture.mjs';
+import { PROBE_FILE, READ_SCRIPTS_HASH, formReadScript, preflight, readForm, readGmail, readPage, readProbeRecord } from '../lib/read-runner.mjs';
+import { GMAIL_SELECTORS, LINKEDIN_JOBS_CAPTURE_SCRIPT, SAFE_ID } from '../lib/shared/page-capture.mjs';
 
 export const TASKS = Object.freeze(['form', 'gmail']);
 export const LIVE_GMAIL_QUERY = 'in:inbox newer_than:7d';
@@ -39,14 +45,33 @@ function gmailMockPage() {
   return page('Gmail probe', script);
 }
 
-// The mock pages for one probe run. The ok page's marker is random so a cached or invented answer cannot pass. Its links
-// carry a query string, as real LinkedIn and Gmail links do, so a pass proves such links come back through the capture.
+// The mock pages for one probe run. The ok page's marker is random so a cached or invented answer cannot pass.
+// Its links carry a query string, as real LinkedIn and Gmail links do, so a pass proves such links come back through the
+// capture as host and path, with the query left out (page-capture.mjs QUERY_FREE).
 export const PROBE_LINK_QUERY = '?refId=probe';
+// The job list shows JOBS_FIRST cards and adds JOBS_STEP more on each scroll, up to JOBS_ALL: the shape of a LinkedIn
+// result list, which renders its cards as it scrolls. Each card is an li with a title link, a company link and location,
+// age and Easy Apply lines, so the whole capture runs to several KB and comes back in many parts.
+export const JOBS_FIRST = 5;
+const JOBS_STEP = 5;
+const JOBS_ALL = 15;
+// The least output the jobs case accepts: more than JOBS_MIN_OUTPUT characters takes several 1000-character results.
+export const JOBS_MIN_OUTPUT = 3000;
+// The jobs page is loaded with the query a LinkedIn job search carries, and its links carry tracking queries, as on
+// the real page: a part that holds the page's query is withheld by Claude in Chrome's output filter, which a page with no
+// query never shows. The server routes by path, so the query changes nothing on the page.
+export const JOBS_QUERY = '?keywords=probe%20software%20engineer%20intern&location=Probe%20City&f_E=1&f_TPR=r86400&sortBy=DD&skipRedirect=true';
+function jobsMockPage() {
+  const card = "'<li style=\"height:300px\"><a href=\"https://example.com/jobs/view/'+(4100000000+n)+'/?refId=probe&trackingId=probe\">Probe Software Engineer Intern, Platform Reliability and Tooling '+n+'</a><div><a href=\"https://example.com/company/probe-co-'+n+'/\">Probe Example Company Number '+n+'</a></div><div>Probe City, Example State (Hybrid)</div><div>'+n+' hours ago</div><div>Easy Apply</div></li>'";
+  const script = `<script>let n=0;const list=document.getElementById('list');const add=(k)=>{for(let i=0;i<k&&n<${JOBS_ALL};i++){n++;list.insertAdjacentHTML('beforeend',${card});}};add(${JOBS_FIRST});window.addEventListener('scroll',()=>add(${JOBS_STEP}));</script>`;
+  return page('career-ops jobs probe', `<h1>career-ops jobs probe</h1><ul id="list"></ul>${script}`);
+}
 export function mockPages(marker) {
   const links = [1, 2, 3].map((n) => `<a href="https://example.com/probe-${n}${PROBE_LINK_QUERY}">probe link ${n}</a>`).join(' ');
   return {
     '/ok': page('career-ops read probe', `<h1>career-ops read probe</h1><p>${marker}</p><p>${links}</p>`),
     '/signin': page('Sign in', '<h1>Sign in to continue</h1><form><label>Email <input type="email" name="email"></label><label>Password <input type="password" name="password"></label><button>Sign in</button></form>'),
+    '/jobs': jobsMockPage(),
     '/captcha': page('Security check', '<h1>Verify you are human</h1><p>Complete the CAPTCHA below to continue.</p>'),
     '/form': page('Probe application form', '<form><label>First name <input name="first_name"></label><label>Last name <input name="last_name"></label><label>Email <input name="email" type="email"></label><label>Country <select name="country"><option>United States</option></select></label><label><input type="checkbox" name="consent"> I agree</label></form>'),
     '/mail/u/0/': gmailMockPage(),
@@ -79,17 +104,27 @@ const atomicJson = (file, value) => {
 
 const defaultRunner = { preflight, readPage, readForm, readGmail };
 
-// The three page cases; each is { ok, reason }.
+// How far a read got, for the probe's line: the skip detail (withDetail) and the turns and seconds the read runner
+// counted, or '' when it reported neither, between before and after.
+const traceOf = (read, before, after, withDetail = false) => {
+  const bits = [withDetail && read?.detail ? read.detail : null, Number.isInteger(read?.turns) ? `${read.turns} turns in ${read.seconds} s` : null].filter(Boolean);
+  return bits.length ? `${before}${bits.join('; ')}${after}` : '';
+};
+
+// The four page cases; each is { ok, reason }.
 async function pageCases({ paths, origin, marker, runner, say, today }) {
-  const read = (id, path) => runner.readPage({ paths, id, kind: 'read', step: 'read-probe', url: `${origin}${path}`, say, today });
+  const read = (id, path, script) => runner.readPage({ paths, id, kind: 'read', step: 'read-probe', url: `${origin}${path}`, say, today, ...(script ? { script } : {}) });
   const ok = await read('probe-ok', '/ok');
-  const links = (ok.output ?? '').split('\n').filter((l) => /^\[\d+\] .*https:\/\/example\.com\/probe-\d\?refId=probe$/.test(l)).length;
+  const links = (ok.output ?? '').split('\n').filter((l) => /^\[\d+\] .*https:\/\/example\.com\/probe-\d$/.test(l)).length;
   const signin = await read('probe-signin', '/signin');
   const captcha = await read('probe-captcha', '/captcha');
+  const jobs = await read('probe-jobs', `/jobs${JOBS_QUERY}`, LINKEDIN_JOBS_CAPTURE_SCRIPT);
+  const scrolled = jobs.ok === true && jobs.capture?.cards > JOBS_FIRST && (jobs.output ?? '').length > JOBS_MIN_OUTPUT;
   return {
-    ok: { pass: ok.ok === true && (ok.output ?? '').includes(marker) && links === 3, reason: ok.ok ? (links === 3 ? '' : 'marker or links missing') : ok.reason },
-    signin: { pass: signin.ok === false && signin.reason === 'sign-in', reason: signin.ok ? 'read as ok' : signin.reason },
-    captcha: { pass: captcha.ok === false && captcha.reason === 'captcha', reason: captcha.ok ? 'read as ok' : captcha.reason },
+    ok: { pass: ok.ok === true && (ok.output ?? '').includes(marker) && links === 3, reason: ok.ok ? (links === 3 ? '' : 'marker or links missing') : ok.reason, read: ok },
+    signin: { pass: signin.ok === false && signin.reason === 'sign-in', reason: signin.ok ? 'read as ok' : signin.reason, read: signin },
+    captcha: { pass: captcha.ok === false && captcha.reason === 'captcha', reason: captcha.ok ? 'read as ok' : captcha.reason, read: captcha },
+    jobs: { pass: scrolled, reason: jobs.ok ? (scrolled ? '' : `${jobs.capture?.cards ?? 'no'} cards after ${jobs.capture?.scrolls ?? 0} scroll(s), ${(jobs.output ?? '').length} characters`) : jobs.reason, read: jobs },
   };
 }
 
@@ -111,12 +146,16 @@ async function gmailTask({ paths, origin, runner, say, today }) {
   return { result: failed.length ? 'fail' : 'pass', failed, ...(failed.length ? { reason: [mock.ok ? '' : mock.reason, live.ok ? '' : live.reason].filter(Boolean).join(', ') || 'unexpected messages' } : {}) };
 }
 
+// The student's local day, the day lib/read-runner.mjs books a read's usage on; a UTC date would be tomorrow in the evening.
+const localDate = async (root) => createClock({ timezone: (await loadStudentConfig({ root }).catch(() => null))?.timezone }).today();
+
 // Returns the exit code. deps.runner replaces the runner functions; deps.formScript the form read script.
-export async function readProbe({ paths, task = null, say = console.log, deps = {}, env = process.env, today = new Date().toISOString().slice(0, 10) }) {
+export async function readProbe({ paths, task = null, say = console.log, deps = {}, env = process.env, today: given = null }) {
   if (env.CAREER_OPS_SCHEDULED === '1') {
     say('read-probe: refused inside a scheduled run; run it yourself from a terminal or a session');
     return 3;
   }
+  const today = given ?? await localDate(paths.root);
   const runner = { ...defaultRunner, ...(deps.runner ?? {}) };
   const file = join(paths.dataDir, PROBE_FILE);
   const existing = readProbeRecord(paths);
@@ -134,17 +173,17 @@ export async function readProbe({ paths, task = null, say = console.log, deps = 
         : task === 'form'
           ? await formTask({ paths, origin: server.origin, runner, script: deps.formScript !== undefined ? deps.formScript : await formReadScript(), say, today })
           : await gmailTask({ paths, origin: server.origin, runner, say, today });
-      atomicJson(file, { ...existing, tasks: { ...(existing.tasks ?? {}), [task]: { result: entry.result, date: today, failed: entry.failed, ...(entry.reason ? { reason: entry.reason } : {}) } } });
+      atomicJson(file, { ...existing, tasks: { ...(existing.tasks ?? {}), [task]: { result: entry.result, date: today, scripts: READ_SCRIPTS_HASH, failed: entry.failed, ...(entry.reason ? { reason: entry.reason } : {}) } } });
       say(entry.result === 'pass' ? `read-probe ${task}: pass` : `read-probe ${task}: fail (${entry.reason ?? entry.failed.join(', ')})`);
       return entry.result === 'pass' ? 0 : 1;
     }
     const cases = pre.ok
       ? await pageCases({ paths, origin: server.origin, marker, runner, say, today })
-      : Object.fromEntries(['ok', 'signin', 'captcha'].map((k) => [k, { pass: false, reason: pre.reason }]));
+      : Object.fromEntries(['ok', 'signin', 'captcha', 'jobs'].map((k) => [k, { pass: false, reason: pre.reason }]));
     const failed = Object.keys(cases).filter((k) => !cases[k].pass);
-    for (const [name, c] of Object.entries(cases)) say(`read-probe ${name}: ${c.pass ? 'pass' : `fail (${c.reason || 'unexpected'})`}`);
+    for (const [name, c] of Object.entries(cases)) say(`read-probe ${name}: ${c.pass ? `pass${name === 'jobs' ? traceOf(c.read, ' (', ')') : ''}` : `fail (${c.reason || 'unexpected'}${c.read && !c.read.ok ? traceOf(c.read, '; ', '', true) : ''})`}`);
     const result = failed.length ? 'fail' : 'pass';
-    atomicJson(file, { result, date: today, cases: Object.fromEntries(Object.entries(cases).map(([k, c]) => [k, c.pass ? 'pass' : 'fail'])), failed, ...(existing?.tasks ? { tasks: existing.tasks } : {}) });
+    atomicJson(file, { result, date: today, scripts: READ_SCRIPTS_HASH, cases: Object.fromEntries(Object.entries(cases).map(([k, c]) => [k, c.pass ? 'pass' : 'fail'])), failed, ...(existing?.tasks ? { tasks: existing.tasks } : {}) });
     say(result === 'pass' ? 'read-probe: pass' : `read-probe: fail (${failed.join(', ')})`);
     if (Object.values(cases).some((c) => c.reason === 'permission-prompt')) say(PERMISSION_HINT);
     return result === 'pass' ? 0 : 1;

@@ -18,6 +18,7 @@ import { hourly } from '../../scripts/autopilot.mjs';
 import { plannedSteps } from '../../scripts/daily.mjs';
 import { freshRun, scheduledRun } from '../../scripts/scheduled.mjs';
 import { PACK_ROOT, makeRoot } from '../helpers/script-harness.mjs';
+import { READ_SCRIPTS_HASH } from '../../lib/read-runner.mjs';
 
 const sorted = (set) => [...set].sort();
 const minus = (a, b) => new Set([...a].filter((x) => !b.has(x)));
@@ -63,7 +64,7 @@ test('schedule parity: hourly pack names equal the hourly entry children and the
     const children = [];
     let sweeps = 0;
     // The read gate open for Gmail (a pass probe with its gmail task), so the hourly job-alert read is in the real list.
-    r.write('data/read-probe.json', JSON.stringify({ result: 'pass', tasks: { gmail: { result: 'pass' } } }));
+    r.write('data/read-probe.json', JSON.stringify({ result: 'pass', scripts: READ_SCRIPTS_HASH, tasks: { gmail: { result: 'pass', scripts: READ_SCRIPTS_HASH } } }));
     await freshRun({ root: r.root, packRoot: PACK_ROOT, passThrough: [], dataDir: r.data, runner: (cmd, args) => (children.push(basename(String(args[0]))), ''), out: () => {}, sweep: () => (sweeps++, null) });
     // With the LinkedIn acknowledgement the fast lane runs: the 24-hour catch-up (fresh-scan.mjs --fast-lane) and the
     // employer lookup before the hourly triage, the fast-lane digest (rank-queue.mjs --fast-lane-digest) after the hourly job.

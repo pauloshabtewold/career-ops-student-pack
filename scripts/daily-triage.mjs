@@ -40,7 +40,7 @@
 //        will kill this process, and no chunk starts that could not finish before it)
 // Exit 0 always: a missing binary, timeout or sign-in problem becomes a digest note and pipeline.md stays unchanged.
 import { randomBytes } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { AGENTS, AGENT_TIMEOUT_MS, resolveAgentPath, signInHint } from '../lib/agent.mjs';
 import { UsageError, parseArgs, runCli, isMain } from '../lib/args.mjs';
@@ -255,12 +255,32 @@ export function createFetchGate({ robots, sleep, now, gapMs }) {
 const CLOSED_EXIT = 3;
 const CLOSED_RE = /^CLOSED_POSTING\b\s*([\s\S]*)$/;
 
+// A local:jds/<file> row: one plain file name directly in the career-ops jds/ folder, so no reference reaches a file
+// outside it. A link is not followed: the text sent to the model is a file that lies in jds/ itself. '' when there is none.
+const LOCAL_JD = /^local:jds\/([\w-][\w.-]*)$/;
+function localJobText(root, url) {
+  const name = LOCAL_JD.exec(url)?.[1];
+  if (!name) return '';
+  const dir = join(root, 'jds');
+  const file = join(dir, name);
+  try {
+    if (!lstatSync(file).isFile() || dirname(realpathSync(file)) !== realpathSync(dir)) return '';
+    return readFileSync(file, 'utf8');
+  } catch {
+    return '';
+  }
+}
+
 // A refused or failed fetch gives empty text and the posting is judged on title and company alone; a closed posting
 // carries `closed` (its evidence) instead. The text goes through the posting guard (lib/posting-guard.mjs) first and is
 // then cut to RULE_CHARS, so a hidden or disguised line past the cut still counts as a flag; the prompt cuts it again.
 // amazon.jobs has no reader in fetch-jd and no JSON-LD, so its posting text comes from the site's search.json instead.
 export async function fetchPosting({ root, row, runner, mayFetch, amazon = amazonJobText }) {
   const none = { text: '', removed: { ...EMPTY_REMOVED }, flagged: [] };
+  if (row.url.startsWith('local:')) {
+    const { text, removed, flagged } = guardPosting(localJobText(root, row.url));
+    return { text: text.slice(0, RULE_CHARS), removed, flagged };
+  }
   // A job-alert row waiting for its employer posting (needs-url:<key>, merge-post alertKey) has no page to fetch.
   if (!/^https?:\/\//i.test(row.url)) return none;
   const amazonId = amazonJobId(row.url);

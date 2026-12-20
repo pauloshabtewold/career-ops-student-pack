@@ -32,7 +32,7 @@ import { randomUUID } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { parseArgs, runCli, UsageError, isMain } from '../lib/args.mjs';
 import { createClock } from '../lib/clock.mjs';
-import { parseConfig, ConfigError, deepFreeze } from '../lib/config.mjs';
+import { parseConfig, clampsOf, tightenLimit, ConfigError, deepFreeze } from '../lib/config.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { loadMerged } from '../lib/presets.mjs';
 import { LOG_HEADER, appendAction, readActionLog, detailValue } from '../lib/action-log.mjs';
@@ -180,17 +180,17 @@ const toMinutes = (hhmm) => {
   return h * 60 + m;
 };
 
-// Effective limits: a configured number may only tighten its ceiling. Looser values are reported as clamps.
+// Effective limits: a configured value may only tighten its ceiling (tightenLimit in lib/config.mjs, which parseConfig
+// applies to a loaded file already). Each value that does not apply as configured is reported as a clamp.
 export function effectiveLimits(config = {}) {
   const configured = { ...(config.limits ?? {}) };
   const values = Object.fromEntries(Object.entries(CEILINGS).map(([k, e]) => [k, e.value]));
   const clamps = [];
   for (const [key, cfg] of Object.entries(configured)) {
-    const ceiling = CEILINGS[key];
-    if (!ceiling || typeof ceiling.value !== 'number' || typeof cfg !== 'number' || !Number.isFinite(cfg)) continue;
-    const looser = ceiling.tighten === 'down' ? cfg > ceiling.value : cfg < ceiling.value;
-    if (looser) clamps.push({ key, configured: cfg, ceiling: ceiling.value });
-    else values[key] = cfg;
+    const res = cfg === undefined ? null : tightenLimit(key, cfg);
+    if (!res) continue;
+    values[key] = res.value;
+    if (res.clamp) clamps.push({ key, ...res.clamp });
   }
   return { values, clamps };
 }
@@ -470,8 +470,13 @@ const HOUR_MS = 3600000;
 const FRESH_SPACING_MS = 50 * 60000;
 
 // A read with its own hourly limit (contact search, inbox read) waits, never refuses: the limit frees up within the hour,
-// and a refusal row would stop the read for the rest of the day.
-const hourlyRead = (key) => ({ action, L, rows, nowMs }) => {
+// and a refusal row would stop the read for the rest of the day. A limit of 0 is never freed, so it refuses, unlogged: the
+// read works again as soon as the student raises the limit.
+const noHourlyRead = (key, { L, refuse }) => (L[key] > 0 ? null : refuse(`${key} is set to ${L[key]}; no read`, { unlogged: true }));
+const hourlyRead = (key) => (ctx) => {
+  const { action, L, rows, nowMs } = ctx;
+  const off = noHourlyRead(key, ctx);
+  if (off) return off;
   const recent = rows.filter((r) => r.action === action && r.ms > nowMs - HOUR_MS && r.ms <= nowMs).map((r) => r.ms).sort((a, b) => a - b);
   if (recent.length < L[key]) return null;
   const earliest = new Date(recent[recent.length - L[key]] + HOUR_MS).toISOString();
@@ -481,7 +486,10 @@ const hourlyRead = (key) => ({ action, L, rows, nowMs }) => {
 // One past-hour saved-search page per local clock hour, and at least 50 minutes after the last read. The hourly scan
 // waits up to 10 minutes of jitter inside its own clock hour, so its reads land 50 to 70 minutes apart; a rolling 60
 // minutes would refuse about a third of them. The count per clock hour, and so per day, is unchanged.
-function freshSearchRule({ action, L, rows, nowMs, config, local }) {
+function freshSearchRule(ctx) {
+  const { action, L, rows, nowMs, config, local } = ctx;
+  const off = noHourlyRead('linkedin_fresh_search_per_hour', ctx);
+  if (off) return off;
   const clock = createClock({ timezone: config.timezone });
   const hourOf = (ms) => {
     const t = clock.localTime(new Date(ms));
@@ -519,19 +527,31 @@ function fastLaneReadRule({ action, L, rows, nowMs, isToday, refuse }) {
 // pending row that has no apply.submit. A --score is recorded with the submit; apply-gate.mjs passes the fill plan's
 // score to its apply.submit check.
 // A fast-lane filler item (args.filler: its batch item has kind easy-apply) is also held to fast_lane.easy_apply_per_day,
-// never above limits.easy_apply_per_day (loadStudentConfig merges the template's 5 under the student's value). After the
+// never above limits.easy_apply_per_day (loadStudentConfig merges the template's 5 under the student's value), which also
+// counts the unconfirmed clicks of other items (fillerCapRefusal). log apply.pending re-checks both under the lock. After the
 // caps, a check of a filler item waits a fixed easy_apply_gap_s after the newest apply.easy_apply row, or apply.pending
 // row of kind apply.easy_apply for another item. The value is fixed, never drawn, and it is the filler's only pacing: a
 // filler item takes no random LinkedIn gap (logAllowed, gapOrOk). The log after the click (args.recheck) never waits,
 // since the click already happened. An Easy Apply posting the student applies to by hand keeps the caps and the
 // LinkedIn gap every LinkedIn action takes.
 function easyApplyRule(ctx) {
-  const { action, args, L, count, isToday, cap, config } = ctx;
+  const { action, args, L, count, isToday, cap } = ctx;
   const scored = typeof args.score === 'number' ? ctx : { ...ctx, args: { ...args, recheck: true } };
   const used = count((r) => r.action === action && isToday(r));
+  return cap(L.easy_apply_per_day, used, 'Easy Apply submits today') || (args.filler ? fillerCapRefusal(ctx) : null) || (args.filler && !args.recheck ? easyApplyGap(ctx) : null) || submitRules(scored);
+}
+
+// The filler's own daily cap over today's Easy Apply jobs: each apply.easy_apply row, and each apply.pending row of that
+// kind no send row confirmed and no apply.blocked row released, except the item checked or logged now.
+function fillerCapRefusal({ args, config, L, rows, isToday, cap }) {
   const filler = Number(config.fast_lane?.easy_apply_per_day);
-  const fillerCap = args.filler && Number.isFinite(filler) && filler >= 0 ? cap(Math.min(L.easy_apply_per_day, Math.floor(filler)), used, 'Easy Apply filler jobs today (fast_lane.easy_apply_per_day)') : null;
-  return cap(L.easy_apply_per_day, used, 'Easy Apply submits today') || fillerCap || (args.filler && !args.recheck ? easyApplyGap(ctx) : null) || submitRules(scored);
+  if (!Number.isFinite(filler) || filler < 0) return null;
+  const confirmed = new Set(rows.filter((r) => r.action === 'apply.easy_apply').map(itemKey));
+  const released = releasedPending(rows);
+  const current = `${args.batchId}#${args.item}`;
+  const unconfirmed = (r) => r.action === 'apply.pending' && detailValue(r.detail, 'kind') === 'apply.easy_apply' && !released.has(r) && !confirmed.has(itemKey(r)) && itemKey(r) !== current;
+  const used = rows.filter((r) => isToday(r) && (r.action === 'apply.easy_apply' || unconfirmed(r))).length;
+  return cap(Math.min(L.easy_apply_per_day, Math.floor(filler)), used, 'Easy Apply filler jobs today (fast_lane.easy_apply_per_day)');
 }
 
 function easyApplyGap({ args, L, rows, nowMs }) {
@@ -827,7 +847,7 @@ const NEEDS_PERSON = [...LINKEDIN_SENDS, 'gmail.send', 'gmail.pending', 'linkedi
 function sessionFile(dataDir) {
   return join(dataDir, '.student-session.json');
 }
-function readSession(dataDir) {
+export function readSession(dataDir) {
   const file = sessionFile(dataDir);
   return existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : null;
 }
@@ -835,7 +855,8 @@ function readSession(dataDir) {
 function loadConfig(paths) {
   const defaults = readFileSync(join(paths.packRoot, 'templates', 'student.defaults.yml'), 'utf8');
   const file = join(paths.configDir, 'student.yml');
-  const config = { ...parseConfig(existsSync(file) ? readFileSync(file, 'utf8') : '', defaults) };
+  const parsed = parseConfig(existsSync(file) ? readFileSync(file, 'utf8') : '', defaults);
+  const config = { ...parsed, clamps: clampsOf(parsed) };
   try {
     config.employer_policies = loadMerged(config.presets ?? [], { root: paths.root, dataDir: paths.dataDir })?.employer_policies ?? [];
   } catch (err) {
@@ -855,10 +876,10 @@ function argsFrom(flags, recheck = false) {
 }
 
 async function logClamps(file, config, clock, session, history) {
-  const { clamps } = effectiveLimits(config);
-  const fresh = clamps.filter((c) => !history.some((r) => r.action === 'budget.clamp' && r.target === c.key && (detailValue(r.detail, c.key) === String(c.configured))));
+  const rows = config.clamps.map((c) => ({ target: c.key, detail: `${c.key}=${c.configured};ceiling=${c.applied}` }));
+  const fresh = rows.filter((c) => !history.some((r) => r.action === 'budget.clamp' && r.target === c.target && r.detail === c.detail));
   const ts = clock.now();
-  const out = fresh.map((c) => ({ ts: ts.toISOString(), date: clock.today(), session, action: 'budget.clamp', target: c.key, company: '', approval: '', detail: `${c.key}=${c.configured};ceiling=${c.ceiling}` }));
+  const out = fresh.map((c) => ({ ts: ts.toISOString(), date: clock.today(), session, action: 'budget.clamp', company: '', approval: '', ...c }));
   await appendAction(file, out);
   return out;
 }
@@ -1118,7 +1139,7 @@ const overCapNote = (reason) => ` (over cap: ${reason}; the student clicked Subm
 // refused: the session never clicks it again, and only applied.mjs, after the student clicked Submit themselves, passes
 // --user-clicked; their own click is the approval there, so --user-clicked needs no --go.
 function logPending(env) {
-  const { flags, config, session, clock } = env;
+  const { flags, paths, config, session, clock } = env;
   const kind = flags.kind ?? 'apply.submit';
   if (!APPLY_SENDS.includes(kind)) throw new UsageError(`apply.pending --kind must be one of ${APPLY_SENDS.join(', ')}`);
   const words = submitApprovalRefusal(flags.approval, { go: Boolean(flags.go || flags.userClicked) });
@@ -1138,16 +1159,24 @@ function logPending(env) {
   // The daily, per-company and Easy Apply caps are re-checked on the fresh rows under the lock, so two sessions never
   // both take the last slot of any of them. A submit the student clicked themselves (--user-clicked) is logged past a
   // cap with over_cap=yes: the cap stops the session's clicks, never the record of one that already went out.
+  // A session's Easy Apply click also re-checks what check apply.easy_apply ran: the LinkedIn window, and for a filler item
+  // its own daily cap and the easy_apply_gap_s wait (exit 4).
+  const sessionEasy = kind === 'apply.easy_apply' && !flags.userClicked;
   const check = (rows) => {
-    const ctx = makeContext({ action: 'apply.submit', args: argsFrom(flags, true), history: rows, config, session, now: clock.now() });
+    const now = clock.now();
+    const ctx = makeContext({ action: 'apply.submit', args: argsFrom(flags, true), history: rows, config, session, now });
+    const easyCtx = sessionEasy ? makeContext({ action: kind, args: argsFrom(flags), history: rows, config, session, now }) : null;
+    const filler = sessionEasy && readBatch(paths.dataDir, flags.batchId)?.items?.[flags.item - 1]?.kind === 'easy-apply';
     const today = submitRows(ctx.rows, ctx.args).filter(ctx.isToday);
     const company = employerKey(flags.company);
     const sameCompany = today.filter((r) => employerKey(r.company) === company);
     const easy = today.filter((r) => r.action === 'apply.pending' && detailValue(r.detail, 'kind') === 'apply.easy_apply');
     return (
+      (easyCtx && windowRefusal(easyCtx)) ||
       ctx.cap(ctx.L.submit_per_day, today.length, 'submits today') ||
       (company ? ctx.cap(ctx.L.per_company_per_day, sameCompany.length, `submits to ${flags.company} today`) : null) ||
-      (kind === 'apply.easy_apply' ? ctx.cap(ctx.L.easy_apply_per_day, easy.length, 'Easy Apply submits today') : null)
+      (kind === 'apply.easy_apply' ? ctx.cap(ctx.L.easy_apply_per_day, easy.length, 'Easy Apply submits today') : null) ||
+      (filler ? fillerCapRefusal(easyCtx) || easyApplyGap(easyCtx) : null)
     );
   };
   return logPendingRow(env, 'apply.pending', check, [flags.track && `track=${flags.track}`, `batch=${flags.batchId}`, `item=${flags.item}`, `kind=${kind}`, flags.go && 'go=1'], { gate, approval: String(flags.approval).replace(/\s+/g, ' ').trim(), overCap: Boolean(flags.userClicked) });

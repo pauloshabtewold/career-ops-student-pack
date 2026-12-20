@@ -30,6 +30,7 @@ import { main as gateMain } from '../../scripts/apply-gate.mjs';
 import { BATCH, PLAN, URL as POSTING_URL, sessionRoot } from '../helpers/session-fill-fixture.mjs';
 import { PACK_ROOT, makeRoot } from '../helpers/script-harness.mjs';
 import { evaluate, findChrome, launchArgs, openPage, waitForDevtools, withBrowser } from '../helpers/headless-chrome.mjs';
+import { runFill } from '../helpers/page-parts.mjs';
 
 // ---- 1. keyword gap merged across the batch
 
@@ -288,7 +289,7 @@ test('round6 Workday: a button dropdown the read lists is filled by code with it
     const before = await run(PAGE_READ_FORM_SCRIPT);
     const fields = before.fields.filter((f) => f.widget && f.type === 'select');
     const value = { 'How Did You Hear About Us?*': 'Career Fair', 'Country*': 'United States of America', Degree: 'Doctorate' };
-    const fill = await run(pageFillScript(fields.map((f) => ({ ...f, kind: f.type, value: value[f.label] }))));
+    const fill = await runFill(run, pageFillScript(fields.map((f) => ({ ...f, kind: f.type, value: value[f.label] }))));
     return { before, fill, after: await run(PAGE_READ_FORM_SCRIPT), clicks: await run('window.__clicks'), escapes: await run('window.__escapes'), submitted: await run('window.__submitted') };
   });
   assert.deepEqual(out.before.fields.filter((f) => f.widget).map((f) => [f.label, f.type, f.text]), [['How Did You Hear About Us?*', 'select', ''], ['Country*', 'select', ''], ['Degree', 'select', '']]);
@@ -306,7 +307,7 @@ test('round6 Workday: a listbox button with no widget flag in the plan, or one t
   assert.ok(sync.startsWith('(() =>'), 'no widget plan field keeps the script synchronous');
   assert.ok(!sync.includes('pickButton'));
   const picked = pageFillScript([{ label: 'Source', selector: '#source', kind: 'select', widget: true, value: 'Career Fair' }]);
-  assert.ok(picked.startsWith('(async () =>'));
+  assert.ok(picked.startsWith('(() => {\n  const transport ='), 'a picker plan is chunked, never a script that returns a Promise');
   assert.match(picked, /String\(el\.getAttribute\('type'\) \|\| ''\)\.toLowerCase\(\) !== 'button'\) \{ skip\('widget: click it with the browser tool'\)/);
 });
 
@@ -314,19 +315,19 @@ test('round6 Workday: a listbox button with no widget flag in the plan, or one t
 
 test('round6 address: the read names its page by host and path, and a typed url that names another page is refused', () => {
   const read = { host: 'boards.greenhouse.io', pathParts: ['exampleco', 'jobs', '4001001'], query: [['gh_src', 'abc'], ['ref', '[link]']], fields: [{ selector: '#a', label: 'A' }] };
-  assert.deepEqual(readAddress(read), { url: 'https://boards.greenhouse.io/exampleco/jobs/4001001?gh_src=abc' });
+  assert.deepEqual(readAddress(read), { url: 'https://boards.greenhouse.io/exampleco/jobs/4001001' }, 'a query field in an older read is not used');
   assert.deepEqual(readAddress({ ...read, url: 'https://boards.greenhouse.io/exampleco/jobs/4001001/' }), { url: 'https://boards.greenhouse.io/exampleco/jobs/4001001/' });
   const wrong = readAddress({ ...read, url: 'https://boards.greenhouse.io/othercorp/jobs/5002002' });
   assert.equal(wrong.url, '');
   assert.match(wrong.problem, /\(boards\.greenhouse\.io\/othercorp\/jobs\/5002002\) is not the page the read script ran on \(boards\.greenhouse\.io\/exampleco\/jobs\/4001001\)/);
   assert.deepEqual(readAddress({ url: 'https://example.com/apply', fields: [] }), { url: 'https://example.com/apply' }, 'an older read keeps its typed url');
   assert.deepEqual(formReadFromPage({ ...read, url: 'https://boards.greenhouse.io/othercorp/jobs/5002002' }).read, undefined);
-  assert.equal(formReadFromPage(read).read.url, 'https://boards.greenhouse.io/exampleco/jobs/4001001?gh_src=abc');
+  assert.equal(formReadFromPage(read).read.url, 'https://boards.greenhouse.io/exampleco/jobs/4001001');
   // The read script itself returns the parts.
-  assert.match(PAGE_READ_FORM_SCRIPT, /return \{ host: location\.hostname, pathParts, query,/);
+  assert.match(PAGE_READ_FORM_SCRIPT, /return \{ host: location\.hostname, pathParts, submitText:/);
 });
 
-test('round6 address: apply-gate record checks the address from the read\'s own host and path', async () => {
+test('round6 address: apply-gate record needs the tab address and checks it against the read\'s own host and path', async () => {
   const r = makeRoot();
   const POSTING = 'https://boards.greenhouse.io/exampleco/jobs/4001001';
   try {
@@ -342,8 +343,11 @@ test('round6 address: apply-gate record checks the address from the read\'s own 
       const code = await gateMain(['record', '--batch-id', id, '--item', '1', '--read', file, '--root', r.root, '--data-dir', r.data], { say: (l) => lines.push(String(l)), env: { CAREER_OPS_SCHEDULED: '', CAREER_OPS_HEADLESS: '' } });
       return { code, text: lines.join('\n') };
     };
-    const page = { host: 'boards.greenhouse.io', pathParts: ['exampleco', 'jobs', '4001001'], query: [], form: '#form', submit: '#submit', submitText: 'Submit application', fields: [{ selector: '#email', label: 'Email', type: 'email', value: 'jordan.testwell@example.com' }] };
-    const ok = await record(page);
+    const page = { host: 'boards.greenhouse.io', pathParts: ['exampleco', 'jobs', '4001001'], form: '#form', submit: '#submit', submitText: 'Submit application', fields: [{ selector: '#email', label: 'Email', type: 'email', value: 'jordan.testwell@example.com' }] };
+    const bare = await record(page);
+    assert.equal(bare.code, 3, bare.text);
+    assert.match(bare.text, /the address from the tab list is required/);
+    const ok = await record({ ...page, url: POSTING });
     assert.equal(ok.code, 0, ok.text);
     const typo = await record({ ...page, url: 'https://boards.greenhouse.io/exampleco/jobs/4001001', pathParts: ['othercorp', 'jobs', '5002002'] });
     assert.equal(typo.code, 3, typo.text);

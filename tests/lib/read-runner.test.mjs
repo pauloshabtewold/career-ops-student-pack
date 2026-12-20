@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { liveReadCount, preflight, preflightEnv, readGmail, readPage, readSkips, recordSkip, resetPreflight, spawnClaude } from '../../lib/read-runner.mjs';
+import { READ_SCRIPTS_HASH, liveReadCount, preflight, preflightEnv, readGmail, readPage, readSkips, recordSkip, resetPreflight, spawnClaude } from '../../lib/read-runner.mjs';
 import { append as appendLedger, ledgerRow } from '../../lib/usage-ledger.mjs';
 import { splitFrame } from '../../lib/shared/linkedin-guard.mjs';
 import { fakeClaude } from '../helpers/fake-claude-chrome.mjs';
@@ -92,7 +92,7 @@ test('M-001-S15 a scheduled run with the gate closed spawns nothing, and a fresh
   ];
   assert.deepEqual(results.map((r) => r.reason), ['scheduled-reads-off', 'scheduled-reads-off']);
   assert.deepEqual(fake.spawns(), []);
-  writeFileSync(join(paths.dataDir, 'read-probe.json'), JSON.stringify({ result: 'pass' }));
+  writeFileSync(join(paths.dataDir, 'read-probe.json'), JSON.stringify({ result: 'pass', scripts: READ_SCRIPTS_HASH }));
   const fresh = deps(fake, { preflight: 'ok', page: { capture: { text: 'x' } } }, { env: { CAREER_OPS_SCHEDULED: '1', CAREER_OPS_PREFLIGHT: `ok:${Date.now()}` }, config: { chrome_in_schedule: 'yes' } });
   assert.equal((await readPage({ paths, id: 'linkedin-fresh', url: URL_OK, say, deps: fresh })).ok, true);
   assert.deepEqual(fake.spawns(), ['read']);
@@ -205,7 +205,8 @@ test('at the daily usage cap the runner spawns nothing and skips the read as usa
   mkdirSync(join(paths.root, 'config'), { recursive: true });
   writeFileSync(join(paths.root, 'config', 'student.yml'), 'timezone: America/Chicago\nusage_cap:\n  calls_per_day: 1\n');
   await appendLedger(paths.dataDir, [ledgerRow({ date: today, step: 'cover', feature: 'M8', agent: 'claude', model: 'sonnet', rows: 1, usage: { input: 10, cache_read: 0, cache_write: 0, output: 0 } })]);
-  const res = await readPage({ paths, id: 'linkedin-fresh', url: URL_OK, today, say: (l) => lines.push(l), deps: deps(fake, { preflight: 'ok', page: {} }) });
+  // The cap counts the student's local day at the run's clock, so the clock is set to the day of the ledger row.
+  const res = await readPage({ paths, id: 'linkedin-fresh', url: URL_OK, today, say: (l) => lines.push(l), deps: { ...deps(fake, { preflight: 'ok', page: {} }), now: () => Date.parse('2026-12-07T18:00:00Z') } });
   assert.equal(res.reason, 'usage-cap');
   assert.deepEqual(fake.spawns(), []);
   assert.deepEqual(readSkips(paths).map((s) => s.reason), ['usage-cap']);

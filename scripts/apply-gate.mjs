@@ -59,8 +59,8 @@ import { addFinishYourself, clearFinishYourself, readBatch, setItemShot } from '
 import { resolvePaths } from '../lib/paths.mjs';
 import { isSensitive as isSensitiveField } from '../lib/profile-answers.mjs';
 import { writeAtomic } from '../lib/tsv.mjs';
-import { YES_NO_KEYS, attestsFact, comboPickFits, commitsTo, firstWordOf, isProtectedQuestion, yesNoOption } from '../lib/shared/form-answers.mjs';
-import { FIELDS_DIR, authorizationYesNo, formFieldsFile } from '../lib/ats-fields.mjs';
+import { attestsFact, comboPickFits, commitsTo, isProtectedQuestion, plainYesNo } from '../lib/shared/form-answers.mjs';
+import { FIELDS_DIR, formFieldsFile, legalQuestion, pickLegal } from '../lib/ats-fields.mjs';
 import { formUrlOf, otherPostingForm } from '../lib/shared/form-url.mjs';
 import { readAddress } from '../lib/shared/page-read-form.mjs';
 import { submitApprovalRefusal } from '../lib/shared/submit-words.mjs';
@@ -167,33 +167,35 @@ function pageValue(got) {
   return squash(got.value);
 }
 
+const isPicker = (kind) => kind === 'radio' || kind === 'combobox' || isChoice(kind);
+
 // Whether the page kept one planned value.
 export function kept(planned, got) {
   const kind = kindOf(planned);
   if (typeof got.matches === 'boolean') return got.matches;
   if (kind === 'file') return (got.files ?? []).map(baseName).includes(baseName(planned.value));
   if (kind === 'checkbox' || kindOf(got) === 'checkbox') return Boolean(got.checked) === YES.test(squash(planned.value));
-  // An authorization Yes or No the fill took as the one option starting with it ("Yes, I am authorized ..."): kept when the
-  // picked option starts with that yes or no and, with the plan's options known, is the only one that does. A saved
-  // answer read as Yes ("US citizen") counts only while the options are unknown; with them known the plan holds its pick.
-  const options = Array.isArray(planned.options) && planned.options.length ? planned.options : null;
-  const yesNo = YES_NO_KEYS.includes(planned.key) ? [planned.value, ...(options ? [] : [authorizationYesNo(planned.key, planned.value)])].map((v) => low(v)).find((v) => v === 'yes' || v === 'no') : null;
-  if (yesNo && (kind === 'radio' || kind === 'combobox' || isChoice(kind) || isChoice(kindOf(got)) || kindOf(got) === 'radio')) {
-    const picked = String(got.text || got.value || '');
-    // With no options known the picked option must be that plain yes or no with no condition added: a saved Yes never
-    // keeps "Yes, but I will require sponsorship".
-    if ((kindOf(got) !== 'radio' || got.checked) && firstWordOf(picked) === yesNo && (options ? low(yesNoOption(yesNo, options)) === low(picked) : comboPickFits(yesNo, picked, planned.label))) return true;
+  // A work authorization or sponsorship answer is read as the fill reads it (pickLegal): the same text, or the option that
+  // says its plain yes or no and adds nothing, so a saved Yes never keeps "Yes, but I will require sponsorship". With no
+  // options known the picked one is judged alone; with them known the plan already holds its pick, so only a bare yes or
+  // no is still read. An unpicked radio holds nothing.
+  const legal = legalQuestion(planned);
+  if (legal && (isPicker(kind) || isPicker(kindOf(got)))) {
+    if (kindOf(got) === 'radio' && !got.checked) return false;
+    const picked = squash(got.text) || squash(got.value);
+    const options = Array.isArray(planned.options) && planned.options.length ? planned.options : null;
+    if (!picked || low(picked) === low(planned.value)) return Boolean(picked);
+    return (!options || plainYesNo(planned.value) !== null) && low(pickLegal(legal, planned.value, options ?? [picked], planned.label)) === low(picked);
   }
   if (kind === 'radio' || kindOf(got) === 'radio') return Boolean(got.checked) && [low(got.text), low(got.value)].includes(low(planned.value));
   if (isChoice(kind) || isChoice(kindOf(got))) return [low(got.text), low(got.value)].includes(low(planned.value));
   // A react-select combobox lists its options only while its menu is open, so the form read found none and the plan
   // keeps the saved text ("US citizen", "decline") for the session to pick by. The page kept it when the picked option is
-  // the one that answer means: exact, a decline, a clear yes or no, or a work authorization read as Yes, with no condition
-  // the saved answer did not give (comboPickFits). Never a containment guess, which could take a different option than
-  // the full list would.
+  // the one that answer means: exact, a decline or a clear yes or no, with no condition the saved answer did not give
+  // (comboPickFits). Never a containment guess, which could take a different option than the full list would.
   if (kind === 'combobox' && !(Array.isArray(planned.options) && planned.options.length)) {
     const picked = squash(got.text) || squash(got.value);
-    return [planned.value, authorizationYesNo(planned.key, planned.value)].some((v) => v && comboPickFits(v, picked, planned.label));
+    return comboPickFits(planned.value, picked, planned.label);
   }
   // A phone box that reformats the number as typed kept it when the digits are the same.
   if (kind === 'tel' || /phone|mobile/i.test(planned.label ?? '')) {
@@ -368,8 +370,13 @@ async function cmdRecord({ paths, flags, deps, say }) {
   } catch (err) {
     throw new UsageError(`the read file ${flags.read} is not readable JSON (${err.message})`);
   }
-  // The read script returns the page's host and path itself; the address checked below is built from those, and a url
-  // the session added must name the same page.
+  // The read script returns the page's host and path itself, never its query (QUERY_FREE in lib/shared/page-capture.mjs), so
+  // an address built from those cannot tell apart two forms that differ only by their query. The tab address the session
+  // adds from the tab list carries it, so a read without one is refused, and the one it has must name the read's page.
+  if (typeof read?.url !== 'string' || !read.url.trim()) {
+    say('apply-gate: the address from the tab list is required: add the tab address of this form from the tab list as url to the read file, then rerun record');
+    return EXIT.refused;
+  }
   const address = readAddress(read);
   if (address.problem) {
     say(`apply-gate: ${address.problem}`);

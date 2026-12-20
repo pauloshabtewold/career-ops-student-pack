@@ -28,7 +28,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import * as yaml from 'js-yaml';
 import { UsageError, isMain, parseArgs, runCli } from '../lib/args.mjs';
 import { atsTextProblems, htmlSections } from '../lib/ats-text.mjs';
-import { COVER_TEXT_KEY, EMPTY_READ_TRIES, FIELDS_DIR, PROFILE_FIELD_KEYS, SALARY_KEY, SENSITIVE_KEY, atsOf, authorizationYesNo, formGaveUp, mapField, mapForm, readFormDoc } from '../lib/ats-fields.mjs';
+import { COVER_TEXT_KEY, EDUCATION_KEY, EMPTY_READ_TRIES, FIELDS_DIR, PROFILE_FIELD_KEYS, SALARY_KEY, SEASON_KEY, SENSITIVE_KEY, SPONSORSHIP_KEY, atsOf, completedEducation, exactOption, formGaveUp, learnedQuestion, legalExtras, legalQuestion, legalYesNo, mapField, mapForm, pickEducation, pickLegal, pickSeason, readFormDoc, sameLegalQuestion } from '../lib/ats-fields.mjs';
 import { loadOrSync } from '../lib/bank-store.mjs';
 import { listBatches, readBatch, writeBatches, updateBatch } from '../lib/batch-file.mjs';
 import { createClock } from '../lib/clock.mjs';
@@ -115,12 +115,28 @@ function readProfileDoc(root) {
   return yaml.load(readFileSync(file, 'utf8')) ?? {};
 }
 
+// The phone country code from the profile alone: an answer saved for the question or under phone_country_code, else the
+// explicit country (candidate.country, then the top-level location.country) with the code the phone is written with
+// ("+1 555 ..." gives "United States (+1)", the form LinkedIn's options take), else either one alone. A phone with no
+// separator after its code ("+15550100000") does not say where the code ends, so it gives no code; nothing is guessed.
+function phoneCountryCode({ answers, candidate, location }) {
+  const saved = matchQuestion(answers, 'phone country code') ?? answers?.phone_country_code;
+  if (!blank(saved)) return String(saved).trim();
+  const country = [candidate.country, location?.country].find((v) => !blank(v));
+  const code = /^\s*(\+\d{1,3})[\s\-.(]/.exec(String(candidate.phone ?? ''))?.[1];
+  if (country && code) return `${String(country).trim()} (${code})`;
+  return country ? String(country).trim() : code;
+}
+
 // The value for one canonical key, or undefined. Sponsorship is stored as a boolean and answered Yes or No. The salary
 // expectation comes from the comp settings (config/profile.yml compensation), fitted to the field; a learned question
 // key (questions.<saved question>) reads that saved answer.
-export function answerFor(key, { answers, candidate, comp, intern, posted = null }, field = {}) {
+export function answerFor(key, { answers, candidate, comp, intern, posted = null, location = null }, field = {}) {
   if (key === SALARY_KEY) return salaryAnswer(comp ?? {}, field, { intern, posted }) ?? undefined;
+  // The saved internship term answers only a posting known to be an internship.
+  if (key === SEASON_KEY && intern !== true) return undefined;
   if (key.startsWith('questions.')) return matchQuestion(answers, key.slice(10));
+  if (key === 'candidate.phone_country_code') return phoneCountryCode({ answers, candidate, location });
   if (key.startsWith('candidate.')) {
     const name = String(candidate.full_name ?? '').trim().split(/\s+/);
     const part = key.slice(10);
@@ -132,7 +148,20 @@ export function answerFor(key, { answers, candidate, comp, intern, posted = null
   // An address or education key reads the first of its saved-answer names that holds a value; none is guessed.
   const v = PROFILE_FIELD_KEYS[key] ? PROFILE_FIELD_KEYS[key].map((name) => valueAt(answers ?? {}, name)).find((x) => !blank(x)) : valueAt(answers ?? {}, key);
   if (typeof v === 'boolean') return v ? 'Yes' : 'No';
+  if (key === EDUCATION_KEY && !blank(v)) return completedEducation(v) ?? exactOption(v, field.options) ?? undefined;
   return blank(v) ? undefined : v;
+}
+
+// The option a value picks for one field, or null. A work authorization, sponsorship, highest education or internship
+// term is read by its own allow-list (lib/ats-fields.mjs), never by pickOption's general reading; an answer saved for that exact
+// question (keyed false) may also equal an option. An EEO or protected answer (strict) takes only an exact option, a
+// decline or a clear yes or no, never a containment guess.
+function pickFor(f, value, { strict, keyed }) {
+  const legal = strict ? null : legalQuestion(f);
+  if (legal) return pickLegal(legal, value, f.options, f.label);
+  if (f.key === EDUCATION_KEY) return (keyed ? null : exactOption(value, f.options)) ?? pickEducation(value, f.options);
+  if (f.key === SEASON_KEY) return (keyed ? null : exactOption(value, f.options)) ?? pickSeason(value, f.options, f.label);
+  return pickOption(value, f.options, { strict });
 }
 
 const cssString = (text) => `"${String(text).replace(/["\\]/g, '\\$&')}"`;
@@ -172,19 +201,30 @@ export function resolveFields(form, ctx) {
     }
     const eeo = String(f.key ?? '').startsWith('eeo.') ? f.key : null;
     const guarded = !f.key && isProtectedQuestion(f.label);
+    const legal = eeo || guarded ? null : legalQuestion(f);
     let source;
     let value;
     let reusedFrom;
+    let keyed = false;
     if (guarded) {
       const saved = savedProtectedAnswer(f.label, ctx.answers, { eeo: null });
       value = saved?.value;
       if (saved) source = `saved ${saved.key}`;
       else notes.push(`"${f.label}" is a protected question with no exact saved answer; you answer it on this form`);
     } else {
-      const mappedValue = f.key ? answerFor(f.key, ctx, f) : undefined;
+      // The saved US authorization and sponsorship never answer a question turned round or about another country, and a
+      // learned question answers a legal one only when both ask the same thing.
+      const learned = learnedQuestion(f.key);
+      const answersIt = !legal || (learned === null ? !legalExtras(legal, f.label) : sameLegalQuestion(legal, learned, f.label));
+      const mappedValue = f.key && answersIt ? answerFor(f.key, ctx, f) : undefined;
+      keyed = mappedValue !== undefined;
       // A keyed field with no answer under its key (an address, education, sponsorship or how-did-you-hear field) still
       // takes a saved question with its wording; an EEO or salary field never does.
-      const hit = mappedValue !== undefined || eeo || f.key === SALARY_KEY ? null : matchQuestionHit(ctx.answers, f.label, f);
+      const found = mappedValue !== undefined || eeo || f.key === SALARY_KEY ? null : matchQuestionHit(ctx.answers, f.label, f);
+      // A legal question takes a saved one worded differently only when both ask the same thing, and a degree question
+      // never does: "What degree are you studying for?" shares its canonical key with the highest degree completed.
+      const reworded = found?.canonical && (legal ? legalExtras(legal, found.question) !== legalExtras(legal, f.label) : canonicalQuestionKey(f.label) === 'degree');
+      const hit = reworded ? null : found;
       value = f.key ? mappedValue ?? hit?.value : hit?.value;
       // A reworded question answered through its canonical key carries that key, so session-fill's savedKeyFits check
       // applies to any value the session records over it, and the saved wording it came from (reusedFrom), which the
@@ -228,12 +268,22 @@ export function resolveFields(form, ctx) {
         source = `handling ${handled.category}`;
       }
     }
+    // A text box for the phone country code takes the code alone ("Canada (+1)" types as "+1"); a country with no code
+    // leaves it asked.
+    if (value !== undefined && f.key === 'candidate.phone_country_code' && !(Array.isArray(f.options) && f.options.length)) {
+      value = /(?:^|\()(\+\d{1,3})\)?$/.exec(String(value).trim())?.[1];
+    }
+    // A box holds only a yes or no, and a saved requires_sponsorship with no options to equal fills only as one.
+    if (value !== undefined && legal && !(Array.isArray(f.options) && f.options.length)) {
+      const said = legalYesNo(legal, value, f.label);
+      if (String(f.type ?? '').toLowerCase() === 'checkbox') value = said ?? undefined;
+      else if (keyed && f.key === SPONSORSHIP_KEY && said === null) value = undefined;
+      if (value === undefined) notes.push(`saved answer for "${f.label}" is no plain yes or no; asked instead`);
+    }
     // A dropdown (a select or a combobox with read options) takes only an option the form offers, and a text never runs
     // past the field's maxlength; a saved answer that does not fit is asked instead of being filled wrong.
     if (value !== undefined && Array.isArray(f.options) && f.options.length) {
-      // An EEO or protected answer takes only an exact option, a decline or a clear yes or no, never a containment guess.
-      const strict = Boolean(eeo) || guarded;
-      const picked = pickOption(value, f.options, { strict }) ?? (guarded ? null : pickOption(authorizationYesNo(f.key, value), f.options));
+      const picked = pickFor(f, value, { strict: Boolean(eeo) || guarded, keyed });
       if (picked === null) notes.push(`saved answer for "${f.label}" is not one of the form's options; asked instead`);
       value = picked ?? undefined;
     } else if (typeof value === 'string' && Number(f.maxlength) > 0 && value.length > Number(f.maxlength)) {
@@ -1056,6 +1106,21 @@ export function internOf(track, role) {
 }
 
 /**
+ * answerContext({ paths, plan }) -> { config, learnedOn, ctx }: what resolveFields answers one plan's fields from (ctx),
+ * read from the student's files the way planRow reads them; learnedOn is the learned-maps lever (T3).
+ */
+export async function answerContext({ paths, plan }) {
+  const config = (await loadStudentConfig({ root: paths.root })) ?? {};
+  const profile = readProfileDoc(paths.root);
+  const cvFile = join(paths.root, 'cv.md');
+  const cv = existsSync(cvFile) ? readFileSync(cvFile, 'utf8') : '';
+  const answers = readProfileAnswers(paths.root) ?? {};
+  const rules = { rules: readRules(answers), handling: readHandling(answers), referral: referralFor(paths.dataDir, plan.company, config), cvNamesCompany: namesCompany(cv, plan.company), company: plan.company ?? '' };
+  const ctx = { answers, candidate: profile.candidate ?? {}, location: profile.location ?? null, comp: { ...(profile.compensation ?? {}), ...(config.compensation ?? {}) }, intern: internOf(plan.track, plan.role), posted: postedRange(loadJd(paths.dataDir, plan.url)), ...rules };
+  return { config, learnedOn: isOn('T3', { overrides: readOverrides(paths.root) }), ctx };
+}
+
+/**
  * planFieldsFromRead({ paths, plan, read }) -> { fields, unknown, blocked, notes, uploads } for a plan built before its
  * form was read (it carries no fields): the read's fields mapped and answered by code the way planRow does (saved
  * answers, rules, handling, salary), with the package resume and letter as uploads. Without them session-fill letter
@@ -1063,14 +1128,9 @@ export function internOf(track, role) {
  * letter and draft.
  */
 export async function planFieldsFromRead({ paths, plan, read }) {
-  const config = (await loadStudentConfig({ root: paths.root })) ?? {};
-  const profile = readProfileDoc(paths.root);
-  const cvFile = join(paths.root, 'cv.md');
-  const cv = existsSync(cvFile) ? readFileSync(cvFile, 'utf8') : '';
-  const answers = readProfileAnswers(paths.root) ?? {};
-  const form = mapForm(read.fields ?? [], { url: plan.url, dataDir: paths.dataDir, learnedOn: isOn('T3', { overrides: readOverrides(paths.root) }) });
-  const rules = { rules: readRules(answers), handling: readHandling(answers), referral: referralFor(paths.dataDir, plan.company, config), cvNamesCompany: namesCompany(cv, plan.company), company: plan.company ?? '' };
-  const resolved = resolveFields({ url: plan.url, fields: form.fields }, { answers, candidate: profile.candidate ?? {}, comp: { ...(profile.compensation ?? {}), ...(config.compensation ?? {}) }, intern: internOf(plan.track, plan.role), posted: postedRange(loadJd(paths.dataDir, plan.url)), ...rules });
+  const { learnedOn, ctx } = await answerContext({ paths, plan });
+  const form = mapForm(read.fields ?? [], { url: plan.url, dataDir: paths.dataDir, learnedOn });
+  const resolved = resolveFields({ url: plan.url, fields: form.fields }, ctx);
   const onDisk = (p) => (typeof p === 'string' && p && existsSync(p) ? p : null);
   const uploads = resolved.fields.filter((f) => f.slot && f.selector).map((f) => ({ selector: f.selector, path: f.slot === 'resume' ? onDisk(plan.resume) : onDisk(plan.cover) })).filter((u) => u.path);
   return { fields: resolved.fields, unknown: resolved.unknown, blocked: resolved.blocked, notes: resolved.notes, uploads };
@@ -1094,7 +1154,7 @@ export async function planRow(row, ctx) {
   // the form route, never the posting link alone.
   const tab = { url: formUrlOf(ctx.form?.url ?? row.url) };
   const rules = { rules: readRules(answers), handling: readHandling(answers), referral: referralFor(dataDir, row.company, ctx.config), cvNamesCompany: namesCompany(cv, row.company), company: row.company ?? '' };
-  const resolved = resolveFields({ url: row.url, fields: form.fields }, { answers, candidate, comp: ctx.comp ?? {}, intern: internOf(row.track, role), posted: postedRange(cleaned), ...rules });
+  const resolved = resolveFields({ url: row.url, fields: form.fields }, { answers, candidate, location: ctx.location ?? null, comp: ctx.comp ?? {}, intern: internOf(row.track, role), posted: postedRange(cleaned), ...rules });
   const { blocked } = resolved;
   let { fields, unknown } = resolved;
   const outDir = ctx.outDir ?? join(dataDir, 'fill-plans', ctx.batchId ? `${ctx.batchId}-work` : `${today}-work`, String(ctx.item ?? 1));
@@ -1339,7 +1399,7 @@ async function planContext(paths, today, deps) {
   const cv = readFileSync(join(paths.root, 'cv.md'), 'utf8');
   return {
     ...deps, root: paths.root, dataDir: paths.dataDir, today, config, presets: config.presets ?? [],
-    answers: readProfileAnswers(paths.root) ?? {}, candidate: profile.candidate ?? {}, comp: { ...(profile.compensation ?? {}), ...(config.compensation ?? {}) }, cv,
+    answers: readProfileAnswers(paths.root) ?? {}, candidate: profile.candidate ?? {}, location: profile.location ?? null, comp: { ...(profile.compensation ?? {}), ...(config.compensation ?? {}) }, cv,
     ties: personalTies(paths.root, cv), writingRules: writingRules(paths.root),
   };
 }
@@ -1442,6 +1502,11 @@ export async function fillPlans({ paths, rows, today, limit = Infinity, into = n
   const runDir = join(paths.dataDir, 'fill-plans', `${today}-run-${deps.runId ?? randomUUID().slice(0, 8)}`);
   for (const [i, row] of rows.entries()) {
     if (used >= limit) break;
+    // A saved job description (local:jds/<file>) has no page to apply on and no key flagged.mjs could look up.
+    if (String(row.url ?? '').startsWith('local:')) {
+      say(`fill-plan: ${row.company} | ${row.role ?? row.title}: kept out: a saved job description with no link to apply through; open the posting yourself (${row.url})`);
+      continue;
+    }
     // A job-alert row still waiting for its employer posting (needs-url:<key>, merge-post alertKey) has nothing to apply
     // through: it takes no slot, and the daily flagged.mjs auto-resolve keeps looking it up.
     if (!/^https?:\/\//i.test(String(row.url ?? ''))) {

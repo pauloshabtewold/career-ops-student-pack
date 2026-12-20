@@ -74,7 +74,7 @@ test('M-002-S1 list prints guard, replies, fill, sends, forms, then reads, and t
     assert.match(out, /linkedin-fresh/);
     assert.match(out, /contacts:Example Robotics/);
     const fill = JSON.parse((await run(r, ['list', '--json'])).out).find((i) => i.kind === 'fill').gate;
-    for (const want of [/modes\/run\.md/, /modes\/apply-loop\.md step 5/, /node student\/scripts\/session-fill\.mjs page-script 2026-12-06-apply-1 1/, /run once in the form's tab with javascript_tool/, /session-fill\.mjs answer --input FILE/, /session-fill\.mjs read-script --batch-id 2026-12-06-apply-1 --item 1/, /apply-gate\.mjs record --batch-id 2026-12-06-apply-1 --item 1 --read FILE --shot PNG/, /then Claude for the rest/, /plan\.tab\.url \(https:\/\/jobs\.lever\.co\/example\/abc\/apply\)/, /never a short link/, /plan\.resume with file_upload on the hidden file input/, /after the resume upload read every field back/, /clicks Submit themselves/, /'submit it'/, /apply-gate\.mjs record --batch-id 2026-12-06-apply-1 --item 1 --read FILE --submit --words/, /only after it exits 0/, /applied\.mjs --batch-id 2026-12-06-apply-1 --item 1/]) {
+    for (const want of [/modes\/run\.md/, /modes\/apply-loop\.md step 5/, /node student\/scripts\/session-fill\.mjs page-script 2026-12-06-apply-1 1/, /run in the form's tab with javascript_tool, unchanged, until the part whose part equals its of/, /session-fill\.mjs answer --input FILE/, /session-fill\.mjs read-script --batch-id 2026-12-06-apply-1 --item 1/, /apply-gate\.mjs record --batch-id 2026-12-06-apply-1 --item 1 --read FILE --shot PNG/, /then Claude for the rest/, /plan\.tab\.url \(https:\/\/jobs\.lever\.co\/example\/abc\/apply\)/, /never a short link/, /plan\.resume with file_upload on the hidden file input/, /after the resume upload read every field back/, /clicks Submit themselves/, /'submit it'/, /apply-gate\.mjs record --batch-id 2026-12-06-apply-1 --item 1 --read FILE --submit --words/, /only after it exits 0/, /applied\.mjs --batch-id 2026-12-06-apply-1 --item 1/]) {
       assert.match(fill, want);
     }
   } finally {
@@ -321,7 +321,8 @@ test('M-001-S20 browser-queue lists at most 5 flagged items, nearest expiry firs
     const flaggedLines = Array.from({ length: 12 }, (_, i) => `- [ ] https://jobs.example.com/listing/${i + 1} | Example Org ${i + 1} | Data Intern | Remote | note: flag=needs-url; flagged=2026-12-${String(i + 1).padStart(2, '0')}`);
     writeFileSync(join(r.data, 'pipeline.md'), ['# Pipeline', '', '## Pending', '', '## Flagged', ...flaggedLines, '', '## Skipped', '', '## Processed', ''].join('\n'));
     const { flaggedItems } = await import('../../scripts/browser-queue.mjs');
-    const items = flaggedItems(r.data);
+    // A fixed day: from 2026-12-20 on, a row two weeks old takes the last slot (lastChanceRow) and the order changes.
+    const items = flaggedItems(r.data, '2026-12-12');
     assert.equal(items.length, 5);
     assert.deepEqual(items.map((x) => x.target.split(' | ')[0]), Array.from({ length: 5 }, (_, k) => `flagged: Example Org ${k + 1}`));
     for (const it of items) {
