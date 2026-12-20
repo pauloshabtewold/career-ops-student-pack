@@ -1,0 +1,17 @@
+<!-- Synthetic fixture: the resume step of an application modal. The modal has no file input; one input a session parked
+     under body (data-co-parked) and one untagged input of the page are outside it. Invented names and wording. -->
+<html><body>
+<main><div><input type="text" id="site-search" placeholder="Search jobs"></div><p>Brochure: harbor-brochure.pdf</p></main>
+<dialog open aria-labelledby="dlg-title" id="dlg">
+ <header><h2 id="dlg-title">Apply to Northwind Harbor Labs</h2></header>
+ <section>
+  <h3>Resume</h3>
+  <div><input type="radio" name="resume-pick" id="r-old" value="on"><label for="r-old">robin-sample-old.pdf</label></div>
+  <div><input type="radio" name="resume-pick" id="r-new" value="on" checked><label for="r-new">robin-sample-harbor.pdf</label></div>
+  <button type="button"><span>Upload resume</span></button>
+ </section>
+ <footer><button type="button"><span>Back</span></button><button type="button" aria-label="Continue to next step"><span>Next</span></button></footer>
+</dialog>
+<input type="file" id="page-own">
+<input type="file" id="parked" data-co-parked="batch-a#1" aria-label="Resume upload (parked)" hidden>
+</body></html>

@@ -21,6 +21,7 @@ import { evaluate, findChrome, launchArgs, openPage, waitForDevtools, withBrowse
 import { runFill } from '../helpers/page-parts.mjs';
 
 const FIXTURE = fileURLToPath(new URL('../fixtures/page-read/greenhouse-board.html', import.meta.url));
+const DIALOG_FIXTURES = ['easy-apply-questions', 'easy-apply-resume', 'easy-apply-step1'].map((name) => fileURLToPath(new URL(`../fixtures/page-read/${name}.html`, import.meta.url)));
 const FILL_FIXTURE = fileURLToPath(new URL('../fixtures/page-read/fill-form.html', import.meta.url));
 const CHROME = findChrome();
 
@@ -251,4 +252,22 @@ test('a typeahead that keeps its answer in the input, a react-select and a stand
     ['Which shift? *', 'listbox', ''],
     ['Which term would you join? *', 'listbox', 'Summer'],
   ]);
+});
+
+test('an application modal with no form reads and fills in a real browser as in the fake DOM', { skip: !CHROME && 'no Chrome binary found' }, async () => {
+  const [questions, resume, step1] = DIALOG_FIXTURES;
+  const evenings = 'Can you work evenings at the harbor site?*';
+  const { before, filled, after } = await inChrome(questions, async (run) => ({
+    before: await run(PAGE_READ_FORM_SCRIPT),
+    filled: await runFill(run, pageFillScript([{ label: evenings, selector: '#q1-a', kind: 'radio', value: 'No' }])),
+    after: await run(PAGE_READ_FORM_SCRIPT),
+  }));
+  assert.deepEqual(before.fields.map((f) => [f.label, f.options, f.text]), [[evenings, ['Yes', 'No'], ''], ['Do you hold a forklift permit?*', ['Yes', 'No'], 'No'], ['Which shift suits you best?*', ['Day', 'Night'], '']]);
+  assert.deepEqual([before.form, before.submit], ['#dlg', null]);
+  assert.deepEqual(filled, { filled: [evenings], skipped: [] });
+  assert.equal(after.fields[0].text, 'No');
+  const upload = await inChrome(resume, (run) => run(PAGE_READ_FORM_SCRIPT));
+  assert.deepEqual(upload.fields.map((f) => [f.type, f.text, f.parked]), [['radio', 'robin-sample-harbor.pdf', undefined], ['file', '', 'batch-a#1']]);
+  const contact = await inChrome(step1, (run) => run(PAGE_READ_FORM_SCRIPT));
+  assert.deepEqual(contact.fields.map((f) => f.label), ['Given name*', 'Family name*', 'Phone number', 'City you live in*']);
 });
