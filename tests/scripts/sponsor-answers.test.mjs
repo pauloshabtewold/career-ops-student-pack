@@ -240,6 +240,76 @@ test('answer: a yes or no still reaches a question worded with a neutral word mo
   ]) assert.equal((await answer({ ...radio, label, source, key })).code, 3, `${label} | ${source}`);
 });
 
+// Records one answer for every open field that asks the same question, and returns the value each field got.
+async function answerAll(labels, value) {
+  const fields = labels.map((label, i) => ({ selector: `#q${i}`, label, type: 'radio', options: ['Yes', 'No'], required: true }));
+  const s = sessionRoot({ plan: (dir) => ({ ...PLAN(dir), fields }) });
+  try {
+    assert.equal(await s.run(['answer', '--batch-id', BATCH, '--all-items', '--label', labels[0], '--value', value, '--source', 'user']), 0, s.lines.join(' | '));
+    return s.read().fields.map((f) => f.value);
+  } finally {
+    s.cleanup();
+  }
+}
+
+test('answer --all-items: having a work permit or visa and needing one are two questions', async () => {
+  for (const [have, need] of [
+    ['Do you have work authorization for the US?', 'Do you need work authorization for the US?'],
+    ['Do you have a work permit?', 'Do you require a work permit?'],
+    ['Do you have the right to work in the US?', 'Will you now or in the future need the right to work in the US?'],
+    ['Do you now hold a US work visa?', 'Do you now need a US work visa?'],
+  ]) {
+    assert.deepEqual(await answerAll([have, need], 'Yes'), ['Yes', undefined], need);
+    assert.deepEqual(await answerAll([need, have], 'Yes'), ['Yes', undefined], have);
+  }
+  assert.deepEqual(await answerAll(['Will you require sponsorship to work in the US?', 'Do you need sponsorship to work in the US?', 'Will you now or in the future require sponsorship to work in the US?'], 'No'), ['No', 'No', 'No']);
+  assert.deepEqual(await answerAll(['Do you consent to a background check?', 'Are you willing to undergo a background check?', 'Have you ever failed a background check?', 'Do you object to a background check?'], 'Yes'), ['Yes', 'Yes', undefined, undefined]);
+});
+
+test('answer: a saved Yes never answers the same topic turned round, and still answers it with a condition of the job around it', async () => {
+  const profile = withQuestions({ 'are you willing to relocate': 'Yes', 'do you consent to a background check': 'Yes' }, '  relocation: "Yes"\n  willing_to_relocate: "Yes"\n  remote_ok: "Yes"\n  onsite_ok: "Yes"\n  clearance_held: "Yes"\n  clearance_eligible: "Yes"\n  needs_relocation_assistance: "Yes"\n  not_willing_to_relocate: "Yes"\n');
+  const radio = { kind: 'radio', options: ['Yes', 'No'], value: 'Yes', profile };
+  for (const [source, labels] of [
+    ['saved:relocation', ['Are you not willing to relocate?', 'Are you unwilling to relocate?', "Aren't you willing to relocate?", 'Will you require relocation assistance?', 'Do you need to relocate for this role?', 'Would you mind relocating?', 'Do you have any concerns about relocating?', 'Are you willing to relocate at your own expense?', 'This role is in Austin. Are you unable to relocate?']],
+    ['saved:willing_to_relocate', ['Are you unwilling to relocate?', 'Do you object to relocating?']],
+    ['saved:questions.are you willing to relocate', ['Are you unwilling to relocate?', 'Will you need relocation assistance?']],
+    ['saved:questions.do you consent to a background check', ['Have you ever failed a background check?', 'Do you object to a background check?']],
+    ['saved:remote_ok', ['Are you opposed to remote work?']],
+    ['saved:onsite_ok', ['Are you unable to work on-site?']],
+    ['saved:clearance_held', ['Have you ever been denied a security clearance?', 'Have you had a security clearance revoked?']],
+    ['saved:clearance_eligible', ['Are you not eligible to obtain a security clearance?']],
+  ]) for (const label of labels) assert.equal((await answer({ ...radio, label, source })).code, 3, `${label} | ${source}`);
+  for (const [source, labels] of [
+    ['saved:relocation', ['Are you willing to relocate?', 'Willing to relocate', 'Are you willing to relocate to Austin, TX if needed?', 'This position requires relocation. Are you willing to relocate?', 'We do not offer relocation assistance. Are you willing to relocate?', 'Are you willing to relocate (relocation assistance is not provided)?', 'If selected, are you willing to relocate? If not, please explain.', 'Are you willing to relocate? (yes or no)']],
+    ['saved:needs_relocation_assistance', ['Will you require relocation assistance?', 'Do you need relocation assistance?']],
+    ['saved:not_willing_to_relocate', ['Are you unwilling to relocate?']],
+    ['saved:onsite_ok', ['Are you willing to work onsite as required by the role?']],
+    ['saved:remote_ok', ['Are you open to remote work?', 'Are you open to working remotely?']],
+    ['saved:questions.do you consent to a background check', ['Are you willing to undergo a background check?']],
+    ['saved:clearance_eligible', ['Are you able to obtain a Secret or Top Secret security clearance?', 'Are you eligible to obtain a TS/SCI security clearance?', 'Security clearance eligibility']],
+  ]) for (const label of labels) { const r = await answer({ ...radio, label, source }); assert.equal(r.code, 0, `${label} | ${source}: ${r.said}`); }
+});
+
+test('answer: an open question about a region, a country or the student takes the saved text word for word', async () => {
+  const story = 'I have two summers of lab work in Ohio and one in Texas';
+  const sponsors = 'I have raised money from sponsors for our robotics club';
+  const profile = withQuestions({ 'describe your work history in the united states': story, 'tell us about a project': sponsors }, '  region: "No preference"\n  needs_h1b: "No"\n  work_limits: "No restrictions"\n');
+  for (const [label, kind, options, value, source] of [
+    ['Which region would you prefer to work in?', 'text', undefined, 'No preference', 'saved:region'],
+    ['Which region would you prefer to work in?', 'select', ['No preference', 'East', 'West'], 'No preference', 'saved:region'],
+    ['Describe your work experience in the United States', 'text', undefined, story, 'saved:questions.describe your work history in the united states'],
+    ['Describe a project you are proud of', 'text', undefined, sponsors, 'saved:questions.tell us about a project'],
+  ]) { const r = await answer({ label, kind, options, value, source, profile }); assert.equal(r.code, 0, `${label} | ${kind}: ${r.said}`); }
+  for (const [label, value, source] of [['Can you work in the United States?', 'No restrictions', 'saved:work_limits'], ['What is your work status in the United States?', 'No', 'saved:needs_h1b'], ['Which country can you work in?', 'No', 'saved:needs_h1b']]) {
+    assert.equal((await answer({ label, kind: 'text', value, source, profile })).code, 3, label);
+  }
+});
+
+test('answer: a citizenship answer reads "United States" and "US" as one country', async () => {
+  const r = await answer({ label: 'Are you a citizen of the United States?', kind: 'radio', options: ['Yes', 'No'], value: 'Yes', source: 'saved:us_citizen', profile: profileOf('Yes', 'No', 'Yes') });
+  assert.equal(r.code, 0, r.said);
+});
+
 test('answer: a match the student confirmed (a field keyed to a saved question) still takes that saved question', async () => {
   const r = await answer({ label: 'Forklift ticket held?', key: 'questions.do you have a forklift license', kind: 'radio', options: ['Yes', 'No'], value: 'Yes', source: 'saved:questions.do you have a forklift license', profile: profileOf('Yes', 'No', 'Yes') });
   assert.equal(r.code, 0, r.said);
