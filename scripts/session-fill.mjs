@@ -88,7 +88,7 @@ import { uploadHookScript, uploadRemoveScript, uploadTag } from '../lib/upload-h
 import { writeAtomic } from '../lib/tsv.mjs';
 import * as answerRules from '../lib/shared/answer-rules.mjs';
 import { commonPhrases } from '../lib/shared/application-writing.mjs';
-import { addMatches, canonicalQuestionKey, groupKeyOf, isProtectedQuestion, isSalaryQuestion, mergeLeftovers, questionKind, readLimit, resumeFileName, savedKeyRefusal } from '../lib/shared/form-answers.mjs';
+import { COMPANY_SPECIFIC_KEYS, addMatches, canonicalQuestionKey, groupKeyOf, isProtectedQuestion, isSalaryQuestion, mergeLeftovers, otherWords, questionKind, readLimit, resumeFileName, savedKeyRefusal } from '../lib/shared/form-answers.mjs';
 import { coverFileName } from '../lib/shared/app-package.mjs';
 import { EXIT_WAIT, renderLetter } from './build-resume.mjs';
 import { canReuseProtected } from '../lib/shared/protected-answer.mjs';
@@ -539,6 +539,14 @@ function afterUserAnswer({ paths, deps, say }, field, value, plan, asked = []) {
   return null;
 }
 
+// True when a question about relatives or earlier jobs names somebody other than the posting's company, so an answer saved
+// under a key ("relatives"), which is about the company applied to, says nothing about it.
+const namesAnotherCompany = (label, company) => {
+  const key = canonicalQuestionKey(label);
+  const own = normalize(company).split(' ');
+  return COMPANY_SPECIFIC_KEYS.includes(key) && otherWords(label, key).some((w) => !own.includes(w));
+};
+
 // The grounding check of one answer for one plan field, writing nothing. A work authorization or sponsorship question
 // takes a saved answer only when that answer is about the same question (the saved US answer for the plain US question, or
 // a saved question asking the same thing), and a picker takes only the option the text plainly says (pickLegal): the
@@ -556,6 +564,7 @@ function checkAnswer({ paths, config }, plan, planField, value, source) {
   const posting = asksPostingCountry(planField);
   if (posting && src && src.kind !== 'user' && !usOnlyLocation(plan.location)) return refuse("it asks about the posting's country, and the posting location is not US only, so no saved answer is used (source user)");
   if (!posting && isPostingCountryEntry(citedQuestion(src?.key) ?? '')) return refuse(`${source} is an answer about a posting's country, not this question`);
+  if (['saved', 'profile'].includes(src?.kind) && citedQuestion(src.key) === null && namesAnotherCompany(field.label, plan.company)) return refuse(`${source} is not about the company this question names`);
   const key = usKeyOf(field.key ?? mapField(field, { ats: atsOf(plan.url) }).key);
   const legal = legalQuestion({ ...field, key });
   const name = ['saved', 'profile'].includes(src?.kind) ? src.key.replace(/^application_answers\./, '') : null;
@@ -625,10 +634,12 @@ export function answerItem({ paths, flags, config, deps = {}, now = () => new Da
     const asked = afterUserAnswer({ paths, deps, say }, field, res.value, next, next.handlingAsked ?? []);
     if (asked) writePlan(file, { ...next, handlingAsked: [...(next.handlingAsked ?? []), asked] });
   }
-  // A saved question used for another wording waits for one confirmation, as fill-plan's reworded matches do.
+  // A saved question used for another wording waits for one confirmation, as fill-plan's reworded matches do, whichever of
+  // saved: and profile: named it.
   const src = parseSource(source);
-  if (src.kind === 'saved' && src.key.startsWith('questions.') && !isProtectedQuestion(field.label) && !asksPostingCountry(field) && flat(src.key.slice(10)).toLowerCase() !== flat(field.label).toLowerCase()) {
-    const [id] = addMatches(paths.dataDir, [{ ats: atsOf(plan.url), label: field.label, key: src.key, saved: src.key.slice(10), url: plan.url, date: now().slice(0, 10) }]);
+  const reused = ['saved', 'profile'].includes(src.kind) ? citedQuestion(src.key) : null;
+  if (reused !== null && !isProtectedQuestion(field.label) && !asksPostingCountry(field) && normalize(reused) !== normalize(field.label)) {
+    const [id] = addMatches(paths.dataDir, [{ ats: atsOf(plan.url), label: field.label, key: `questions.${reused}`, saved: reused, url: plan.url, date: now().slice(0, 10) }]);
     // With T3 off a confirmation saves nothing (profile-answers.mjs exits 1), so the line does not ask for one.
     const learnedOn = deps.learnedOn ?? isOn('T3', { overrides: readOverrides(paths.root) });
     if (id) say(learnedOn
