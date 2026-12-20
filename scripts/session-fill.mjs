@@ -9,9 +9,10 @@
 //        session-fill.mjs saved-answers --batch-id ID [--item N]
 //   saved-answers, for when the student says an answer is already saved: per item, each blank required field with the
 //   saved answer that answers it (saved key, saved text, the option it takes, and the --source answer accepts for it),
-//   or why none does; then the consent boxes the plan lists. Read only. For an EEO, protected or address answer, and for
-//   any value the answer check refuses, it names only the saved key, never the text or option; the one exception is the
-//   internship term, whose picked season is shown for the student to confirm.
+//   or why none does; then the consent boxes the plan lists. Read only. The text and option are printed only for the work
+//   authorization, sponsorship, highest education, internship term and how-did-you-hear questions; for any other saved
+//   answer it names only the saved key. A value the answer check refuses is never shown, except the picked season of the
+//   internship term, for the student to confirm.
 //        session-fill.mjs answer --batch-id ID --item N --field SELECTOR --value V --source S [--label L] [--kind K]
 //        session-fill.mjs answer --batch-id ID --all-items --label L --value V --source S
 //   leftovers --merged lists each blank required question once for the whole batch, grouped by its canonical key
@@ -65,7 +66,7 @@ import { copyFileSync, existsSync, readFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import * as yaml from 'js-yaml';
 import { UsageError, isMain, parseArgs, runCli } from '../lib/args.mjs';
-import { AUTHORIZATION_KEY, COVER_TEXT_KEY, EEO_PATTERNS, FIELDS_DIR, PROFILE_FIELD_KEYS, SALARY_KEY, SEASON_KEY, SENSITIVE_KEY, atsOf, authorizationMeaning, authorizationYesNo, formFieldsFile, mapField, mapForm, pickAuthorization } from '../lib/ats-fields.mjs';
+import { AUTHORIZATION_KEY, COVER_TEXT_KEY, EDUCATION_KEY, EEO_PATTERNS, FIELDS_DIR, PROFILE_FIELD_KEYS, SALARY_KEY, SEASON_KEY, SENSITIVE_KEY, SPONSORSHIP_KEY, atsOf, authorizationYesNo, formFieldsFile, legalExtras, legalQuestion, mapField, mapForm, pickEducation, pickLegal } from '../lib/ats-fields.mjs';
 import { readBatch } from '../lib/batch-file.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { runHeadless, usageCapStatus } from '../lib/headless.mjs';
@@ -77,7 +78,7 @@ import { resolvePaths } from '../lib/paths.mjs';
 import { writeAtomic } from '../lib/tsv.mjs';
 import * as answerRules from '../lib/shared/answer-rules.mjs';
 import { commonPhrases } from '../lib/shared/application-writing.mjs';
-import { addMatches, eeoKey, groupKeyOf, isProtectedQuestion, isSalaryQuestion, mergeLeftovers, questionKind, readLimit, resumeFileName, savedKeyRefusal } from '../lib/shared/form-answers.mjs';
+import { addMatches, canonicalQuestionKey, eeoKey, groupKeyOf, isProtectedQuestion, isSalaryQuestion, mergeLeftovers, questionKind, readLimit, resumeFileName, savedKeyRefusal } from '../lib/shared/form-answers.mjs';
 import { coverFileName } from '../lib/shared/app-package.mjs';
 import { EXIT_WAIT, renderLetter } from './build-resume.mjs';
 import { canReuseProtected } from '../lib/shared/protected-answer.mjs';
@@ -228,9 +229,15 @@ export function leftoversOf(plan, rules = {}, handling = {}, decide = null) {
   return { rows, cover };
 }
 
-// The address block, and an address asked under any wording (a saved question "What is your home address?" has no key).
-const ADDRESS_KEYS = new Set(['address_line1', 'address_line2', 'city', 'state', 'postal_code', 'candidate.location']);
-const ADDRESS_LABEL = /\b(address|street|apartment|zip|postal code|postcode|city|county|state|live|living|located|location|reside\w*|residence)\b/;
+// The only questions whose saved answer is printed: work authorization and sponsorship (the plain US question), highest
+// education, the internship term and how the student heard of the job. An allow-list, since no list names every private
+// question; any other saved answer is named by its key alone.
+const PRINTED_KEYS = new Set([EDUCATION_KEY, SEASON_KEY, 'how_did_you_hear']);
+function printsAnswer(field) {
+  const legal = legalQuestion(field);
+  if (legal) return !legalExtras(legal, field.label);
+  return field.key ? PRINTED_KEYS.has(field.key) : canonicalQuestionKey(field.label) === 'how_heard';
+}
 
 // The --source values a code answer could be recorded from, most specific first: the source resolveFields gave it
 // (rule X, handling X, or the reworded saved question), each saved name of its key, then the exact saved question.
@@ -247,8 +254,9 @@ function sourcesFor(resolved, key, label) {
  * savedAnswersOf({ paths, plan, answers, deps }) -> { rows, consents, unplanned } for one item's blank required fields.
  * Each field is answered the way fill-plan would answer it now (its plan key, else the key its label maps to today, so
  * a plan built before a key existed is covered), and a value is a match only when answer's own check accepts it from a
- * source, so every printed match can be recorded as printed. An EEO, protected, trap or address answer is never returned, only the
- * name of its source (in why); found holds the one refused value shown, a picked season.
+ * source, so every printed match can be recorded as printed. The value is returned only for the questions printsAnswer
+ * names, never for an EEO, protected or trap one; any other saved answer gives only the name of its source (in why).
+ * found holds the one refused value shown, a picked season.
  * rows: { label, selector, match: { source, key, value, option } | null, found, why }.
  */
 export async function savedAnswersOf({ paths, plan, answers = {}, deps = {} }) {
@@ -269,7 +277,7 @@ export async function savedAnswersOf({ paths, plan, answers = {}, deps = {} }) {
     const eeo = eeoOf(f) ?? (String(key ?? '').startsWith('eeo.') ? key : null);
     if (source) {
       const parsed = parseSource(source);
-      if (eeo || info.flag || ADDRESS_KEYS.has(key) || ADDRESS_LABEL.test(normalize(f.label))) return ask(`a saved answer exists (${parsed.key}) and is not printed here; ask the student and record their answer with --source ${source}`);
+      if (eeo || info.flag || !printsAnswer({ ...f, key })) return ask(`a saved answer exists (${parsed.key}) and is not printed here; ask the student and record their answer with --source ${source}`);
       const saved = parsed.kind === 'saved' ? lookup.saved(parsed.key) : null;
       const value = saved === null ? null : flat(typeof saved === 'boolean' ? (saved ? 'Yes' : 'No') : saved, 120);
       return { ...ask(null), match: { source, key: parsed.key, value, option: flat(resolved.value, 120) } };
@@ -474,27 +482,34 @@ function afterUserAnswer({ paths, deps, say }, field, value, plan, asked = []) {
   return null;
 }
 
-// The grounding check of one answer for one plan field, writing nothing. A picker answered from a saved work
-// authorization is checked against what that text plainly says for it: the shared check reads the text itself, so it
-// would take "No" from "No sponsorship needed, authorized to work in the US" and refuse the "Yes" that text means. A
-// field that does not ask about work authorization must also pass on the saved text itself ("US citizen" is no Yes to a
-// sponsorship question).
+// The grounding check of one answer for one plan field, writing nothing. A work authorization or sponsorship question
+// takes a saved answer only when that answer is about the same question (the saved US answer for the plain US question, or
+// a saved question asking the same thing), and a picker takes only the option the text plainly says (pickLegal): the
+// shared check reads the text itself, so it would take "No" from "No sponsorship needed, authorized to work in the US".
+// No other question is answered from those two saved keys. A highest education picker is read the same way (pickEducation).
 function checkAnswer({ paths, config }, plan, field, value, source) {
   const lookup = lookupFor({ paths, plan, answers: readProfileAnswers(paths.root) ?? {}, config });
-  const check = (saved) => checkSessionAnswer({ field, value, source, lookup: { ...lookup, saved }, eeo: eeoOf(field) });
+  const check = (over = {}) => checkSessionAnswer({ field, value, source, lookup: { ...lookup, ...over }, eeo: eeoOf(field) });
   const src = parseSource(source);
+  const key = field.key ?? mapField(field, { ats: atsOf(plan.url) }).key;
+  const legal = legalQuestion({ ...field, key });
+  const name = ['saved', 'profile'].includes(src?.kind) ? src.key.replace(/^application_answers\./, '') : null;
+  const own = [AUTHORIZATION_KEY, SPONSORSHIP_KEY].includes(name);
+  const education = key === EDUCATION_KEY && name !== null;
+  const saved = name !== null && (legal || own || education) ? lookup[src.kind](src.key) : null;
+  if (empty(saved)) return check();
+  const refuse = (why) => ({ ok: false, reason: `${JSON.stringify(flat(field.label, 120))}: ${why}; ask the student` });
+  const question = name.startsWith('questions.') ? name.slice(10) : null;
+  const same = own ? name === legal && !legalExtras(legal, field.label)
+    : education ? PROFILE_FIELD_KEYS[key].includes(name) || normalize(question) === normalize(field.label)
+    : question !== null && (normalize(question) === normalize(field.label) || (legalQuestion({ label: question }) === legal && legalExtras(legal, question) === legalExtras(legal, field.label)));
+  if (!same) return refuse(`${source} does not answer this question`);
   const options = Array.isArray(field.options) && field.options.length ? field.options : null;
   const picker = options || ['combobox', 'listbox', 'select', 'radio'].includes(String(field.kind ?? field.type ?? '').toLowerCase());
-  const asks = (field.key ?? mapField(field, { ats: atsOf(plan.url) }).key) === AUTHORIZATION_KEY;
-  const saved = src?.kind === 'saved' && (src.key === AUTHORIZATION_KEY || asks) ? lookup.saved(src.key) : null;
-  if (!picker || empty(saved)) return check(lookup.saved);
-  const meant = options ? pickAuthorization(saved, options) : normalize(saved) === normalize(value) ? saved : authorizationMeaning(saved);
-  if (meant === null) return { ok: false, reason: `${JSON.stringify(flat(field.label, 120))}: the saved work authorization does not plainly answer this question; ask the student` };
-  if (!asks) {
-    const raw = check(lookup.saved);
-    if (!raw.ok) return raw;
-  }
-  return check(() => meant);
+  if (!picker) return check();
+  const meant = education ? pickEducation(saved, options ?? [value]) : pickLegal(legal, saved, options ?? [value], field.label);
+  if (meant === null) return refuse('the saved answer does not plainly answer this question');
+  return check({ [src.kind]: () => meant });
 }
 
 export function answerItem({ paths, flags, config, deps = {}, now = () => new Date().toISOString(), say }) {

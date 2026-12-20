@@ -28,7 +28,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import * as yaml from 'js-yaml';
 import { UsageError, isMain, parseArgs, runCli } from '../lib/args.mjs';
 import { atsTextProblems, htmlSections } from '../lib/ats-text.mjs';
-import { AUTHORIZATION_KEY, COVER_TEXT_KEY, EDUCATION_KEY, EMPTY_READ_TRIES, FIELDS_DIR, PROFILE_FIELD_KEYS, SALARY_KEY, SEASON_KEY, SENSITIVE_KEY, atsOf, completedEducation, exactOption, formGaveUp, mapField, mapForm, pickAuthorization, pickEducation, pickSeason, readFormDoc } from '../lib/ats-fields.mjs';
+import { COVER_TEXT_KEY, EDUCATION_KEY, EMPTY_READ_TRIES, FIELDS_DIR, PROFILE_FIELD_KEYS, SALARY_KEY, SEASON_KEY, SENSITIVE_KEY, SPONSORSHIP_KEY, atsOf, completedEducation, exactOption, formGaveUp, legalExtras, legalQuestion, legalYesNo, mapField, mapForm, pickEducation, pickLegal, pickSeason, readFormDoc } from '../lib/ats-fields.mjs';
 import { loadOrSync } from '../lib/bank-store.mjs';
 import { listBatches, readBatch, writeBatches, updateBatch } from '../lib/batch-file.mjs';
 import { createClock } from '../lib/clock.mjs';
@@ -148,16 +148,17 @@ export function answerFor(key, { answers, candidate, comp, intern, posted = null
   // An address or education key reads the first of its saved-answer names that holds a value; none is guessed.
   const v = PROFILE_FIELD_KEYS[key] ? PROFILE_FIELD_KEYS[key].map((name) => valueAt(answers ?? {}, name)).find((x) => !blank(x)) : valueAt(answers ?? {}, key);
   if (typeof v === 'boolean') return v ? 'Yes' : 'No';
-  if (key === EDUCATION_KEY && !blank(v)) return completedEducation(v) ?? undefined;
+  if (key === EDUCATION_KEY && !blank(v)) return completedEducation(v) ?? exactOption(v, field.options) ?? undefined;
   return blank(v) ? undefined : v;
 }
 
-// The option a value picks for one field, or null. A work authorization, highest education or internship term is read by
-// its own allow-list (lib/ats-fields.mjs), never by pickOption's general reading; an answer saved for that exact
+// The option a value picks for one field, or null. A work authorization, sponsorship, highest education or internship
+// term is read by its own allow-list (lib/ats-fields.mjs), never by pickOption's general reading; an answer saved for that exact
 // question (keyed false) may also equal an option. An EEO or protected answer (strict) takes only an exact option, a
 // decline or a clear yes or no, never a containment guess.
 function pickFor(f, value, { strict, keyed }) {
-  if (f.key === AUTHORIZATION_KEY) return pickAuthorization(value, f.options);
+  const legal = strict ? null : legalQuestion(f);
+  if (legal) return pickLegal(legal, value, f.options, f.label);
   if (f.key === EDUCATION_KEY) return (keyed ? null : exactOption(value, f.options)) ?? pickEducation(value, f.options);
   if (f.key === SEASON_KEY) return (keyed ? null : exactOption(value, f.options)) ?? pickSeason(value, f.options, f.label);
   return pickOption(value, f.options, { strict });
@@ -200,6 +201,7 @@ export function resolveFields(form, ctx) {
     }
     const eeo = String(f.key ?? '').startsWith('eeo.') ? f.key : null;
     const guarded = !f.key && isProtectedQuestion(f.label);
+    const legal = eeo || guarded ? null : legalQuestion(f);
     let source;
     let value;
     let reusedFrom;
@@ -210,11 +212,16 @@ export function resolveFields(form, ctx) {
       if (saved) source = `saved ${saved.key}`;
       else notes.push(`"${f.label}" is a protected question with no exact saved answer; you answer it on this form`);
     } else {
-      const mappedValue = f.key ? answerFor(f.key, ctx, f) : undefined;
+      // The saved US authorization and sponsorship never answer a question turned round or about another country.
+      const mappedValue = f.key && !(legal && legalExtras(legal, f.label)) ? answerFor(f.key, ctx, f) : undefined;
       keyed = mappedValue !== undefined;
       // A keyed field with no answer under its key (an address, education, sponsorship or how-did-you-hear field) still
       // takes a saved question with its wording; an EEO or salary field never does.
-      const hit = mappedValue !== undefined || eeo || f.key === SALARY_KEY ? null : matchQuestionHit(ctx.answers, f.label, f);
+      const found = mappedValue !== undefined || eeo || f.key === SALARY_KEY ? null : matchQuestionHit(ctx.answers, f.label, f);
+      // A legal question takes a saved one worded differently only when both ask the same thing, and a degree question
+      // never does: "What degree are you studying for?" shares its canonical key with the highest degree completed.
+      const reworded = found?.canonical && (legal ? legalExtras(legal, found.question) !== legalExtras(legal, f.label) : canonicalQuestionKey(f.label) === 'degree');
+      const hit = reworded ? null : found;
       value = f.key ? mappedValue ?? hit?.value : hit?.value;
       // A reworded question answered through its canonical key carries that key, so session-fill's savedKeyFits check
       // applies to any value the session records over it, and the saved wording it came from (reusedFrom), which the
@@ -262,6 +269,13 @@ export function resolveFields(form, ctx) {
     // leaves it asked.
     if (value !== undefined && f.key === 'candidate.phone_country_code' && !(Array.isArray(f.options) && f.options.length)) {
       value = /(?:^|\()(\+\d{1,3})\)?$/.exec(String(value).trim())?.[1];
+    }
+    // A box holds only a yes or no, and a saved requires_sponsorship with no options to equal fills only as one.
+    if (value !== undefined && legal && !(Array.isArray(f.options) && f.options.length)) {
+      const said = legalYesNo(legal, value, f.label);
+      if (String(f.type ?? '').toLowerCase() === 'checkbox') value = said ?? undefined;
+      else if (keyed && legal === SPONSORSHIP_KEY && said === null) value = undefined;
+      if (value === undefined) notes.push(`saved answer for "${f.label}" is no plain yes or no; asked instead`);
     }
     // A dropdown (a select or a combobox with read options) takes only an option the form offers, and a text never runs
     // past the field's maxlength; a saved answer that does not fit is asked instead of being filled wrong.
