@@ -3,8 +3,9 @@
 // reads as required, while a section legend, an explanatory note, an error placeholder or a "not-required" token marks
 // nothing; the code picker opens a react-select style combobox the way it listens (focus, mousedown, ArrowDown to the
 // combobox only), clicks only an equal option and counts the pick only when it reads back, and cleans up without any key
-// event; a file slot the page swapped for a file-name chip reads as holding that file, credited only to its own slot; a
-// radio group keeps one identity whether or not an option is checked. Synthetic fixtures only.
+// event; a file slot the page swapped for a file-name chip reads as holding that file, credited only to its own slot; an
+// empty file slot reads no other slot's title or file name, and a file input labelled only "Attach" takes its own slot's
+// title; a radio group keeps one identity whether or not an option is checked. Synthetic fixtures only.
 //
 // Run:  node --test tests/shared/page-read-real-sites.test.mjs
 
@@ -13,7 +14,8 @@ import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import vm from 'node:vm';
-import { compareRead } from '../../scripts/apply-gate.mjs';
+import * as gateMod from '../../scripts/apply-gate.mjs';
+import { EXIT, compareRead, main as gateMain } from '../../scripts/apply-gate.mjs';
 import { assembleParts } from '../../lib/shared/page-capture.mjs';
 import { PAGE_READ_FORM_SCRIPT, formReadFromPage, pageFillScript } from '../../lib/shared/page-read-form.mjs';
 import { Node, parse, runRead } from '../helpers/fake-dom.mjs';
@@ -557,5 +559,151 @@ test('the read of unmarked fields with boxes or radio groups stays under half a 
       assert.equal(r.fields.length, count);
     }
     assert.ok(Math.min(...times) < 500, `read took ${Math.min(...times).toFixed(0)} ms`);
+  }
+});
+
+// ---- A file slot's own edge: its title, its required state and the file names shown in it.
+
+// A shallow slot: a title row, then the input's row with a hidden generic "Attach" label beside an Attach button.
+const ATTACH_SLOT = (id, title, { titleClass = 'label' } = {}) => `<div class="slot">${title === null ? '' : `<div class="${titleClass}">${title}</div>`}<div><button type="button">Attach</button><label for="${id}" class="visually-hidden">Attach</label><input type="file" id="${id}"></div></div>`;
+const KNOWN_CHIP = '<div class="slot"><div class="label">Resume/CV*</div><div class="chip"><span> Sample-Resume.pdf </span><button type="button" aria-label="Remove file"></button></div></div>';
+const OWN_SLOT = (cls, id, title) => `<div${cls ? ` class="${cls}"` : ''}>${title === null ? '' : `<div class="label">${title}</div>`}<div><label for="${id}" class="visually-hidden">Attach</label><input type="file" id="${id}"></div></div>`;
+const NEIGHBOUR = (cls, inner) => `<div${cls ? ` class="${cls}"` : ''}><div class="label">Resume/CV*</div>${inner}</div>`;
+const DELETE_CHIP = '<div><span> Sample-Resume.pdf </span><button type="button">Delete</button></div>';
+const MID_UPLOAD = '<div><span> Uploading </span></div>';
+const RESUME_FILE = { fields: [{ label: 'Resume/CV', selector: '#resume', kind: 'file', value: '/tmp/out/Sample-Resume.pdf' }] };
+const fileOf = (r, sel) => r.fields.find((f) => f.selector === sel);
+
+test('an empty file slot never takes another slot\'s chip, title or file name, however shallow or classless the slot', () => {
+  const r = read(page(`<div class="files">${KNOWN_CHIP}<div class="slot"><div class="label">Cover Letter*</div><div><input type="file" id="cover"></div></div></div>`));
+  assert.deepEqual(fileOf(r, '#cover')?.files, [], JSON.stringify(r.fields));
+  const chip = r.fields.find((f) => f.chip);
+  assert.deepEqual([chip?.label, chip?.files], ['Resume/CV*', ['Sample-Resume.pdf']], 'the chip is still read for its own slot');
+  const row = compareRead({ fields: [{ label: 'Attach', selector: '#cover', kind: 'file', value: '/tmp/out/Sample-Resume.pdf' }] }, { fields: r.fields }).rows.find((x) => x.label === 'Attach');
+  assert.notEqual(row?.status, 'ok', `the empty cover slot is not credited with the resume: ${JSON.stringify(row)}`);
+  for (const [name, mine, theirs] of [['classless', '', ''], ['different class lists', 'slot slot--cover', 'slot slot--resume']]) {
+    for (const [what, inner] of [['Delete chip', DELETE_CHIP], ['mid-upload', MID_UPLOAD]]) {
+      const own = read(page(`<div class="files">${NEIGHBOUR(theirs, inner)}${OWN_SLOT(mine, 'c2', 'Cover Letter*')}</div>`));
+      assert.deepEqual([fileOf(own, '#c2').label, fileOf(own, '#c2').required, fileOf(own, '#c2').files], ['Cover Letter*', true, []], `${name}, ${what}: ${JSON.stringify(own.fields)}`);
+      const gate = compareRead(RESUME_FILE, { fields: own.fields });
+      assert.ok(gate.empty.includes('Cover Letter*'), `${name}, ${what}: the empty cover letter is asked: ${JSON.stringify(gate)}`);
+      assert.equal(gate.rows.some((x) => x.label === 'Resume/CV' && x.status === 'ok'), false, `${name}, ${what}: the resume is never credited from the cover slot`);
+    }
+  }
+  const untitled = read(page(`<div class="files">${NEIGHBOUR('', DELETE_CHIP)}${OWN_SLOT('', 'c1', null)}</div>`));
+  assert.deepEqual([fileOf(untitled, '#c1').label, fileOf(untitled, '#c1').files], ['Attach', []], JSON.stringify(untitled.fields));
+  const beside = read(page(`<div class="files">${KNOWN_CHIP}${ATTACH_SLOT('c3', null)}</div>`));
+  assert.deepEqual([fileOf(beside, '#c3').label, fileOf(beside, '#c3').required, fileOf(beside, '#c3').files], ['Attach', false, []], JSON.stringify(beside.fields));
+  const uploading = read(page(`<div class="files"><div class="slot"><div class="label">Resume/CV*</div><div class="upload-progress"><span> Uploading </span></div></div>${ATTACH_SLOT('c4', null)}</div>`));
+  assert.deepEqual([fileOf(uploading, '#c4').label, fileOf(uploading, '#c4').required], ['Attach', false], 'an untitled slot beside a repeated titled slot keeps its own label');
+  const section = read(page(`<div class="section"><div class="title">Documents</div>${OWN_SLOT('slot', 's1', 'Resume*')}</div>`));
+  assert.deepEqual([fileOf(section, '#s1').label, fileOf(section, '#s1').required], ['Resume*', true], 'a section heading never hides the slot\'s own title');
+  for (const cls of ['row', 'col']) {
+    const rows = read(page(`<div class="slot"><div class="${cls}"><div class="label">Resume/CV*</div></div><div class="${cls}"><label for="r1" class="visually-hidden">Attach</label><input type="file" id="r1"></div></div>`));
+    assert.deepEqual([fileOf(rows, '#r1').label, fileOf(rows, '#r1').required], ['Resume/CV*', true], `${cls}: a title row and an input row sharing a class`);
+  }
+});
+
+test('a file input labelled only "Attach", "Upload", "Choose file" or "Browse" takes its label and required state from its own slot title', () => {
+  const live = read(page(SLOT_INPUT('resume', 'Resume/CV*') + SLOT_INPUT('cover_letter', 'Cover Letter'))).fields.filter((f) => f.type === 'file');
+  assert.deepEqual(live.map((f) => [f.selector, f.label, f.required]), [['#resume', 'Resume/CV*', true], ['#cover_letter', 'Cover Letter', false]]);
+  const marked = read(page(`<div class="files">${ATTACH_SLOT('folio', 'Portfolio', { titleClass: 'label title _required_q7' })}${ATTACH_SLOT('extra', 'Other files', { titleClass: 'label not-required' })}`
+    + `${ATTACH_SLOT('more', 'More files', { titleClass: 'label requiredness' })}${ATTACH_SLOT('star', 'Writing sample <span>*</span> <span class="hint">(max 5 MB)</span>')}</div>`)).fields;
+  assert.deepEqual(marked.filter((f) => f.type === 'file').map((f) => [f.selector, f.required]), [['#folio', true], ['#extra', false], ['#more', false], ['#star', true]], JSON.stringify(marked));
+  for (const word of ['Upload', 'choose file', 'BROWSE']) {
+    const r = read(page(`<div class="slot"><div class="label">Transcript*</div><div><label for="tr">${word}</label><input type="file" id="tr"></div></div>`)).fields;
+    assert.deepEqual([r[0].label, r[0].required], ['Transcript*', true], word);
+  }
+  const own = read(page('<div class="slot"><div class="label">Resume/CV*</div><div><label for="cv2">Attach your resume</label><input type="file" id="cv2"></div></div>')).fields;
+  assert.equal(own[0].label, 'Attach your resume', 'a label that says more than the generic word is kept');
+  const two = read(page(`<div class="files">${ATTACH_SLOT('a1', 'Resume/CV*')}${ATTACH_SLOT('b1', null)}</div>`)).fields;
+  assert.deepEqual(two.map((f) => [f.selector, f.label, f.required]), [['#a1', 'Resume/CV*', true], ['#b1', 'Attach', false]], 'never a neighbour slot\'s title');
+  const slot = (extra, hint = '') => page(`<div class="field-wrapper"><div class="file-upload">${SLOT_LABEL('resume', 'Resume/CV*')}<div class="file-upload__wrapper">${hint}<div class="button-container">`
+    + `<button type="button" class="btn">Attach</button>${extra}<label for="resume" class="visually-hidden">Attach</label><input type="file" id="resume"></div></div></div></div>`);
+  for (const [name, html] of [['Dropbox button', slot('<button type="button" class="btn"><span class="btn-label">Dropbox</span></button>')], ['accepted-types hint', slot('', '<p class="upload-label-hint">Accepted file types: pdf, doc, docx, txt, rtf</p>')]]) {
+    const f = fileOf(read(html), '#resume');
+    assert.deepEqual([f.label, f.required], ['Resume/CV*', true], `${name}: ${JSON.stringify(f)}`);
+  }
+  for (const title of ['Resume/CV (PDF, DOCX)*', 'Resume/CV (.pdf, .docx)*']) {
+    const f = fileOf(read(page(SLOT_INPUT('resume', title))), '#resume');
+    assert.deepEqual([f.label, f.required, f.files], [title, true, []], JSON.stringify(f));
+    assert.ok(compareRead({ fields: [] }, { fields: [f] }).empty.includes(title), `${title} is asked while empty`);
+  }
+});
+
+test('an empty required resume in a slot labelled "Attach" is planned as the required resume upload and asked by the gate', async () => {
+  const fields = read(page(SLOT_INPUT('resume', 'Resume/CV*') + SLOT_INPUT('cover_letter', 'Cover Letter'))).fields;
+  const r = sessionRoot({ plan: (dir) => ({ ...PLAN(dir), fields: [], uploads: [], unknown: [], consents: [], session: undefined }) });
+  try {
+    const file = join(r.root, 'read.json');
+    writeFileSync(file, JSON.stringify({ url: FORM_URL, form: '#form', submit: 'button[type=submit]', submitText: 'Submit Application', fields }));
+    assert.equal(await r.run(['import-read', '--read', file, '--batch-id', BATCH, '--item', '1']), 0, r.lines.join('\n'));
+    const plan = r.read();
+    const slots = plan.fields.filter((f) => (f.kind ?? f.type) === 'file').map((f) => [f.selector, f.label, f.key, f.required]);
+    assert.deepEqual(slots, [['#resume', 'Resume/CV*', 'upload.resume', true], ['#cover_letter', 'Cover Letter', 'upload.cover_letter', false]], JSON.stringify(slots));
+    assert.deepEqual(plan.uploads.map((u) => u.selector), ['#resume'], 'the resume is planned for upload');
+  } finally {
+    r.cleanup();
+  }
+  const gate = compareRead({ fields: [] }, { fields });
+  assert.ok(gate.empty.includes('Resume/CV*'), `the gate lists the empty resume as required, empty: ${JSON.stringify(gate.empty)}`);
+  assert.equal(gate.empty.includes('Cover Letter'), false, 'the optional cover letter is not asked');
+});
+
+const FLAT = page('<div class="files"><div class="label">Resume/CV*</div><span> Sample-Resume.pdf </span><button type="button">Delete</button>'
+  + '<div class="label">Cover Letter*</div><label for="x4" class="visually-hidden">Attach</label><input type="file" id="x4"></div>');
+const THREE = (req) => page('<div><div><div class="label">Cover Letter*</div><div><span> Uploading </span></div></div>'
+  + '<div><div class="label">Resume/CV*</div><div><span> Sample-Resume.pdf </span><button type="button">Delete</button></div></div>'
+  + `<div><div><label for="x5" class="visually-hidden">Attach</label><input type="file" id="x5"${req ? ' aria-required="true"' : ''}></div></div></div>`);
+
+test('a file name two slots could claim is credited to none: the slot reads no file, is marked ambiguous and is never passed', () => {
+  for (const [name, html, sel] of [['flat', FLAT, '#x4'], ['three slots', THREE(false), '#x5'], ['three slots, aria-required', THREE(true), '#x5']]) {
+    const r = read(html);
+    const f = fileOf(r, sel);
+    assert.deepEqual([f.files, f.fileAmbiguous], [[], true], `${name}: ${JSON.stringify(r.fields)}`);
+    const attach = compareRead({ fields: [{ label: 'Attach', selector: '#resume', kind: 'file', value: '/tmp/out/Sample-Resume.pdf' }] }, { fields: r.fields });
+    assert.ok(attach.empty.includes(f.label), `${name}: the empty slot is asked: ${JSON.stringify(attach)}`);
+    assert.equal(attach.ok, false, name);
+    const planned = compareRead({ fields: [{ label: f.label, selector: sel, kind: 'file', value: '/tmp/out/Sample-Resume.pdf' }] }, { fields: r.fields });
+    const row = planned.rows.find((x) => x.label === f.label);
+    assert.ok(row && row.status !== 'ok', `${name}: the planned slot is listed, never ok: ${JSON.stringify(planned)}`);
+    assert.equal(planned.ok, false, name);
+  }
+  const one = read(page('<div class="slot"><div class="label">Resume/CV*</div><div><span> Sample-Resume.pdf </span><label for="o1" class="visually-hidden">Attach</label><input type="file" id="o1"></div></div>')).fields;
+  assert.deepEqual([one[0].files, one[0].fileAmbiguous], [['Sample-Resume.pdf'], undefined], 'a name shown once in its own slot is credited');
+  const two = read(page('<div class="files"><div class="slot"><div class="label">Resume/CV*</div><div><span> Sample.pdf </span><label for="t1" class="visually-hidden">Attach</label><input type="file" id="t1"></div></div>'
+    + '<div class="slot"><div class="label">Cover Letter</div><div><span> Sample.pdf </span><label for="t2" class="visually-hidden">Attach</label><input type="file" id="t2"></div></div></div>')).fields;
+  assert.deepEqual(two.map((f) => [f.selector, f.files, f.fileAmbiguous]), [['#t1', ['Sample.pdf'], undefined], ['#t2', ['Sample.pdf'], undefined]], 'the same name in two slots\' own texts is two credits');
+});
+
+test('record lists an empty optional file slot no plan field holds as an ok row that never fails a passing record; a required one asks', async () => {
+  const file = (label, required) => ({ selector: '#up1', label, type: 'file', required, files: [] });
+  const opt = compareRead({ fields: [] }, { fields: [file('Attach', false)] });
+  assert.deepEqual(opt.rows.map((x) => [x.label, x.status]), [['Attach', gateMod.FILE_EMPTY_OPTIONAL]], JSON.stringify(opt));
+  assert.deepEqual([opt.ok, opt.empty], [true, []]);
+  assert.equal(gateMod.FILE_EMPTY_OPTIONAL, 'file slot, empty: check whether required');
+  const req = compareRead({ fields: [] }, { fields: [file('Resume/CV*', true)] });
+  assert.deepEqual([req.rows.map((x) => [x.label, x.status]), req.empty], [[['Resume/CV*', 'required, empty']], ['Resume/CV*']]);
+  const planned = compareRead({ fields: [{ label: 'Attach', selector: '#up1', kind: 'file', value: '/tmp/out/Sample-Resume.pdf' }] }, { fields: [file('Attach', false)] });
+  assert.equal(planned.rows.length, 1, JSON.stringify(planned));
+  assert.notEqual(planned.rows[0].status, 'ok', 'a planned upload the slot does not hold is not ok');
+  const r = sessionRoot({ plan: (dir) => ({ ...PLAN(dir), fields: [], uploads: [], unknown: [], consents: [], session: undefined }) });
+  try {
+    const text = { selector: '#t1', label: 'A synthetic optional note', type: 'text', required: false, value: '' };
+    const record = async (fields) => {
+      const f = join(r.root, 'gate-read.json');
+      writeFileSync(f, JSON.stringify({ url: FORM_URL, form: '#form', submit: 'button[type=submit]', submitText: 'Submit Application', fields }));
+      const said = [];
+      const code = await gateMain(['record', '--batch-id', BATCH, '--item', '1', '--read', f, '--root', r.root], { env: {}, say: (l) => said.push(String(l)) });
+      return { code, said };
+    };
+    const base = await record([text]);
+    const withOpt = await record([text, file('Attach', false)]);
+    assert.equal(withOpt.code, base.code, `${base.said.join('\n')}\n----\n${withOpt.said.join('\n')}`);
+    assert.ok(withOpt.said.some((l) => l.startsWith('| Attach |') && l.includes(gateMod.FILE_EMPTY_OPTIONAL)), withOpt.said.join('\n'));
+    const withReq = await record([text, file('Resume/CV*', true)]);
+    assert.equal(withReq.code, EXIT.needsUser, withReq.said.join('\n'));
+  } finally {
+    r.cleanup();
   }
 });

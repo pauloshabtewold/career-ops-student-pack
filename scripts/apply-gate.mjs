@@ -447,8 +447,8 @@ export function compareRead(plan, read, { tag = null, place = {} } = {}) {
   const handoffLabels = new Set([...(plan.handoff ?? []), ...(plan.blocked ?? [])].map(low));
   const isHandoff = (f) => f.secret === true || handoffLabels.has(low(f.label)) || isSensitiveField({ label: f.label, name: f.name, type: kindOf(f) });
   const handoff = [];
-  // The optional fields left blank, each group once by its question and only while none of its boxes is ticked. A file
-  // slot is on the uploads line, and a hand-off field has its own row.
+  // The optional fields left blank, each group once by its question and only while none of its boxes is ticked. An empty
+  // file slot and a hand-off field each have their own row.
   const optional = new Set();
   const boxGroup = (f) => (typeof f.groupRequired === 'boolean' ? JSON.stringify([f.name ?? '', f.frame ?? null, f.shadow ?? null, f.step ?? null, low(f.group)]) : null);
   const tickedGroups = new Set(fields.filter((f) => f.checked).map(boxGroup));
@@ -465,11 +465,15 @@ export function compareRead(plan, read, { tag = null, place = {} } = {}) {
     const value = isFilledLink ? 'filled' : typeof f.matches === 'boolean' ? (f.matches ? 'filled' : '') : pageValue(f);
     const mine = isHandoff(f);
     const blank = f.secret === true ? f.present !== true : !hasValue(value) || (kindOf(f) === 'checkbox' && !f.checked);
-    if (blank && f.required) empty.push(label);
-    if (blank && f.required && mine) handoff.push(label);
+    // A file slot whose shown file name another slot also claims (the read's fileAmbiguous) is asked as required: the
+    // read cannot tell which slot holds the file, so it never passes as optional.
+    const required = Boolean(f.required) || (kindOf(f) === 'file' && f.fileAmbiguous === true);
+    if (blank && required) empty.push(label);
+    if (blank && required && mine) handoff.push(label);
+    const emptySlot = blank && kindOf(f) === 'file' && !required && !mine;
     const filledStatus = () => (mine ? HANDOFF_FILLED : isPlannedConsent(f) ? CONSENT_TICKED : isUnapprovedConsent(f) ? CHECK_CONSENT : 'EXTRA');
-    const status = !blank ? filledStatus() : f.required ? 'required, empty' : HANDOFF_OPEN;
-    if (!blank || f.required || mine) rows.push({ label, status, plan: '', page: blank ? '' : mine ? '(hidden)' : shown(label, kindOf(f), value) });
+    const status = !blank ? filledStatus() : required ? 'required, empty' : emptySlot ? FILE_EMPTY_OPTIONAL : HANDOFF_OPEN;
+    if (!blank || required || mine || emptySlot) rows.push({ label, status, plan: '', page: blank ? '' : mine ? '(hidden)' : shown(label, kindOf(f), value) });
     else if (kindOf(f) !== 'file' && !(boxGroup(f) !== null && (tickedGroups.has(boxGroup(f)) || requiredGroups.has(boxGroup(f))))) optional.add(namesGroup(f) ? squash(f.group) : label);
   });
   // No single box of a "check all that apply" group is required, so the group is listed while none is ticked.
@@ -484,7 +488,10 @@ const CONSENT_TICKED = 'consent, ticked';
 const HANDOFF_FILLED = 'hand-off, filled by you';
 // An optional field only the student fills, left empty: shown so they see it, and no reason to hold the form.
 const HANDOFF_OPEN = 'hand-off: yours to fill, never typed by the session';
-const CLEAN = new Set(['ok', CONSENT_TICKED, HANDOFF_FILLED, HANDOFF_OPEN]);
+// A file slot the page shows with no file, that the read marks optional and no plan field holds: listed so a slot the
+// read misjudged as optional is still seen, and clean, so it never fails a record on its own.
+export const FILE_EMPTY_OPTIONAL = 'file slot, empty: check whether required';
+const CLEAN = new Set(['ok', CONSENT_TICKED, HANDOFF_FILLED, HANDOFF_OPEN, FILE_EMPTY_OPTIONAL]);
 // Whether a plan entry names this box of the page.
 const isSameBox = (p, f) => Boolean((p.selector && p.selector === f.selector) || (p.label && low(p.label) === low(f.label)));
 
