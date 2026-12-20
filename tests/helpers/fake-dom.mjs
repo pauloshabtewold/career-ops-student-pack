@@ -10,11 +10,6 @@ import vm from 'node:vm';
 const VOID = new Set(['input', 'br', 'img', 'meta', 'link', 'hr']);
 const decode = (t) => t.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&');
 
-// A text of the page, as a browser's childNodes hold it.
-class TextNode {
-  constructor(text) { this.nodeType = 3; this.textContent = text; }
-}
-
 export class Node {
   #value;
   #checked;
@@ -44,16 +39,15 @@ export class Node {
   set checked(v) { this.#checked = Boolean(v); }
   get form() { return this.closest('form'); }
   get previousElementSibling() { const row = this.parentElement?.children ?? []; return row[row.indexOf(this) - 1] ?? null; }
-  get nextElementSibling() { const row = this.parentElement?.children ?? []; return row[row.indexOf(this) + 1] ?? null; }
   get isConnected() { let n = this; while (n.parentElement) n = n.parentElement; return Boolean(n.doc); }
   get rendered() { for (let x = this; x; x = x.parentElement) if ('hidden' in x.attrs || /display:\s*none/.test(x.attrs.style ?? '')) return false; return this.isConnected; }
   get disabled() { return 'disabled' in this.attrs; }
   get required() { return 'required' in this.attrs; }
   get tabIndex() { return 'tabindex' in this.attrs ? Number(this.attrs.tabindex) : 0; }
-  get textContent() { return this.childNodes.map((c) => c.textContent).join(''); }
+  get textContent() { return this.childNodes.map((c) => (typeof c === 'string' ? c : c.textContent)).join(''); }
   get innerText() {
     if (!this.rendered) return this.textContent;
-    return this.childNodes.map((c) => (c.nodeType === 3 ? c.textContent : c.rendered ? c.innerText : '')).join('');
+    return this.childNodes.map((c) => (typeof c === 'string' ? c : c.rendered ? c.innerText : '')).join('');
   }
   getAttribute(a) { return a in this.attrs ? this.attrs[a] : null; }
   hasAttribute(a) { return a in this.attrs; }
@@ -144,7 +138,7 @@ export function parse(html) {
       if (!VOID.has(m[2].toLowerCase()) && !m[0].endsWith('/>')) stack.push(el);
       continue;
     }
-    if (m[4] && m[0].trim()) top.childNodes.push(new TextNode(decode(m[4])));
+    if (m[4] && m[0].trim()) top.childNodes.push(decode(m[4]));
   }
   const doc = {
     documentElement: root,
