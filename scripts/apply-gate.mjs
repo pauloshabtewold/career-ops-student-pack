@@ -246,11 +246,21 @@ export function plannedValues(plan) {
 }
 
 const CHECK_CITY = 'CHECK: the page completed the city; confirm the region';
+const CHECK_PICK = 'CHECK: typed, no pick seen; confirm the option is chosen on the page';
 const CHECK_RESUME = "CHECK: confirm in the tab that the selected resume is this application's upload";
 const CHECK_OTHER_UPLOAD = 'CHECK: a parked upload from another item';
 const CHECK_UNSEEN = 'CHECK: no recorded step shows which resume this application sends';
 const CHECK_UPLOAD = 'CHECK: no recorded step shows the input this file was attached to';
 const MISSING = 'MISSING from the read';
+
+// Whether a combobox read as typed (the page shows the plan's text and no list, so typed and picked look the same) is
+// known to be picked: the fill script clicked that option (scriptPicked, kept by session-fill fill-summary), the student
+// gave or confirmed that answer, or the page itself completed the city. Any other typed text may be lost at Submit.
+const isPickSeen = (plan, p, got, place) => {
+  const same = (x) => low(x.label || x.selector) === low(p.label) && low(x.value) === low(p.value);
+  const isCompleted = low(pageValue(got)) !== low(p.value) && cityOf(p, got, place) === 'ok';
+  return isCompleted || (plan.scriptPicked ?? []).some(same) || [...(plan.fields ?? []), ...(plan.away ?? [])].some((f) => fromUser(f.source) && same(f));
+};
 
 // The resume of an application dialog, which the page shows as a choice among file names (a radio per stored resume) or
 // as the input the upload hook parked (lib/upload-hook.mjs). Every tailored resume has the same file name, so a name that
@@ -311,7 +321,7 @@ export function compareRead(plan, read, { tag = null, place = {} } = {}) {
   const planCell = (p) => shown(p.label, low(p.kind), low(p.kind) === 'file' ? baseName(p.value) : p.value);
   const compared = (p, got) => ({
     label: p.label,
-    status: kept(p, got, place) ? 'ok' : cityOf(p, got, place) === 'check' ? CHECK_CITY : 'MISMATCH',
+    status: kept(p, got, place) ? (got.typed === true && !isPickSeen(plan, p, got, place) ? CHECK_PICK : 'ok') : cityOf(p, got, place) === 'check' ? CHECK_CITY : 'MISMATCH',
     plan: planCell(p),
     page: typeof got.matches === 'boolean' ? (got.matches ? 'matches' : 'does not match') : shown(p.label, kindOf(got), pageValue(got)),
   });
@@ -567,6 +577,7 @@ async function cmdRecord({ paths, flags, deps, say }) {
     // other steps: it goes through the same Submit gate page by page, never around it.
     if (flags.page === undefined && res.rows.some((r) => /^MISSING/.test(r.status)) && multiStep(read.url, urls)) say(`apply-gate: this looks like a form of several steps (${cell(hostOf(read.url))}); the fields MISSING above may sit on other steps. Record each step as you reach it with record --page 1, then --page 2 and so on, in order; the step holding Submit compares every recorded step as one form and prints the table and the summary, which go through the same Submit gate`);
     if (res.rows.some((r) => r.status === CHECK_CITY || r.status === CHECK_RESUME)) say(`apply-gate: CHECK above: show the student that field in the tab and ask whether it is right; only when they say it is, write {"field","label","value"} with the selector, label and value the read shows to a file and run node student/scripts/session-fill.mjs answer --batch-id ${shellQuote(batchId)} --item ${item} --input <file> --kind <radio|file|combobox> --source user, then read again and rerun record; when it is not, they correct it in the tab`);
+    if (res.rows.some((r) => r.status === CHECK_PICK)) say(`apply-gate: "${CHECK_PICK}": the page shows the plan's text with its list closed, which looks the same picked or only typed. When the fill script picked it, save that script's result and run node student/scripts/session-fill.mjs fill-summary ${shellQuote(batchId)} ${item} --read <file>; otherwise open the list in the tab, pick the option, show the student that field, and only when they say it is right, write {"field","label","value"} with the selector, label and value the read shows to a file and run node student/scripts/session-fill.mjs answer --batch-id ${shellQuote(batchId)} --item ${item} --input <file> --kind combobox --source user; then read again and rerun record`);
     if (res.rows.some((r) => r.status === CHECK_UNSEEN)) say(`apply-gate: no step read shows the resume: open the dialog's resume step with the student (Back) and ask which file it sends; only when they say it is this application's upload, write {"field":"${RESUME_AS_SHOWN}","label":"Resume","value":"${cell(baseName(plan.resume))}"} to a file, run node student/scripts/session-fill.mjs answer --batch-id ${shellQuote(batchId)} --item ${item} --input <file> --kind file --source user, then rerun record`);
     for (const r of res.rows.filter((x) => x.status === CHECK_UPLOAD)) say(`apply-gate: ${cell(r.label)}: the step no longer shows the input ${r.plan} was attached to: open that step with the student (Back) and ask which file it sends; only when they say it is ${r.plan}, write {"field":"${UPLOAD_AS_SHOWN}","label":"Attached file","value":"${r.plan}"} to a file, run node student/scripts/session-fill.mjs answer --batch-id ${shellQuote(batchId)} --item ${item} --input <file> --kind file --source user, then rerun record`);
     const asked = res.rows.filter((r) => r.away && r.status !== 'ok');

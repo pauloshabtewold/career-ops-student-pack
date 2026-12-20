@@ -51,7 +51,8 @@
 //   page-script prints the code-first in-page fill of the plan's values (text, textarea, select, radio, checkbox, and an
 //   ARIA combobox or listbox picker, which is clicked only on an option equal to the plan value; the only other click is
 //   on a checkbox or radio input whose state must change, never a file); fill-summary <batchId> <item> --read FILE prints
-//   what that script's JSON result filled and left, a picker with no equal option as 'left for you: <label>' (a plan with a picker gives a chunked script that returns
+//   what that script's JSON result filled and left, a picker with no equal option as 'left for you: <label>', and keeps the
+//   pickers it picked in the plan (scriptPicked) for apply-gate record (a plan with a picker gives a chunked script that returns
 //   {"pending":true} until its fill ends, then its result in numbered parts: FILE holds every result, one per line, and a
 //   part missing or only {"pending":true} is refused with exit 2); change applies a new answer the user gave to the plan, and with --save to the saved
 //   answer or rule.
@@ -961,6 +962,19 @@ function unquoteLines(text) {
   }).join('\n');
 }
 
+// The pickers the fill script picked, as { label, value }: it lists one as filled only after it clicked the option, which
+// the page cannot show afterwards, so apply-gate record reads them here (isPickSeen). The value tells a pick of an earlier
+// answer from one of this answer; a label that was also skipped names two fields, so it proves neither.
+const PICKERS = ['combobox', 'listbox'];
+function scriptPicked(plan, filled, skipped) {
+  const key = (v) => flat(v).toLowerCase();
+  const left = new Set(skipped.map((x) => key(x.label)));
+  const done = new Set(filled.map(key).filter((l) => l && !left.has(l)));
+  const picked = (plan.fields ?? []).filter((f) => PICKERS.includes(String(f.kind ?? f.type ?? '').toLowerCase()) && !empty(f.value) && done.has(key(f.label))).map(({ label, value }) => ({ label, value }));
+  const held = plan.scriptPicked ?? [];
+  return [...held, ...picked.filter((p) => !held.some((h) => h.label === p.label && h.value === p.value))];
+}
+
 // The fill script's result ({ filled: [labels], skipped: [{ label, reason }] }) as the fill summary the session shows.
 function fillSummary({ paths, flags, positionals, say }) {
   const { batchId, item } = itemOf(flags, positionals);
@@ -992,6 +1006,11 @@ function fillSummary({ paths, flags, positionals, say }) {
   }
   const { filled } = res;
   const skipped = res.skipped.filter((x) => x && typeof x === 'object');
+  const picked = scriptPicked(got.plan, filled, skipped);
+  if (picked.length > (got.plan.scriptPicked ?? []).length) {
+    backupOnce(got.file);
+    writePlan(got.file, { ...got.plan, scriptPicked: picked });
+  }
   say(`session-fill: item ${item}: ${filled.length} field(s) filled by the script, ${skipped.length} left`);
   for (const x of skipped) say(x.reason === 'picker-no-match' ? `left for you: ${flat(x.label)}` : `skipped: ${flat(x.label)} (${flat(x.reason, 120)})`);
   return EXIT.ok;

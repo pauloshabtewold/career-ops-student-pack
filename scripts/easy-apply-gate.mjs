@@ -4,7 +4,7 @@
 // file and runs check on it. This script never opens a page, clicks or types: it reads that file, runs the posting
 // guard (text that addresses an AI holds the item for the student to read), the scam rules of lib/posting-risk.mjs (a fee
 // or a chat-only contact holds it the same way), the closed check, the job-text rules of config/student.yml (years,
-// degree, location, dealbreaker and must-have words) and the job-description check (an empty text, a sign-in or loading
+// degree, location, dealbreaker and must-have words), the reposted check and the job-description check (an empty text, a sign-in or loading
 // placeholder, or under JD_MIN_WORDS words is no job description, per the AGENTS.md LinkedIn JD loading guard), and on a pass saves the cleaned text to the job-text store and marks the plan easyApplyGate pass,
 // which session-fill page-script and apply-gate record need.
 //
@@ -13,13 +13,13 @@
 // --pasted marks job text the person pasted in chat; it needs no "About the job" heading. A page capture never takes it.
 //
 // Exit codes: 0 pass, 2 usage, 3 refused (the scheduled run or a headless batch, not an Easy Apply item, text that
-// addresses an AI, a scam rule hit, a closed posting, a rule hit, no job description).
+// addresses an AI, a scam rule hit, a closed or reposted posting, a rule hit, no job description).
 import { readFileSync } from 'node:fs';
 import { UsageError, isMain, parseArgs, runCli } from '../lib/args.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { jdRules, studentFromConfig } from '../lib/jd-rules.mjs';
 import { save as saveJobText } from '../lib/jd-store.mjs';
-import { jdBodyProblem } from '../lib/shared/fast-lane.mjs';
+import { cardSignals, jdBodyProblem } from '../lib/shared/fast-lane.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { cleanJobText, guardPosting } from '../lib/posting-guard.mjs';
 import { isRisky, riskRules } from '../lib/posting-risk.mjs';
@@ -38,6 +38,8 @@ async function cmdCheck({ paths, flags, deps, say }) {
     return EXIT.refused;
   }
   const { batchId: bid, item: n } = flags;
+  // The commands it prints name the root and data folder it was given, so the drop or finish lands on this same item.
+  const IN = [['--root', flags.root], ['--data-dir', flags.dataDir]].filter(([, v]) => v).map(([k, v]) => ` ${k} ${quote(v)}`).join('');
   const found = planOf(paths.dataDir, bid, n);
   if (found.problem) {
     say(`easy-apply-gate: ${found.problem}`);
@@ -55,23 +57,29 @@ async function cmdCheck({ paths, flags, deps, say }) {
     throw new UsageError(`the text file ${flags.text} is not readable (${err.code ?? err.message})`);
   }
   if (guardPosting(raw).flagged.length) {
-    say(`easy-apply-gate: held: the posting text addresses an AI; read it yourself, then ${ME} finish --batch-id ${quote(bid)} --item ${n} --reason 'posting text addresses an AI'`);
+    say(`easy-apply-gate: held: the posting text addresses an AI; read it yourself, then ${ME} finish --batch-id ${quote(bid)} --item ${n} --reason 'posting text addresses an AI'${IN}`);
     return EXIT.refused;
   }
   const text = cleanJobText(raw);
   const scam = riskRules({ text, company: plan.company ?? '' });
   if (isRisky(scam)) {
-    say(`easy-apply-gate: held: the posting text matches the scam rule ${scam.join(', ')}; read it yourself, then ${ME} finish --batch-id ${quote(bid)} --item ${n} --reason 'posting text matches a scam rule' when it is fine and you apply by hand, or ${ME} drop --batch-id ${quote(bid)} --item ${n} --reason ${quote(`scam: ${scam.join(', ')}`)} when it is not`);
+    say(`easy-apply-gate: held: the posting text matches the scam rule ${scam.join(', ')}; read it yourself, then ${ME} finish --batch-id ${quote(bid)} --item ${n} --reason 'posting text matches a scam rule'${IN} when it is fine and you apply by hand, or ${ME} drop --batch-id ${quote(bid)} --item ${n} --reason ${quote(`scam: ${scam.join(', ')}`)}${IN} when it is not`);
     return EXIT.refused;
   }
   const config = (await loadStudentConfig({ root: paths.root })) ?? {};
   const rules = jdRules({ text, location: plan.location }, studentFromConfig(config));
   if (rules.includes('closed')) {
-    say(`easy-apply-gate: closed: the posting says it no longer takes applications; ${ME} drop --batch-id ${quote(bid)} --item ${n} --reason closed`);
+    say(`easy-apply-gate: closed: the posting says it no longer takes applications; ${ME} drop --batch-id ${quote(bid)} --item ${n} --reason closed${IN}`);
+    return EXIT.refused;
+  }
+  // An old opening listed again, which the fast lane never picks (easyApplyEligibility, reason reposted). Only the top
+  // card counts, the text above "About the job": a similar-jobs card further down may say reposted too.
+  if (cardSignals(raw.split(/^\s*about the job\s*$/im)[0].split(/\r?\n/)).reposted) {
+    say(`easy-apply-gate: refused: the posting says it was reposted, so it is an old opening listed again; ${ME} drop --batch-id ${quote(bid)} --item ${n} --reason reposted${IN}`);
     return EXIT.refused;
   }
   if (rules.length) {
-    say(`easy-apply-gate: refused by the job-text rule ${rules[0]}; ${ME} drop --batch-id ${quote(bid)} --item ${n} --reason ${quote(rules[0])}`);
+    say(`easy-apply-gate: refused by the job-text rule ${rules[0]}; ${ME} drop --batch-id ${quote(bid)} --item ${n} --reason ${quote(rules[0])}${IN}`);
     return EXIT.refused;
   }
   const pasted = flags.pasted === true;
