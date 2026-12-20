@@ -72,6 +72,14 @@ test('page read, menus: an open popup that its button does not name is not a fie
   assert.deepEqual(labels(html('false')), ['select', 'listbox']);
 });
 
+test('page read, menus: a listbox sharing only a section title with a control, or labelled for a control the read skips, stays a field', () => {
+  const read1 = (h) => JSON.parse(JSON.stringify(runRead(PAGE_READ_FORM_SCRIPT, `<form>${h}</form>`))).fields.map((f) => [f.label, f.type]);
+  const options = '<li role="option">Day</li><li role="option">Night</li>';
+  assert.deepEqual(read1(`<p id="sec">Work</p><p id="q1">Shift *</p><p id="q2">Hours *</p><input id="h" aria-labelledby="sec q2"><ul role="listbox" aria-labelledby="sec q1">${options}</ul>`),
+    [['Work Hours *', 'text'], ['Work Shift *', 'listbox']]);
+  assert.deepEqual(read1(`<label id="sl" for="mirror">Shift *</label><input id="mirror" disabled value=""><ul role="listbox" aria-labelledby="sl">${options}</ul>`), [['Shift *', 'listbox']]);
+});
+
 test('page read, long lists: an answer past the 200 listed options is still read', () => {
   const items = Array.from({ length: 250 }, (_, i) => `<li role="option">Country ${i}</li>`).join('');
   const html = `<form><label for="c">Country *</label><input role="combobox" aria-expanded="false" aria-controls="cl" id="c" value="Country 233"><ul role="listbox" id="cl">${items}</ul>
