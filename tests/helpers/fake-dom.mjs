@@ -65,6 +65,11 @@ export class Node {
     }
     if (this.onclick) this.onclick();
   }
+  // The fill script tells the page about each value; no fixture page listens.
+  dispatchEvent() { return true; }
+  focus() {}
+  blur() {}
+  scrollIntoView() {}
   getRootNode() { let n = this; while (n.parentElement) n = n.parentElement; return n.doc ?? n; }
   getClientRects() { return !this.rendered || (this.tagName === 'INPUT' && this.attrs.type === 'hidden') ? [] : [{}]; }
   getBoundingClientRect() { return { width: 100, height: 20 }; }

@@ -32,3 +32,16 @@ test('session-fill answer: the resume the student confirmed is for this applicat
   await s.run(['answer', '--batch-id', BATCH, '--item', '1', '--field', '#q', '--label', 'Favorite editor?', '--value', 'vim', '--source', 'user']);
   assert.match(readFileSync(join(s.root, 'config', 'profile.yml'), 'utf8'), /vim/, 'any other stable answer is still saved');
 });
+
+test('session-fill upload-hook: a new upload drops the earlier confirmation of the resume and nothing else', async (t) => {
+  const s = sessionRoot();
+  t.after(s.cleanup);
+  const before = s.read().fields;
+  assert.equal(await s.run(['answer', '--batch-id', BATCH, '--item', '1', '--field', '#r-new', '--label', 'resume.pdf', '--kind', 'radio', '--value', 'resume.pdf', '--source', 'user']), 0);
+  assert.equal(s.read().fields.length, before.length + 1);
+  assert.equal(await s.run(['upload-hook', '--batch-id', BATCH, '--item', '1']), 0);
+  assert.deepEqual(s.read().fields, before);
+  const text = s.text();
+  assert.equal(await s.run(['upload-hook', '--batch-id', BATCH, '--item', '1']), 0);
+  assert.equal(s.text(), text, 'with nothing confirmed the plan file is not written');
+});

@@ -9,17 +9,19 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import vm from 'node:vm';
 import { compareRead, kept, main as gate, sameFormAddress } from '../../scripts/apply-gate.mjs';
 import { cityFit, placeOf, profilePlace } from '../../lib/place.mjs';
 import { PAGE_READ_FORM_SCRIPT } from '../../lib/shared/page-read-form.mjs';
 import { uploadTag } from '../../lib/upload-hook.mjs';
 import { BATCH, PLAN, PROFILE, sessionRoot } from '../helpers/session-fill-fixture.mjs';
-import { runRead } from '../helpers/fake-dom.mjs';
+import { Node, parse, runRead } from '../helpers/fake-dom.mjs';
 
 const JOB = 'https://www.linkedin.com/jobs/view/4001001001/';
 const TAB = `${JOB}apply/?trackingId=abc&companyName=northwind`;
 const TAG = uploadTag(BATCH, 1);
 const RESUME_CHECK = "CHECK: confirm in the tab that the selected resume is this application's upload";
+const UNSEEN = 'CHECK: no recorded step shows which resume this application sends';
 const OTHER_ITEM = 'CHECK: a parked upload from another item';
 const CITY_CHECK = 'CHECK: the page completed the city; confirm the region';
 
@@ -41,7 +43,9 @@ test('record address: a LinkedIn tab is this posting by its job id, whatever the
 
 test('place: the region and country of the profile, read from each place that holds them', () => {
   assert.deepEqual(placeOf({ candidate: { location: 'Portland, OR' } }), { city: 'Portland', region: 'OR', country: '' });
-  assert.deepEqual(placeOf({ candidate: { location: 'Portland, OR, USA' }, application_answers: { state: 'Maine', city: 'Bangor' }, location: { country: 'Canada' } }), { city: 'Bangor', region: 'Maine', country: 'Canada' });
+  assert.deepEqual(placeOf({ candidate: { location: 'Portland, OR, USA' }, application_answers: { state: 'Maine', city: 'Bangor' }, location: { country: 'Canada' } }), { city: 'Bangor', region: 'Maine', country: '' }, 'a block that names no city says nothing about this one');
+  assert.deepEqual(placeOf({ candidate: { location: 'Salem, OR' }, application_answers: { city: 'Salem' } }), { city: 'Salem', region: 'OR', country: '' }, 'two blocks about one city complete each other');
+  assert.deepEqual(placeOf({ candidate: { location: 'Portland, OR' }, application_answers: { city: 'Salem' } }), { city: 'Salem', region: '', country: '' }, 'a campus city never gets the home state');
   for (const doc of [null, undefined, 'text', [], { candidate: null }, { candidate: { location: 5 } }]) assert.deepEqual(placeOf(doc), { city: '', region: '', country: '' });
 });
 
@@ -69,6 +73,7 @@ test('city: the completed city is ok only with the region of the plan or the pro
     ['Portland', 'Portland, Oregon, United States', { country: 'United States' }, 'check', 'a country alone never settles it'],
     ['Portland', 'Portland, Oregon, United States', { city: 'Bangor', region: 'Oregon' }, 'check', 'the profile region belongs to another city'],
     ['Kingsport, Canada', 'Kingsport, Ontario, Canada', {}, 'check', 'a country in second place is no region'],
+    ['Kingsport', 'Kingsport, Ontario, Canada', { city: 'Kingsport', region: 'Canada' }, 'check', 'a profile that names only the country'],
     ['Kingsport', 'Kingsport, Ontario, Canada', { region: 'Ontario', country: 'Canada' }, 'ok'],
     ['Kingsport', 'Kingsport, Ontario, Elsewhere', { region: 'Ontario', country: 'Canada' }, null],
     ['Portland, OR', 'Portland, Oregon, Multnomah, United States', {}, null, 'more parts than city, region and country'],
@@ -153,9 +158,12 @@ test('resume by name: an ordinary file field the student answered is compared as
   assert.deepEqual(statuses(resumeRead([field], [{ selector: '#resume', label: 'Resume', type: 'file', files: [] }])), ['MISMATCH']);
 });
 
-// One Easy Apply item of the filler whose posting text passed, with the dialog steps of the synthetic fixtures.
-function easyApply(t, { resume = 'robin-sample-harbor.pdf', profile = PROFILE } = {}) {
-  const s = sessionRoot({ profile, plan: (dir) => ({ ...PLAN(dir), url: JOB, link: JOB, fields: [], uploads: [], unknown: [], resume: join(dir, resume), via: 'easy-apply', easyApplyGate: { result: 'pass' } }) });
+// One Easy Apply item of the filler whose posting text passed, with the dialog steps of the synthetic fixtures. attached
+// gives the plan a resume field, for a read that shows the resume in its own file input (ATTACHED).
+const RESUME = 'robin-sample-harbor.pdf';
+const ATTACHED = { selector: '#resume', label: 'Resume', type: 'file', files: [RESUME] };
+function easyApply(t, { resume = RESUME, profile = PROFILE, attached = false } = {}) {
+  const s = sessionRoot({ profile, plan: (dir) => ({ ...PLAN(dir), url: JOB, link: JOB, fields: attached ? [{ selector: '#resume', label: 'Resume', type: 'file', slot: 'resume', value: join(dir, resume) }] : [], uploads: [], unknown: [], resume: join(dir, resume), via: 'easy-apply', easyApplyGate: { result: 'pass' } }) });
   t.after(s.cleanup);
   const batch = join(s.dataDir, 'batches', `${BATCH}.json`);
   const doc = JSON.parse(readFileSync(batch, 'utf8'));
@@ -177,8 +185,8 @@ function easyApply(t, { resume = 'robin-sample-harbor.pdf', profile = PROFILE } 
 const step = (name, change = (html) => html) => JSON.parse(JSON.stringify(runRead(PAGE_READ_FORM_SCRIPT, change(readFileSync(new URL(`../fixtures/page-read/${name}.html`, import.meta.url), 'utf8')))));
 
 test('record: the LinkedIn tab with a query is this item\'s form; another job\'s tab is refused', async (t) => {
-  const s = easyApply(t);
-  const read = { fields: [], submit: true };
+  const s = easyApply(t, { attached: true });
+  const read = { fields: [ATTACHED], submit: true };
   for (const url of [TAB, `${JOB}?trackingId=abc&companyName=northwind`]) assert.equal((await s.record(s.save('a.json', { ...read, url }))).code, 0, url);
   const other = await s.record(s.save('b.json', { ...read, url: TAB.replace('4001001001', '4001001002') }));
   assert.equal(other.code, 3);
@@ -221,10 +229,10 @@ test('record: the resume step waits for the student, who confirms the choice wit
 });
 
 test('record: a completed city with no region on file waits for the student, whose confirmation clears it', async (t) => {
-  const s = easyApply(t);
+  const s = easyApply(t, { attached: true });
   const city = { selector: '#f-city', label: 'City you live in*', type: 'combobox', required: true, value: 'Portland, Maine, United States', text: 'Portland, Maine, United States' };
   assert.equal(await s.run(['answer', ...s.item, '--field', '#f-city', '--label', city.label, '--kind', 'combobox', '--value', 'Portland', '--source', 'user']), 0, s.lines.join('\n'));
-  const file = s.save('city.json', { fields: [city], submit: true });
+  const file = s.save('city.json', { fields: [city, ATTACHED], submit: true });
   const first = await s.record(file);
   assert.equal(first.code, 3);
   assert.ok(first.text.includes(CITY_CHECK), first.text);
@@ -232,7 +240,155 @@ test('record: a completed city with no region on file waits for the student, who
   writeFileSync(input, JSON.stringify({ field: '#f-city', label: city.label, value: city.text }));
   assert.equal(await s.run(['answer', ...s.item, '--input', input, '--kind', 'combobox', '--source', 'user']), 0, s.lines.join('\n'));
   assert.equal((await s.record(file)).code, 0);
-  const settled = easyApply(t, { profile: `${PROFILE}location:\n  state: "ME"\n` });
+  const settled = easyApply(t, { attached: true, profile: `${PROFILE}location:\n  state: "ME"\n` });
   await settled.run(['answer', ...settled.item, '--field', '#f-city', '--label', city.label, '--kind', 'combobox', '--value', 'Portland', '--source', 'user']);
-  assert.equal((await settled.record(settled.save('city.json', { fields: [city], submit: true }))).code, 0, 'the profile region settles it');
+  assert.equal((await settled.record(settled.save('city.json', { fields: [city, ATTACHED], submit: true }))).code, 0, 'the profile region settles it');
+});
+
+// The filler's steps over a dialog whose fields carry counter ids, as the page gives new ones each time it is opened.
+const dialog = (inner, button = 'Submit application') => `<html><body><main><select id="lang" aria-label="Page language"><option value="en" selected>English</option></select></main><dialog open id="dlg">${inner}<button type="button"><span>${button}</span></button></dialog></body></html>`;
+const textBox = ([id, label, value = '']) => `<div><label for="${id}">${label}</label><input type="text" id="${id}" value="${value}"></div>`;
+const pageOf = (page) => ({ ...JSON.parse(JSON.stringify(runRead(PAGE_READ_FORM_SCRIPT, page))), host: undefined, pathParts: undefined });
+const shownResume = async (s, label = 'Resume') => {
+  const input = join(s.root, 'shown.json');
+  writeFileSync(input, JSON.stringify({ field: 'resume-as-shown', label, value: RESUME }));
+  assert.equal(await s.run(['answer', ...s.item, '--input', input, '--kind', 'file', '--source', 'user']), 0, s.lines.join('\n'));
+};
+const answer = async (s, read, label, value, kind = 'text') => assert.equal(await s.run(['answer', ...s.item, '--field', read.fields.find((f) => f.label === label).selector, '--label', label, '--kind', kind, '--value', value, '--source', 'user']), 0, s.lines.join('\n'));
+// Runs the script page-script prints on the page, as the session does in the tab.
+const fillPage = async (s, document) => {
+  s.lines.length = 0;
+  assert.equal(await s.run(['page-script', ...s.item]), 0, s.lines.join('\n'));
+  const out = vm.runInNewContext(s.lines.at(-1), { document, window: {}, Event: class {}, HTMLInputElement: Node, HTMLSelectElement: Node, HTMLTextAreaElement: Node });
+  return JSON.parse(JSON.stringify(out));
+};
+
+test('reopened dialog: ids that moved by one put every answer in its own box, and record reads them as ok', async (t) => {
+  for (const ids of [['c6', 'c7', 'c8'], ['x1', 'x2', 'x3'], ['c7', 'c8', 'c9']]) {
+    const s = easyApply(t);
+    const first = pageOf(dialog([['c7', 'Given name*'], ['c8', 'Family name*'], ['c9', 'Nickname']].map(textBox).join('')));
+    await s.run(['import-read', '--read', s.save('p.json', first), ...s.item]);
+    await answer(s, first, 'Given name*', 'Robin');
+    await answer(s, first, 'Family name*', 'Sample');
+    const document = parse(dialog(['Given name*', 'Family name*', 'Nickname'].map((label, i) => textBox([ids[i], label])).join('')));
+    const again = s.save('p2.json', pageOf(document));
+    assert.equal(await s.run(['import-read', '--read', again, ...s.item]), 0, s.lines.join('\n'));
+    assert.equal(s.read().fields.length, 3, 'no question twice');
+    await shownResume(s);
+    await fillPage(s, document);
+    assert.deepEqual(ids.map((id) => document.getElementById(id).value), ['Robin', 'Sample', ''], ids.join());
+    const res = await s.record(s.save('p3.json', pageOf(document)));
+    assert.equal(res.code, 0, res.text);
+  }
+});
+
+test('reopened dialog: with no new import, record never reads a planned answer from another question\'s box', async (t) => {
+  const s = easyApply(t);
+  const first = pageOf(dialog([['c7', 'Given name*'], ['c8', 'Family name*']].map(textBox).join('')));
+  await s.run(['import-read', '--read', s.save('p.json', first), ...s.item]);
+  await answer(s, first, 'Given name*', 'Robin');
+  await answer(s, first, 'Family name*', 'Sample');
+  await shownResume(s);
+  const res = await s.record(s.save('p2.json', pageOf(dialog([['c6', 'Given name*', 'Sample'], ['c7', 'Family name*', 'Robin']].map(textBox).join('')))));
+  assert.equal(res.code, 3);
+  assert.match(res.text, /\| Given name\* \| MISMATCH \| Robin \| Sample \|/);
+  assert.match(res.text, /\| Family name\* \| MISMATCH \| Sample \| Robin \|/);
+});
+
+const stored = (ids, checked) => `<h3>Resume</h3>${ids.map((id) => `<div><input type="radio" name="pick" id="${id}" value="on"${id === checked ? ' checked' : ''}><label for="${id}">${RESUME}</label></div>`).join('')}`;
+const confirmChoice = async (s, read) => {
+  const picked = read.fields.find((f) => f.type === 'radio');
+  const input = join(s.root, 'confirm.json');
+  writeFileSync(input, JSON.stringify({ field: picked.selector, label: picked.label, value: picked.text }));
+  assert.equal(await s.run(['answer', ...s.item, '--input', input, '--kind', 'radio', '--source', 'user']), 0, s.lines.join('\n'));
+};
+
+test('two stored resumes of one name: the fill leaves the choice the student confirmed', async (t) => {
+  const s = easyApply(t);
+  const document = parse(dialog(stored(['r1', 'r2'], 'r2')));
+  const page = pageOf(document);
+  const file = s.save('r.json', page);
+  await s.run(['import-read', '--read', file, ...s.item]);
+  assert.equal((await s.record(file)).code, 3);
+  await confirmChoice(s, page);
+  assert.equal((await s.record(file)).code, 0);
+  await fillPage(s, document);
+  assert.deepEqual(['r1', 'r2'].map((id) => document.getElementById(id).checked), [false, true]);
+});
+
+test('a resume confirmation holds for one reading of the dialog: import-read and upload-hook ask again', async (t) => {
+  for (const again of [(s, file) => ['import-read', '--read', file, ...s.item], (s) => ['upload-hook', ...s.item]]) {
+    const s = easyApply(t);
+    const page = pageOf(dialog(stored(['r1', 'r2'], 'r1')));
+    await confirmChoice(s, page);
+    assert.equal((await s.record(s.save('r.json', page))).code, 0);
+    const later = s.save('r2.json', pageOf(dialog(stored(['r1', 'r2', 'r3'], 'r1'))));
+    assert.equal(await s.run(again(s, later)), 0, s.lines.join('\n'));
+    const res = await s.record(later);
+    assert.equal(res.code, 3);
+    assert.ok(res.text.includes(RESUME_CHECK), res.text);
+  }
+});
+
+test('a dialog step with no field: import-read adds nothing, and record compares the recorded steps, never the page behind', async (t) => {
+  const s = easyApply(t);
+  const before = s.text();
+  const upload = s.save('u.json', pageOf(dialog('<p>Add a resume</p>', 'Upload resume')));
+  s.lines.length = 0;
+  assert.equal(await s.run(['import-read', '--read', upload, ...s.item]), 0, s.lines.join('\n'));
+  assert.match(s.lines.join('\n'), /asks no question/);
+  assert.equal(s.text(), before);
+  const step1 = pageOf(dialog(textBox(['c1', 'Given name*', 'Robin']), 'Next'));
+  const file = s.save('p1.json', step1);
+  await s.run(['import-read', '--read', file, ...s.item]);
+  await answer(s, step1, 'Given name*', 'Robin');
+  assert.equal((await s.record(file, 1)).code, 0);
+  const review = s.save('p2.json', pageOf(dialog('<p>Review your application</p>')));
+  const unseen = await s.record(review, 2);
+  assert.equal(unseen.code, 3);
+  assert.ok(unseen.text.includes(UNSEEN), unseen.text);
+  assert.doesNotMatch(unseen.text, /Page language/);
+  await shownResume(s);
+  const res = await s.record(review, 2);
+  assert.equal(res.code, 0, res.text);
+  assert.match(res.text, /\| Given name\* \| ok \|/);
+});
+
+test('a resume that is only text: beside an empty input it waits for the student, and so does one no step shows', async (t) => {
+  const s = easyApply(t);
+  writeFileSync(join(s.work, RESUME), '%PDF-1.4\n%%EOF\n');
+  const page = pageOf(dialog(`<div><p>${RESUME} </p><label for="u">Resume</label><input type="file" id="u"></div>`));
+  const file = s.save('t.json', page);
+  await s.run(['import-read', '--read', file, ...s.item]);
+  const first = await s.record(file);
+  assert.equal(first.code, 3);
+  assert.ok(first.text.includes(RESUME_CHECK), first.text);
+  assert.doesNotMatch(first.text, /\| MISSING/, 'the resume has one row');
+  assert.equal(await s.run(['answer', ...s.item, '--field', '#u', '--label', 'Resume', '--kind', 'file', '--value', RESUME, '--source', 'user']), 0, s.lines.join('\n'));
+  assert.equal((await s.record(file)).code, 0);
+
+  const bare = easyApply(t);
+  const textOnly = bare.save('n.json', pageOf(dialog(`<p>${RESUME}</p>${textBox(['n', 'Nickname'])}`)));
+  await bare.run(['import-read', '--read', textOnly, ...bare.item]);
+  const unseen = await bare.record(textOnly);
+  assert.equal(unseen.code, 3);
+  assert.ok(unseen.text.includes(UNSEEN), unseen.text);
+  assert.match(unseen.text, /"field":"resume-as-shown"/);
+  await shownResume(bare);
+  assert.equal((await bare.record(textOnly)).code, 0);
+  await bare.run(['import-read', '--read', textOnly, ...bare.item]);
+  assert.equal((await bare.record(textOnly)).code, 3, 'a dialog read again is confirmed again');
+});
+
+test('a cover letter input beside the resume\'s name keeps its own upload row', async () => {
+  const plan = { via: 'easy-apply', resume: `/x/work/${RESUME}`, fields: [{ selector: '#cover', label: 'Cover letter', type: 'file', slot: 'cover' }], uploads: [{ selector: '#cover', path: '/x/work/letter.pdf' }] };
+  const res = compareRead(plan, { fields: [{ selector: '#cover', label: 'Cover letter', type: 'file', files: [RESUME], fromText: true }] }, { tag: TAG });
+  assert.equal(res.ok, false);
+  assert.ok(res.rows.some((r) => /letter\.pdf/.test(r.plan) && r.status !== 'ok'), JSON.stringify(res.rows));
+});
+
+test('ordinary forms keep their rules: a file name shown as text is the attached file, and a selector alone names a field', () => {
+  const plan = { resume: `/x/work/${RESUME}`, fields: [{ selector: '#resume', label: 'Resume', type: 'file', value: `/x/work/${RESUME}` }, { selector: '#n', label: 'Name', type: 'text', value: 'Robin' }] };
+  const res = compareRead(plan, { fields: [{ selector: '#resume', label: 'Resume/CV*', type: 'file', files: [RESUME], fromText: true }, { selector: '#n', label: 'Full name*', type: 'text', value: 'Robin' }] }, { tag: TAG });
+  assert.deepEqual([statuses(res), res.ok], [['ok', 'ok'], true]);
 });

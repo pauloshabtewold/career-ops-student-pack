@@ -159,3 +159,57 @@ test('dialog read: the parked upload is read with the modal and its tag, the pag
   document.getElementById('parked').setAttribute('disabled', '');
   assert.deepEqual(read(document).fields.map((f) => f.type), ['radio']);
 });
+
+const modal = (inner, button = 'Next') => `<html><body><main><select id="lang" aria-label="Page language"><option value="en" selected>English</option></select><input type="file" id="page-own"></main>
+<dialog open id="dlg">${inner}<button type="button"><span>${button}</span></button></dialog></body></html>`;
+
+test('dialog read: a step with no field is still the form when only an application shows its button, and it asks nothing', () => {
+  for (const [button, submitText] of [['Upload resume', ''], ['Review', ''], ['Submit application', 'Submit application']]) {
+    const r = read(modal('<p>Check your details</p>', button));
+    assert.deepEqual([r.form, r.fields, r.bareStep, r.submitText], ['#dlg', [], true, submitText], button);
+    const planned = formReadFromPage(r);
+    assert.deepEqual([planned.problems, planned.read?.fields], [[], []], button);
+  }
+  for (const button of ['Next', 'Close']) {
+    const r = read(modal('<p>Welcome</p>', button));
+    assert.deepEqual([r.form, labels(r).length, r.bareStep], [null, 2, undefined], `${button}: a dialog with no field and no such button hides nothing`);
+  }
+  assert.ok(formReadFromPage({ host: 'forms.example.com', fields: [] }).problems.length, 'any other read with no field is no page read');
+});
+
+test('dialog read: a parked upload on a step with no field is read, and the step still asks nothing', () => {
+  const html = modal('<p>Add a resume</p>', 'Upload resume').replace('</body>', '<input type="file" data-co-parked="batch-a#1" hidden></body>');
+  const r = read(html);
+  assert.deepEqual([r.fields.map((f) => f.parked), r.bareStep], [['batch-a#1'], true]);
+  assert.deepEqual(formReadFromPage(r).read?.fields, []);
+});
+
+test('dialog read: a file name that is only text beside an empty input is marked fromText; an attached file is not', () => {
+  const html = modal('<div><p>robin-sample-harbor.pdf </p><label for="u">Resume</label><input type="file" id="u"></div>');
+  const shown = read(html).fields[0];
+  assert.deepEqual([shown.files, shown.fromText], [['robin-sample-harbor.pdf'], true]);
+  const document = parse(html);
+  document.getElementById('u').files = [{ name: 'robin-sample-harbor.pdf' }];
+  const attached = read(document).fields[0];
+  assert.deepEqual([attached.files, attached.fromText], [['robin-sample-harbor.pdf'], undefined]);
+});
+
+test('form-less page: a tour whose one box turns the tour off never hides the page\'s own fields', () => {
+  for (const words of ['Do not show again', "Don't show this again", 'Never ask me again']) {
+    const r = read(formless(`<div role="dialog" aria-modal="true" id="tour"><p>Welcome</p><input type="checkbox" id="no"><label for="no">${words}</label><button type="button">Next</button></div>`));
+    assert.equal(r.form, null, words);
+    assert.deepEqual(labels(r).slice(0, 2), ['Given name*', 'Email*'], words);
+  }
+});
+
+test('field labels: a note about the form is never the question of a field', () => {
+  const radios = '<fieldset><label><input type="radio" name="a" value="Yes">Yes</label><label><input type="radio" name="a" value="No">No</label></fieldset>';
+  for (const note of ['Required fields are marked *', 'Fields marked * are required*', '* indicates a required field', 'Required*', 'Not sure?']) {
+    const group = read(`<html><body><form><div><div><label>Do you need sponsorship?</label></div><p>${note}</p>${radios}<input type="text" id="t" aria-label="Detail"></div></form></body></html>`);
+    assert.deepEqual(labels(group), ['Do you need sponsorship?', 'Detail'], note);
+    const box = read(`<html><body><form><div><p>${note}</p><input type="text" id="t" placeholder="First name"></div></form></body></html>`);
+    assert.deepEqual([labels(box), box.fields[0].required], [['First name'], false], note);
+  }
+  const asked = read('<html><body><form><div><p>Which field of study is required for this role?</p><input type="text" id="t" placeholder="Type here"></div></form></body></html>');
+  assert.equal(asked.fields[0].label, 'Which field of study is required for this role?', 'a question that names a required field is still a question');
+});

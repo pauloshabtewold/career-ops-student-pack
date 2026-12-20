@@ -307,11 +307,12 @@ export function compareRead(plan, read, { tag = null, place = {} } = {}) {
   // field only together with its label.
   const isAt = (p, f) => p.selector && f.selector === p.selector && (!isDialogPlan(plan) || questionOf(f.label) === questionOf(p.label));
   const rows = [...resume.rows];
-  // The plan lists a resume choice it holds by code as an upload too.
+  // The plan lists a resume choice it holds by code as an upload too, and the resume's own file field always.
+  const settled = new Set([...resume.planned, ...resume.used.map((i) => fields[i])].map((f) => f.selector).filter(Boolean));
   const ordinary = {
     ...plan,
     fields: (plan.fields ?? []).filter((f) => !resume.planned.includes(f)),
-    uploads: (plan.uploads ?? []).filter((u) => !resume.planned.some((f) => f.selector && f.selector === u.selector)),
+    uploads: (plan.uploads ?? []).filter((u) => !(settled.has(u.selector) && baseName(u.path) === baseName(plan.resume))),
   };
   for (const p of plannedValues(ordinary)) {
     const kind = low(p.kind);

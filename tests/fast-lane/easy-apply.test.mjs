@@ -469,14 +469,21 @@ test('M-005-S16 error: easy-apply-gate check refuses a LinkedIn page whose job d
 test('M-005-S17 normal: apply-gate record on a checked filler item prints no go-ahead, --submit or Submit? line and names applied.mjs with --kind easy-apply', async () => {
   const r = scratch();
   try {
-    const { id } = await planned(r);
+    const { id, plan } = await planned(r);
     const text = join(r.root, 'posting.txt');
     writeFileSync(text, POSTING);
     assert.equal(await easyGateMain(['check', '--batch-id', id, '--item', '1', '--text', text, '--root', r.root, '--data-dir', r.dataDir], { env: {}, now: NOW, say: () => {} }), 0);
     const read = join(r.root, 'read.json');
     writeFileSync(read, JSON.stringify({ url: LI(4400000001), fields: [] }));
+    const record = async (out) => applyGateMain(['record', '--batch-id', id, '--item', '1', '--read', read, '--root', r.root, '--data-dir', r.dataDir], { env: {}, say: out.say });
+    const unseen = lines();
+    assert.equal(await record(unseen), 3, 'a read that shows no resume waits for the student');
+    assert.match(unseen.text(), /CHECK: no recorded step shows which resume/);
+    const confirm = join(r.root, 'confirm.json');
+    writeFileSync(confirm, JSON.stringify({ field: 'resume-as-shown', label: 'Resume', value: plan().resume.split(/[\\/]/).pop() }));
+    assert.equal(await sessionFillMain(['answer', '--batch-id', id, '--item', '1', '--input', confirm, '--kind', 'file', '--source', 'user', '--root', r.root, '--data-dir', r.dataDir], { say: () => {} }), 0);
     const out = lines();
-    assert.equal(await applyGateMain(['record', '--batch-id', id, '--item', '1', '--read', read, '--root', r.root, '--data-dir', r.dataDir], { env: {}, say: out.say }), 0, out.text());
+    assert.equal(await record(out), 0, out.text());
     assert.doesNotMatch(out.text(), /--submit|--go\b|go-ahead/);
     assert.ok(!out.out.includes('Submit?'), out.text());
     assert.match(out.text(), /the student clicks Submit application themselves/);

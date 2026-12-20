@@ -92,6 +92,7 @@ test('upload hook: it clicks nothing unless one enabled Upload resume button sta
     disabled: page(BUTTON.replace('id="up"', 'id="up" disabled')),
     'aria-disabled': page(BUTTON.replace('id="up"', 'id="up" aria-disabled="true"')),
     'in a form': page(`<form>${BUTTON}</form>`),
+    'tied to a form by its form attribute': page(BUTTON.replace('id="up"', 'id="up" form="apply"'), '<form id="apply"></form>'),
     'two dialogs': page(BUTTON, '<dialog open><p>Discard?</p></dialog>'),
     'no dialog': page().replace('<dialog open>', '<dialog>'),
     'parked already': page(BUTTON, '<input type="file" data-co-parked="batch-a#7" hidden>'),
