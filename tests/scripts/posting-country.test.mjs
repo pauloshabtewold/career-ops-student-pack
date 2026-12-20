@@ -95,7 +95,6 @@ const UNMAPPED = [
 // Wordings that name a US status themselves, and no place of the job: they ask about the US whatever the posting.
 const US_STATUS = [
   'Are you currently on F-1 OPT?',
-  'Are you currently in OPT, CPT or on a student visa?',
   'Do you have STEM OPT eligibility?',
   'Will you be on CPT or OPT during this internship?',
   'Are you eligible for OPT or CPT?',
@@ -110,8 +109,15 @@ const US_STATUS = [
   'Will you need an H-1B transfer?',
   'Are you authorized to work on OPT?',
   'Do you have CPT work authorization?',
+  'Do you need H-1B sponsorship?',
+  'Will you now or in the future require H-1B sponsorship?',
+  'Do you have work authorization through OPT or CPT?',
+  'Are you on OPT? If so, when does it end?',
+  'Are you an international student on an F-1 visa?',
+  'Do you require H-1B visa sponsorship?',
 ];
-// Wordings that only give a US status as an example, name it beside any other one, or name the place of the job.
+// Wordings that only give a US status as an example, name it beside any other one or beside a general question, or name
+// the place of the job.
 const STATUS_ELSEWHERE = [
   'Will you now or in the future require sponsorship for a work visa, such as an H-1B?',
   'Do you require visa sponsorship (H-1B, TN, etc.)?',
@@ -131,7 +137,30 @@ const STATUS_ELSEWHERE = [
   'Are you on OPT or CPT in the country of employment?',
   'Do you hold a green card for the country?',
   'Do you need an H-1B to work here?',
+  'Are you currently in OPT, CPT or on a student visa?',
+  // A general question with the status in a note, a second clause or a list.
+  'Will you now or in the future require sponsorship? Answer yes if you are on OPT or CPT.',
+  'Are you on OPT or CPT, or will you require sponsorship?',
+  'Do you require sponsorship for H-1B or Skilled Worker visa status?',
+  'Will you now or in the future require sponsorship? Candidates on F-1, CPT or OPT should answer yes.',
+  'Do you require sponsorship? Note that we do not sponsor for H-1B.',
+  'Are you legally authorized to work? Students on CPT or OPT may answer yes.',
+  'Will you require sponsorship to continue working after your OPT expires?',
+  'Are you authorized to work under OPT, or do you need a visa?',
+  'Do you require sponsorship for an H-1B, Tier 2 or Blue Card?',
+  'Are you on an H-1B, L-1 or O-1 visa?',
+  'Do you hold a green card or permanent residency?',
+  'Are you a citizen, or do you hold a green card?',
+  'Do you require sponsorship for an H-1B, TN or E-3?',
+  'Are you on F-1 or J-1 status?',
+  'If you are on F-1 OPT, will you require sponsorship?',
+  'Are you able to work without sponsorship for an H-1B?',
+  'Are you able to work once your OPT expires?',
+  'Do you need an H-1B to work in this role?',
+  'Will you need an H-1B to work overseas?',
 ];
+// Visa as a word before a person, in another sentence, in brackets or in capitals: the document, not the company.
+const VISA_DOCUMENT = ['Do you require a visa? Interns must tell us now.', 'Will you need a visa (interns only)?', 'DO YOU NEED A VISA? INTERNS MUST ANSWER.', 'ARE YOU A VISA CARDHOLDER?', 'Do you need a visa card to work?'];
 const US_AUTH = ['Are you legally authorized to work in the United States?', 'Are you authorized to work in the US?', 'Are you legally authorized to work in the U.S.? *', 'Are you legally eligible to work in the United States?'];
 const US_SPONSOR = ['Will you now or in the future require visa sponsorship to work in the United States?'];
 
@@ -145,7 +174,7 @@ const US_ONLY = [
   'Dearborn, Michigan, United States', 'Fremont, California, United States', 'Winston-Salem, North Carolina, USA', "Coeur d'Alene, Idaho, United States", 'St. Cloud, Minnesota, U.S.', 'Bentonville, Arkansas, United States of America',
   // More well known cities with their state code.
   'Fremont, CA', 'Pittsburgh, PA', 'Ann Arbor, MI', 'Ithaca, NY', 'Champaign, IL', 'West Lafayette, IN', 'Waltham, MA', 'Boise, ID', 'Round Rock, TX', 'Saint Paul, MN', 'Fremont, CA; Austin, TX', 'Washington, D.C.', 'Washington D.C., USA',
-  'Emeryville, CA', 'Fort Lauderdale, FL', 'Honolulu, HI', 'Greenville, SC', 'Baton Rouge, LA', 'Albany, NY', 'Spokane, WA', 'Reno, NV', 'Arlington, TX', 'Rockville, MD', 'Storrs, CT', 'Trenton, New Jersey, United States', 'Santa Fe, New Mexico, USA',
+  'San Ramon, CA', 'Fort Lauderdale, FL', 'Honolulu, HI', 'Greenville, SC', 'Baton Rouge, LA', 'Albany, NY', 'Spokane, WA', 'Reno, NV', 'Arlington, TX', 'Rockville, MD', 'Storrs, CT', 'Trenton, New Jersey, United States', 'Santa Fe, New Mexico, USA',
 ];
 const NOT_US_ONLY = [
   '', undefined, null, '-', 'unknown', 'London, UK', 'Toronto, ON', 'New York or Toronto', 'Remote', 'Remote - Canada',
@@ -174,7 +203,7 @@ const NOT_US_ONLY = [
   'India', 'Jersey', 'Jersey City', 'New South Wales', 'Victoria, TX', 'Victoria, BC', 'Washington, UK', 'Washington, Tyne and Wear', 'Richmond, BC', 'Durham, UK', 'Florida, Uruguay', 'Montana, Bulgaria', 'Delaware, ON', 'Los Angeles, CL',
   'San Juan, PR', 'Puerto Rico, US', 'Guam, USA', 'US Virgin Islands',
   // A city and state code that is also a real place abroad under that code, and a city no list holds.
-  'Richmond, CA', 'Salem, IN', 'Pasadena, CA', 'Fontana, CA',
+  'Richmond, CA', 'Salem, IN', 'Pasadena, CA', 'Emeryville, CA', 'Fontana, CA',
   // Any words before a state and a US name: a list, a region, a scope or a place abroad.
   'London - Austin, Texas, United States', 'Toronto - Dallas, Texas, United States', 'Worldwide, California, United States', 'Toronto-Dallas, Texas, United States', 'London. Austin, Texas, United States', 'Windsor - Detroit, Michigan, United States',
   'Toronto with travel to Austin, Texas, United States', 'Toronto..., Texas, United States', 'Anywhere, Texas, USA', 'Multiple locations, Texas, United States', 'Non-US, Texas, USA', 'Quebec, Texas, United States', 'Asia, California, United States',
@@ -227,8 +256,16 @@ test('a label is about the posting country by its wording, not by one list of kn
     'Are you a current Visa employee?', 'Are you a current Visa employee or contractor?', 'Are you CPT certified?', 'Are you eligible for work-study?', 'Are you eligible for Federal Work-Study?', 'Are you an American citizen?', 'Are you an American citizen or permanent resident?', ...US_STATUS];
   for (const label of own) {
     assert.equal(ats.isPostingCountryQuestion(label), false, label);
-    assert.equal(ats.isPostingCountryQuestion(bank.normalize(label)), false, `as saved: ${label}`);
+    assert.equal(ats.isPostingCountryEntry(bank.normalize(label)), false, `as saved: ${label}`);
   }
+});
+
+test('Visa names the company only with its capital, right before the person or the card', () => {
+  for (const label of VISA_DOCUMENT) {
+    assert.equal(ats.isPostingCountryQuestion(label), true, label);
+    for (const place of ['London, UK', 'Remote']) assert.equal(resolve([label], place, plain({ [label]: 'No' })).by[label], null, `${label} @ ${place}`);
+  }
+  for (const label of ['Are you a current Visa employee?', 'Do you have a Visa card?']) assert.equal(resolve([label], 'London, UK', plain({ [label]: 'No' })).by[label], 'No', label);
 });
 
 test('a US-only posting fills the mapped wordings from the US answers; any other location asks them', () => {
