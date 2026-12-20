@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { readBatch, writeBatches } from '../../lib/batch-file.mjs';
 import * as configModule from '../../lib/config.mjs';
 import { resolveTriageBudget } from '../../lib/triage-budget.mjs';
+import { drawGapMs, effectiveLimits } from '../../scripts/budget.mjs';
 import { makePack } from '../helpers/budget-harness.mjs';
 
 const { ConfigError, loadStudentConfig, parseConfig, writeConfigKey } = configModule;
@@ -99,4 +100,24 @@ test('writeBatches with a page size of 0, below 0 or no number writes one item p
   } finally {
     rmSync(dataDir, { recursive: true, force: true });
   }
+});
+
+test('a gap_max_s that is no number keeps the ceiling, so the LinkedIn gap is still drawn from a range', () => {
+  const cfg = parseConfig('limits:\n  gap_max_s: abc\n', '');
+  assert.equal(cfg.limits.gap_max_s, 120);
+  const { gap_min_s: min } = effectiveLimits(cfg).values;
+  assert.equal(drawGapMs(cfg, () => 0), min * 1000);
+  assert.equal(drawGapMs(cfg, () => 1), 120_000);
+  assert.ok(min < 120);
+});
+
+test('the two push settings read a quoted number and go to the side that sends fewer pushes', () => {
+  const push = (block) => {
+    const { push_min_score: score, push_max_age_hours: age } = parseConfig(`fast_lane:\n${block}`, '').fast_lane;
+    return [score, age];
+  };
+  assert.deepEqual(push('  push_min_score: "4"\n  push_max_age_hours: "3"\n'), [4, 3]);
+  assert.deepEqual(push('  push_min_score: 9\n  push_max_age_hours: 48\n'), [5, 24], 'above the range');
+  assert.deepEqual(push('  push_min_score: -1\n  push_max_age_hours: 0\n'), [5, 0.5], 'below the range');
+  assert.deepEqual(push('  push_min_score: high\n  push_max_age_hours:\n'), [5, 0.5], 'no number');
 });

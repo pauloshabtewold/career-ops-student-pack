@@ -8,7 +8,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PENDING } from '../../lib/shared/page-capture.mjs';
 import { captureMismatch, main as browserQueue } from '../../scripts/browser-queue.mjs';
-import { BATCH, sessionRoot } from '../helpers/session-fill-fixture.mjs';
+import { BATCH, PLAN, sessionRoot } from '../helpers/session-fill-fixture.mjs';
 import { tempRoot } from '../helpers/fake-claude-parts.mjs';
 import { part, thirds } from '../helpers/page-parts.mjs';
 
@@ -112,4 +112,57 @@ test('browser-queue done checks the page before it spends the token; a second wr
   assert.doesNotMatch(guard.text, /already used|not the one begin opened/);
   assert.match(guard.text, /LinkedIn showed a (checkpoint|captcha) page; LinkedIn work is stopped/);
   assert.equal(used('tok2'), true, 'a checkpoint page spends the token and reaches the guard');
+});
+
+test('fill-summary reads parts and whole results saved as quoted JSON strings, and a pretty-printed result as it is', async (t) => {
+  const s = sessionRoot();
+  t.after(s.cleanup);
+  const value = { filled: ['First Name'], skipped: [{ label: 'School', reason: 'picker-no-match' }] };
+  const result = JSON.stringify(value);
+  const file = join(s.root, 'fill.txt');
+  const parts = [PENDING, part('f1', 1, 2, result.slice(0, 20)), part('f1', 2, 2, result.slice(20))].map((l) => JSON.stringify(l));
+  for (const saved of [parts.join('\n'), JSON.stringify(result), JSON.stringify(value, null, 2)]) {
+    s.lines.length = 0;
+    writeFileSync(file, saved);
+    assert.equal(await s.run(['fill-summary', BATCH, '1', '--read', file]), 0, s.lines.join('\n'));
+    assert.deepEqual(s.lines, ['session-fill: item 1: 1 field(s) filled by the script, 1 left', 'left for you: School']);
+  }
+  s.lines.length = 0;
+  writeFileSync(file, parts[1]);
+  assert.equal(await s.run(['fill-summary', BATCH, '1', '--read', file]), 2, s.lines.join('\n'));
+  assert.match(s.lines.join('\n'), /part 2 of 2 is missing/);
+});
+
+test('fill-summary exits 2 for an error result and for one without filled and skipped lists', async (t) => {
+  const s = sessionRoot();
+  t.after(s.cleanup);
+  const file = join(s.root, 'fill.txt');
+  for (const [value, says] of [
+    [{ error: 'Cannot read properties of null' }, /stopped with an error \(Cannot read properties of null\)/],
+    [{ filled: ['First Name'] }, /does not hold the fill script's result/],
+    [{ filled: 'First Name', skipped: [] }, /does not hold the fill script's result/],
+  ]) {
+    s.lines.length = 0;
+    writeFileSync(file, JSON.stringify(value));
+    assert.equal(await s.run(['fill-summary', BATCH, '1', '--read', file]), 2, s.lines.join('\n'));
+    assert.match(s.lines.join('\n'), says);
+    assert.doesNotMatch(s.lines.join('\n'), /field\(s\) filled by the script/);
+  }
+});
+
+test('a cut fill result offers the rerun only for a picker fill, whose script hands out parts', async (t) => {
+  const picker = (dir) => {
+    const p = PLAN(dir);
+    return { ...p, fields: [...p.fields, { selector: '#location', label: 'Location', type: 'combobox', value: 'Example City' }] };
+  };
+  for (const [plan, hasParts] of [[PLAN, false], [picker, true]]) {
+    const s = sessionRoot({ plan });
+    t.after(s.cleanup);
+    const file = join(s.root, 'fill.txt');
+    writeFileSync(file, '{"filled":["First Name"],"skip [TRUNCATED]');
+    assert.equal(await s.run(['fill-summary', BATCH, '1', '--read', file]), 2);
+    const said = s.lines.join('\n');
+    assert.equal(/run the same script again .* without typing or clicking/.test(said), hasParts, said);
+    assert.equal(/Do not run the fill script again.*Check the page first/.test(said), !hasParts, said);
+  }
 });

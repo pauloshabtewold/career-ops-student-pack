@@ -707,3 +707,16 @@ test('easy-apply-gate check holds every injection payload the guard does not str
     r.cleanup();
   }
 });
+
+test('a scam hold prints the finish command beside drop, so a fine posting can go on by hand', async () => {
+  const r = scratch();
+  try {
+    const { id } = await planned(r);
+    const res = await gateCheck(r, id, `${POSTING}\nCandidates must wire the onboarding fee upfront.`);
+    assert.equal(res.code, 3, res.out);
+    assert.match(res.out, /matches the scam rule scam-payment; read it yourself/);
+    for (const cmd of ['finish', 'drop']) assert.match(res.out, new RegExp(`apply-gate\\.mjs ${cmd} --batch-id '${id}' --item 1 --reason '`), cmd);
+  } finally {
+    r.cleanup();
+  }
+});

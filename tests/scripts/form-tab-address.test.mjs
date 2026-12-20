@@ -5,7 +5,7 @@
 // Run:  node --test tests/scripts/form-tab-address.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { writeBatches } from '../../lib/batch-file.mjs';
 import { main as gateMain } from '../../scripts/apply-gate.mjs';
@@ -48,4 +48,11 @@ test('a form read with no tab address is refused by record and import-read, even
   assert.match(bareImport.text, /the address from the tab list is required/);
   const typedImport = await imported({ ...page, url: APPLY });
   assert.equal(typedImport.code, 0, typedImport.text);
+});
+
+test('each mode file that reads the form back and records it says to add the tab address as url', () => {
+  for (const name of ['apply-loop', 'run', 'browser-queue']) {
+    const text = readFileSync(new URL(`../../modes/${name}.md`, import.meta.url), 'utf8');
+    assert.match(text, /adding the tab address from the tab list as `url`/, name);
+  }
 });

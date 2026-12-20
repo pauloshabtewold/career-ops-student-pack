@@ -537,6 +537,8 @@ export function rankQueue({ doc, config, today, actionRows = [], contactsText = 
 
   const ctx = { closes, today, keyOf, rules, contacts, holdOnConnect, scoring, untriaged };
   const scored = [];
+  // Saved job descriptions (local:jds/<file>) have no link to apply through, so they take no pick and no spare.
+  const noLink = [];
   // The fast lane's inputs per scored row (by url), kept apart so the normal output keeps its exact shape.
   const signals = new Map();
   const counts = { held: 0, blocked: 0, closed: 0, untriaged: 0 };
@@ -557,6 +559,7 @@ export function rankQueue({ doc, config, today, actionRows = [], contactsText = 
     const out = rowOutcome(row, ctx);
     if (out === 'closed' && fastLane?.enabled && inDay(row.notes.get('posted_at'))) closedFast.push({ company: row.company, title: row.title, url: row.url, likelihood: null, ageHours: ageHours(row.notes.get('posted_at'), now), reason: 'closed' });
     if (typeof out === 'string') counts[out]++;
+    else if (row.url.startsWith('local:')) noLink.push({ url: row.url, company: row.company, title: row.title, triage: out.triage });
     else {
       scored.push(out);
       signals.set(out.url, laneSignals(row));
@@ -607,7 +610,7 @@ export function rankQueue({ doc, config, today, actionRows = [], contactsText = 
   })) : [];
   const picks = [...fastPicks, ...ranked.picks.map(shape)];
   const heldOut = ranked.held;
-  return { picks, spares: ranked.spares.map((r) => ({ ...shape(r), spare: true })), eligible: scored.length - heldOut.length, held: counts.held, inProcess: heldOut.filter((h) => !h.anomaly).length, review: heldOut.filter((h) => h.anomaly).length, blocked: counts.blocked, closed: counts.closed, untriaged: counts.untriaged, contactsMissing, ...(lane ? { fastLane: { picks: fastPicks, held: [...lane.report, ...closedFast], handList: lane.handList } } : {}) };
+  return { picks, spares: ranked.spares.map((r) => ({ ...shape(r), spare: true })), eligible: scored.length - heldOut.length, held: counts.held, inProcess: heldOut.filter((h) => !h.anomaly).length, review: heldOut.filter((h) => h.anomaly).length, blocked: counts.blocked, closed: counts.closed, untriaged: counts.untriaged, noLink, contactsMissing, ...(lane ? { fastLane: { picks: fastPicks, held: [...lane.report, ...closedFast], handList: lane.handList } } : {}) };
 }
 
 // The fast lane's inputs from one pipeline row's notes.
@@ -701,6 +704,8 @@ async function main() {
   if (res.contactsMissing.length) {
     console.error(`rank-queue: contacts.tsv has no ${res.contactsMissing.join(' or ')} column for contacts_format status-notes; contact state ignored`);
   }
+  // On stderr with --json, whose stdout is the picks alone.
+  if (res.noLink.length) (flags.json ? console.error : console.log)(`rank-queue: ${res.noLink.length} saved job description(s) listed apart, no link to apply through: ${res.noLink.map((r) => `${r.url} (${r.triage.toFixed(1)})`).join(', ')}`);
   // --json prints the picks, then any spares (marked spare: true) for the live check to fall back on.
   if (flags.json) console.log(JSON.stringify([...res.picks, ...res.spares], null, 2));
   else {

@@ -784,25 +784,54 @@ function pageScript({ paths, flags, positionals, say }) {
     say(`session-fill: item ${item} of ${batchId} is an Easy Apply item: run easy-apply-gate.mjs check first (node student/scripts/easy-apply-gate.mjs check --batch-id ${batchId} --item ${item} --text <file>)`);
     return EXIT.refused;
   }
-  const fields = (got.plan.fields ?? []).filter((f) => f.selector && !empty(f.value) && f.key !== SENSITIVE_KEY && !(Boolean(f.slot) || String(f.kind ?? f.type ?? '').toLowerCase() === 'file' || /^upload\./.test(String(f.key ?? ''))));
-  // A saved authorization ("US citizen") is read as its Yes for a dropdown whose options say yes or no at length.
-  say(pageFillScript(fields.map((f) => ({ ...f, yesNo: authorizationYesNo(f.key, f.value) ?? undefined }))));
+  say(planFillScript(got.plan));
   return EXIT.ok;
+}
+
+function planFillScript(plan) {
+  const fields = (plan.fields ?? []).filter((f) => f.selector && !empty(f.value) && f.key !== SENSITIVE_KEY && !(Boolean(f.slot) || String(f.kind ?? f.type ?? '').toLowerCase() === 'file' || /^upload\./.test(String(f.key ?? ''))));
+  // A saved authorization ("US citizen") is read as its Yes for a dropdown whose options say yes or no at length.
+  return pageFillScript(fields.map((f) => ({ ...f, yesNo: authorizationYesNo(f.key, f.value) ?? undefined })));
+}
+
+// A fill with a picker keeps its result on the page under this name and hands it out in parts; any other fill returns
+// its result once, and running it again types the plan's values again.
+const PARTS_SLOT = '__careerOpsRead_';
+const RERUN_GIVES_PARTS = 'The fill ran once and does not run again in this page load: run the same script again in the form\'s tab, unchanged, and it hands out its parts again from part 1 without typing or clicking. Save every result to a new file, one per line, until the part whose "part" equals its "of", and run fill-summary on that file';
+const CHECK_THE_PAGE = 'Do not run the fill script again: it would type the plan\'s values over what the page holds now. Check the page first: read the form back with session-fill.mjs read-script and compare every field with the plan';
+
+// A result saved with its quotes, one JSON string per line, read as the text inside. A file that is one JSON object or
+// array is left alone, since a pretty-printed one has lines that are strings too.
+function unquoteLines(text) {
+  const parsed = (s) => {
+    try {
+      return JSON.parse(s);
+    } catch {
+      return undefined;
+    }
+  };
+  const whole = parsed(text);
+  if (whole !== null && typeof whole === 'object') return text;
+  return text.split('\n').map((line) => {
+    const v = parsed(line);
+    return typeof v === 'string' ? v : line;
+  }).join('\n');
 }
 
 // The fill script's result ({ filled: [labels], skipped: [{ label, reason }] }) as the fill summary the session shows.
 function fillSummary({ paths, flags, positionals, say }) {
   const { batchId, item } = itemOf(flags, positionals);
   if (!batchId || !Number.isInteger(item) || !flags.read) throw new UsageError('fill-summary needs <batchId> <item> --read FILE');
-  if (!loadItem(paths, batchId, item)) {
+  const got = loadItem(paths, batchId, item);
+  if (!got) {
     say(`session-fill: no plan for item ${item} of ${batchId}`);
     return EXIT.missing;
   }
   let res;
   try {
-    const saved = assembleSaved(readFileSync(flags.read, 'utf8'));
+    const saved = assembleSaved(unquoteLines(readFileSync(flags.read, 'utf8')));
     if (saved.problem) {
-      say(`session-fill: ${saved.problem}. The fill ran once and does not run again in this page load: run the same script again in the form's tab, unchanged, and it hands out its parts again from part 1 without typing or clicking. Save every result to a new file, one per line, until the part whose "part" equals its "of", and run fill-summary on that file`);
+      say(`session-fill: ${saved.problem}. ${planFillScript(got.plan).includes(PARTS_SLOT) ? RERUN_GIVES_PARTS : CHECK_THE_PAGE}`);
       return EXIT.usage;
     }
     res = JSON.parse(saved.text);
@@ -810,8 +839,16 @@ function fillSummary({ paths, flags, positionals, say }) {
     say(`session-fill: ${flags.read} is not the fill script's JSON result (${err.code ?? err.name})`);
     return EXIT.usage;
   }
-  const filled = Array.isArray(res?.filled) ? res.filled : [];
-  const skipped = Array.isArray(res?.skipped) ? res.skipped.filter((x) => x && typeof x === 'object') : [];
+  if (res?.error) {
+    say(`session-fill: the fill script stopped with an error (${flat(res.error, 120)}), so the form may be partly filled. ${CHECK_THE_PAGE}`);
+    return EXIT.usage;
+  }
+  if (!Array.isArray(res?.filled) || !Array.isArray(res?.skipped)) {
+    say(`session-fill: ${flags.read} does not hold the fill script's result (filled and skipped lists), so what it filled is unknown. ${CHECK_THE_PAGE}`);
+    return EXIT.usage;
+  }
+  const { filled } = res;
+  const skipped = res.skipped.filter((x) => x && typeof x === 'object');
   say(`session-fill: item ${item}: ${filled.length} field(s) filled by the script, ${skipped.length} left`);
   for (const x of skipped) say(x.reason === 'picker-no-match' ? `left for you: ${flat(x.label)}` : `skipped: ${flat(x.label)} (${flat(x.reason, 120)})`);
   return EXIT.ok;

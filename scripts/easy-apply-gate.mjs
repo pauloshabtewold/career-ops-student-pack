@@ -61,7 +61,7 @@ async function cmdCheck({ paths, flags, deps, say }) {
   const text = cleanJobText(raw);
   const scam = riskRules({ text, company: plan.company ?? '' });
   if (isRisky(scam)) {
-    say(`easy-apply-gate: held: the posting text matches the scam rule ${scam.join(', ')}; read it yourself, then ${ME} drop --batch-id ${quote(bid)} --item ${n} --reason ${quote(`scam: ${scam.join(', ')}`)}`);
+    say(`easy-apply-gate: held: the posting text matches the scam rule ${scam.join(', ')}; read it yourself, then ${ME} finish --batch-id ${quote(bid)} --item ${n} --reason 'posting text matches a scam rule' when it is fine and you apply by hand, or ${ME} drop --batch-id ${quote(bid)} --item ${n} --reason ${quote(`scam: ${scam.join(', ')}`)} when it is not`);
     return EXIT.refused;
   }
   const config = (await loadStudentConfig({ root: paths.root })) ?? {};

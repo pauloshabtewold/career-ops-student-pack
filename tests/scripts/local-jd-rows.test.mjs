@@ -128,3 +128,28 @@ test('fill-plan keeps a saved posting out with its own reason and names no flagg
     r.cleanup();
   }
 });
+
+test('saved postings take no pick and no spare and are listed apart in one line', () => {
+  const r = makeRoot({ config: 'daily_target: 10\n' });
+  const local = Array.from({ length: 20 }, (_, i) => `local:jds/saved-${i + 1}.md`);
+  const employer = Array.from({ length: 10 }, (_, i) => jobUrl(i + 1));
+  try {
+    r.write('data/pipeline.md', pipelineText({ pending: [
+      ...local.map((url, i) => line(url, `Saved ${i} Co`, 'Analyst', 'Remote', 'triage=4.8')),
+      ...employer.map((url, i) => line(url, `Employer ${i} Co`, 'Analyst', 'Remote', 'triage=4.0')),
+    ] }));
+    const json = runScript('rank-queue', ['--json', '--n', '10', '--spares', '10'], r);
+    assert.equal(json.code, 0, json.stderr);
+    assert.deepEqual(JSON.parse(json.stdout).map((x) => x.url).sort(), [...employer].sort());
+    const text = runScript('rank-queue', ['--n', '10', '--spares', '10'], r);
+    assert.equal(text.code, 0, text.stderr);
+    for (const out of [json.stderr, text.stdout]) {
+      const apart = out.split('\n').filter((l) => l.includes('local:'));
+      assert.equal(apart.length, 1, out);
+      assert.match(apart[0], /20 saved job description\(s\) listed apart, no link to apply through/);
+      for (const url of local) assert.ok(apart[0].includes(`${url} (4.8)`), url);
+    }
+  } finally {
+    r.cleanup();
+  }
+});

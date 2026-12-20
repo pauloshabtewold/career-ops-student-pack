@@ -30,7 +30,7 @@ Prepare stays as it is. Then:
 3. Upload `plan.resume` with file_upload on the hidden file input, and `plan.cover` in every cover letter file slot, optional ones included; never click the attach button (it opens a native dialog). A cover text box already holds the letter text in the plan, and the code fill types it.
 4. A field not in the plan stays blank when optional; every blank required field is asked in one message (`node student/scripts/session-fill.mjs leftovers --batch-id B --item N`).
 5. Ignore the Simplify extension panel.
-6. Then read every field back with the script `node student/scripts/session-fill.mjs read-script --batch-id B --item N` prints, run once with javascript_tool, and compare it with the plan: after the resume upload, Lever re-parses the resume and can overwrite fields. Check URL fields with booleans such as `endsWith`, because the tool blocks output that contains URLs.
+6. Then read every field back with the script `node student/scripts/session-fill.mjs read-script --batch-id B --item N` prints, run once with javascript_tool, and compare it with the plan: after the resume upload, Lever re-parses the resume and can overwrite fields. Check URL fields with booleans such as `endsWith`, because the tool blocks output that contains URLs. Save its JSON with your file tool, adding the tab address from the tab list as `url` (record refuses a read without it).
 7. Save a screenshot, run `node student/scripts/apply-gate.mjs record --batch-id B --item N --read FILE --shot PNG`, stop before Submit and show the student the table and the summary it prints, which end with "Submit?".
 8. Never use Playwright, a CDP connection, an automation Chrome or a separate browser profile for a real application.
 
