@@ -96,6 +96,10 @@ const hasDigest = (got) => kindOf(got) === 'url' && typeof got.digest === 'strin
 const isUnreadLink = (got) => kindOf(got) === 'url' && got.present === true && typeof got.matches !== 'boolean' && !hasDigest(got);
 // A protected question, also when its label is one camel-case word ("VeteranStatus").
 const isProtected = (label) => isProtectedQuestion(label) || isProtectedQuestion(camelApart(label));
+// A box of a checkbox group whose question is protected: its own label ("Group A") is the answer, so the question stands
+// for it and the value is hidden.
+const isPrivateOption = (f) => isProtected(f.group ?? '');
+const shownLabel = (f) => (isPrivateOption(f) ? f.group : f.label);
 const isEeoField = (f) => String(f.key ?? '').startsWith('eeo.');
 const isChoice = (kind) => kind === 'radio' || kind === 'listbox' || kind.startsWith('select');
 const hostOf = (u) => { try { return new URL(u).host.toLowerCase(); } catch { return null; } };
@@ -255,7 +259,7 @@ export function kept(planned, got, place = {}) {
 
 // The planned values: every field with a value, plus the uploads no field names (the package resume and cover).
 export function plannedValues(plan) {
-  const fields = (plan.fields ?? []).filter((f) => hasValue(f.value)).map((f) => ({ label: f.label || f.selector, selector: f.selector ?? null, kind: f.kind ?? f.type ?? 'text', value: f.value, key: f.key ?? null, ...(f.step === undefined ? {} : { step: f.step }), ...(Array.isArray(f.options) ? { options: f.options } : {}) }));
+  const fields = (plan.fields ?? []).filter((f) => hasValue(f.value)).map((f) => ({ label: f.label || f.selector, selector: f.selector ?? null, kind: f.kind ?? f.type ?? 'text', value: f.value, key: f.key ?? null, ...(f.step === undefined ? {} : { step: f.step }), ...(f.group ? { group: f.group } : {}), ...(Array.isArray(f.options) ? { options: f.options } : {}) }));
   for (const up of plan.uploads ?? []) {
     if (up.path && !fields.some((f) => f.selector && f.selector === up.selector)) fields.push({ label: up.label || `upload ${baseName(up.path)}`, selector: up.selector ?? null, kind: 'file', value: up.path });
   }
@@ -337,17 +341,19 @@ export function compareRead(plan, read, { tag = null, place = {} } = {}) {
   // field only together with its label.
   const isAt = (p, f) => (isDialogPlan(plan) ? isSameField(p, f) : p.selector && f.selector === p.selector);
   const rows = [...resume.rows];
-  const planCell = (p) => isEeoField(p) ? '(hidden)' : shown(p.label, low(p.kind), low(p.kind) === 'file' ? baseName(p.value) : p.value);
+  const planCell = (p) => isEeoField(p) || isPrivateOption(p) ? '(hidden)' : shown(p.label, low(p.kind), low(p.kind) === 'file' ? baseName(p.value) : p.value);
   const pageCell = (p, got, isKept) => {
-    if (isEeoField(p)) return '(hidden)';
+    if (isEeoField(p) || isPrivateOption(p)) return '(hidden)';
     if (hasDigest(got) && got.present !== true) return '';
     if (hasDigest(got) || typeof got.matches === 'boolean') return isKept ? 'matches' : 'does not match';
     return shown(p.label, kindOf(got), pageValue(got));
   };
-  const compared = (p, got) => {
+  const compared = (planned, got) => {
+    // A plan made before its form was read knows no group; the read does.
+    const p = { ...planned, group: planned.group ?? got.group };
     const isKept = kept(p, got, place);
     const status = isKept ? (got.typed === true && !isPickSeen(plan, p, got, place) ? CHECK_PICK : 'ok') : isUnreadLink(got) ? CHECK_LINK : cityOf(p, got, place) === 'check' ? CHECK_CITY : 'MISMATCH';
-    return { label: p.label, status, plan: planCell(p), page: pageCell(p, got, isKept) };
+    return { label: shownLabel(p), status, plan: planCell(p), page: pageCell(p, got, isKept) };
   };
   // The plan lists a resume choice it holds by code as an upload too, and the resume's own file field always.
   const settled = new Set([...resume.planned, ...resume.used.map((i) => fields[i])].map((f) => f.selector).filter(Boolean));
@@ -370,14 +376,14 @@ export function compareRead(plan, read, { tag = null, place = {} } = {}) {
     } else {
       got = take((f) => isAt(p, f)) || take((f) => low(f.label) === low(p.label));
     }
-    rows.push(got ? compared(p, got) : { label: p.label, status: MISSING, plan: planCell(p), page: '' });
+    rows.push(got ? compared(p, got) : { label: shownLabel(p), status: MISSING, plan: planCell(p), page: '' });
   }
   // An answer its step did not show when it was read last (mergeDialogStep). Where a recorded step asks it and no planned
   // field settled that box, the box is compared like any other, so it never goes out blank or changed unseen. An upload
   // whose input is gone is the student's to confirm; the resume has its own rows.
   const unseen = [];
   for (const a of isDialogPlan(plan) ? plan.away ?? [] : []) {
-    const p = { label: a.label || '(unlabelled field)', kind: a.kind ?? a.type ?? 'text', value: a.path ?? a.value, key: a.key ?? null, step: a.step, ...(Array.isArray(a.options) ? { options: a.options } : {}) };
+    const p = { label: shownLabel(a) || '(unlabelled field)', kind: a.kind ?? a.type ?? 'text', value: a.path ?? a.value, key: a.key ?? null, step: a.step, ...(Array.isArray(a.options) ? { options: a.options } : {}) };
     // An earlier entry of a form was replaced by the questions the student answered for the next one.
     const at = a.earlier ? -1 : fields.findIndex((f, i) => !used.has(i) && isAskedAgain(a, f));
     if (at !== -1) {
@@ -416,7 +422,7 @@ export function compareRead(plan, read, { tag = null, place = {} } = {}) {
     const group = groupOf(f);
     if (group && !f.checked && (answered.has(group) || reported.has(group))) return;
     if (group) reported.add(group);
-    const label = f.label || f.selector || '(unlabelled field)';
+    const label = shownLabel(f) || f.selector || '(unlabelled field)';
     // A link says only whether it holds anything, so one the page prefilled (a resume parse) is seen without its address.
     const isFilledLink = kindOf(f) === 'url' && f.present === true;
     const value = isFilledLink ? 'filled' : typeof f.matches === 'boolean' ? (f.matches ? 'filled' : '') : pageValue(f);
@@ -721,7 +727,9 @@ export function summaryLines({ plan, read, line = {} }) {
   const coverName = baseName(plan.sent?.cover ?? plan.cover ?? '');
   const coverBox = (plan.fields ?? []).find((f) => isCoverBox(f) && hasValue(f.value));
   const letter = coverName && files.includes(coverName) ? `attached (${coverName})` : coverBox ? `written in the box "${cell(coverBox.label)}"` : 'not attached';
-  const answered = (plan.fields ?? []).filter((f) => hasValue(f.value) && !f.slot && kindOf(f) !== 'file' && !isCoverBox(f));
+  const held = (plan.fields ?? []).filter((f) => hasValue(f.value) && !f.slot && kindOf(f) !== 'file' && !isCoverBox(f));
+  // The options of a protected checkbox group are named once, by their question.
+  const answered = held.filter((f, i) => !isPrivateOption(f) || held.findIndex((g) => g.group === f.group) === i).map((f) => ({ ...f, label: shownLabel(f) }));
   const user = answered.filter((f) => fromUser(f.source)).map((f) => f.label || f.selector);
   // An answer a saved question of another wording supplied names that wording, so the student sees it was reused.
   // A salary answered from the posting's own range is neither a rule nor a saved file: it gets its own check line.

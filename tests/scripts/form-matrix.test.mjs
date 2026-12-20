@@ -10,8 +10,8 @@ import { join } from 'node:path';
 import * as gate from '../../scripts/apply-gate.mjs';
 import * as maps from '../../lib/ats-fields.mjs';
 import * as form from '../../lib/shared/page-read-form.mjs';
-import { leftoversOf } from '../../scripts/session-fill.mjs';
-import { runRead } from '../helpers/fake-dom.mjs';
+import { leftoversOf, linkChecksOf } from '../../scripts/session-fill.mjs';
+import { parse, runRead } from '../helpers/fake-dom.mjs';
 import { BATCH, PLAN, PROFILE, URL, sessionRoot } from '../helpers/session-fill-fixture.mjs';
 
 const { compareRead, summaryLines } = gate;
@@ -181,6 +181,22 @@ test('links: a link changed after the summary changes the form the student appro
   }
 });
 
+test('links: a long text with a link keeps its digest across line endings, and one the page cut off does not match', () => {
+  const letter = `https://jordan.example.dev/projects shows my work.\r\n${'I build test rigs for small robots.\r\n'.repeat(80)}Jordan Testwell`;
+  const plan = { fields: [{ label: 'Cover letter', selector: '#t', type: 'textarea', value: letter }] };
+  assert.ok(letter.length > 2000);
+  const onPage = (text) => {
+    const document = parse(page('<label for="t">Cover letter</label><textarea id="t"></textarea>'));
+    document.getElementById('t').value = text;
+    return JSON.parse(JSON.stringify(runRead(form.pageReadFormScript(linkChecksOf(plan)), document)));
+  };
+  const status = (text) => compareRead(plan, onPage(text)).rows[0].status;
+  const shown = letter.replace(/\r\n/g, '\n');
+  assert.equal(status(shown), 'ok');
+  assert.equal(status(shown.slice(0, 2500)), 'MISMATCH');
+  assert.equal(onPage(shown).fields[0].digest, form.linkDigest(form.bareLink(letter)), 'one function on the page and at the gate');
+});
+
 // ---- sponsorship and work authorization wordings ----
 
 const SPONSOR = ['Do you need visa sponsorship now or later? *', 'Will you require sponsorship now or in the future? *', 'Will you now or in the future require sponsorship for employment visa status (e.g., H-1B, etc.)? *'];
@@ -308,6 +324,73 @@ test('checkbox group: a box answered for one form is never saved as an answer of
     assert.match(r.lines.join('\n'), /next: form only: /);
     assert.deepEqual(leftoversOf(r.read()).rows, []);
   });
+});
+
+// An optional group whose own question is plain text, after a required field whose label names no field by for.
+const HOBBIES = option('h_0', 'hobby', 'Chess') + option('h_1', 'hobby', 'Rowing');
+const AFTER_REQUIRED = {
+  h4: `<label>Full name *</label><input name="nm" type="text" value="Jordan"><h4>Hobbies</h4><div>${HOBBIES}</div>`,
+  p: `<div><div class="label">Full name *</div><input name="nm" type="text" value="Jordan"></div><div><p>Hobbies</p>${HOBBIES}</div>`,
+  td: `<table><tr><td><label>Full name *</label></td><td><input name="nm" type="text" value="Jordan"></td></tr><tr><td>Hobbies</td><td>${HOBBIES}</td></tr></table>`,
+  'td.label': `<table><tr><td class="label">Full name *</td><td><input name="nm" type="text" value="Jordan"></td></tr><tr><td>Hobbies</td><td>${HOBBIES}</td></tr></table>`,
+  'label around a select': `<label><span class="label-text">Office *</span><select name="nm"><option value="1" selected>Portland</option></select></label><h4>Hobbies</h4>${HOBBIES}`,
+  'label text after its select': `<label><select name="nm"><option value="1" selected>Portland</option></select><span class="label-text">Office *</span></label><h4>Hobbies</h4>${HOBBIES}`,
+  'label under its box': `<div><input name="nm" type="text" value="Jordan"><div class="label">Full name *</div></div><h4>Hobbies</h4>${HOBBIES}`,
+  upload: `<div><label>Resume *</label><input name="nm" type="file" style="display:none"><button type="button">Attach</button></div><h4>Hobbies</h4>${HOBBIES}`,
+  'upload with no input yet': `<label>Resume *</label><button type="button">Upload file</button><h4>Hobbies</h4>${HOBBIES}`,
+  'yes or no buttons': `<div class="label">Are you 18 or older? *</div><div><button type="button" aria-pressed="true">Yes</button><button type="button" aria-pressed="false">No</button></div><h4>Hobbies</h4>${HOBBIES}`,
+};
+const boxesIn = (fields) => fields.filter((f) => f.type === 'checkbox');
+
+test('checkbox group: an optional group never takes the label of the required field before it, and record passes', async () => {
+  for (const [name, html] of Object.entries(AFTER_REQUIRED)) {
+    const { fields } = read(page(html));
+    const boxes = boxesIn(fields);
+    assert.deepEqual(boxes.map((f) => [f.group, f.groupRequired]), [['', false], ['', false]], name);
+    const { code, text } = await recorded(emptyPlan, boxes);
+    assert.equal(code, 0, `${name}: ${text}`);
+  }
+});
+
+test('checkbox group: a required group after another field keeps its own question, or is named by its boxes', () => {
+  const days = () => `<input type="checkbox" id="d_0" name="days" value="Mon"><label for="d_0">Monday</label><input type="checkbox" id="d_1" name="days" value="Tue"><label for="d_1">Tuesday</label>`;
+  const own = {
+    flat: `<label>Nickname</label><input name="nick" type="text"><div class="label">Which days? *</div>${days()}`,
+    table: `<table><tr><td class="label">Nickname</td><td><input name="nick" type="text"></td></tr><tr><td class="label">Which days? *</td><td>${days()}</td></tr></table>`,
+    'hidden input and a help button': `<label>Nickname</label><input name="nick" type="text"><div class="label">Which days? * </div><button type="button">?</button><input type="hidden" name="days" value="">${days()}`,
+  };
+  for (const [name, html] of Object.entries(own)) assert.deepEqual(openIn(boxesIn(read(page(html)).fields)), ['Which days? *'], name);
+  const marked = read(page(`<label>Nickname</label><input name="nick" type="text"><h4>Which days?</h4><div aria-required="true">${days()}</div>`)).fields;
+  assert.deepEqual(openIn(boxesIn(marked)), ['one or more of: Monday, Tuesday']);
+});
+
+test('checkbox group: boxes of the same name outside the form or dialog being read are not part of it', () => {
+  const other = '<input type="checkbox" id="n_0" name="hobby" value="News" required><label for="n_0">News</label>';
+  const boxesOf = (html) => boxesIn(read(`<html><body>${html}</body></html>`).fields).map((f) => [f.label, f.groupRequired]);
+  const mine = [['Chess', false], ['Rowing', false]];
+  const form = `<form id="f"><fieldset><legend>Hobbies</legend>${HOBBIES}</fieldset><input id="nm" type="text"><button type="submit">Submit application</button></form>`;
+  assert.deepEqual(boxesOf(`<form id="news">${other}</form>${form}`), mine, 'a newsletter form');
+  assert.deepEqual(boxesOf(`${other}${form}`), mine, 'a box in no form');
+  assert.deepEqual(boxesOf(`${other}<div role="dialog" aria-modal="true"><fieldset><legend>Hobbies</legend>${HOBBIES}</fieldset><button type="button">Next</button></div>`), mine, 'the page behind a dialog');
+  const bare = boxesIn(read(`<html><body><fieldset><legend>Hobbies *</legend>${HOBBIES}</fieldset><button type="submit">Submit application</button></body></html>`).fields);
+  assert.deepEqual(openIn(bare), ['Hobbies *'], 'a page with no form element');
+});
+
+test('checkbox group: the options of a protected question are hidden in the table and the summary', () => {
+  const QUESTION = 'Race/Ethnicity (select all that apply)';
+  const box = (i, checked) => ({ selector: `#r_${i}`, name: 'race', label: `Group ${'AB'[i]}`, type: 'checkbox', checked, value: '', group: QUESTION, groupRequired: false });
+  const planned = [0, 1].map((i) => ({ ...box(i), checked: undefined, value: 'Yes', source: 'user' }));
+  const plan = { company: 'Example Robotics', role: 'Intern', fields: planned };
+  const seen = { fields: [box(0, true), box(1, true)] };
+  const summary = summaryLines({ plan, read: seen }).join('\n');
+  const tables = [compareRead(plan, seen), compareRead({ fields: [] }, seen), compareRead(plan, { fields: [] })].map((r) => r.rows);
+  for (const rows of tables) {
+    assert.equal(rows.length, 2);
+    for (const r of rows) assert.deepEqual([r.label, /Yes|Group/.test(`${r.plan} ${r.page}`)], [QUESTION, false]);
+  }
+  assert.deepEqual(tables.map((rows) => rows[0].status), ['ok', 'EXTRA', 'MISSING from the read']);
+  assert.ok(!/Group [AB]/.test(summary), summary);
+  assert.match(summary, /demographic boxes answered \(values hidden\): Race\/Ethnicity \(select all that apply\)$/m);
 });
 
 // ---- cut option lists ----

@@ -18,6 +18,7 @@ import { PAGE_READ_FORM_SCRIPT, formReadFromPage, pageFillScript, pageReadFormSc
 import { compareRead } from '../../scripts/apply-gate.mjs';
 import { linkChecksOf } from '../../scripts/session-fill.mjs';
 import { evaluate, findChrome, launchArgs, openPage, waitForDevtools, withBrowser } from '../helpers/headless-chrome.mjs';
+import { runRead } from '../helpers/fake-dom.mjs';
 import { runFill } from '../helpers/page-parts.mjs';
 
 const FIXTURE = fileURLToPath(new URL('../fixtures/page-read/greenhouse-board.html', import.meta.url));
@@ -270,4 +271,40 @@ test('an application modal with no form reads and fills in a real browser as in 
   assert.deepEqual(upload.fields.map((f) => [f.type, f.text, f.parked]), [['radio', 'robin-sample-harbor.pdf', undefined], ['file', '', 'batch-a#1']]);
   const contact = await inChrome(step1, (run) => run(PAGE_READ_FORM_SCRIPT));
   assert.deepEqual(contact.fields.map((f) => f.label), ['Given name*', 'Family name*', 'Phone number', 'City you live in*']);
+});
+
+// The checkbox groups, the cut list and the link digest on one page, read in the fake DOM and in a real browser: the same
+// fixture and the same expectations.
+const GROUPS_PAGE = `<!doctype html><html><body><form id="news"><input type="checkbox" id="n0" name="hobby" value="News" required><label for="n0">News</label></form>
+<form id="f"><label for="li">LinkedIn Profile</label><input id="li" type="text" value="https://www.linkedin.com/in/jordan-testwell/">
+<div class="field"><div class="label">Which days can you work? *</div><div><input type="checkbox" id="d0" name="days" value="Mon"><label for="d0">Monday</label><input type="checkbox" id="d1" name="days" value="Tue"><label for="d1">Tuesday</label></div></div>
+<label>Full name *</label><input id="nm" type="text" value="Jordan Testwell"><h4>Hobbies</h4><div><input type="checkbox" id="h0" name="hobby" value="Chess"><label for="h0">Chess</label><input type="checkbox" id="h1" name="hobby" value="Rowing"><label for="h1">Rowing</label></div>
+<label for="uni">School</label><select id="uni"><option value="">Select...</option>${Array.from({ length: 201 }, (_, i) => `<option value="s${i}">School ${i}</option>`).join('')}</select>
+<button type="submit">Submit application</button></form></body></html>`;
+function checkGroupsRead(read) {
+  const by = Object.fromEntries(read.fields.map((f) => [f.id, f]));
+  assert.deepEqual(Object.keys(by), ['li', 'd0', 'd1', 'nm', 'h0', 'h1', 'uni']);
+  assert.deepEqual([by.li.kind, by.li.value, by.li.present, by.li.digest], ['url', '', true, 'c27474e4']);
+  for (const id of ['d0', 'd1']) assert.deepEqual([by[id].group, by[id].groupRequired], ['Which days can you work? *', true], id);
+  for (const id of ['h0', 'h1']) assert.deepEqual([by[id].group, by[id].groupRequired], ['', false], id);
+  assert.deepEqual([by.uni.options.length, by.uni.optionsCut, by.uni.optionCount], [200, true, 201]);
+  const plan = { fields: [{ label: 'LinkedIn Profile', selector: '#li', type: 'text', value: 'linkedin.com/in/jordan-testwell' }, { label: 'Full name', selector: '#nm', type: 'text', value: 'Jordan Testwell' }] };
+  const res = compareRead(plan, read);
+  assert.deepEqual(res.empty, ['Which days can you work? *']);
+  assert.deepEqual(res.rows.map((r) => r.status), ['ok', 'ok', 'required, empty']);
+}
+
+test('checkbox groups, a cut list and a link digest read as expected in the fake DOM', () => {
+  checkGroupsRead(JSON.parse(JSON.stringify(runRead(PAGE_READ_FORM_SCRIPT, GROUPS_PAGE.replace('<!doctype html>', '')))));
+});
+
+test('checkbox groups, a cut list and a link digest read the same in a real browser', { skip: !CHROME && 'no Chrome binary found' }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'pack-page-read-groups-'));
+  try {
+    const file = join(dir, 'groups.html');
+    writeFileSync(file, GROUPS_PAGE);
+    checkGroupsRead(await inChrome(file, (run) => run(PAGE_READ_FORM_SCRIPT)));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
