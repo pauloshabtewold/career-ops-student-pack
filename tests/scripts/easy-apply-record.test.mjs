@@ -180,7 +180,8 @@ function easyApply(t, { resume = RESUME, profile = PROFILE, attached = false } =
     const code = await gate(['record', ...item, '--read', file, ...(page ? ['--page', String(page)] : []), '--root', s.root], { env: {}, say: (l) => lines.push(l) });
     return { code, text: lines.join('\n') };
   };
-  return { ...s, item, save, record };
+  const imp = (file, page = 1) => s.run(['import-read', '--read', file, ...item, '--page', String(page)]);
+  return { ...s, item, save, record, imp };
 }
 const step = (name, change = (html) => html) => JSON.parse(JSON.stringify(runRead(PAGE_READ_FORM_SCRIPT, change(readFileSync(new URL(`../fixtures/page-read/${name}.html`, import.meta.url), 'utf8')))));
 
@@ -196,14 +197,14 @@ test('record: the LinkedIn tab with a query is this item\'s form; another job\'s
 test('record: a later step\'s questions reach leftovers through import-read, and another job\'s read does not', async (t) => {
   const s = easyApply(t);
   const bare = (name) => ({ ...step(name), host: undefined, pathParts: undefined });
-  assert.equal(await s.run(['import-read', '--read', s.save('p1.json', bare('easy-apply-step1')), ...s.item]), 0, s.lines.join('\n'));
-  assert.equal(await s.run(['import-read', '--read', s.save('p3.json', bare('easy-apply-questions')), ...s.item]), 0, s.lines.join('\n'));
+  assert.equal(await s.imp(s.save('p1.json', bare('easy-apply-step1'))), 0, s.lines.join('\n'));
+  assert.equal(await s.imp(s.save('p3.json', bare('easy-apply-questions')), 2), 0, s.lines.join('\n'));
   s.lines.length = 0;
   await s.run(['leftovers', '--batch-id', BATCH]);
   const said = s.lines.join('\n');
   for (const q of ['City you live in', 'Can you work evenings at the harbor site?', 'Which shift suits you best?']) assert.ok(said.includes(q), `${q} is asked:\n${said}`);
   const before = s.text();
-  assert.notEqual(await s.run(['import-read', '--read', s.save('x.json', { ...bare('easy-apply-questions'), url: TAB.replace('4001001001', '4001001002') }), ...s.item]), 0);
+  assert.notEqual(await s.imp(s.save('x.json', { ...bare('easy-apply-questions'), url: TAB.replace('4001001001', '4001001002') })), 0);
   assert.equal(s.text(), before);
 });
 
@@ -212,7 +213,7 @@ test('record: the resume step waits for the student, who confirms the choice wit
   const page = { ...step('easy-apply-resume', (html) => html.replace('batch-a#1', TAG)), host: undefined, pathParts: undefined, submit: true };
   page.fields = page.fields.map((f) => (f.parked ? { ...f, files: ['robin-sample-harbor.pdf'] } : f));
   const file = s.save('resume.json', page);
-  assert.equal(await s.run(['import-read', '--read', file, ...s.item]), 0, s.lines.join('\n'));
+  assert.equal(await s.imp(file), 0, s.lines.join('\n'));
   assert.ok(!s.read().fields.some((f) => f.selector === '#parked'), 'the parked input is no question');
   const first = await s.record(file);
   assert.equal(first.code, 3);
@@ -267,12 +268,12 @@ test('reopened dialog: ids that moved by one put every answer in its own box, an
   for (const ids of [['c6', 'c7', 'c8'], ['x1', 'x2', 'x3'], ['c7', 'c8', 'c9']]) {
     const s = easyApply(t);
     const first = pageOf(dialog([['c7', 'Given name*'], ['c8', 'Family name*'], ['c9', 'Nickname']].map(textBox).join('')));
-    await s.run(['import-read', '--read', s.save('p.json', first), ...s.item]);
+    await s.imp(s.save('p.json', first));
     await answer(s, first, 'Given name*', 'Robin');
     await answer(s, first, 'Family name*', 'Sample');
     const document = parse(dialog(['Given name*', 'Family name*', 'Nickname'].map((label, i) => textBox([ids[i], label])).join('')));
     const again = s.save('p2.json', pageOf(document));
-    assert.equal(await s.run(['import-read', '--read', again, ...s.item]), 0, s.lines.join('\n'));
+    assert.equal(await s.imp(again), 0, s.lines.join('\n'));
     assert.equal(s.read().fields.length, 3, 'no question twice');
     await shownResume(s);
     await fillPage(s, document);
@@ -285,7 +286,7 @@ test('reopened dialog: ids that moved by one put every answer in its own box, an
 test('reopened dialog: with no new import, record never reads a planned answer from another question\'s box', async (t) => {
   const s = easyApply(t);
   const first = pageOf(dialog([['c7', 'Given name*'], ['c8', 'Family name*']].map(textBox).join('')));
-  await s.run(['import-read', '--read', s.save('p.json', first), ...s.item]);
+  await s.imp(s.save('p.json', first));
   await answer(s, first, 'Given name*', 'Robin');
   await answer(s, first, 'Family name*', 'Sample');
   await shownResume(s);
@@ -308,7 +309,7 @@ test('two stored resumes of one name: the fill leaves the choice the student con
   const document = parse(dialog(stored(['r1', 'r2'], 'r2')));
   const page = pageOf(document);
   const file = s.save('r.json', page);
-  await s.run(['import-read', '--read', file, ...s.item]);
+  await s.imp(file);
   assert.equal((await s.record(file)).code, 3);
   await confirmChoice(s, page);
   assert.equal((await s.record(file)).code, 0);
@@ -317,7 +318,7 @@ test('two stored resumes of one name: the fill leaves the choice the student con
 });
 
 test('a resume confirmation holds for one reading of the dialog: import-read and upload-hook ask again', async (t) => {
-  for (const again of [(s, file) => ['import-read', '--read', file, ...s.item], (s) => ['upload-hook', ...s.item]]) {
+  for (const again of [(s, file) => ['import-read', '--read', file, ...s.item, '--page', '1'], (s) => ['upload-hook', ...s.item]]) {
     const s = easyApply(t);
     const page = pageOf(dialog(stored(['r1', 'r2'], 'r1')));
     await confirmChoice(s, page);
@@ -335,12 +336,12 @@ test('a dialog step with no field: import-read adds nothing, and record compares
   const before = s.text();
   const upload = s.save('u.json', pageOf(dialog('<p>Add a resume</p>', 'Upload resume')));
   s.lines.length = 0;
-  assert.equal(await s.run(['import-read', '--read', upload, ...s.item]), 0, s.lines.join('\n'));
+  assert.equal(await s.imp(upload), 0, s.lines.join('\n'));
   assert.match(s.lines.join('\n'), /asks no question/);
   assert.deepEqual(s.read().fields, JSON.parse(before).fields);
   const step1 = pageOf(dialog(textBox(['c1', 'Given name*', 'Robin']), 'Next'));
   const file = s.save('p1.json', step1);
-  await s.run(['import-read', '--read', file, ...s.item]);
+  await s.imp(file);
   await answer(s, step1, 'Given name*', 'Robin');
   assert.equal((await s.record(file, 1)).code, 0);
   const review = s.save('p2.json', pageOf(dialog('<p>Review your application</p>')));
@@ -359,7 +360,7 @@ test('a resume that is only text: beside an empty input it waits for the student
   writeFileSync(join(s.work, RESUME), '%PDF-1.4\n%%EOF\n');
   const page = pageOf(dialog(`<div><p>${RESUME} </p><label for="u">Resume</label><input type="file" id="u"></div>`));
   const file = s.save('t.json', page);
-  await s.run(['import-read', '--read', file, ...s.item]);
+  await s.imp(file);
   const first = await s.record(file);
   assert.equal(first.code, 3);
   assert.ok(first.text.includes(RESUME_CHECK), first.text);
@@ -369,14 +370,14 @@ test('a resume that is only text: beside an empty input it waits for the student
 
   const bare = easyApply(t);
   const textOnly = bare.save('n.json', pageOf(dialog(`<p>${RESUME}</p>${textBox(['n', 'Nickname'])}`)));
-  await bare.run(['import-read', '--read', textOnly, ...bare.item]);
+  await bare.imp(textOnly);
   const unseen = await bare.record(textOnly);
   assert.equal(unseen.code, 3);
   assert.ok(unseen.text.includes(UNSEEN), unseen.text);
   assert.match(unseen.text, /"field":"resume-as-shown"/);
   await shownResume(bare);
   assert.equal((await bare.record(textOnly)).code, 0);
-  await bare.run(['import-read', '--read', textOnly, ...bare.item]);
+  await bare.imp(textOnly);
   assert.equal((await bare.record(textOnly)).code, 3, 'a dialog read again is confirmed again');
 });
 
@@ -399,7 +400,7 @@ test('a resume and a letter attached to the dialog\'s own file inputs are ok by 
   writeFileSync(s.planFile, JSON.stringify({ ...s.read(), cover: join(s.work, 'letter.pdf') }));
   const document = parse(dialog('<div><label for="u1">Resume*</label><input type="file" id="u1"></div><div><label for="u2">Cover letter</label><input type="file" id="u2"></div>'));
   const attach = (one, two) => { document.getElementById('u1').files = [{ name: one }]; document.getElementById('u2').files = [{ name: two }]; };
-  assert.equal(await s.run(['import-read', '--read', s.save('f0.json', pageOf(document)), ...s.item]), 0, s.lines.join('\n'));
+  assert.equal(await s.imp(s.save('f0.json', pageOf(document))), 0, s.lines.join('\n'));
   assert.equal(s.read().uploads.length, 2);
   attach(RESUME, 'letter.pdf');
   const good = await s.record(s.save('f1.json', pageOf(document)));
@@ -417,15 +418,15 @@ const EVENINGS = 'Can you work evenings?*';
 test('reopened dialog: a later step\'s old id on the other choice of a yes or no question never clicks it', async (t) => {
   const s = easyApply(t);
   const steps = (n) => [yesNo(`c${n}`, `c${n + 1}`, PERMIT), yesNo(`c${n + 2}`, `c${n + 3}`, EVENINGS)];
-  for (const [html, label, value] of [[steps(1)[0], PERMIT, 'No'], [steps(1)[1], EVENINGS, 'Yes']]) {
+  for (const [i, [html, label, value]] of [[steps(1)[0], PERMIT, 'No'], [steps(1)[1], EVENINGS, 'Yes']].entries()) {
     const page = pageOf(dialog(html, 'Next'));
-    await s.run(['import-read', '--read', s.save('p.json', page), ...s.item]);
+    await s.imp(s.save('p.json', page), i + 1);
     await answer(s, page, label, value, 'radio');
   }
   // Ids two later: the first question's No now has the id the second question's Yes had, or the other way round.
   for (const by of [1, 2, 3]) {
     const document = parse(dialog(steps(by + 1)[0], 'Next'));
-    assert.equal(await s.run(['import-read', '--read', s.save('p.json', pageOf(document)), ...s.item]), 0, s.lines.join('\n'));
+    assert.equal(await s.imp(s.save('p.json', pageOf(document))), 0, s.lines.join('\n'));
     const { filled } = await fillPage(s, document);
     assert.deepEqual([filled, [by + 1, by + 2].map((i) => document.getElementById(`c${i}`).checked)], [[PERMIT], [false, true]], `moved by ${by}`);
   }
@@ -438,7 +439,7 @@ test('one question on two steps, the second answered with its second choice, is 
     const html = dialog(textBox([`t${i}`, ['Port', 'Dock'][i]]) + yesNo(a, `${a}b`, EVENINGS), i ? 'Submit application' : 'Next');
     const document = parse(html);
     const page = pageOf(document);
-    await s.run(['import-read', '--read', s.save('p.json', page), ...s.item]);
+    await s.imp(s.save('p.json', page), i + 1);
     await answer(s, page, EVENINGS, value, 'radio');
     document.getElementById(value === 'Yes' ? a : `${a}b`).checked = true;
     pages.push(s.save(`page${i}.json`, pageOf(document)));
@@ -458,5 +459,109 @@ test('import-read: an ordinary form under a dialog with no question is not taken
   writeFileSync(file, JSON.stringify(read));
   assert.equal(await s.run(['import-read', '--read', file, '--batch-id', BATCH, '--item', '1']), 3);
   assert.match(s.lines.join('\n'), /Close the dialog/);
+  assert.equal(s.text(), before);
+});
+
+const FOLLOW = 'Which port did you sail from?';
+const sailed = (n, over = false) => dialog(yesNo(`c${n}`, `c${n + 1}`, 'Have you sailed before?*') + (over ? textBox([`c${n + 2}`, FOLLOW]) : ''), 'Next');
+
+test('reopened dialog: a follow-up question the blank step hides keeps its answer, and a blank box is never ok', async (t) => {
+  const s = easyApply(t);
+  const first = pageOf(parse(sailed(1, true)));
+  await s.imp(s.save('a.json', first));
+  await answer(s, first, 'Have you sailed before?*', 'Yes', 'radio');
+  await answer(s, first, FOLLOW, 'Northwind Harbor');
+  s.lines.length = 0;
+  assert.equal(await s.imp(s.save('b.json', pageOf(parse(sailed(7))))), 0, s.lines.join('\n'));
+  assert.match(s.lines.join('\n'), /"Which port did you sail from\?".*set aside/);
+  const document = parse(sailed(7, true));
+  await fillPage(s, document);
+  assert.deepEqual([document.getElementById('c7').checked, document.getElementById('c9').value], [true, '']);
+  const review = s.save('r.json', pageOf(dialog('<p>Review your application</p>')));
+  await shownResume(s);
+  await s.record(s.save('c.json', pageOf(document)), 1);
+  const blank = await s.record(review, 2);
+  assert.equal(blank.code, 3, blank.text);
+  assert.match(blank.text, /\| Which port did you sail from\? \| MISMATCH \| Northwind Harbor \|  \|/);
+  assert.match(blank.text, /run import-read with its --page/);
+  await s.imp(s.save('c.json', pageOf(document)));
+  assert.equal(s.read().away, undefined, 'the answer is back with its question');
+  await fillPage(s, document);
+  assert.equal(document.getElementById('c9').value, 'Northwind Harbor');
+  await shownResume(s);
+  await s.record(s.save('c.json', pageOf(document)), 1);
+  const res = await s.record(review, 2);
+  assert.equal(res.code, 0, res.text);
+});
+
+test('a question its step really dropped does not stand in the way of the record', async (t) => {
+  const s = easyApply(t);
+  const first = pageOf(parse(sailed(1, true)));
+  await s.imp(s.save('a.json', first));
+  await answer(s, first, 'Have you sailed before?*', 'No', 'radio');
+  await answer(s, first, FOLLOW, 'Northwind Harbor');
+  const document = parse(sailed(1).replace('Next', 'Submit application'));
+  await s.imp(s.save('b.json', pageOf(document)));
+  await fillPage(s, document);
+  await shownResume(s);
+  const res = await s.record(s.save('c.json', pageOf(document)));
+  assert.equal(res.code, 0, res.text);
+});
+
+test('the same form on two steps is asked twice, and one step\'s answers are never typed into the other', async (t) => {
+  const s = easyApply(t);
+  const jobs = (n, button) => parse(dialog([[`c${n}`, 'Employer*'], [`c${n + 1}`, 'Years there*']].map(textBox).join(''), button));
+  const one = jobs(1, 'Next');
+  await s.imp(s.save('a.json', pageOf(one)), 1);
+  for (const [label, value] of [['Employer*', 'Northwind'], ['Years there*', '3']]) await answer(s, pageOf(one), label, value);
+  await fillPage(s, one);
+  await s.record(s.save('a.json', pageOf(one)), 1);
+  const two = jobs(5, 'Submit application');
+  await s.imp(s.save('b.json', pageOf(two)), 2);
+  await fillPage(s, two);
+  assert.deepEqual(['c5', 'c6'].map((id) => two.getElementById(id).value), ['', '']);
+  s.lines.length = 0;
+  await s.run(['leftovers', ...s.item]);
+  assert.match(s.lines.join('\n'), /"Employer\*" \[#c5\][^]*"Years there\*" \[#c6\]/);
+  await shownResume(s);
+  assert.equal((await s.record(s.save('b.json', pageOf(two)), 2)).code, 5, 'the second form still waits for its answers');
+  for (const [label, value] of [['Employer*', 'Southwind'], ['Years there*', '5']]) await answer(s, pageOf(two), label, value);
+  await fillPage(s, two);
+  const res = await s.record(s.save('b.json', pageOf(two)), 2);
+  assert.equal(res.code, 0, res.text);
+  assert.deepEqual(s.read().fields.filter((f) => f.type === 'text').map((f) => [f.step, f.value]), [[1, 'Northwind'], [1, '3'], [2, 'Southwind'], [2, '5']]);
+});
+
+test('a letter whose file input the step no longer shows waits for the student, who confirms that very file', async (t) => {
+  const s = easyApply(t);
+  writeFileSync(join(s.work, 'letter.pdf'), '%PDF-1.4\n%%EOF\n');
+  writeFileSync(s.planFile, JSON.stringify({ ...s.read(), cover: join(s.work, 'letter.pdf') }));
+  await s.imp(s.save('a.json', pageOf(dialog('<div><label for="u2">Cover letter</label><input type="file" id="u2"></div>'))));
+  assert.equal(s.read().uploads.length, 1);
+  const card = s.save('b.json', pageOf(dialog(`<p>Cover letter</p><span>other_letter.pdf</span>${textBox(['n', 'Nickname'])}`)));
+  await s.imp(card);
+  await shownResume(s);
+  const waits = await s.record(card);
+  assert.equal(waits.code, 3, waits.text);
+  assert.match(waits.text, /\| Cover letter \| CHECK: no recorded step shows the input this file was attached to \| letter\.pdf \|/);
+  const input = join(s.root, 'upload.json');
+  const confirm = async (value) => {
+    writeFileSync(input, JSON.stringify({ field: 'upload-as-shown', label: 'Attached file', value }));
+    assert.equal(await s.run(['answer', ...s.item, '--input', input, '--kind', 'file', '--source', 'user']), 0, s.lines.join('\n'));
+    return s.record(card);
+  };
+  assert.equal((await confirm('other_letter.pdf')).code, 3, 'another file is no confirmation');
+  const res = await confirm('letter.pdf');
+  assert.equal(res.code, 0, res.text);
+  await s.imp(card);
+  await shownResume(s);
+  assert.equal((await s.record(card)).code, 3, 'a dialog read again is confirmed again');
+});
+
+test('import-read: a dialog step needs its number, and a read without one changes nothing', async (t) => {
+  const s = easyApply(t);
+  const before = s.text();
+  const file = s.save('a.json', pageOf(dialog(textBox(['c1', 'Employer*']))));
+  for (const page of [[], ['--page', '0']]) await assert.rejects(s.run(['import-read', '--read', file, ...s.item, ...page]), /--page P/);
   assert.equal(s.text(), before);
 });

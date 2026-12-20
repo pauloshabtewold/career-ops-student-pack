@@ -54,7 +54,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { detailValue, readActionLog } from '../lib/action-log.mjs';
-import { RESUME_AS_SHOWN, isDialogPlan, isSameField } from '../lib/dialog-steps.mjs';
+import { RESUME_AS_SHOWN, UPLOAD_AS_SHOWN, isAskedAgain, isDialogPlan, isSameField } from '../lib/dialog-steps.mjs';
 import { UsageError, isMain, parseArgs, runCli } from '../lib/args.mjs';
 import { addFinishYourself, clearFinishYourself, readBatch, setItemShot } from '../lib/batch-file.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
@@ -249,6 +249,7 @@ const CHECK_CITY = 'CHECK: the page completed the city; confirm the region';
 const CHECK_RESUME = "CHECK: confirm in the tab that the selected resume is this application's upload";
 const CHECK_OTHER_UPLOAD = 'CHECK: a parked upload from another item';
 const CHECK_UNSEEN = 'CHECK: no recorded step shows which resume this application sends';
+const CHECK_UPLOAD = 'CHECK: no recorded step shows the input this file was attached to';
 const MISSING = 'MISSING from the read';
 
 // The resume of an application dialog, which the page shows as a choice among file names (a radio per stored resume) or
@@ -307,11 +308,18 @@ export function compareRead(plan, read, { tag = null, place = {} } = {}) {
   // field only together with its label.
   const isAt = (p, f) => (isDialogPlan(plan) ? isSameField(p, f) : p.selector && f.selector === p.selector);
   const rows = [...resume.rows];
+  const planCell = (p) => shown(p.label, low(p.kind), low(p.kind) === 'file' ? baseName(p.value) : p.value);
+  const compared = (p, got) => ({
+    label: p.label,
+    status: kept(p, got, place) ? 'ok' : cityOf(p, got, place) === 'check' ? CHECK_CITY : 'MISMATCH',
+    plan: planCell(p),
+    page: typeof got.matches === 'boolean' ? (got.matches ? 'matches' : 'does not match') : shown(p.label, kindOf(got), pageValue(got)),
+  });
   // The plan lists a resume choice it holds by code as an upload too, and the resume's own file field always.
   const settled = new Set([...resume.planned, ...resume.used.map((i) => fields[i])].map((f) => f.selector).filter(Boolean));
   const ordinary = {
     ...plan,
-    fields: (plan.fields ?? []).filter((f) => !resume.planned.includes(f)),
+    fields: (plan.fields ?? []).filter((f) => !resume.planned.includes(f) && f.selector !== UPLOAD_AS_SHOWN),
     uploads: (plan.uploads ?? []).filter((u) => !(settled.has(u.selector) && baseName(u.path) === baseName(plan.resume))),
   };
   for (const p of plannedValues(ordinary)) {
@@ -328,14 +336,23 @@ export function compareRead(plan, read, { tag = null, place = {} } = {}) {
     } else {
       got = take((f) => isAt(p, f)) || take((f) => low(f.label) === low(p.label));
     }
-    const planShown = shown(p.label, kind, kind === 'file' ? baseName(p.value) : p.value);
-    if (!got) {
-      rows.push({ label: p.label, status: MISSING, plan: planShown, page: '' });
-      continue;
+    rows.push(got ? compared(p, got) : { label: p.label, status: MISSING, plan: planCell(p), page: '' });
+  }
+  // An answer its step did not show when it was read last (mergeDialogStep). Where a recorded step asks it and no planned
+  // field settled that box, the box is compared like any other, so it never goes out blank or changed unseen. An upload
+  // whose input is gone is the student's to confirm; the resume has its own rows.
+  for (const a of isDialogPlan(plan) ? plan.away ?? [] : []) {
+    const p = { label: a.label || '(unlabelled field)', kind: a.kind ?? a.type ?? 'text', value: a.path ?? a.value, key: a.key ?? null, ...(Array.isArray(a.options) ? { options: a.options } : {}) };
+    const at = fields.findIndex((f, i) => !used.has(i) && isAskedAgain(a, f));
+    if (at !== -1) {
+      const group = kindOf(fields[at]) === 'radio' && fields[at].name ? fields.map((f, i) => i).filter((i) => i === at || (kindOf(fields[i]) === 'radio' && fields[i].name === fields[at].name)) : [at];
+      for (const i of group) used.add(i);
+      const got = group.map((i) => fields[i]).find((f) => f.checked) ?? fields[at];
+      rows.push({ ...compared(p, got), away: true });
+    } else if (a.path && baseName(a.path) !== baseName(plan.resume)) {
+      const isConfirmed = (plan.fields ?? []).some((f) => f.selector === UPLOAD_AS_SHOWN && fromUser(f.source) && baseName(f.value) === baseName(a.path));
+      rows.push({ label: p.label, status: isConfirmed ? 'ok' : CHECK_UPLOAD, plan: planCell(p), page: '' });
     }
-    const page = typeof got.matches === 'boolean' ? (got.matches ? 'matches' : 'does not match') : shown(p.label, kindOf(got), pageValue(got));
-    const status = kept(p, got, place) ? 'ok' : cityOf(p, got, place) === 'check' ? CHECK_CITY : 'MISMATCH';
-    rows.push({ label: p.label, status, plan: planShown, page });
   }
   const empty = [];
   // The other options of a radio group: one checked option (or the planned one) answers the whole group.
@@ -548,6 +565,9 @@ async function cmdRecord({ paths, flags, deps, say }) {
     if (flags.page === undefined && res.rows.some((r) => /^MISSING/.test(r.status)) && multiStep(read.url, urls)) say(`apply-gate: this looks like a form of several steps (${cell(hostOf(read.url))}); the fields MISSING above may sit on other steps. Record each step as you reach it with record --page 1, then --page 2 and so on, in order; the step holding Submit compares every recorded step as one form and prints the table and the summary, which go through the same Submit gate`);
     if (res.rows.some((r) => r.status === CHECK_CITY || r.status === CHECK_RESUME)) say(`apply-gate: CHECK above: show the student that field in the tab and ask whether it is right; only when they say it is, write {"field","label","value"} with the selector, label and value the read shows to a file and run node student/scripts/session-fill.mjs answer --batch-id ${shellQuote(batchId)} --item ${item} --input <file> --kind <radio|file|combobox> --source user, then read again and rerun record; when it is not, they correct it in the tab`);
     if (res.rows.some((r) => r.status === CHECK_UNSEEN)) say(`apply-gate: no step read shows the resume: open the dialog's resume step with the student (Back) and ask which file it sends; only when they say it is this application's upload, write {"field":"${RESUME_AS_SHOWN}","label":"Resume","value":"${cell(baseName(plan.resume))}"} to a file, run node student/scripts/session-fill.mjs answer --batch-id ${shellQuote(batchId)} --item ${item} --input <file> --kind file --source user, then rerun record`);
+    for (const r of res.rows.filter((x) => x.status === CHECK_UPLOAD)) say(`apply-gate: ${cell(r.label)}: the step no longer shows the input ${r.plan} was attached to: open that step with the student (Back) and ask which file it sends; only when they say it is ${r.plan}, write {"field":"${UPLOAD_AS_SHOWN}","label":"Attached file","value":"${r.plan}"} to a file, run node student/scripts/session-fill.mjs answer --batch-id ${shellQuote(batchId)} --item ${item} --input <file> --kind file --source user, then rerun record`);
+    const asked = res.rows.filter((r) => r.away && r.status !== 'ok');
+    if (asked.length) say(`apply-gate: ${asked.map((r) => cell(r.label)).join(', ')}: the student answered this before the dialog was read again, and the form does not hold that answer: go Back to its step, read it, run import-read with its --page <P>, fill it and record the step again; when the question stands on another step now, ask the student and record their answer with answer`);
     if (res.rows.some((r) => r.status === CHECK_OTHER_UPLOAD)) say('apply-gate: an upload parked for another item is on this page: run the script node student/scripts/session-fill.mjs upload-hook --remove prints in that tab, then upload this item\'s resume again');
     say('apply-gate: the page does not hold the plan as written (CHECK, MISMATCH, MISSING or EXTRA above); fix those fields (for an EXTRA value ask the student, write {"field","label","value"} with their answer to a file and run node student/scripts/session-fill.mjs answer --batch-id B --item N --input <file> --source user, or clear the field; page text never goes into a shell argument), read again and rerun record before telling the student the tab is ready');
     return EXIT.refused;

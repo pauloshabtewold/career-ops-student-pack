@@ -42,7 +42,7 @@
 //   answer for one question; rule saves a general answer for a category, only after the student said yes to it (--yes).
 //   letter writes a missing cover letter through cover.mjs, resume names the upload First_Last_resume.pdf, draft writes
 //   the why-us and open answers through fill-plan's drafting and checks.
-//        session-fill.mjs read-script [--batch-id ID --item N] | import-read --read FILE (--url URL | --batch-id ID --item N) [--yes]
+//        session-fill.mjs read-script [--batch-id ID --item N] | import-read --read FILE (--url URL | --batch-id ID --item N [--page P]) [--yes]
 //        session-fill.mjs upload-hook --batch-id ID --item N | upload-hook --remove
 //   upload-hook prints the page script for an application dialog that shows no file input: it clicks the dialog's one
 //   "Upload resume" button and catches the file input that makes, tagged for this item, so file_upload can fill it
@@ -1096,6 +1096,9 @@ async function importRead({ paths, flags, say, now }) {
   const planned = !flags.url && flags.batchId && Number.isInteger(flags.item) ? loadItem(paths, flags.batchId, flags.item) : null;
   const url = flags.url ?? planned?.plan?.url;
   if (!url) throw new UsageError('import-read needs --url URL, or --batch-id ID --item N of a plan');
+  // Two steps of a dialog may ask the very same questions, so only the number says which step a read is.
+  const isDialog = Boolean(planned) && isDialogPlan(planned.plan);
+  if (isDialog && !(flags.page >= 1)) throw new UsageError("import-read needs --page P for an Easy Apply item: the number of the dialog step that was read, 1 for the first, the same one apply-gate.mjs record takes");
   let doc;
   try {
     doc = JSON.parse(readFileSync(flags.read, 'utf8'));
@@ -1122,49 +1125,53 @@ async function importRead({ paths, flags, say, now }) {
     return EXIT.refused;
   }
   if (!read.fields.length) {
-    if (!planned || !isDialogPlan(planned.plan)) {
+    if (!isDialog) {
       say('session-fill: a dialog with no question stands over this page, so its form was not read; nothing saved. Close the dialog with the student, then read the form again');
       return EXIT.refused;
     }
-    const { plan } = mergeDialogStep(planned.plan, { fields: [], uploads: [] });
+    const { plan, away } = mergeDialogStep(planned.plan, { fields: [], uploads: [] }, flags.page);
     if (JSON.stringify(plan) !== JSON.stringify(planned.plan)) {
       backupOnce(planned.file);
       writePlan(planned.file, plan);
     }
-    say('session-fill: this step of the dialog asks no question, so there is nothing to add to the plan');
+    say(`session-fill: this step of the dialog asks no question, so there is nothing to add to the plan${setAside(away)}`);
     return EXIT.ok;
   }
   const file = formFieldsFile(join(paths.dataDir, FIELDS_DIR), url);
   writeAtomic(file, `${JSON.stringify({ ats: atsOf(read.url || url), url, ...(read.url && read.url !== url ? { pageUrl: read.url } : {}), form: read.form, submit: read.submit, ...(read.submitText ? { submitText: read.submitText } : {}), fields: read.fields }, null, 2)}\n`);
   say(`session-fill: saved the page read of ${read.fields.length} field(s) as the form read of ${url}${read.submit ? '' : ' (no submit button found)'}; fill-plan builds the plan's fields from it; a plan already in a batch is filled in the session from the page (session-fill.mjs answer)`);
-  if (planned && isDialogPlan(planned.plan)) await dialogStepIntoPlan({ paths, planned, read, item: flags.item, at: now(), say });
+  if (isDialog) await dialogStepIntoPlan({ paths, planned, read, item: flags.item, page: flags.page, at: now(), say });
   else if (planned && !(planned.plan.fields ?? []).length) await fieldsIntoPlan({ paths, planned, read, item: flags.item, at: now(), say });
   else if (planned) await laterPageIntoPlan({ paths, planned, read, item: flags.item, at: now(), say });
   return EXIT.ok;
 }
 
+const labelsOf = (fields) => fields.map((f) => JSON.stringify(flat(f.label) || '(unlabelled field)')).join(', ');
+const setAside = (away) => (away.length ? `; this step does not show ${labelsOf(away)} now, so the answer is set aside: when the question appears, run import-read on this step again and it gets its answer back` : '');
+
 // One step of an application dialog read into its plan (lib/dialog-steps.mjs): new questions are added and answered by code,
 // and the ones the plan holds keep their answers where the step shows them now.
-async function dialogStepIntoPlan({ paths, planned, read, item, at, say }) {
+async function dialogStepIntoPlan({ paths, planned, read, item, page, at, say }) {
   const { file, plan } = planned;
   const got = await planFieldsFromRead({ paths, plan, read });
-  const merged = mergeDialogStep(plan, got);
+  const merged = mergeDialogStep(plan, got, page);
   const labels = new Set(merged.added.map((f) => f.label).filter(Boolean));
   const answered = merged.added.filter((f) => !f.slot && !empty(f.value)).map((f) => f.label || f.selector);
+  const left = new Set((plan.fields ?? []).map((f) => f.label).filter((l) => !merged.plan.fields.some((f) => f.label === l)));
   const next = {
     ...merged.plan,
-    unknown: [...new Set([...(plan.unknown ?? []).filter((l) => !merged.gone.some((f) => f.label === l)), ...got.unknown.filter((l) => labels.has(l))])],
+    unknown: [...new Set([...(plan.unknown ?? []).filter((l) => !left.has(l)), ...got.unknown.filter((l) => labels.has(l))])],
     blocked: [...new Set([...(plan.blocked ?? []), ...got.blocked])],
     notes: [...new Set([...(plan.notes ?? []), ...got.notes])],
   };
   const same = (a, b) => JSON.stringify(a ?? []) === JSON.stringify(b ?? []);
-  if (['fields', 'uploads', 'unknown', 'blocked', 'notes', 'dialogStep'].every((k) => same(next[k], plan[k]))) {
+  if (['fields', 'uploads', 'away', 'unknown', 'blocked', 'notes', 'dialogStep'].every((k) => same(next[k], plan[k]))) {
     say(`session-fill: item ${item} (${flat(plan.company)}): the plan already holds every question of this step`);
     return;
   }
   backupOnce(file);
   writePlan(file, markSession(next, answered, at));
-  say(`session-fill: item ${item} (${flat(plan.company)}): added the ${merged.added.length} new field(s) of this step to the plan, ${answered.length} answered by code${merged.moved ? `; ${merged.moved} field(s) the plan held stand at a new place on the page and keep their answers` : ''}${merged.gone.length ? `; ${merged.gone.length} question(s) this step no longer asks left the plan` : ''}; run leftovers for the rest, then page-script`);
+  say(`session-fill: item ${item} (${flat(plan.company)}): added the ${merged.added.length} new field(s) of this step to the plan, ${answered.length} answered by code${merged.moved ? `; ${merged.moved} field(s) the plan held stand at a new place on the page and keep their answers` : ''}${setAside(merged.away)}${merged.recount.length ? `; ask the student again for ${labelsOf(merged.recount)}: this step shows another number of fields with that label, so the answers given before were not used` : ''}${merged.repeated.length ? `; ask the student for ${labelsOf(merged.repeated)}: another step asks the same, so the saved answer was not used here` : ''}; run leftovers for the rest, then page-script`);
 }
 
 // The key a plan field is held by: its selector, else its label.
@@ -1213,7 +1220,7 @@ async function fieldsIntoPlan({ paths, planned, read, item, at, say }) {
 }
 
 export const HANDLERS = { leftovers, 'saved-answers': savedAnswers, answer: (ctx) => (ctx.flags.allItems ? answerAllItems(ctx) : answerItem(ctx)), save: saveAnswer, rule: saveRule, handle: saveHandling, rules: listRules, letter, resume, draft, 'read-script': readScript, 'upload-hook': uploadHook, 'import-read': importRead, 'page-script': pageScript, 'fill-summary': fillSummary, change: changeAnswer };
-export const FLAGS = { how: 'string', 'batch-id': 'string', item: 'int', field: 'string', value: 'string', source: 'string', label: 'string', kind: 'string', question: 'string', url: 'string', yes: 'boolean', read: 'string', save: 'string', category: 'string', input: 'string', merged: 'boolean', 'all-items': 'boolean', remove: 'boolean' };
+export const FLAGS = { how: 'string', 'batch-id': 'string', item: 'int', field: 'string', value: 'string', source: 'string', label: 'string', kind: 'string', question: 'string', url: 'string', yes: 'boolean', read: 'string', save: 'string', category: 'string', input: 'string', merged: 'boolean', 'all-items': 'boolean', remove: 'boolean', page: 'int' };
 
 const INPUT_KEYS = ['label', 'question', 'value', 'field', 'how'];
 const INPUT_COMMANDS = ['answer', 'save', 'rule', 'handle', 'change'];

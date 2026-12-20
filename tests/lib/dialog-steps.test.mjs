@@ -6,12 +6,12 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { fillableNow, isDialogPlan, isResumePick, isSameField, mergeDialogStep, questionOf, withoutResumePicks } from '../../lib/dialog-steps.mjs';
+import { fillableNow, isAskedAgain, isDialogPlan, isResumePick, isSameField, mergeDialogStep, questionOf, withoutResumePicks } from '../../lib/dialog-steps.mjs';
 
 const RESUME = 'robin-sample-harbor.pdf';
 const field = (selector, label, over = {}) => ({ selector, label, type: 'text', ...over });
 const user = (selector, label, value, over = {}) => field(selector, label, { value, source: 'user', ...over });
-const merge = (plan, fields, uploads = []) => mergeDialogStep({ via: 'easy-apply', resume: `/x/work/${RESUME}`, ...plan }, { fields, uploads });
+const merge = (plan, fields, page = 1, uploads = []) => mergeDialogStep({ via: 'easy-apply', resume: `/x/work/${RESUME}`, ...plan }, { fields, uploads }, page);
 const boxes = (plan) => plan.fields.map((f) => [f.selector, f.label, f.value]);
 
 test('dialog step: a reopened dialog whose ids moved by one keeps each answer with its question', () => {
@@ -36,7 +36,7 @@ test('dialog step: ids that are all new add no question twice; the same read aga
 test('dialog step: the same label on another step is another question, and a selector another step held is taken off it', () => {
   const one = merge({ fields: [] }, [field('#a1', 'Employer'), field('#a2', 'Years')]).plan;
   one.fields[1] = { ...one.fields[1], value: '3', source: 'user' };
-  const two = merge(one, [field('#a2', 'School'), field('#a3', 'Years')]);
+  const two = merge(one, [field('#a2', 'School'), field('#a3', 'Years')], 2);
   assert.deepEqual(boxes(two.plan), [['#a1', 'Employer', undefined], [null, 'Years', '3'], ['#a2', 'School', undefined], ['#a3', 'Years', undefined]]);
   const back = merge(two.plan, [field('#a1', 'Employer'), field('#a2', 'Years')]);
   assert.deepEqual(boxes(back.plan), [['#a1', 'Employer', undefined], ['#a2', 'Years', '3'], [null, 'School', undefined], ['#a3', 'Years', undefined]]);
@@ -57,15 +57,16 @@ test('dialog step: several fields of one label pair in order; another count is a
     const res = merge(held, shown);
     assert.ok(res.plan.fields.every((f) => f.value === undefined), JSON.stringify(boxes(res.plan)));
     assert.equal(res.plan.fields.length, shown.length);
+    assert.deepEqual(res.recount.map((f) => f.value), ['Northwind', 'Southwind'], 'the lost answers are named');
   }
 });
 
 test('dialog step: an upload follows its file field, and a field the read answers by code is added with that answer', () => {
   const up = (selector) => ({ selector, path: `/x/work/${RESUME}` });
   const file = (selector) => field(selector, 'Cover letter', { type: 'file', slot: 'cover' });
-  const one = merge({ fields: [] }, [field('#a1', 'Given name', { value: 'Robin', source: 'profile' }), file('#a2')], [up('#a2')]).plan;
+  const one = merge({ fields: [] }, [field('#a1', 'Given name', { value: 'Robin', source: 'profile' }), file('#a2')], 1, [up('#a2')]).plan;
   assert.equal(one.fields[0].value, 'Robin');
-  const two = merge(one, [field('#a2', 'Given name', { value: 'Robin', source: 'profile' }), file('#a3')], [up('#a3')]).plan;
+  const two = merge(one, [field('#a2', 'Given name', { value: 'Robin', source: 'profile' }), file('#a3')], 1, [up('#a3')]).plan;
   assert.deepEqual([two.uploads, two.fields.length], [[up('#a3')], 2]);
 });
 
@@ -94,13 +95,56 @@ test('dialog step: what counts as a dialog plan, a resume pick and the same ques
   assert.equal(questionOf(' Given  name * '), questionOf('given name:'));
 });
 
-test('dialog step: a question this step no longer asks leaves the plan; one of another step stays', () => {
-  const one = merge({ fields: [] }, [field('#a1', 'Port?'), field('#a2', 'Which dock?')]).plan;
-  const two = merge(one, [field('#b1', 'School')]).plan;
+test('dialog step: an answer this step does not show is set aside and comes back with its question; a blank question leaves', () => {
+  const one = merge({ fields: [] }, [field('#a1', 'Port?'), field('#a2', 'Which dock?'), field('#a3', 'Nickname')]).plan;
+  one.fields[1] = { ...one.fields[1], value: 'Dock 4', source: 'user' };
+  const two = merge(one, [field('#b1', 'School')], 2).plan;
   const again = merge(two, [field('#c1', 'Port?')]);
-  assert.deepEqual([again.plan.fields.map((f) => f.label), again.gone.map((f) => f.label)], [['Port?', 'School'], ['Which dock?']]);
+  assert.deepEqual([again.plan.fields.map((f) => f.label), again.away.map((f) => f.label)], [['Port?', 'School'], ['Which dock?']]);
+  assert.deepEqual(again.plan.away.map((f) => [f.selector, f.value, f.step]), [[null, 'Dock 4', 1]]);
+  const other = merge(again.plan, [field('#b1', 'School'), field('#b2', 'Which dock?')], 2).plan;
+  assert.deepEqual([other.fields.at(-1).value, other.away.length], [undefined, 1], 'the same question of another step takes no answer');
+  const back = merge(again.plan, [field('#c1', 'Port?'), field('#c2', 'Which dock?')]);
+  assert.deepEqual([boxes(back.plan).at(-1), back.plan.fields.at(-1).source, back.plan.away, back.added], [['#c2', 'Which dock?', 'Dock 4'], 'user', undefined, []]);
   const noStep = merge({ fields: [user('#x', 'Badge name', 'Robin')] }, [field('#c1', 'Port?')]);
-  assert.deepEqual([noStep.gone, noStep.plan.fields.length], [[], 2], 'a field no step read yet is kept');
+  assert.deepEqual([noStep.away, noStep.plan.fields.length], [[], 2], 'a field no step read yet is kept');
+  assert.deepEqual(merge(one, []).plan.away.map((f) => f.label), ['Which dock?'], 'a step that shows no field sets its answers aside too');
+});
+
+test('dialog step: the same questions on two steps are two sets of fields, also after a reopen with a new first question', () => {
+  const form = (n) => [field(`#c${n}`, 'Employer'), field(`#c${n + 1}`, 'Years')];
+  const one = merge({ fields: [] }, form(1), 1).plan;
+  one.fields = one.fields.map((f, i) => ({ ...f, value: ['Northwind', '3'][i], source: 'user' }));
+  const two = merge(one, form(5), 2);
+  assert.deepEqual([two.added.length, two.plan.fields.slice(2).map((f) => f.value)], [2, [undefined, undefined]]);
+  const again = merge(two.plan, [field('#d1', 'Employed now?'), ...form(8)], 1);
+  assert.deepEqual([again.added.map((f) => f.label), boxes(again.plan).slice(0, 2)], [['Employed now?'], [['#c8', 'Employer', 'Northwind'], ['#c9', 'Years', '3']]]);
+});
+
+test('dialog step: a saved answer never fills a question another step asked already', () => {
+  const saved = (selector, label) => field(selector, label, { value: 'Northwind', source: 'saved questions.Employer', reusedFrom: 'Employer' });
+  const one = merge({ fields: [] }, [saved('#a1', 'Employer')]).plan;
+  assert.equal(one.fields[0].value, 'Northwind');
+  const two = merge(one, [saved('#b1', 'Employer'), saved('#b2', 'Company')], 2);
+  assert.deepEqual([two.repeated.map((f) => f.label), boxes(two.plan).slice(1), two.plan.fields[1].source], [['Employer'], [['#b1', 'Employer', undefined], ['#b2', 'Company', 'Northwind']], undefined]);
+});
+
+test('dialog step: an upload is set aside with its file when its input is gone or its selector names another field', () => {
+  const letter = { selector: '#a2', path: '/x/work/letter.pdf' };
+  const one = merge({ fields: [] }, [field('#a1', 'Port?'), field('#a2', 'Cover letter', { type: 'file', slot: 'cover' })], 1, [letter]).plan;
+  for (const [fields, page] of [[[field('#a1', 'Port?')], 1], [[field('#a2', 'School')], 2]]) {
+    const { plan } = merge(one, fields, page);
+    assert.deepEqual([plan.uploads, plan.away.map((f) => [f.label, f.path])], [[], [['Cover letter', letter.path]]]);
+    const back = merge(plan, [field('#z1', 'Port?'), field('#z2', 'Cover letter', { type: 'file', slot: 'cover' })]).plan;
+    assert.deepEqual([back.uploads, back.away], [[{ ...letter, selector: '#z2' }], undefined]);
+    assert.ok(!('path' in back.fields.find((f) => f.type === 'file')));
+  }
+});
+
+test('a question set aside is asked again under its label whatever its kind; one with no label only by its kind', () => {
+  assert.equal(isAskedAgain(user(null, 'Port?', 'Yes', { type: 'radio' }), field('#s', 'port? *', { type: 'select' })), true);
+  assert.equal(isAskedAgain(user(null, 'Port?', 'x'), field('#s', 'Dock?')), false);
+  assert.deepEqual([field('#s', ''), field('#s', '', { type: 'select' }), field('#s', 'Dock?')].map((f) => isAskedAgain(user(null, '', 'x'), f)), [true, false, false]);
 });
 
 test('dialog step: a field the page names nowhere is the same field after a reopen', () => {
@@ -111,9 +155,9 @@ test('dialog step: a field the page names nowhere is the same field after a reop
 
 test('dialog step: only the fields of the step read last may be filled', () => {
   const one = merge({ fields: [] }, [field('#a1', 'Port?')]).plan;
-  const two = merge(one, [field('#b1', 'School')]).plan;
+  const two = merge(one, [field('#b1', 'School')], 2).plan;
   assert.deepEqual(two.fields.map((f) => fillableNow(two, f)), [false, true]);
-  const bare = merge(two, []).plan;
+  const bare = merge(two, [], 3).plan;
   assert.deepEqual(bare.fields.map((f) => fillableNow(bare, f)), [false, false], 'a step with no question');
   assert.equal(fillableNow({ via: 'easy-apply' }, field('#a', 'A')), true, 'no step read yet');
   assert.equal(fillableNow({ ...two, via: 'linkedin' }, two.fields[0]), true, 'any other plan fills every field');
