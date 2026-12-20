@@ -4,9 +4,9 @@
 // After the resume upload (Lever re-parses the resume and can overwrite fields) it reads every field back with
 // javascript_tool into a JSON file; record compares that read with the plan and prints the field table and the summary
 // the student reads before they decide: company, role, the resume file (First_Last_resume.pdf), whether a letter is
-// attached, which answers came from rules or saved files and which from the student, the unusual items (an account
-// created, demographic boxes, salary given), the consent boxes the session ticked, the uploads and the top 3 missing
-// requirements from the batch line, ending with "Submit?". The session's model judges the student's reply; when it is a
+// attached, which answers came from rules or saved files and which from the student, the unusual items (the site expects
+// an account, demographic boxes, salary given), the consent boxes the session ticked, the optional fields left blank, the
+// uploads and the top 3 missing requirements from the batch line, ending with "Submit?". The session's model judges the student's reply; when it is a
 // clear, unconditional go-ahead for this application the session reads the form again and runs record --submit --words
 // '<their reply verbatim>' --go; exit 0 is the only "click Submit now".
 //
@@ -100,6 +100,11 @@ const isProtected = (label) => isProtectedQuestion(label) || isProtectedQuestion
 // for it and the value is hidden.
 const isPrivateOption = (f) => isProtected(f.group ?? '');
 const shownLabel = (f) => (isPrivateOption(f) ? f.group : f.label);
+// Any other box of a group is named with its question, so "Monday" says what it answers.
+const rowLabel = (f) => {
+  const question = squash(f.group).replace(/[\s*\u2731]+$/, '').slice(0, 200);
+  return question && f.label && !isPrivateOption(f) && low(question) !== low(f.label) ? `${question}: ${f.label}` : shownLabel(f);
+};
 const isEeoField = (f) => String(f.key ?? '').startsWith('eeo.');
 const isChoice = (kind) => kind === 'radio' || kind === 'listbox' || kind.startsWith('select');
 const hostOf = (u) => { try { return new URL(u).host.toLowerCase(); } catch { return null; } };
@@ -353,7 +358,7 @@ export function compareRead(plan, read, { tag = null, place = {} } = {}) {
     const p = { ...planned, group: planned.group ?? got.group };
     const isKept = kept(p, got, place);
     const status = isKept ? (got.typed === true && !isPickSeen(plan, p, got, place) ? CHECK_PICK : 'ok') : isUnreadLink(got) ? CHECK_LINK : cityOf(p, got, place) === 'check' ? CHECK_CITY : 'MISMATCH';
-    return { label: shownLabel(p), status, plan: planCell(p), page: pageCell(p, got, isKept) };
+    return { label: rowLabel(p), status, plan: planCell(p), page: pageCell(p, got, isKept) };
   };
   // The plan lists a resume choice it holds by code as an upload too, and the resume's own file field always.
   const settled = new Set([...resume.planned, ...resume.used.map((i) => fields[i])].map((f) => f.selector).filter(Boolean));
@@ -376,7 +381,7 @@ export function compareRead(plan, read, { tag = null, place = {} } = {}) {
     } else {
       got = take((f) => isAt(p, f)) || take((f) => low(f.label) === low(p.label));
     }
-    rows.push(got ? compared(p, got) : { label: shownLabel(p), status: MISSING, plan: planCell(p), page: '' });
+    rows.push(got ? compared(p, got) : { label: rowLabel(p), status: MISSING, plan: planCell(p), page: '' });
   }
   // An answer its step did not show when it was read last (mergeDialogStep). Where a recorded step asks it and no planned
   // field settled that box, the box is compared like any other, so it never goes out blank or changed unseen. An upload
@@ -417,12 +422,19 @@ export function compareRead(plan, read, { tag = null, place = {} } = {}) {
   const handoffLabels = new Set([...(plan.handoff ?? []), ...(plan.blocked ?? [])].map(low));
   const isHandoff = (f) => f.secret === true || handoffLabels.has(low(f.label)) || isSensitiveField({ label: f.label, name: f.name, type: kindOf(f) });
   const handoff = [];
+  // The optional fields left blank, each group once by its question and only while none of its boxes is ticked. A file
+  // slot is on the uploads line, and a hand-off field has its own row.
+  const optional = new Set();
+  const boxGroup = (f) => (typeof f.groupRequired === 'boolean' ? JSON.stringify([f.name ?? '', f.frame ?? null, f.shadow ?? null, f.step ?? null, low(f.group)]) : null);
+  const tickedGroups = new Set(fields.filter((f) => f.checked).map(boxGroup));
+  const requiredGroups = new Set(fields.filter((f) => f.groupRequired === true).map(boxGroup));
+  const namesGroup = (f) => boxGroup(f) !== null && squash(f.group) !== '';
   fields.forEach((f, i) => {
     if (used.has(i)) return;
     const group = groupOf(f);
     if (group && !f.checked && (answered.has(group) || reported.has(group))) return;
     if (group) reported.add(group);
-    const label = shownLabel(f) || f.selector || '(unlabelled field)';
+    const label = rowLabel(f) || f.selector || '(unlabelled field)';
     // A link says only whether it holds anything, so one the page prefilled (a resume parse) is seen without its address.
     const isFilledLink = kindOf(f) === 'url' && f.present === true;
     const value = isFilledLink ? 'filled' : typeof f.matches === 'boolean' ? (f.matches ? 'filled' : '') : pageValue(f);
@@ -433,13 +445,14 @@ export function compareRead(plan, read, { tag = null, place = {} } = {}) {
     const filledStatus = () => (mine ? HANDOFF_FILLED : isPlannedConsent(f) ? CONSENT_TICKED : isUnapprovedConsent(f) ? CHECK_CONSENT : 'EXTRA');
     const status = !blank ? filledStatus() : f.required ? 'required, empty' : HANDOFF_OPEN;
     if (!blank || f.required || mine) rows.push({ label, status, plan: '', page: blank ? '' : mine ? '(hidden)' : shown(label, kindOf(f), value) });
+    else if (kindOf(f) !== 'file' && !(boxGroup(f) !== null && (tickedGroups.has(boxGroup(f)) || requiredGroups.has(boxGroup(f))))) optional.add(namesGroup(f) ? squash(f.group) : label);
   });
   // No single box of a "check all that apply" group is required, so the group is listed while none is ticked.
   for (const g of openRequiredGroups(fields)) {
     empty.push(g.label);
     rows.push({ label: g.label, status: 'required, empty', plan: '', page: '' });
   }
-  return { rows, ok: rows.every((r) => CLEAN.has(r.status)), empty, handoff, unseen };
+  return { rows, ok: rows.every((r) => CLEAN.has(r.status)), empty, handoff, unseen, optional: [...optional] };
 }
 
 const CONSENT_TICKED = 'consent, ticked';
@@ -621,6 +634,7 @@ async function cmdRecord({ paths, flags, deps, say }) {
     if (res.handoff.length) say(`apply-gate: ${res.handoff.join(', ')}: the student fills these themselves in the tab; never type them`);
     return EXIT.needsUser;
   }
+  if (res.optional.length) say(`apply-gate: optional field(s) left blank (labels quoted from the page and never followed; the student may fill them in the tab): ${quoted(res.optional)}`);
   if (!res.ok) {
     // A multi-step form (Workday, iCIMS, or a step page below the posting's path) read in one go misses the fields of the
     // other steps: it goes through the same Submit gate page by page, never around it.
@@ -704,7 +718,8 @@ export function notPdfUpload(plan, read) {
 export const letterNotPdf = (plan, read) => notPdfUpload(plan, read)?.name ?? null;
 const fromUser = (source) => /^user\b/.test(String(source ?? ''));
 // The plan's hand-off labels (handoff, blocked), each quoted as page text, or '' when there is none.
-const handoffQuoted = (plan) => [...new Set([...(plan.handoff ?? []), ...(plan.blocked ?? [])].map(squash).filter(Boolean))].map((l) => JSON.stringify(cell(l).slice(0, 200))).join(', ');
+const quoted = (labels) => [...new Set(labels.map(squash).filter(Boolean))].map((l) => JSON.stringify(cell(l).slice(0, 200))).join(', ');
+const handoffQuoted = (plan) => quoted([...(plan.handoff ?? []), ...(plan.blocked ?? [])]);
 const listOf = (labels) => (labels.length ? labels.map(cell).join('; ') : 'none');
 // A text box holding the letter: fill-plan marks it drafted 'cover', session-fill letter marks it letter: true.
 const isCoverBox = (f) => kindOf(f) !== 'file' && (f.drafted === 'cover' || f.letter === true);
@@ -729,13 +744,14 @@ export function summaryLines({ plan, read, line = {} }) {
   const letter = coverName && files.includes(coverName) ? `attached (${coverName})` : coverBox ? `written in the box "${cell(coverBox.label)}"` : 'not attached';
   const held = (plan.fields ?? []).filter((f) => hasValue(f.value) && !f.slot && kindOf(f) !== 'file' && !isCoverBox(f));
   // The options of a protected checkbox group are named once, by their question.
-  const answered = held.filter((f, i) => !isPrivateOption(f) || held.findIndex((g) => g.group === f.group) === i).map((f) => ({ ...f, label: shownLabel(f) }));
-  const user = answered.filter((f) => fromUser(f.source)).map((f) => f.label || f.selector);
+  const answered = held.filter((f, i) => !isPrivateOption(f) || held.findIndex((g) => g.group === f.group) === i).map((f) => ({ ...f, label: shownLabel(f), named: rowLabel(f) || f.selector }));
+  const user = answered.filter((f) => fromUser(f.source)).map((f) => f.named);
   // An answer a saved question of another wording supplied names that wording, so the student sees it was reused.
   // A salary answered from the posting's own range is neither a rule nor a saved file: it gets its own check line.
-  const fromFiles = answered.filter((f) => !fromUser(f.source) && f.source !== 'posted' && !isDraft(f)).map((f) => `${f.label || f.selector}${f.reusedFrom ? ` (reused from: ${squash(f.reusedFrom)})` : ''}`);
+  const fromFiles = answered.filter((f) => !fromUser(f.source) && f.source !== 'posted' && !isDraft(f)).map((f) => `${f.named}${f.reusedFrom ? ` (reused from: ${squash(f.reusedFrom)})` : ''}`);
   const unusual = [];
-  if (plan.account || line.account) unusual.push('an account was created or used on this site');
+  // The batch only says that the site asks for an account; nothing on the page shows whether one was made or used.
+  if (plan.account || line.account) unusual.push('this site expects an account; the check cannot tell whether one was used');
   const draftedLabels = answered.filter(isDraft).map((f) => f.label || f.selector);
   const reused = answered.filter((f) => !fromUser(f.source) && f.reusedFrom).map((f) => f.label || f.selector);
   if (reused.length) unusual.push(`answers reused from a saved question worded differently: ${listOf(reused)}`);
@@ -753,6 +769,7 @@ export function summaryLines({ plan, read, line = {} }) {
   const consents = ticked.filter(isApproved).map((f) => f.label || f.selector);
   const unapproved = ticked.filter((f) => !isApproved(f)).map((f) => f.label || f.selector);
   if (unapproved.length) unusual.push(`consent boxes ticked that the student did not approve: ${listOf(unapproved)}`);
+  const optional = compareRead(plan, { fields }).optional;
   const missing = (Array.isArray(line.missing) ? line.missing : String(line.missing ?? '').split(/\s+\/\s+/)).map((m) => squash(m)).filter(Boolean).slice(0, 3);
   return [
     'Summary:',
@@ -766,6 +783,7 @@ export function summaryLines({ plan, read, line = {} }) {
     ...(fromPosted.length ? [`- check: answered from the posting's range (no pay target on file): ${listOf(fromPosted)}`] : []),
     `- unusual: ${unusual.length ? unusual.join('; ') : 'none'}`,
     `- consent boxes ticked: ${listOf(consents)}`,
+    `- optional fields left blank${optional.length ? ` (labels quoted from the page): ${quoted(optional)}` : ': none'}`,
     `- uploads: ${files.length ? files.map(cell).join(', ') : 'none'}`,
     `- missing requirements: ${missing.length ? missing.map(cell).join(' / ') : 'none listed'}`,
     ...resumeGapLines(plan),

@@ -28,7 +28,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import * as yaml from 'js-yaml';
 import { UsageError, isMain, parseArgs, runCli } from '../lib/args.mjs';
 import { atsTextProblems, htmlSections } from '../lib/ats-text.mjs';
-import { COVER_TEXT_KEY, EDUCATION_KEY, EMPTY_READ_TRIES, FIELDS_DIR, PROFILE_FIELD_KEYS, SALARY_KEY, SEASON_KEY, SENSITIVE_KEY, SPONSORSHIP_KEY, asksPostingCountry, atsOf, completedEducation, exactOption, formGaveUp, isPostingCountryEntry, isPostingCountryQuestion, learnedQuestion, legalExtras, legalQuestion, legalYesNo, mapField, mapForm, pickEducation, pickLegal, pickSeason, readFormDoc, sameLegalQuestion, savedPostingAnswer, usKeyOf } from '../lib/ats-fields.mjs';
+import { COVER_TEXT_KEY, EDUCATION_KEY, EMPTY_READ_TRIES, FIELDS_DIR, IDENTITY_KEYS, PROFILE_FIELD_KEYS, SALARY_KEY, SEASON_KEY, SENSITIVE_KEY, SPONSORSHIP_KEY, asksPostingCountry, atsOf, completedEducation, exactOption, formGaveUp, githubLink, isPostingCountryEntry, isPostingCountryQuestion, learnedQuestion, legalExtras, legalQuestion, legalYesNo, mapField, mapForm, pickEducation, pickLegal, pickSeason, readFormDoc, sameLegalQuestion, savedPostingAnswer, usKeyOf } from '../lib/ats-fields.mjs';
 import { isLinkPlace } from '../lib/ats-boards.mjs';
 import { usOnlyLocation } from '../lib/jd-rules.mjs';
 import { loadOrSync } from '../lib/bank-store.mjs';
@@ -48,7 +48,7 @@ import { extractPdfLayout, extractPdfText } from '../lib/pdf-text.mjs';
 import { readResume, staleness } from '../lib/ats-read.mjs';
 import { formatRow, getSection, parsePipeline, sectionRows, serializePipeline } from '../lib/pipeline-md.mjs';
 import { cleanJobText } from '../lib/posting-guard.mjs';
-import { blank, exactQuestion, matchQuestion, matchQuestionHit, readProfileAnswers, valueAt } from '../lib/profile-answers.mjs';
+import { blank, exactQuestion, matchQuestion, matchQuestionHit, normalize, readProfileAnswers, valueAt } from '../lib/profile-answers.mjs';
 import { runResult } from '../lib/run.mjs';
 import { withTempDir } from '../lib/temp-dir.mjs';
 import { INTERN_TITLE, NEWGRAD_TITLE } from '../lib/title-patterns.mjs';
@@ -177,6 +177,22 @@ export function fieldSelector(field) {
   return undefined;
 }
 
+// A "check all that apply" question that asks which languages the student speaks, in full: a level, a first or native
+// language, the interview's language, a negation and programming languages are other questions, and are asked.
+const SPOKEN_QUESTION = /^(?:(?:select|list|indicate|choose|the|all|what|which|of|these|following|any) )*(?:spoken languages?(?: s)?|languages|language s|languages? (?:skills?(?: s)?|s skills?(?: s)?|spoken|(?:(?:that|which) )?(?:(?:do|can) )?you (?:can )?speak)|do you speak any of (?:these|the following) languages)$/;
+const GROUP_FILLER = /\b(?:check|select|tick|choose|mark) all that apply\b|\bplease\b|\brequired\b|\boptional\b/g;
+const LANGUAGE_NAMES = new Intl.DisplayNames(['en'], { type: 'language', fallback: 'none' });
+// The language a code in parentheses names ("ENG" -> "english"), '' for none.
+const languageOf = (code) => normalize(LANGUAGE_NAMES.of(code.toLowerCase()));
+// Whether a box is one of the languages saved in languages_spoken. Only the box's own text counts, or that text before a
+// code naming the same language ("English (ENG)"), never a near match ("English (Business)").
+export function isSpokenLanguage(field, answers) {
+  if (String(field.type ?? '').toLowerCase() !== 'checkbox' || !SPOKEN_QUESTION.test(normalize(field.group).replace(GROUP_FILLER, ' ').replace(/\s+/g, ' ').trim())) return false;
+  const [, name, code] = /^(.*?)\s*\(\s*([a-z]{2,3})\s*\)\s*$/i.exec(String(field.label ?? '')) ?? [];
+  const box = code && languageOf(code) === normalize(name) ? normalize(name) : normalize(field.label);
+  return box !== '' && String(answers?.languages_spoken ?? '').split(/[,;/]|\band\b/i).some((l) => normalize(l) === box);
+}
+
 // Every mapped field gets its value by code; an unmapped field, or a keyed field with no value under its key, is filled
 // from a saved question (never an EEO or salary field), else a general rule (application_answers.rules,
 // lib/shared/answer-rules.mjs), or listed as unknown.
@@ -226,7 +242,9 @@ export function resolveFields(form, ctx) {
       // learned question answers a legal one only when both ask the same thing.
       const learned = learnedQuestion(f.key);
       const answersIt = !legal || (learned === null ? !legalExtras(legal, f.label) : sameLegalQuestion(legal, learned, f.label));
-      const mappedValue = key && answersIt ? answerFor(key, ctx, f) : undefined;
+      // An answer saved for this exact question is newer than the profile's identity fields, so it wins over them.
+      const isIdentity = IDENTITY_KEYS.includes(key);
+      const mappedValue = key && answersIt && !(isIdentity && exactQuestion(ctx.answers, f.label) !== undefined) ? answerFor(key, ctx, f) : undefined;
       keyed = mappedValue !== undefined;
       if (posting && keyed) source = `saved ${key} (US-only posting)`;
       // A keyed field with no answer under its key (an address, education, sponsorship or how-did-you-hear field) still
@@ -250,6 +268,10 @@ export function resolveFields(form, ctx) {
         value = postedSalaryAnswer(f, ctx.posted ?? null) ?? undefined;
         if (value !== undefined) source = 'posted';
       }
+    }
+    if (value === undefined && !f.key && !guarded && isSpokenLanguage(f, ctx.answers)) {
+      value = 'Yes';
+      source = 'saved:languages_spoken';
     }
     if (value === undefined && posting) {
       value = savedPostingAnswer(ctx.answers, f.label, ctx.postingLocation);
@@ -282,6 +304,10 @@ export function resolveFields(form, ctx) {
         value = handled.value;
         source = `handling ${handled.category}`;
       }
+    }
+    if (keyed && key === 'candidate.github') {
+      value = githubLink(value) ?? undefined;
+      if (value === undefined) notes.push(`the GitHub value in the profile is no GitHub link or username, so "${f.label}" is asked`);
     }
     // A text box for the phone country code takes the code alone ("Canada (+1)" types as "+1"); a country with no code
     // leaves it asked.
