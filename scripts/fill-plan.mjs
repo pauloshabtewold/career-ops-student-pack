@@ -1171,7 +1171,9 @@ export async function planRow(row, ctx) {
   // the form route, never the posting link alone.
   const tab = { url: formUrlOf(ctx.form?.url ?? row.url) };
   const rules = { rules: readRules(answers), handling: readHandling(answers), referral: referralFor(dataDir, row.company, ctx.config), cvNamesCompany: namesCompany(cv, row.company), company: row.company ?? '' };
-  const resolved = resolveFields({ url: row.url, fields: form.fields }, { answers, candidate, location: ctx.location ?? null, comp: ctx.comp ?? {}, intern: internOf(row.track, role), posted: postedRange(cleaned), postingLocation: row.location, ...rules });
+  // A row marked check=location names one city of a list it does not give, so its location counts as unknown.
+  const postingLocation = row.check === 'location' ? '' : row.location ?? '';
+  const resolved = resolveFields({ url: row.url, fields: form.fields }, { answers, candidate, location: ctx.location ?? null, comp: ctx.comp ?? {}, intern: internOf(row.track, role), posted: postedRange(cleaned), postingLocation, ...rules });
   const { blocked } = resolved;
   let { fields, unknown } = resolved;
   const outDir = ctx.outDir ?? join(dataDir, 'fill-plans', ctx.batchId ? `${ctx.batchId}-work` : `${today}-work`, String(ctx.item ?? 1));
@@ -1348,7 +1350,7 @@ export async function planRow(row, ctx) {
     // The apply lane the ranked list gave the row (fast24: the LinkedIn last-24-hours fast lane), for the batch tag and the tracker note.
     ...(row.lane === 'fast24' ? { lane: 'fast24' } : {}),
     // Decides whether a question about the posting's country takes the US answer; import-read and --again read it back.
-    location: row.location ?? '',
+    location: postingLocation,
     fields: check.plan.fields, ...formRead, unknown, blocked, uploads, consents, cover: pkg.cover, ...(letterText ? { letter: letterText } : {}), resume: pkg.resume ?? resume.path, ...(resume.html ? { resumeHtml: resume.html } : {}), resumeText: resume.text, resumeChecks: resume.checks, tailoring: resume.tailoring, jd,
     drafted, traps, notes, talk, package: pkg.manifest, ...(pkg.full ? { full: pkg.full } : {}), ...(base?.shownNow ? { baseLetter: { path: base.path, text: base.text } } : {}), ...(needsAccount(row.url) ? { account: true } : {}),
     writingCalls: counter.calls + (cover.calls ?? 0),

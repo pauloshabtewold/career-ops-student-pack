@@ -14,10 +14,12 @@ import { join } from 'node:path';
 import * as ats from '../../lib/ats-fields.mjs';
 import * as jd from '../../lib/jd-rules.mjs';
 import * as bank from '../../lib/profile-answers.mjs';
+import { parsePipeline } from '../../lib/pipeline-md.mjs';
 import { readMatches } from '../../lib/shared/form-answers.mjs';
 import { saveDecision } from '../../lib/shared/answer-rules.mjs';
 import { kept } from '../../scripts/apply-gate.mjs';
 import { againTarget, easyApplyPlan, fillPlans, formNeeds, resolveFields } from '../../scripts/fill-plan.mjs';
+import { rankQueue } from '../../scripts/rank-queue.mjs';
 import { main as answersMain } from '../../scripts/profile-answers.mjs';
 import { leftoversOf } from '../../scripts/session-fill.mjs';
 import { pipelineState } from '../../scripts/setup-flow.mjs';
@@ -482,6 +484,26 @@ test('every plan carries the posting location, --again keeps it, and a row with 
       assert.equal(read().location, location ?? '');
       assert.deepEqual(values(), want, `--again ${location}`);
       assert.ok(existsSync(read().resume));
+    } finally {
+      r.cleanup();
+    }
+  }
+});
+
+test('a row whose one city stands for a list of locations is planned with no location', async () => {
+  const url = 'https://example.wd5.myworkdayjobs.com/jobs/job/Austin-TX/Software-Engineering-Intern_R1';
+  const doc = (note) => parsePipeline(`# Pipeline\n\n## Pending\n\n- [ ] ${url} | Example Robotics | Software Engineering Intern | Austin, TX | note: triage=4.2${note}\n\n## Processed\n`);
+  for (const [note, location, want] of [['; check=location', '', null], ['', 'Austin, TX', 'Yes']]) {
+    const r = planRoot();
+    try {
+      const { picks } = rankQueue({ doc: doc(note), config: {}, today: '2026-12-14', n: 1 });
+      assert.equal(picks.length, 1);
+      const said = [];
+      const res = await fillPlans({ paths: r.paths, rows: picks, today: '2026-12-14', deps: r.deps, say: (l) => said.push(l) });
+      assert.equal(res.ids.length, 1, said.join('\n'));
+      const plan = JSON.parse(readFileSync(join(r.dataDir, 'fill-plans', res.ids[0], '1.json'), 'utf8'));
+      assert.equal(plan.location, location, note);
+      assert.equal(plan.fields.find((f) => f.label === COUNTRY[0]).value ?? null, want, note);
     } finally {
       r.cleanup();
     }
