@@ -1148,8 +1148,7 @@ async function importRead({ paths, flags, say, now }) {
 
 const labelsOf = (fields) => fields.map((f) => JSON.stringify(flat(f.label) || '(unlabelled field)')).join(', ');
 const setAside = (away) => (away.length ? `; this step does not show ${labelsOf(away)} now, so the answer is set aside: when the question appears, run import-read on that step with --again and it gets its answer back` : '');
-// Both messages name the questions by label only, since the answers are the student's.
-const askAgain = (ask) => (ask.length ? `; ask the student for ${labelsOf(ask)}: the plan holds an answer to the same question from another step or an earlier entry, and it was not used here. Only when this is the same form as before (the dialog was closed, the page reloaded or you went Back) run import-read again with --again, and its answers come back` : '');
+const askFor = (ask, again) => (ask.length ? `; ask the student for ${labelsOf(ask)}: the same question has an answer from another step or an earlier entry, or stands more than once here, so no earlier or saved answer was used${again ? '' : '. Only when this is the same form as before (the dialog was closed, the page reloaded or you went Back) run import-read again now with --again, before any new answer, and its answers come back'}` : '');
 
 // One step of an application dialog read into its plan (lib/dialog-steps.mjs): new questions are added and answered by code,
 // and the ones the plan holds keep their answers where the step shows them now.
@@ -1168,12 +1167,12 @@ async function dialogStepIntoPlan({ paths, planned, read, item, flags, at, say }
   };
   const same = (a, b) => JSON.stringify(a ?? []) === JSON.stringify(b ?? []);
   if (['fields', 'uploads', 'away', 'unknown', 'blocked', 'notes', 'dialogStep'].every((k) => same(next[k], plan[k]))) {
-    say(`session-fill: item ${item} (${flat(plan.company)}): the plan already holds every question of this step${askAgain(merged.ask)}`);
+    say(`session-fill: item ${item} (${flat(plan.company)}): the plan already holds every question of this step${askFor(merged.ask, flags.again)}`);
     return;
   }
   backupOnce(file);
   writePlan(file, markSession(next, answered, at));
-  say(`session-fill: item ${item} (${flat(plan.company)}): added the ${merged.added.length} new field(s) of this step to the plan, ${answered.length} answered by code${merged.moved ? `; ${merged.moved} field(s) the plan held stand at a new place on the page and keep their answers` : ''}${setAside(merged.away.filter((f) => !f.earlier))}${askAgain(merged.ask)}; run leftovers for the rest, then page-script`);
+  say(`session-fill: item ${item} (${flat(plan.company)}): added the ${merged.added.length} new field(s) of this step to the plan, ${answered.length} answered by code${merged.moved.length ? `; ${labelsOf(merged.moved)} stand at a new place on the page and keep their answers (when this is a blank form for a further entry they are wrong: run import-read again without --again)` : ''}${setAside(merged.away.filter((f) => !f.earlier))}${askFor(merged.ask, flags.again)}; run leftovers for the rest, then page-script`);
 }
 
 // The key a plan field is held by: its selector, else its label.

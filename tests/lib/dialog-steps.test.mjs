@@ -20,7 +20,7 @@ test('dialog step: a reopened dialog whose ids moved by one keeps each answer wi
   const answered = { ...first.plan, fields: first.plan.fields.map((f, i) => ({ ...f, ...(i < 2 ? { value: ['Robin', 'Sample'][i], source: 'user' } : {}) })) };
   const again = merge(answered, [field('#c6', 'Given name*'), field('#c7', 'Family name*'), field('#c8', 'Nickname')]);
   assert.deepEqual(boxes(again.plan), [['#c6', 'Given name*', 'Robin'], ['#c7', 'Family name*', 'Sample'], ['#c8', 'Nickname', undefined]]);
-  assert.deepEqual([again.added.length, again.moved], [0, 3]);
+  assert.deepEqual([again.added.length, again.moved.length], [0, 2]);
   assert.deepEqual(again.plan.fields.map((f) => f.source), ['user', 'user', undefined]);
 });
 
@@ -30,7 +30,7 @@ test('dialog step: ids that are all new add no question twice; the same read aga
   assert.deepEqual(two.plan.fields.map((f) => f.selector), ['#z1', '#z2']);
   assert.equal(two.added.length, 0);
   const same = merge(two.plan, [field('#z1', 'Given name *'), field('#z2', 'Family name:')]);
-  assert.deepEqual([same.plan.fields, same.added.length, same.moved], [two.plan.fields, 0, 0]);
+  assert.deepEqual([same.plan.fields, same.added.length, same.moved], [two.plan.fields, 0, []]);
 });
 
 test('dialog step: the same label on another step is another question, and a selector another step held is taken off it', () => {
@@ -157,6 +157,29 @@ test('dialog step: a further entry of the form on one step is asked; only the sa
     const same = merge(next.plan, job(11, [why('#c13')]));
     assert.deepEqual([same.plan.fields.map((f) => f.value), same.plan.away], [['Northwind', 'No', 'Moved'], undefined], 'told that it is the same form, every answer is back');
   }
+});
+
+test('dialog step: a further entry is asked beside another answered field of the step, and in a form that keeps its ids', () => {
+  const nick = field('#n', 'Nickname');
+  const why = (selector) => field(selector, 'Why did you leave?');
+  const answered = (plan, values) => ({ ...plan, fields: plan.fields.map((f, i) => ({ ...f, value: f.value ?? values[i], source: 'user' })) });
+  const one = answered(merge({ fields: [] }, [nick, field('#c1', 'Employer'), why('#c2')]).plan, ['Rob', 'Northwind', 'Moved']);
+  for (const id of ['#c1', '#c11']) {
+    const next = merge(one, [nick, field(id, 'Employer')], 1, [], {});
+    assert.deepEqual([next.plan.fields.map((f) => f.value), next.ask.map((f) => f.label)], [[undefined, undefined], ['Nickname', 'Employer']], id);
+    const later = merge(answered(next.plan, ['Rob', 'Southwind']), [nick, field(id, 'Employer'), why(`${id}b`)]);
+    assert.deepEqual([later.plan.fields.map((f) => f.value), later.ask.map((f) => f.label)], [['Rob', 'Southwind', undefined], ['Why did you leave?']], id);
+    const moved = merge(answered(next.plan, ['Rob', 'Southwind']), [field('#z1', 'Nickname'), field('#z2', 'Employer'), why('#z3')]);
+    assert.deepEqual(moved.plan.fields.map((f) => f.value), ['Rob', 'Southwind', undefined], 'an answered entry wins over an earlier one when the dialog is opened again');
+  }
+});
+
+test('dialog step: a saved answer settles neither of two fields that ask the same, nor the question in another kind of field', () => {
+  const saved = (selector, type = 'text') => field(selector, 'Employer', { type, value: 'Northwind', source: 'saved questions.Employer' });
+  const two = merge({ fields: [] }, [saved('#a1'), saved('#a2')]);
+  assert.deepEqual([two.plan.fields.map((f) => f.value), two.ask.length], [[undefined, undefined], 2]);
+  const other = merge(merge({ fields: [] }, [saved('#a1')]).plan, [saved('#b1', 'textarea')], 2);
+  assert.deepEqual([other.plan.fields.map((f) => f.value), other.ask.length], [['Northwind', undefined], 1]);
 });
 
 test('dialog step: the step that holds Submit application sets the answers of later steps aside', () => {
