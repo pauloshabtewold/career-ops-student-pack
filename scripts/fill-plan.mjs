@@ -227,7 +227,7 @@ export function resolveFields(form, ctx) {
     const posting = !eeo && asksPostingCountry(f);
     const abroad = posting && !usOnly;
     const key = usKeyOf(f.key);
-    if (abroad) notes.push(`"${f.label}" asks about the posting's country, and the posting location ${JSON.stringify(String(ctx.postingLocation ?? ''))} is not US only; asked`);
+    if (abroad) notes.push(`"${f.label}" asks about the posting's country, and the pack cannot tell from the posting location ${JSON.stringify(String(ctx.postingLocation ?? ''))} that it is in the US only; asked`);
     let source;
     let value;
     let reusedFrom;
