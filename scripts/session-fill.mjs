@@ -43,6 +43,10 @@
 //   letter writes a missing cover letter through cover.mjs, resume names the upload First_Last_resume.pdf, draft writes
 //   the why-us and open answers through fill-plan's drafting and checks.
 //        session-fill.mjs read-script [--batch-id ID --item N] | import-read --read FILE (--url URL | --batch-id ID --item N) [--yes]
+//        session-fill.mjs upload-hook --batch-id ID --item N | upload-hook --remove
+//   upload-hook prints the page script for an application dialog that shows no file input: it clicks the dialog's one
+//   "Upload resume" button and catches the file input that makes, tagged for this item, so file_upload can fill it
+//   (lib/upload-hook.mjs); --remove prints the script that undoes it once the step is recorded.
 //        session-fill.mjs page-script <batchId> <item> | change <batchId> <item> --label Q --value V [--save exact | --save rule --category C --yes | --save handle --category C --yes]
 //   page-script prints the code-first in-page fill of the plan's values (text, textarea, select, radio, checkbox, and an
 //   ARIA combobox or listbox picker, which is clicked only on an option equal to the plan value; the only other click is
@@ -75,6 +79,7 @@ import { cleanJobText } from '../lib/posting-guard.mjs';
 import { isOn, readOverrides } from '../lib/levers.mjs';
 import { ProfileAnswerError, ProfileParseError, isSensitive, learn, learnHandling, learnRule, matchQuestion, mergeProfileAnswers, normalize, readProfileAnswers, valueAt } from '../lib/profile-answers.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
+import { uploadHookScript, uploadRemoveScript, uploadTag } from '../lib/upload-hook.mjs';
 import { writeAtomic } from '../lib/tsv.mjs';
 import * as answerRules from '../lib/shared/answer-rules.mjs';
 import { commonPhrases } from '../lib/shared/application-writing.mjs';
@@ -460,6 +465,11 @@ function afterUserAnswer({ paths, deps, say }, field, value, plan, asked = []) {
   const eeo = eeoOf(field);
   if (eeo || isProtectedQuestion(field.label) || isSensitive({ label: field.label, name: field.name, type: field.type })) {
     say('session-fill: next: form only: a protected or sensitive answer is not saved automatically; save a protected one only if the student asks');
+    return null;
+  }
+  // The label of a resume choice is a file name, so a saved answer would answer no later question.
+  if (plan.resume && flat(value) === basename(plan.resume)) {
+    say('session-fill: next: this-only: this application only; it confirms the resume of this form');
     return null;
   }
   const decide = saveDecisionOf(deps);
@@ -1053,6 +1063,21 @@ function readScript({ paths, flags, say }) {
   return EXIT.ok;
 }
 
+// The page scripts of a resume upload in a dialog with no file input (lib/upload-hook.mjs).
+function uploadHook({ paths, flags, say }) {
+  if (flags.remove) {
+    say(uploadRemoveScript());
+    return EXIT.ok;
+  }
+  if (!flags.batchId || !Number.isInteger(flags.item)) throw new UsageError('upload-hook needs --batch-id ID --item N, or --remove');
+  if (!loadItem(paths, flags.batchId, flags.item)) {
+    say(`session-fill: no plan for item ${flags.item} of ${flags.batchId}`);
+    return EXIT.missing;
+  }
+  say(uploadHookScript(uploadTag(flags.batchId, flags.item)));
+  return EXIT.ok;
+}
+
 // Saves a page read (the read script's JSON, saved to --read FILE) as the form read of a posting, where fill-plan looks
 // for it: under --url, else under the plan URL of --batch-id/--item. Only the form's shape is kept (formReadFromPage);
 // nothing the page held is saved. A read that does not parse writes nothing (exit 2).
@@ -1139,8 +1164,8 @@ async function fieldsIntoPlan({ paths, planned, read, item, at, say }) {
   say(`session-fill: item ${item} (${flat(plan.company)}): the plan now holds the ${got.fields.length} field(s) of this read, ${answered.length} answered by code; run letter for a cover slot, draft for why-us boxes, then page-script`);
 }
 
-export const HANDLERS = { leftovers, 'saved-answers': savedAnswers, answer: (ctx) => (ctx.flags.allItems ? answerAllItems(ctx) : answerItem(ctx)), save: saveAnswer, rule: saveRule, handle: saveHandling, rules: listRules, letter, resume, draft, 'read-script': readScript, 'import-read': importRead, 'page-script': pageScript, 'fill-summary': fillSummary, change: changeAnswer };
-export const FLAGS = { how: 'string', 'batch-id': 'string', item: 'int', field: 'string', value: 'string', source: 'string', label: 'string', kind: 'string', question: 'string', url: 'string', yes: 'boolean', read: 'string', save: 'string', category: 'string', input: 'string', merged: 'boolean', 'all-items': 'boolean' };
+export const HANDLERS = { leftovers, 'saved-answers': savedAnswers, answer: (ctx) => (ctx.flags.allItems ? answerAllItems(ctx) : answerItem(ctx)), save: saveAnswer, rule: saveRule, handle: saveHandling, rules: listRules, letter, resume, draft, 'read-script': readScript, 'upload-hook': uploadHook, 'import-read': importRead, 'page-script': pageScript, 'fill-summary': fillSummary, change: changeAnswer };
+export const FLAGS = { how: 'string', 'batch-id': 'string', item: 'int', field: 'string', value: 'string', source: 'string', label: 'string', kind: 'string', question: 'string', url: 'string', yes: 'boolean', read: 'string', save: 'string', category: 'string', input: 'string', merged: 'boolean', 'all-items': 'boolean', remove: 'boolean' };
 
 const INPUT_KEYS = ['label', 'question', 'value', 'field', 'how'];
 const INPUT_COMMANDS = ['answer', 'save', 'rule', 'handle', 'change'];
