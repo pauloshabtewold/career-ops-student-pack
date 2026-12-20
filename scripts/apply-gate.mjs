@@ -80,7 +80,7 @@ const low = (v) => squash(v).toLowerCase();
 const baseName = (p) => String(p ?? '').split(/[\\/]/).pop();
 const hasValue = (v) => v !== undefined && v !== null && squash(v) !== '';
 const kindOf = (f) => low(f.kind ?? f.type ?? 'text');
-const isChoice = (kind) => kind === 'radio' || kind.startsWith('select');
+const isChoice = (kind) => kind === 'radio' || kind === 'listbox' || kind.startsWith('select');
 const hostOf = (u) => { try { return new URL(u).host.toLowerCase(); } catch { return null; } };
 // Host, path and the query (some forms are told apart only by ?token= or ?for=), minus tracking parameters.
 const TRACKING = /^(utm_.*|gh_src|lever-source|lever-origin|source|src|ref|referrer)$/i;
