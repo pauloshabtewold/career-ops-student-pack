@@ -121,7 +121,7 @@ const TOPICS = [
     ['Are you willing to sign a non-compete?', 'Were you subject to a non-compete agreement?', 'Has your non-compete ended?', 'Do you enforce non-compete agreements?', 'Do you have experience drafting non-compete agreements?'],
     ['Are you bound by a non-compete?', 'Are you currently subject to any non-compete or non-solicitation agreement?', 'Are you bound by any non-compete agreement that would restrict you from working here?', 'Do you have a non-compete agreement that would prevent you from working at Example Robotics?']],
   ['Are you willing to relocate?', 'relocation',
-    ['Are you relocating?', 'Do you plan to relocate?', 'Have you relocated for a job before?'],
+    ['Are you relocating?', 'Do you plan to relocate?', 'Have you relocated for a job before?', 'Will you be relocating?', 'Will you be relocating for this position?', 'Will you be required to relocate?', 'Would you be required to relocate for this job?', 'Would this role require you to relocate?', 'Can you start prior to relocating?', 'Is your start date flexible for relocation?'],
     ['Would you be willing to relocate?', 'Are you open to relocation?', 'Are you able to relocate for this role?', 'Are you currently willing to relocate?']],
 ];
 for (const [question, key, others, same] of TOPICS) {
@@ -176,4 +176,28 @@ test('the shared checks say the same with no command in front of them', () => {
     assert.equal(findSavedByCanonical([{ question, value: 'Yes' }], label)?.value ?? null, want ? 'Yes' : null, label);
     assert.equal(savedKeyFits('background_check', label), want, label);
   }
+});
+
+// [saved question, its short key, stock wordings of it]
+const STOCK = [
+  ['Are you willing to undergo a background check?', 'background_check', ['Are you willing to undergo a background check as part of the hiring process?', 'Are you willing to undergo a background check as part of our application process?', 'Are you willing to complete a background check upon receiving an offer?', 'Are you willing to undergo a background check after accepting an offer?']],
+  ['Are you at least 18 years old?', 'age_18', ['Will you be 18 or older at the time of employment?', 'Will you be at least 18 years or older at the time of hire?', 'Are you at least 18 years old at the time of application?']],
+];
+test('a stock wording that only says when or why still fills from the plain question', async () => {
+  for (const [question, key, labels] of STOCK) for (const label of labels) await filled(question, label, { keys: [key] });
+});
+
+test('a stock wording with a duration, a start date or an office still fills from an answer saved under a key', async () => {
+  for (const [key, label] of [
+    ['relocation', 'Are you willing to relocate for the duration of the internship?'], ['relocation', 'Are you willing to relocate prior to your start date?'], ['relocation', 'Are you willing to relocate to one of our offices?'],
+    ['onsite_ok', "Are you able to reliably commute to this job's location?"], ['remote_ok', 'Are you open to remote work arrangements?'], ['remote_ok', 'Are you open to remote positions?'],
+  ]) await filled(null, label, { keys: [key], plan: false });
+});
+
+test('the added wordings open no other question', async () => {
+  for (const [question, key, labels] of [
+    ['Are you willing to undergo a background check?', 'background_check', ['Are you able to process background checks?', 'Is your background check in process?', 'Do you have experience with the background check process?']],
+    ['Are you at least 18 years old?', 'age_18', ['Will you have at least 18 months of experience at the time of hire?', 'Do you have 18 months of experience?', 'Will you be at least 18 prior to your start date?']],
+    ['Are you open to remote work?', 'remote_ok', ['Do you fill remote positions?']],
+  ]) for (const label of labels) await asked(question, label, [key]);
 });

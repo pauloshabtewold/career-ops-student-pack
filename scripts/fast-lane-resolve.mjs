@@ -70,6 +70,7 @@ function applyResults(doc, results, today) {
       continue;
     }
     row.notes.set('orig', row.url);
+    if (r.places) row.notes.set('places', r.places);
     pending.lines[index] = formatRow({ ...row, url: r.employer });
     keys.add(urlKey(r.employer));
     resolved++;
@@ -97,7 +98,7 @@ export async function fastLaneResolve({ paths, config, today, now = new Date(), 
   for (const row of rows) {
     try {
       const res = await lookup({ company: row.company, title: row.title, location: row.location, url: row.url }, { portals, fetch: fetchFn, deadline });
-      results.push({ url: row.url, employer: res.url ?? null, how: res.how ?? '', deferred: !res.url && DEFERRED.test(res.how ?? '') });
+      results.push({ url: row.url, employer: res.url ?? null, places: res.places, how: res.how ?? '', deferred: !res.url && DEFERRED.test(res.how ?? '') });
     } catch (err) {
       results.push({ url: row.url, employer: null, how: `lookup error: ${String(err?.message ?? err).split('\n')[0]}`, deferred: false });
     }

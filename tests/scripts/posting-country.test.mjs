@@ -19,7 +19,11 @@ import { parseBoard } from '../../lib/ats-boards.mjs';
 import { ingestJobs, rowLine } from '../../scripts/fresh-scan.mjs';
 import { mergePost } from '../../scripts/merge-post.mjs';
 import { applyTriageFile, parseResults } from '../../scripts/apply-triage.mjs';
-import { resolvePendingRow } from '../../scripts/flagged.mjs';
+import { autoResolve, resolvePendingRow } from '../../scripts/flagged.mjs';
+import { fastLaneResolve } from '../../scripts/fast-lane-resolve.mjs';
+import { findAtEmployer, resolveAggregator } from '../../plugins/github-lists/_resolve.mjs';
+import { SIDECAR_HEADER } from '../../lib/sidecar.mjs';
+import { serializeTsv } from '../../lib/tsv.mjs';
 import { readMatches } from '../../lib/shared/form-answers.mjs';
 import { saveDecision } from '../../lib/shared/answer-rules.mjs';
 import { kept } from '../../scripts/apply-gate.mjs';
@@ -33,6 +37,7 @@ import { PACK_ROOT } from '../helpers/script-harness.mjs';
 import { parseAlertEmail } from '../../lib/shared/alert-parsers.mjs';
 import { classifyMail } from '../../lib/mail-classify.mjs';
 import { runInbox } from '../../scripts/inbox.mjs';
+import { urlKey } from '../../lib/url-key.mjs';
 import { echoReply } from '../helpers/tailor-stubs.mjs';
 
 const COUNTRY = [
@@ -66,6 +71,33 @@ const UNMAPPED = [
   'Are you a national of the country of employment?',
   'WILL YOU REQUIRE US TO SPONSOR YOU?',
   'We are a US company. Are you legally authorized to work in the country where this job is located?',
+  'Do you require visa sponsorship from us?',
+  'Will you require visa sponsorship from us now or in the future?',
+  'Will you now or in the future require sponsorship from us to work?',
+  'Can you provide documentation of your eligibility to work?',
+  'Do you have a valid visa?',
+  'Do you hold a valid work visa?',
+  'Are you on a student visa?',
+  'Are you currently on F-1 OPT?',
+  'Are you currently in OPT, CPT or on a student visa?',
+  'Do you have STEM OPT eligibility?',
+  'Will you be on CPT or OPT during this internship?',
+  'Are you eligible for OPT or CPT?',
+  'Do you currently hold an H-1B?',
+  'Are you an H-1B holder?',
+  'Are you a citizen?',
+  'Are you a permanent resident?',
+  'Are you a citizen, national or permanent resident?',
+  'Do you need help with immigration?',
+  'Will the company need to file paperwork for you to work here?',
+  'What is your visa status?',
+  'What is your immigration status?',
+  'Are you subject to any restrictions on working here?',
+  "Do you meet the legal requirements to work in the job's country?",
+  'Do you have the legal documents required to work at this location?',
+  'Work eligibility',
+  'Employment eligibility: are you eligible?',
+  '\u00cates-vous autoris\u00e9 \u00e0 travailler dans ce pays?',
 ];
 const US_AUTH = ['Are you legally authorized to work in the United States?', 'Are you authorized to work in the US?', 'Are you legally authorized to work in the U.S.? *', 'Are you legally eligible to work in the United States?'];
 const US_SPONSOR = ['Will you now or in the future require visa sponsorship to work in the United States?'];
@@ -76,6 +108,10 @@ const US_ONLY = [
   'Austin, Texas', 'Sunnyvale, CA', 'Sunnyvale, CA, USA', 'Paris, TX', 'Plano, TX', 'Denver, CO', 'Texas', 'New York, USA / Austin, TX', 'Remote (United States)', 'New York, NY · San Francisco, CA', 'Remote, US',
   'US-Remote', 'New York City, NY', 'San Francisco, CA 94105', 'Washington, DC', 'Portland, OR', 'Portland, OR, USA', 'Portland, OR or Seattle, WA', 'Washington', 'New Mexico', 'Indiana', 'US', 'U.S.',
   'Texas or', 'USA or', 'Seattle, WA or USA', 'New York, New York, United States',
+  // One place with its state written out and the country named, whatever the city.
+  'Dearborn, Michigan, United States', 'Fremont, California, United States', 'Winston-Salem, North Carolina, USA', "Coeur d'Alene, Idaho, United States", 'St. Cloud, Minnesota, U.S.', 'Bentonville, Arkansas, United States of America',
+  // More well known cities with their state code.
+  'Fremont, CA', 'Pittsburgh, PA', 'Ann Arbor, MI', 'Ithaca, NY', 'Champaign, IL', 'West Lafayette, IN', 'Waltham, MA', 'Boise, ID', 'Round Rock, TX', 'Saint Paul, MN', 'Fremont, CA; Austin, TX', 'Washington, D.C.', 'Washington D.C., USA',
 ];
 const NOT_US_ONLY = [
   '', undefined, null, '-', 'unknown', 'London, UK', 'Toronto, ON', 'New York or Toronto', 'Remote', 'Remote - Canada',
@@ -103,7 +139,14 @@ const NOT_US_ONLY = [
   'Paris', 'Paris, France', 'Paris, FR', 'Paris, Texas, France', 'London, ON', 'Cambridge', 'Cambridge, UK', 'Cambridge, MA, UK', 'Portland', 'San Jose, Costa Rica', 'San Jose, CR', 'Boston, UK', 'Birmingham, UK', 'Dublin', 'Dublin, IE', 'Mexico',
   'India', 'Jersey', 'Jersey City', 'New South Wales', 'Victoria, TX', 'Victoria, BC', 'Washington, UK', 'Washington, Tyne and Wear', 'Richmond, BC', 'Durham, UK', 'Florida, Uruguay', 'Montana, Bulgaria', 'Delaware, ON', 'Los Angeles, CL',
   'San Juan, PR', 'Puerto Rico, US', 'Guam, USA', 'US Virgin Islands',
+  // A city and state code that is also a real place abroad under that code, and a city no list holds.
+  'Richmond, CA', 'Salem, IN', 'Pasadena, CA', 'Fontana, CA',
+  // Three parts that may be a list, name a country or a work mode, or are not the whole string.
+  'Toronto, New York, United States', 'Tbilisi, Georgia, United States', 'Vancouver, Washington, United States', 'Toronto or Dearborn, Michigan, United States', 'Toronto and Dearborn, Michigan, United States', 'Canada, Michigan, United States',
+  'Lebanon, Ohio, United States', 'Peru, Indiana, United States', 'England, Arkansas, USA', 'Remote Toronto, Texas, United States', 'Dearborn, Michigan, Canada', 'Fontana, California', 'Dearborn, Michigan, United States; London', 'Toronto, Dearborn, Michigan, United States', 'Tōkyō, Texas, United States', 'Dearborn 2, Michigan, United States', 'Dearborn, MI, United States and Canada',
 ];
+// A list cut short, or with more to it than it shows.
+const CUT_SHORT = ['New York, NY, …', 'New York, NY, ...', 'New York, NY...', 'New York, NY · …', 'US+', 'US + ', 'New York, NY, USA (+)', 'New York, NY (+2)', 'Dearborn, Michigan, United States...'];
 const ELSEWHERE = ['London, UK', 'Tel Aviv, IL', 'New York, NY, USA · Toronto, CA', 'Remote', '', undefined];
 
 const radio = (label, extra = {}) => ({ label, type: 'radio', required: true, options: ['Yes', 'No'], selector: `#${bank.normalize(label).replace(/ /g, '_')}`, ...extra });
@@ -122,6 +165,10 @@ test('a location is US only when it names US places and nothing else', () => {
   for (const place of NOT_US_ONLY) assert.equal(jd.usOnlyLocation(place), false, String(place));
 });
 
+test('a location cut short, or with more places than it shows, is not US only', () => {
+  for (const place of CUT_SHORT) assert.equal(jd.usOnlyLocation(place), false, place);
+});
+
 test('every wording in the map that names no country has a posting-country key; the US wordings keep the US keys', () => {
   for (const label of COUNTRY) assert.equal(ats.knownLabelKey(label), 'work_authorization_posting_country', label);
   for (const label of SPONSOR) assert.equal(ats.knownLabelKey(label), 'requires_sponsorship_posting_country', label);
@@ -136,7 +183,9 @@ test('a label is about the posting country by its wording, not by one list of kn
     assert.equal(ats.isPostingCountryQuestion(bank.normalize(label)), true, `as saved: ${label}`);
   }
   const own = [...US_AUTH, ...US_SPONSOR, 'Will you require sponsorship to work in the US?', 'Do you have US work authorization?', 'Are you authorized to work in Canada?', 'Are you authorized to work in Switzerland?',
-    'Are you a US citizen or permanent resident?', 'What is your country of citizenship?', 'Are you a citizen of any other country?', 'Are you willing to relocate to the country where this job is located?', 'Are you able to work weekends?', 'Are you able to work on site at this location?', 'Are you willing to relocate?', 'Do you hold an active security clearance?', 'Which programming language do you like best?', 'Country'];
+    'Are you a US citizen or permanent resident?', 'What is your country of citizenship?', 'Are you a citizen of any other country?', 'Are you willing to relocate to the country where this job is located?', 'Are you able to work weekends?', 'Are you able to work on site at this location?', 'Are you willing to relocate?', 'Do you hold an active security clearance?', 'Which programming language do you like best?', 'Country',
+    'Are you a U.S. citizen?', 'Do you require visa sponsorship from the US?', 'Are you authorized to work from the US?', 'Do you hold a valid US work visa?', 'Do you hold a valid work visa for Canada?', 'Citizen of which country?', 'Have you ever worked for Visa?', 'Do you want to opt in to text messages?', 'Are you eligible for rehire?', 'Are you eligible to obtain a security clearance?',
+    'Do you have experience with CPT coding?', 'Are you bound by a non-compete with restrictions on working here?', 'Does the job at this location have dress requirements?'];
   for (const label of own) {
     assert.equal(ats.isPostingCountryQuestion(label), false, label);
     assert.equal(ats.isPostingCountryQuestion(bank.normalize(label)), false, `as saved: ${label}`);
@@ -274,7 +323,7 @@ test('import-read, leftovers and saved-answers follow the plan location', async 
       assert.equal(await s.run(['leftovers', ...s.item]), 0);
       const asked = s.lines.join('\n');
       for (const [i, label] of labels.entries()) assert.equal(asked.includes(JSON.stringify(label)), want[i] === null, `${label} @ ${location}: ${asked}`);
-      if (want[0] === null) assert.match(asked, /posting's country, which is not US only here, so it is not saved/);
+      if (want[0] === null) assert.match(asked, /posting's country, and the pack cannot tell from its location that it is in the US only, so it is not saved/);
       s.lines.length = 0;
       assert.equal(await s.run(['saved-answers', ...s.item]), 0);
       assert.doesNotMatch(s.lines.join('\n'), /^  match /m, 'nothing saved is offered abroad');
@@ -545,7 +594,7 @@ const workday = (extra) => ['workday', { jobPostings: [{ title: TITLE, externalP
 // [name, board answer, the cell, whether the row is marked]
 const BOARDS = [
   ['lever, London second', lever('New York, NY', ['New York, NY', 'London']), 'New York, NY', true],
-  ['lever, a city the pack does not know second', lever('New York, NY', ['New York, NY', 'Fremont, CA']), 'New York, NY', true],
+  ['lever, a city the pack does not know second', lever('New York, NY', ['New York, NY', 'Fontana, CA']), 'New York, NY', true],
   ['lever, two US places', lever('New York, NY', ['New York, NY', 'Austin, TX']), 'New York, NY', false],
   ['lever, the one place repeated', lever('New York, NY', ['New York, NY']), 'New York, NY', false],
   ['lever, no list', lever('New York, NY'), 'New York, NY', false],
@@ -727,5 +776,245 @@ test('a duplicate posting the merge drops leaves its mark on the row that stays'
     } finally {
       r.cleanup();
     }
+  }
+});
+
+// ---- an Easy Apply plan of a row whose cell is not the whole list ----
+
+const CARD = { url: 'https://www.linkedin.com/jobs/view/4801', company: 'Example Robotics', title: 'Software Engineer', location: 'New York, NY', score: 4, via: 'easy-apply', kind: 'easy-apply' };
+const eaRead = (s, labels) => {
+  const file = join(s.root, 'read.json');
+  writeFileSync(file, JSON.stringify({ url: CARD.url, form: '.jobs-easy-apply-modal', submit: null, fields: labels.map((label, k) => ({ selector: `#q${k}`, label, type: 'radio', required: true, options: ['Yes', 'No'] })) }));
+  return ['import-read', '--read', file, '--batch-id', BATCH, '--item', '1', '--page', '1'];
+};
+
+test('an Easy Apply plan of a marked row asks on every route and keeps the card location for the location rule', async () => {
+  for (const [mark, want] of [[{ places: 'partial' }, [undefined, undefined, 'Yes']], [{ check: 'location' }, [undefined, undefined, 'Yes']], [{}, ['Yes', 'No', 'Yes']]]) {
+    const name = JSON.stringify(mark);
+    const s = sessionRoot({ plan: () => ({ ...easyApplyPlan({ ...CARD, ...mark }, { base: null, item: 1 }), batchId: BATCH }), profile: withAnswers([]) });
+    try {
+      assert.equal(s.read().location, 'New York, NY', `${name}: the Easy Apply check reads the card location`);
+      assert.equal(await s.run(eaRead(s, [COUNTRY[1], SPONSOR[0], US_AUTH[0]])), 0, s.lines.join('\n'));
+      assert.deepEqual(s.read().fields.map((f) => f.value), want, name);
+      if (want[0]) continue;
+      const item = ['--batch-id', BATCH, '--item', '1'];
+      assert.equal(await s.run(['answer', ...item, '--field', '#q0', '--value', 'Yes', '--source', 'saved:work_authorization']), 3, `${name}: ${s.lines.join('\n')}`);
+      assert.equal(leftoversOf(s.read()).rows.find((l) => l.selector === '#q0')?.offer, 'posting-only', name);
+      s.lines.length = 0;
+      assert.equal(await s.run(['answer', ...item, '--field', '#q0', '--value', 'Yes', '--source', 'user']), 0, s.lines.join('\n'));
+      assert.match(s.lines.join('\n'), /form only/, name);
+      await s.run(['change', BATCH, '1', '--label', SPONSOR[0], '--value', 'No', '--save', 'exact']);
+      assert.doesNotMatch(readFileSync(join(s.root, 'config', 'profile.yml'), 'utf8'), /us posting/i, `${name}: nothing is saved for US-only postings`);
+    } finally {
+      s.cleanup();
+    }
+  }
+});
+
+test('the mark of an Easy Apply row goes from the ranked list into the batch, and --again keeps it', async () => {
+  const r = planRoot();
+  try {
+    const base = join(r.root, 'base.pdf');
+    writeFileSync(base, '%PDF-1.4\n%%EOF\n');
+    const said = [];
+    const res = await fillPlans({ paths: r.paths, rows: [{ ...CARD, places: 'partial' }], today: '2026-12-14', deps: { ...r.deps, freshBase: async () => ({ path: base }) }, say: (l) => said.push(l) });
+    assert.equal(res.ids.length, 1, said.join('\n'));
+    const planFile = join(r.dataDir, 'fill-plans', res.ids[0], '1.json');
+    const plan = JSON.parse(readFileSync(planFile, 'utf8'));
+    assert.equal(plan.location, 'New York, NY');
+    const pkg = join(r.root, 'package');
+    mkdirSync(pkg);
+    writeFileSync(join(pkg, 'manifest.json'), JSON.stringify({ url: CARD.url }));
+    const { row } = againTarget(r.dataDir, join(pkg, 'resume.pdf'));
+    assert.equal(row.location, 'New York, NY');
+    for (const [step, marks] of [['the batch', plan], ['--again', row]]) assert.equal(marks.places, 'partial', step);
+  } finally {
+    r.cleanup();
+  }
+});
+
+// ---- every route that writes a link or merges rows keeps what the pack read about further places ----
+
+const LEVER_JOB = 'https://jobs.lever.co/examplerobotics/7';
+const leverBody = (location, allLocations) => [{ id: '7', text: TITLE, hostedUrl: LEVER_JOB, createdAt: Date.parse('2026-12-14'), categories: { location, allLocations } }];
+const boardFetch = (body) => async (url) => (/lever/.test(String(url)) ? new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } }) : new Response('{}', { status: 404 }));
+const pendingOf = (file) => sectionRows(parsePipeline(readFileSync(file, 'utf8')), 'Pending').map((x) => x.row);
+// [name, the posting's board answer, whether the row is marked]
+const FOUND = [
+  ['a second place abroad', leverBody('New York, NY', ['New York, NY', 'London']), true],
+  ['another place than the row', leverBody('New York, NY or London', undefined), true],
+  ['two US places', leverBody('New York, NY', ['New York, NY', 'Austin, TX']), false],
+  ['the one place', leverBody('New York, NY', undefined), false],
+];
+
+test('an employer lookup marks the alert row whose posting lists further places, in Pending and in Flagged', async () => {
+  for (const [name, body, want] of FOUND) {
+    for (const portals of ['tracked_companies:\n  - name: Example Robotics\n    careers_url: https://jobs.lever.co/examplerobotics\n', 'tracked_companies: []\n']) {
+      const r = planRoot();
+      try {
+        const file = join(r.dataDir, 'pipeline.md');
+        writeFileSync(join(r.root, 'portals.yml'), portals);
+        writeFileSync(file, `# Pipeline\n\n## Pending\n\n- [ ] needs-url:linkedin-alert-4001 | Example Robotics | ${TITLE} | New York, NY | note: src=linkedin-alert; check=employer-url\n\n## Flagged\n\n- https://www.linkedin.com/jobs/view/4002 | Example Robotics | ${TITLE} | New York, NY | note: src=linkedin-alert; flag=needs-url; flagged=2026-12-13\n\n## Processed\n`);
+        const pendingOnly = readFileSync(file, 'utf8').replace(/^- https:.*\n/m, '');
+        const flaggedOnly = readFileSync(file, 'utf8').replace(/^- \[ \] needs-url.*\n/m, '');
+        for (const [section, text] of [['Pending', pendingOnly], ['Flagged', flaggedOnly]]) {
+          writeFileSync(file, text);
+          const said = [];
+          await autoResolve({ dataDir: r.dataDir, portalsFile: join(r.root, 'portals.yml'), fetch: boardFetch(body), today: '2026-12-14', say: (l) => said.push(l) });
+          const [row] = pendingOf(file);
+          assert.equal(row?.url, LEVER_JOB, said.join('\n'));
+          assert.equal(row.location, 'New York, NY');
+          assert.equal(marked(row), want, `${name}, ${section}, ${/name/.test(portals) ? 'a tracked board' : 'a guessed board'}`);
+        }
+      } finally {
+        r.cleanup();
+      }
+    }
+  }
+});
+
+test('the fast lane and the alert reader mark a row from the posting they looked up', async () => {
+  for (const [name, body, want] of FOUND) {
+    const r = planRoot();
+    try {
+      const file = join(r.dataDir, 'pipeline.md');
+      writeFileSync(join(r.root, 'portals.yml'), 'tracked_companies: []\n');
+      writeFileSync(file, pipe(`- [ ] https://www.linkedin.com/jobs/view/4801 | Example Robotics | ${TITLE} | New York, NY | note: src=fresh-linkedin; imported=2026-12-14; posted_at=2026-12-14T12:00:00Z`));
+      const config = { fast_lane: { enabled: true }, outreach: { linkedin_risk_ack: '2026-12-01' } };
+      const lane = await fastLaneResolve({ paths: { ...r.paths, portalsFile: join(r.root, 'portals.yml') }, config, today: '2026-12-14', now: new Date('2026-12-14T15:00:00Z'), deps: { fetch: boardFetch(body) } });
+      assert.equal(lane.resolved, 1, lane.lines.join('\n'));
+      assert.equal(marked(pendingOf(file)[0]), want, `fast lane, ${name}`);
+      writeFileSync(join(r.root, 'config', 'student.yml'), 'timezone: America/Chicago\nonboarding:\n  complete: true\n');
+      const mail = join(r.root, 'mail.json');
+      writeFileSync(mail, JSON.stringify([{ id: 'm1', from: 'jobalerts-noreply@linkedin.com', subject: 'New jobs for you', snippet: '', date: '2026-12-14T12:00:00Z', jobs: [{ title: TITLE, company: 'Example Robotics', location: 'New York, NY', job_id: '4001', site: 'linkedin' }] }]));
+      const find = (row) => findAtEmployer(row, { fetch: boardFetch(body), sleep: async () => {} });
+      await runInbox(['--backend', 'connector', '--input', mail, '--root', r.root, '--data-dir', r.dataDir, '--today', '2026-12-14', '--resolve'], { out: () => {}, now: () => Date.parse('2026-12-14T15:00:00Z'), findAtEmployer: find });
+      const staged = parseRow(readFileSync(join(r.dataDir, 'pipeline.staging.md'), 'utf8').trim());
+      assert.equal(staged.url, LEVER_JOB);
+      assert.equal(marked(staged), want, `alert reader, ${name}`);
+    } finally {
+      r.cleanup();
+    }
+  }
+});
+
+test('a list row resolved to a posting with further places is marked at the next merge', async () => {
+  for (const [name, body, want] of FOUND) {
+    const [found] = await resolveAggregator([{ company: 'Example Robotics', title: TITLE, location: 'New York, NY', url: 'https://simplify.jobs/p/7', source: 'example-list' }], { fetch: boardFetch(body), sleep: async () => {}, today: '2026-12-14', dryRun: true });
+    assert.equal(found.url, LEVER_JOB, name);
+    const { listNotes } = await import('../../plugins/github-lists/_io.mjs');
+    assert.equal(typeof listNotes, 'function', 'the list plugin writes the posting places into its row notes');
+    const r = planRoot();
+    try {
+      const file = join(r.dataDir, 'pipeline.md');
+      writeFileSync(file, pipe(`- [ ] ${LEVER_JOB} | Examplerobotics | ${TITLE} | New York, NY`));
+      writeFileSync(join(r.dataDir, 'student-rows.tsv'), serializeTsv([...SIDECAR_HEADER], [{ url_key: urlKey(LEVER_JOB), url: LEVER_JOB, src: 'github:example-list', imported: '2026-12-14', extid: '', notes: listNotes(found) }]));
+      await mergePost({ dataDir: r.dataDir, today: '2026-12-14' });
+      const [row] = pendingOf(file);
+      assert.equal(row.company, 'Example Robotics', name);
+      assert.equal(marked(row), want, name);
+    } finally {
+      r.cleanup();
+    }
+  }
+});
+
+test('a dropped duplicate whose own cell names more places marks the row that stays', async () => {
+  const row = (url, location, note) => `- [ ] ${url} | Example Robotics | ${TITLE} | ${location} | note: ${note}`;
+  const ashbyUrl = 'https://jobs.ashbyhq.com/example/7';
+  for (const [name, kept, dropped, want] of [
+    ['the same link', 'New York, NY', row(ashbyUrl, 'New York, NY \u00b7 London, UK', 'src=ats-sweep'), true],
+    ['another board', 'New York, NY', row(LEVER_JOB, 'New York, NY \u00b7 London, UK', 'src=ats-sweep'), true],
+    ['one city of a longer list', 'New York, NY', row(ashbyUrl, 'New York, NY', 'src=ats-sweep; check=location'), true],
+    ['two US places', 'New York, NY', row(ashbyUrl, 'New York, NY \u00b7 Austin, TX', 'src=ats-sweep'), false],
+    ['no place named', 'New York, NY', row(ashbyUrl, 'unknown', 'src=ats-sweep'), false],
+    ['a kept row that is asked anyway', 'London, UK', row(ashbyUrl, 'New York, NY \u00b7 London, UK', 'src=ats-sweep'), false],
+  ]) {
+    const r = planRoot();
+    try {
+      const file = join(r.dataDir, 'pipeline.md');
+      writeFileSync(file, pipe(row(ashbyUrl, kept, 'src=ats-sweep')));
+      writeFileSync(join(r.dataDir, 'pipeline.staging.md'), `${dropped}\n`);
+      await mergePost({ dataDir: r.dataDir, today: '2026-12-14' });
+      const rows = pendingOf(file);
+      assert.deepEqual(rows.map((x) => [x.url, x.location, marked(x)]), [[ashbyUrl, kept, want]], name);
+    } finally {
+      r.cleanup();
+    }
+  }
+});
+
+test('a list row the merge drops from Pending, and a duplicate triage fails, mark the row that stays', async () => {
+  const ashbyUrl = 'https://jobs.ashbyhq.com/example/7';
+  const r = planRoot();
+  try {
+    const file = join(r.dataDir, 'pipeline.md');
+    const listed = `- [ ] ${LEVER_JOB} | Example Robotics | ${TITLE} | New York, NY \u00b7 London, UK`;
+    const own = `- [ ] ${ashbyUrl} | Example Robotics | ${TITLE} | New York, NY | note: src=ats-sweep`;
+    writeFileSync(join(r.dataDir, 'student-rows.tsv'), serializeTsv([...SIDECAR_HEADER], [{ url_key: urlKey(LEVER_JOB), url: LEVER_JOB, src: 'github:example-list', imported: '2026-12-14', extid: '', notes: '' }]));
+    for (const lines of [[listed, own], [own, listed]]) {
+      writeFileSync(file, pipe(...lines));
+      await mergePost({ dataDir: r.dataDir, today: '2026-12-14' });
+      assert.deepEqual(pendingOf(file).map((x) => [x.url, marked(x)]), [[ashbyUrl, true]]);
+    }
+    for (const reason of [`duplicate of ${ashbyUrl} (same posting)`, `rule duplicate: same company and title as ${ashbyUrl} on another board`]) {
+      writeFileSync(file, pipe(own, listed));
+      await applyTriageFile({ pipelineFile: file, verdicts: parseResults(`TRIAGE: FAIL | ${LEVER_JOB} | 0.0/5 | ${reason}`), today: '2026-12-14' });
+      assert.deepEqual(pendingOf(file).map((x) => [x.url, marked(x)]), [[ashbyUrl, true]], reason);
+    }
+  } finally {
+    r.cleanup();
+  }
+});
+
+test('the hourly scan marks a Pending or Flagged row whose posting it reads with further places', async () => {
+  const row = (url, note = 'src=linkedin-alert; triage=4.2') => `${url} | Example Robotics | ${TITLE} | New York, NY | note: ${note}`;
+  const jobs = (...allLocations) => parseBoard('lever', leverBody('New York, NY', ['New York, NY', ...allLocations]), 'Example Robotics', WD);
+  for (const [name, read, seen, want] of [
+    ['London second', jobs('London'), false, true],
+    ['London second, read on an earlier scan', jobs('London'), true, true],
+    ['two US places', jobs('Austin, TX'), false, false],
+    ['a job card with no place', [{ url: LEVER_JOB, company: 'Example Robotics', title: TITLE }], false, false],
+  ]) {
+    for (const section of ['Pending', 'Flagged']) {
+      const r = planRoot();
+      try {
+        writeFileSync(join(r.root, 'config', 'student.yml'), 'timezone: America/Chicago\nonboarding:\n  complete: true\n');
+        const file = join(r.dataDir, 'pipeline.md');
+        writeFileSync(file, `# Pipeline\n\n## Pending\n\n${section === 'Pending' ? `- [ ] ${row(LEVER_JOB)}` : ''}\n\n## Flagged\n\n${section === 'Flagged' ? `- ${row(LEVER_JOB, 'src=linkedin-alert; flag=browser-jd')}` : ''}\n\n## Processed\n`);
+        const seenRows = seen ? [{ url_key: urlKey(LEVER_JOB), title_key: 'x', first_seen: '2026-12-13', board: 'lever:examplerobotics' }] : null;
+        await ingestJobs({ paths: r.paths, config: {}, today: '2026-12-14', jobs: read, ...(seenRows ? { seenRows } : {}) });
+        const rows = sectionRows(parsePipeline(readFileSync(file, 'utf8')), section).map((x) => x.row);
+        assert.deepEqual(rows.map((x) => [x.url, marked(x)]), [[LEVER_JOB, want]], `${name}, ${section}`);
+        // A posting the title or location filter kept out of the queue still says where it is.
+        if (!want || section === 'Flagged') continue;
+        writeFileSync(file, pipe(`- [ ] ${row(LEVER_JOB)}`));
+        await ingestJobs({ paths: r.paths, config: {}, today: '2026-12-14', jobs: [], read });
+        assert.equal(marked(pendingOf(file)[0]), true, `${name}, filtered out`);
+      } finally {
+        r.cleanup();
+      }
+    }
+  }
+});
+
+test('a posting location the pack cannot read is not called a place abroad', async () => {
+  const s = sessionRoot({ plan: (dir) => ({ ...PLAN(dir), location: 'Fontana, CA', fields: [radio(COUNTRY[1])] }) });
+  try {
+    await s.run(['leftovers', '--batch-id', BATCH]);
+    const said = s.lines.join('\n');
+    assert.match(said, /the pack cannot tell from its location that it is in the US only/);
+    assert.doesNotMatch(said, /not US only here/);
+  } finally {
+    s.cleanup();
+  }
+});
+
+test('a perk beside the place in an alert line is not a second place', async () => {
+  for (const perk of ['Paid', 'Unpaid', 'Paid internship', 'Benefits']) {
+    const body = `Software Engineering Intern\nExample Robotics\nInternship \u00b7 Seattle, WA \u00b7 ${perk}`;
+    const { row } = await stagedAlert('no-reply@joinhandshake.com', body);
+    assert.equal(row.location, 'Seattle, WA', perk);
+    assert.equal(marked(row), false, perk);
   }
 });

@@ -38,6 +38,7 @@ import { join } from 'node:path';
 import { UsageError, parseArgs, runCli, isMain } from '../lib/args.mjs';
 import { createClock } from '../lib/clock.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
+import { lookupMark } from '../lib/ats-boards.mjs';
 import { usOnlyLocation } from '../lib/jd-rules.mjs';
 import { HANDSHAKE_SEARCH_URL, handshakeIdsIn, resolveMessageLinks } from '../lib/handshake-links.mjs';
 import { classifyMail, compact, squash } from '../lib/mail-classify.mjs';
@@ -292,12 +293,13 @@ async function applyReply({ m, c }, env) {
   }
 }
 
-// One lookup per company, title and place per run; a miss, the lookup cap or the deadline all answer null. The place is
+// One lookup per company, title and place per run, answered as { url, places? } (lib/ats-boards.mjs lookupMark); a miss, the
+// lookup cap or the deadline all answer a null url. The place is
 // in the key because the answer depends on it (a guessed board's posting must fit the job's city): one alert often lists
 // one title in several cities, and a key without the place gave the second city the first city's posting (merge-post then
 // dropped it as a duplicate url) or the first city's decline.
 function createLookup({ flags, deps, limits }) {
-  if (!flags.resolve) return () => null;
+  if (!flags.resolve) return () => ({ url: null });
   const find = deps.findAtEmployer ?? findAtEmployer;
   const fetch = politeFetch({ ...(deps.fetch ? { fetch: deps.fetch } : {}), ...(deps.sleep ? { sleep: deps.sleep } : {}), gapMs: limits.request_gap_ms });
   const deadline = (deps.now?.() ?? Date.now()) + RESOLVE_DEADLINE_MS;
@@ -306,7 +308,8 @@ function createLookup({ flags, deps, limits }) {
     const key = `${compact(job.company)}|${compact(job.title)}|${compact(job.location)}`;
     if (!answers.has(key)) {
       const lookable = answers.size < RESOLVE_LOOKUPS && (deps.now?.() ?? Date.now()) < deadline;
-      answers.set(key, lookable ? ((await find({ company: job.company, title: job.title, location: job.location }, { fetch, ...(deps.sleep ? { sleep: deps.sleep } : {}), deadline })).url ?? null) : null);
+      const hit = lookable ? await find({ company: job.company, title: job.title, location: job.location }, { fetch, ...(deps.sleep ? { sleep: deps.sleep } : {}), deadline }) : {};
+      answers.set(key, hit.url ? { url: hit.url, ...lookupMark(hit, job.location) } : { url: null });
     }
     return answers.get(key);
   };
@@ -348,8 +351,9 @@ async function stageAlert(c, env) {
       out.counts.checkUrl += 1;
       continue;
     }
-    const employerUrl = c.jobs ? await env.lookup(job) : null;
-    out.stagingRows.push(`${cells(employerUrl ?? 'needs-url')} note: ${[`src=${c.label}`, ...extid, ...partial, imported].join('; ')}`);
+    const { url: employerUrl, places } = c.jobs ? await env.lookup(job) : { url: null };
+    const mark = places && !partial.length ? [`places=${places}`] : partial;
+    out.stagingRows.push(`${cells(employerUrl ?? 'needs-url')} note: ${[`src=${c.label}`, ...extid, ...mark, imported].join('; ')}`);
     out.counts[employerUrl ? 'employer' : 'needUrl'] += 1;
   }
 }

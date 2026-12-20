@@ -29,7 +29,7 @@ import * as yaml from 'js-yaml';
 import { UsageError, isMain, parseArgs, runCli } from '../lib/args.mjs';
 import { atsTextProblems, htmlSections } from '../lib/ats-text.mjs';
 import { COVER_TEXT_KEY, EDUCATION_KEY, EMPTY_READ_TRIES, FIELDS_DIR, IDENTITY_KEYS, PROFILE_FIELD_KEYS, SALARY_KEY, SEASON_KEY, SENSITIVE_KEY, SPONSORSHIP_KEY, asksPostingCountry, atsOf, completedEducation, exactOption, formGaveUp, githubLink, isPostingCountryEntry, isPostingCountryQuestion, learnedQuestion, legalExtras, legalQuestion, legalYesNo, mapField, mapForm, pickEducation, pickLegal, pickSeason, readFormDoc, sameLegalQuestion, savedPostingAnswer, usKeyOf } from '../lib/ats-fields.mjs';
-import { isLinkPlace } from '../lib/ats-boards.mjs';
+import { answerLocation } from '../lib/ats-boards.mjs';
 import { usOnlyLocation } from '../lib/jd-rules.mjs';
 import { loadOrSync } from '../lib/bank-store.mjs';
 import { listBatches, readBatch, writeBatches, updateBatch } from '../lib/batch-file.mjs';
@@ -200,7 +200,7 @@ export function isSpokenLanguage(field, answers) {
 // A sensitive field (SSN, card, bank) gets no value and is listed in blocked: the student fills it, it is never asked
 // as an unknown question, so its answer never reaches the answer bank. A protected question with no EEO key (Citizenship
 // Status) fills only from an exact saved answer (lib/shared/protected-answer.mjs), never from a rule or a reworded match.
-// ctx.postingLocation is the posting's location (plan.location): a work authorization or sponsorship question about the
+// ctx.postingLocation is the posting's location (lib/ats-boards.mjs answerLocation): a work authorization or sponsorship question about the
 // posting's country (lib/ats-fields.mjs asksPostingCountry) takes the saved US answer, or an answer saved for a US-only
 // posting, only when that location names US places alone; anywhere else, or with no location, it is asked.
 // ctx.rules, ctx.referral ({ name } or null) and ctx.cvNamesCompany feed the rules; ctx.handling (readHandling) the
@@ -878,12 +878,13 @@ async function noteJd(dataDir, url, token) {
 /**
  * easyApplyPlan(row, { base, item }) -> the fill plan of an Easy Apply filler pick: via easy-apply, lane fast24, kind
  * easy-apply, the LinkedIn posting as the tab, the track's base resume (refresh-resumes.mjs ensureFresh) and no fields
- * yet (the session reads the form). Without a usable base resume the item is kept out of the batch.
+ * yet (the session reads the form). Without a usable base resume the item is kept out of the batch. location is the card's
+ * own, which the Easy Apply check reads for the location rule; places says it is not the whole list (answerLocation).
  */
 export function easyApplyPlan(row, { base, item }) {
   const role = row.role ?? row.title;
   const plan = {
-    batchId: null, item, url: row.url, link: row.url, tab: { url: row.url }, company: row.company, role, location: row.location, score: fitScore(row), ...(row.triage !== undefined ? { rank: row.score } : {}), track: row.track,
+    batchId: null, item, url: row.url, link: row.url, tab: { url: row.url }, company: row.company, role, location: row.location, ...(row.places === 'partial' || row.check === 'location' ? { places: 'partial' } : {}), score: fitScore(row), ...(row.triage !== undefined ? { rank: row.score } : {}), track: row.track,
     via: 'easy-apply', lane: 'fast24', kind: 'easy-apply',
     fields: [], unknown: [], blocked: [], uploads: [], consents: [],
     notes: ['Easy Apply: read the posting with easy-apply-gate.mjs check before filling; you click Submit application'],
@@ -1160,7 +1161,7 @@ export async function answerContext({ paths, plan }) {
   const cv = existsSync(cvFile) ? readFileSync(cvFile, 'utf8') : '';
   const answers = readProfileAnswers(paths.root) ?? {};
   const rules = { rules: readRules(answers), handling: readHandling(answers), referral: referralFor(paths.dataDir, plan.company, config), cvNamesCompany: namesCompany(cv, plan.company), company: plan.company ?? '' };
-  const ctx = { answers, candidate: profile.candidate ?? {}, location: profile.location ?? null, comp: { ...(profile.compensation ?? {}), ...(config.compensation ?? {}) }, intern: internOf(plan.track, plan.role), posted: postedRange(loadJd(paths.dataDir, plan.url)), postingLocation: plan.location, ...rules };
+  const ctx = { answers, candidate: profile.candidate ?? {}, location: profile.location ?? null, comp: { ...(profile.compensation ?? {}), ...(config.compensation ?? {}) }, intern: internOf(plan.track, plan.role), posted: postedRange(loadJd(paths.dataDir, plan.url)), postingLocation: answerLocation(plan), ...rules };
   return { config, learnedOn: isOn('T3', { overrides: readOverrides(paths.root) }), ctx };
 }
 
@@ -1180,10 +1181,6 @@ export async function planFieldsFromRead({ paths, plan, read }) {
   return { fields: resolved.fields, unknown: resolved.unknown, blocked: resolved.blocked, notes: resolved.notes, uploads };
 }
 
-// The location of a ranked row when its cell holds the whole of it, else '': a row marked check=location or places=partial
-// (scripts/rank-queue.mjs), or a Workday row with the city of its link, names one place of a list it does not give.
-const knownLocation = (row) => (row.check === 'location' || row.places === 'partial' || isLinkPlace(row) ? '' : row.location ?? '');
-
 export async function planRow(row, ctx) {
   const { root, dataDir, today, answers, candidate, cv } = ctx;
   const agent = ctx.config?.agent ?? 'claude';
@@ -1202,7 +1199,7 @@ export async function planRow(row, ctx) {
   // the form route, never the posting link alone.
   const tab = { url: formUrlOf(ctx.form?.url ?? row.url) };
   const rules = { rules: readRules(answers), handling: readHandling(answers), referral: referralFor(dataDir, row.company, ctx.config), cvNamesCompany: namesCompany(cv, row.company), company: row.company ?? '' };
-  const postingLocation = knownLocation(row);
+  const postingLocation = answerLocation(row);
   const resolved = resolveFields({ url: row.url, fields: form.fields }, { answers, candidate, location: ctx.location ?? null, comp: ctx.comp ?? {}, intern: internOf(row.track, role), posted: postedRange(cleaned), postingLocation, ...rules });
   const { blocked } = resolved;
   let { fields, unknown } = resolved;
@@ -1733,7 +1730,7 @@ export function againTarget(dataDir, file) {
     const state = itemState(dataDir, batch, id, k + 1);
     if (state) throw new UsageError(`--again: item ${k + 1} of ${id} is ${state}, so it is not prepared again; a new package now would not be the one ${state === 'already submitted' ? 'that was sent' : 'the batch shows'}`);
     const old = it.plan && existsSync(it.plan) ? JSON.parse(readFileSync(it.plan, 'utf8')) : {};
-    return { batchId: id, item: k + 1, row: { url, company: it.company, role: it.role, title: it.role, score: old.score ?? it.score, ...(typeof old.location === 'string' ? { location: old.location } : {}) } };
+    return { batchId: id, item: k + 1, row: { url, company: it.company, role: it.role, title: it.role, score: old.score ?? it.score, ...(typeof old.location === 'string' ? { location: old.location } : {}), ...(old.places === 'partial' ? { places: 'partial' } : {}) } };
   }
   throw new UsageError(`--again: no apply batch item links ${url}`);
 }

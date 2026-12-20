@@ -113,7 +113,8 @@ test('identity: an answer saved for that exact question wins over the profile', 
 });
 
 test('identity: a GitHub field takes a link; a username becomes one and anything else is asked', () => {
-  const cases = { 'jordan-testwell': GITHUB, [GITHUB]: GITHUB, 'github.com/jordan-testwell': GITHUB, 'www.github.com/jordan-testwell': 'https://www.github.com/jordan-testwell', 'https://gitlab.com/jordan-testwell': null, 'https://github.com/': null, '-bad-': null, 'not a username': null };
+  const cases = { 'jordan-testwell': GITHUB, [GITHUB]: GITHUB, 'github.com/jordan-testwell': GITHUB, 'www.github.com/jordan-testwell': 'https://www.github.com/jordan-testwell', 'https://gitlab.com/jordan-testwell': null, 'https://github.com/': null, '-bad-': null, 'not a username': null,
+    none: null, None: null, no: null, NA: null, 'n-a': null, nil: null, null: null, unknown: null, 'github.com/none': null, 'https://github.com/N-A/': null, nonesuch: 'https://github.com/nonesuch' };
   for (const [saved, want] of Object.entries(cases)) {
     const res = solve({ label: 'GitHub URL' }, { candidate: { github: saved } });
     assert.equal(res.fields[0].value ?? null, want, saved);

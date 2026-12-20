@@ -11,6 +11,7 @@
 // Usage: apply-triage.mjs <results.txt> [--data-dir D] [--dry-run]    prints JSON counts
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { hidesPlaces } from '../lib/ats-boards.mjs';
 import { UsageError, parseArgs, runCli, isMain } from '../lib/args.mjs';
 import { LockTimeoutError, withLock } from '../lib/dir-lock.mjs';
 import { appendLines, ensureSections, formatRow, getSection, parsePipeline, parseRow, sectionRows, serializePipeline } from '../lib/pipeline-md.mjs';
@@ -18,6 +19,7 @@ import { createClock } from '../lib/clock.mjs';
 import { resolvePaths } from '../lib/paths.mjs';
 import { VERDICT_RE } from '../lib/triage-verdict.mjs';
 import { writeAtomic } from '../lib/tsv.mjs';
+import { urlKey } from '../lib/url-key.mjs';
 
 const clean = (s) => s.replace(/[|;\n]/g, ',').trim();
 // The trailing ' missing: a / b / c' segment daily triage appends (the top 3 requirements the bullet bank does not back).
@@ -126,10 +128,28 @@ export function ambiguousKeys(doc, verdicts) {
   return new Map([...byKey].filter(([, rows]) => rows.length > 1));
 }
 
+// A row failed as the duplicate of another one ("duplicate of <url> (same posting)", "rule duplicate: same company and title
+// as <url> on another board") may name places the row that stays leaves out: that row is marked places=partial.
+const DUPLICATE_OF = /^(?:title pre-filter:\s*)?(?:rule\s+)?duplicate\b.*?(https?:\/\/\S+)/i;
+function keepPlaces(doc, verdicts) {
+  const open = ['Pending', 'Flagged'].flatMap((name) => sectionRows(doc, name).map(({ index, row }) => ({ name, index, row })));
+  for (const { row } of open) {
+    const v = verdicts.get(row.url);
+    const twin = v?.verdict === 'FAIL' ? DUPLICATE_OF.exec(v.reason)?.[1] : null;
+    if (!twin) continue;
+    for (const kept of open) {
+      if (kept.row === row || urlKey(kept.row.url) !== urlKey(twin) || kept.row.notes.has('places') || !hidesPlaces(row, kept.row.location)) continue;
+      kept.row.notes.set('places', 'partial');
+      getSection(doc, kept.name).lines[kept.index] = formatRow(kept.row);
+    }
+  }
+}
+
 // Mutates doc; returns counts. A row only moves once, and notes keep their order so diffs stay small. today stamps the
 // flagged= note of rows moved to Flagged; say receives one line per refused key.
 export function applyVerdicts(doc, verdicts, { today = createClock().today(), say = () => {} } = {}) {
   ensureSections(doc);
+  keepPlaces(doc, verdicts);
   const counts = { PASS: 0, MARGINAL: 0, FAIL: 0, SKIP: 0, EXPIRED: 0, BROWSER: 0, notFound: 0, refused: 0 };
   const ambiguous = ambiguousKeys(doc, verdicts);
   for (const [key, rows] of ambiguous) {
