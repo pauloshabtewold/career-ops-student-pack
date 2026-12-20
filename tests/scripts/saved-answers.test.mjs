@@ -298,6 +298,7 @@ test('a learned question key is read as the legal question it asks, from confirm
   assert.deepEqual(learned(NEED, SPONSOR, 'No, but will need H-1B later'), ask);
   for (const label of TURNED) assert.deepEqual(learned(label, AUTH, 'Yes'), ask, label);
   assert.deepEqual(learned('Is your US work status unrestricted?', AUTH, 'Yes'), ask, 'a label the code does not know');
+  assert.deepEqual(learned('Will you maintain US employment authorization?', 'Do you require sponsorship?', 'No'), ask, 'a label with no known question takes only its own saved answer');
   const key = `questions.${usQuestion}`;
   const field = { label: RIGHT, key, type: 'select', options: YES_NO };
   const profile = ['questions:', `  "${usQuestion}": "${P1}"`];
