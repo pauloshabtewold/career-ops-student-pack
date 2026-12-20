@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { authorizationMeaning, authorizationYesNo } from '../../lib/ats-fields.mjs';
+import { authorizationMeaning, authorizationYesNo, knownLabelKey } from '../../lib/ats-fields.mjs';
 import { requiredYears } from '../../lib/jd-rules.mjs';
 import { PAGE_READ_FORM_SCRIPT } from '../../lib/shared/page-read-form.mjs';
 import { checkSessionAnswer } from '../../lib/shared/session-answer.mjs';
@@ -25,7 +25,7 @@ const SPONSOR = 'Will you now or in the future require sponsorship for employmen
 const SOURCE = 'saved:work_authorization';
 const PICK_CHECK = 'CHECK: typed, no pick seen; confirm the option is chosen on the page';
 
-const grounded = (saved, field, value, lookup = { means: authorizationYesNo, authorization: authorizationMeaning }) => checkSessionAnswer({ field, value, source: SOURCE, lookup: { saved: (k) => (k === 'work_authorization' ? saved : null), ...lookup } }).ok;
+const grounded = (saved, field, value, lookup = { means: authorizationYesNo, authorization: authorizationMeaning, knownKey: knownLabelKey }) => checkSessionAnswer({ field, value, source: SOURCE, lookup: { saved: (k) => (k === 'work_authorization' ? saved : null), ...lookup } }).ok;
 const yesNo = (label, key) => ({ label, type: 'radio', options: ['Yes', 'No'], ...(key ? { key } : {}) });
 
 test('saved work authorization: never an answer to a sponsorship question, whatever its wording', () => {
@@ -39,7 +39,7 @@ test('saved work authorization: never an answer to a sponsorship question, whate
   }
 });
 
-test('saved work authorization: a worded one is read by the allow-list for its own key, else by its exact text, never by its first word', () => {
+test('saved work authorization: a worded one is read by the allow-list for its own key or known wording, never by its first word', () => {
   const keyed = yesNo(AUTH, 'work_authorization');
   for (const saved of ['No sponsorship needed', 'No, but I am authorized', 'Yes, with sponsorship']) {
     for (const field of [keyed, yesNo(AUTH), { label: AUTH, type: 'combobox' }]) for (const value of ['Yes', 'No']) assert.equal(grounded(saved, field, value), false, `${saved} | ${field.key ?? 'no key'} ${field.type} | ${value}`);
@@ -48,9 +48,11 @@ test('saved work authorization: a worded one is read by the allow-list for its o
   assert.equal(grounded('US citizen', keyed, 'Yes'), true);
   assert.equal(grounded('US citizen', keyed, 'No'), false);
   assert.equal(grounded('Not authorized to work in the US', keyed, 'No'), true);
-  assert.equal(grounded('US citizen', yesNo(AUTH), 'Yes'), false, 'no key: exact text only');
+  assert.equal(grounded('US citizen', yesNo(AUTH), 'Yes'), true, 'a known wording counts as the key');
+  assert.equal(grounded('US citizen', yesNo(AUTH), 'Yes', { means: authorizationYesNo }), false, 'a caller that knows no wording: nothing grounds without a key');
   assert.equal(grounded('US citizen', { ...keyed, options: ['US citizen', 'Other'] }, 'US citizen'), true);
-  for (const field of [keyed, yesNo(AUTH), yesNo('Are you authorized to work in the US without sponsorship?'), yesNo(AUTH, `questions.${AUTH}`)]) {
+  assert.equal(grounded('Yes', yesNo('Are you authorized to work in the US without sponsorship?'), 'Yes'), false, 'a wording that asks more than the plain question');
+  for (const field of [keyed, yesNo(AUTH), yesNo(AUTH, `questions.${AUTH}`)]) {
     assert.equal(grounded('Yes', field, 'Yes'), true, `a plain Yes | ${field.label} ${field.key ?? ''}`);
     assert.equal(grounded('Yes', field, 'No'), false);
   }

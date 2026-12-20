@@ -14,6 +14,7 @@ const lookup = {
   cvText: 'B.S. Computer Science, Ohio State University, 2026. Python, SQL.',
   ruleValue: (field) => (/relatives/i.test(field.label) ? 'No' : null),
   sensitive: (field) => /ssn|social security/i.test(field.label),
+  knownKey: (label) => (/^are you authorized to work in the us\?$/i.test(label) ? 'work_authorization' : null),
 };
 const check = (field, value, source, extra = {}) => checkSessionAnswer({ field, value, source, lookup, ...extra });
 

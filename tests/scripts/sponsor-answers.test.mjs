@@ -1,0 +1,195 @@
+// A saved Yes or No answers only its own question: a work authorization, sponsorship or citizenship question takes the
+// saved answer of that same question, in the shared check and through session-fill answer, whatever the saved key is
+// called and however the question is worded. Run:  node --test tests/scripts/sponsor-answers.test.mjs
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import * as ats from '../../lib/ats-fields.mjs';
+import { canonicalQuestionKey } from '../../lib/shared/form-answers.mjs';
+import { checkSessionAnswer } from '../../lib/shared/session-answer.mjs';
+import { BATCH, PLAN, sessionRoot } from '../helpers/session-fill-fixture.mjs';
+
+const AUTH = 'Are you legally authorized to work in the United States?';
+const SPONSOR = 'Will you now or in the future require sponsorship for employment visa status?';
+const opposite = { Yes: 'No', No: 'Yes' };
+
+// One application_answers map; every named answer holds the same text, so an accepted one is accepted for its name alone.
+const profileOf = (authorization, sponsorship, named = authorization) => `candidate:
+  full_name: "Jordan Testwell"
+  phone: "555-0100"
+  last_name: "No"
+needs_h1b: "${named}"
+opt_cpt: "${named}"
+ead: "${named}"
+visa:
+  status: "${named}"
+location:
+  visa_status: "${named}"
+application_answers:
+  work_authorization: "${authorization}"
+  requires_sponsorship: "${sponsorship}"
+  sponsorship: "${sponsorship}"
+  needs_h1b: "${named}"
+  opt_cpt: "${named}"
+  ead: "${named}"
+  tn_status: "${named}"
+  lawful_status: "${named}"
+  visa:
+    status: "${named}"
+  us_citizen: "${named}"
+  willing_to_relocate: "${named}"
+  clearance_eligible: "${named}"
+  remote_ok: "${named}"
+  drivers_license: "${named}"
+  highest_degree_completed: "No degree yet"
+  notice_period: "None"
+  questions:
+    "can you be employed in the us": "${named}"
+    "do you hold an ead": "${named}"
+    "are you authorized to work in the us": "${authorization}"
+    "are you authorized to work in canada": "${named}"
+    "are you willing to relocate": "${named}"
+    "do you have a forklift license": "${named}"
+    "what is your favorite programming language": "Python"
+`;
+const NAMED = ['needs_h1b', 'opt_cpt', 'ead', 'visa.status'].flatMap((key) => [`saved:${key}`, `profile:${key}`]);
+const OWN = ['saved:work_authorization', 'saved:requires_sponsorship', 'profile:application_answers.work_authorization', 'profile:application_answers.requires_sponsorship'];
+const OTHER = ['saved:sponsorship', 'saved:us_citizen', 'saved:tn_status', 'saved:lawful_status', 'saved:willing_to_relocate', 'profile:location.visa_status', 'saved:questions.do you hold an ead', 'saved:questions.are you authorized to work in the us', 'saved:questions.are you willing to relocate'];
+const KINDS = [['radio', ['Yes', 'No']], ['combobox', undefined], ['text', undefined]];
+
+// Runs answer on a fresh synthetic root (the command finds a field by selector and keeps its first label).
+async function answer({ label, key, kind, options, value, source, profile }) {
+  const plan = (dir) => {
+    const p = PLAN(dir);
+    return { ...p, fields: [...p.fields, { selector: '#asked', label, type: kind, required: true, ...(key ? { key } : {}), ...(options ? { options } : {}) }] };
+  };
+  const s = sessionRoot({ plan, profile });
+  try {
+    const code = await s.run(['answer', '--batch-id', BATCH, '--item', '1', '--field', '#asked', '--value', value, '--source', source]);
+    return { code, said: s.lines.join(' | '), field: s.read().fields.find((f) => f.selector === '#asked') };
+  } finally {
+    s.cleanup();
+  }
+}
+
+async function refusedEverywhere(label, sources, { key, named } = {}) {
+  for (const [authorization, sponsorship] of [['Yes', 'No'], ['No', 'Yes']]) {
+    const profile = profileOf(authorization, sponsorship, named ?? authorization);
+    for (const source of sources) for (const [kind, options] of KINDS) for (const value of ['Yes', 'No']) {
+      const r = await answer({ label, key, kind, options, value, source, profile });
+      const at = `${label} | ${source} | ${kind} ${value} | saved authorization ${authorization}`;
+      assert.equal(r.code, 3, `${at}: ${r.said}`);
+      assert.equal(r.field.value, undefined, at);
+      assert.match(r.said, /ask the student/, at);
+      assert.doesNotMatch(r.said.replaceAll(source, ''), /\b(saved|profile):|use the saved answer/, `${at}: the refusal points to another saved answer`);
+    }
+  }
+}
+
+// Wordings the command does not recognize as one of the two questions, then wordings it does.
+for (const label of ['Can you be employed in the US?', 'Will you require sponsership?', 'Will you need a TN?', 'Legal Status', 'Do you have permission to work here?', 'Do you need a visa to work in the US?', 'Will you require an H-1B visa?', AUTH, SPONSOR]) {
+  test(`answer: ${JSON.stringify(label)} takes no Yes or No from a visa answer saved under a name of the student's own`, () => refusedEverywhere(label, NAMED));
+}
+
+for (const label of ['Can you be employed in the US?', 'Will you require sponsership?', 'Can you work in Brazil?', 'Are you able to work in the US without restrictions?', 'Will you need us to file a petition for you?']) {
+  test(`answer: ${JSON.stringify(label)} takes no other saved answer either`, () => refusedEverywhere(label, [...OWN, ...OTHER]));
+}
+
+test('answer: a field keyed to its question is held to that kind of answer, and a field keyed to something else takes none of them', async () => {
+  await refusedEverywhere('Can you be employed in the US?', ['saved:willing_to_relocate', 'saved:needs_h1b', 'saved:requires_sponsorship', 'saved:questions.do you hold an ead'], { key: 'work_authorization' });
+  await refusedEverywhere('Will you require sponsership?', ['saved:willing_to_relocate', 'saved:needs_h1b', 'saved:work_authorization', 'saved:us_citizen'], { key: 'requires_sponsorship' });
+  await refusedEverywhere(AUTH, ['saved:needs_h1b', 'saved:ead', 'saved:requires_sponsorship'], { key: 'relocation' });
+});
+
+test('answer: the plain US questions still take their own saved answer, both ways, keyed or not', async () => {
+  const cases = [
+    [AUTH, 'saved:work_authorization', 'authorization'], [AUTH, 'profile:application_answers.work_authorization', 'authorization'],
+    ['Do you have the right to work in the United States?', 'saved:work_authorization', 'authorization'],
+    ['Are you authorized to work in the US?', 'saved:questions.are you authorized to work in the us', 'authorization'],
+    [AUTH, 'saved:questions.are you authorized to work in the us', 'authorization'],
+    [SPONSOR, 'saved:requires_sponsorship', 'sponsorship'], ['Will you require visa sponsorship?', 'saved:requires_sponsorship', 'sponsorship'],
+    ['Do you need a visa to work in the US?', 'saved:requires_sponsorship', 'sponsorship'],
+  ];
+  for (const [authorization, sponsorship] of [['Yes', 'No'], ['No', 'Yes'], ['Yes', 'Yes']]) {
+    const profile = profileOf(authorization, sponsorship);
+    for (const [label, source, kind] of cases) for (const key of [undefined, kind === 'authorization' ? 'work_authorization' : 'requires_sponsorship']) for (const [type, options] of KINDS) {
+      const right = kind === 'authorization' ? authorization : sponsorship;
+      const yes = await answer({ label, key, kind: type, options, value: right, source, profile });
+      assert.equal(yes.code, 0, `${label} | ${source} | ${type} | key ${key}: ${yes.said}`);
+      assert.equal(yes.field.value, right);
+      assert.equal((await answer({ label, key, kind: type, options, value: opposite[right], source, profile })).code, 3, `${label} | ${source} | ${type}: the opposite answer`);
+    }
+  }
+});
+
+test('answer: worded saved answers on the plain US questions are read as before', async () => {
+  const run = (label, source, value, authorization, sponsorship) => answer({ label, kind: 'radio', options: ['Yes', 'No'], value, source, profile: profileOf(authorization, sponsorship, 'Yes') }).then((r) => r.code);
+  assert.equal(await run(AUTH, 'saved:work_authorization', 'Yes', 'US citizen', 'No'), 0);
+  assert.equal(await run(AUTH, 'saved:work_authorization', 'No', 'No sponsorship needed', 'No'), 3);
+  assert.equal(await run(SPONSOR, 'saved:requires_sponsorship', 'No', 'Yes', 'No sponsorship needed'), 0);
+  assert.equal(await run(SPONSOR, 'saved:requires_sponsorship', 'No', 'Yes', 'No, but I will need H-1B later'), 3);
+  assert.equal(await run(SPONSOR, 'saved:work_authorization', 'Yes', 'US citizen', 'No'), 3);
+});
+
+test('answer: an exact saved question, a citizenship answer on its own question and ordinary saved answers still ground', async () => {
+  const profile = profileOf('Yes', 'No', 'Yes');
+  const radio = ['radio', ['Yes', 'No']];
+  const text = ['text', undefined];
+  const cases = [
+    ['Can you be employed in the US?', radio, 'Yes', 'saved:questions.can you be employed in the us'],
+    ['Are you legally authorized to work in Canada?', radio, 'Yes', 'saved:questions.are you authorized to work in canada'],
+    ['Are you a U.S. citizen?', radio, 'Yes', 'saved:us_citizen'],
+    ['Are you willing to relocate?', radio, 'Yes', 'saved:willing_to_relocate'],
+    ['Would you be willing to relocate for this role?', radio, 'Yes', 'saved:willing_to_relocate'],
+    ['Would you be willing to relocate for this role?', radio, 'Yes', 'saved:questions.are you willing to relocate'],
+    ['Are you eligible to obtain a security clearance?', radio, 'Yes', 'saved:clearance_eligible'],
+    ['Are you open to remote work from anywhere in the United States?', radio, 'Yes', 'profile:application_answers.remote_ok'],
+    ["Do you have a driver's license?", radio, 'Yes', 'saved:drivers_license'],
+    ['Highest level of education completed', text, 'No degree yet', 'saved:highest_degree_completed'],
+    ['What is your notice period?', text, 'None', 'saved:notice_period'],
+    ['Last Name', text, 'No', 'profile:candidate.last_name'],
+    ['Your full name as it legally appears', text, 'Jordan Testwell', 'profile:candidate.full_name'],
+    ['Phone', text, '555-0100', 'profile:candidate.phone'],
+    ['Which programming language do you like best?', text, 'Python', 'saved:questions.what is your favorite programming language'],
+  ];
+  for (const [label, [kind, options], value, source] of cases) {
+    const r = await answer({ label, kind, options, value, source, profile });
+    assert.equal(r.code, 0, `${label} | ${source}: ${r.said}`);
+    assert.equal(r.field.value, value);
+  }
+});
+
+test('answer: a saved Yes or No grounds no other ordinary question', async () => {
+  const profile = profileOf('Yes', 'No', 'Yes');
+  for (const [label, source] of [
+    ['Is your drivers license suspended?', 'saved:drivers_license'],
+    ['Do you smoke?', 'saved:willing_to_relocate'],
+    ['Do you need relocation assistance or have an allergy?', 'saved:drivers_license'],
+    ['Has your forklift license expired?', 'saved:questions.do you have a forklift license'],
+  ]) for (const [kind, options] of KINDS) {
+    const r = await answer({ label, kind, options, value: 'Yes', source, profile });
+    assert.equal(r.code, 3, `${label} | ${source} | ${kind}: ${r.said}`);
+    assert.match(r.said, /another question; ask the student/);
+  }
+});
+
+test('answer: a match the student confirmed (a field keyed to a saved question) still takes that saved question', async () => {
+  const r = await answer({ label: 'Forklift ticket held?', key: 'questions.do you have a forklift license', kind: 'radio', options: ['Yes', 'No'], value: 'Yes', source: 'saved:questions.do you have a forklift license', profile: profileOf('Yes', 'No', 'Yes') });
+  assert.equal(r.code, 0, r.said);
+});
+
+test('shared check: the same rule with no caller in front of it, and a caller that passes no lookups is refused more, never less', () => {
+  const known = { knownKey: ats.knownLabelKey, canonicalKey: canonicalQuestionKey };
+  const ask = (label, key, source, saved, value, extra, kind = 'radio', options = ['Yes', 'No']) => checkSessionAnswer({ field: { label, type: kind, ...(options ? { options } : {}), ...(key ? { key } : {}) }, value, source, lookup: { saved: () => saved, profile: () => saved, ...extra } }).ok;
+  for (const extra of [known, {}]) for (const saved of ['Yes', 'No', true, false, 'Authorized to work in the US', 'No sponsorship needed']) for (const value of ['Yes', 'No']) for (const [kind, options] of [['radio', ['Yes', 'No']], ['combobox', null], ['text', null]]) {
+    for (const label of ['Will you require sponsorship for work authorization?', 'Do you need a visa to work in the US?', 'Will you require an H-1B visa?', 'Can you be employed in the US?', SPONSOR]) {
+      for (const source of ['saved:work_authorization', 'saved:needs_h1b', 'profile:visa.status', 'saved:general_answers.us_citizen']) assert.equal(ask(label, null, source, saved, value, extra, kind, options), false, `${label} | ${source} ${saved} -> ${value} (${kind})`);
+    }
+    for (const source of ['saved:requires_sponsorship', 'saved:sponsorship', 'saved:ead']) assert.equal(ask(AUTH, null, source, saved, value, extra, kind, options), false, `${AUTH} | ${source} ${saved} -> ${value} (${kind})`);
+  }
+  assert.equal(ask(AUTH, null, 'saved:work_authorization', 'Yes', 'Yes', known), true);
+  assert.equal(ask(AUTH, 'work_authorization', 'saved:work_authorization', 'Yes', 'Yes', {}), true);
+  assert.equal(ask(AUTH, null, 'saved:work_authorization', 'Yes', 'Yes', {}), false);
+  assert.equal(ask(SPONSOR, null, 'saved:requires_sponsorship', 'No', 'No', known), true);
+  assert.equal(ask('Visa status', 'location.visa_status', 'profile:location.visa_status', 'No sponsorship needed', 'No sponsorship needed', known, 'text', null), true);
+  assert.equal(ask('Visa status', 'location.visa_status', 'profile:location.visa_status', 'No sponsorship needed', 'No', known, 'text', null), false);
+});

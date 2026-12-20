@@ -71,7 +71,7 @@ import { copyFileSync, existsSync, readFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import * as yaml from 'js-yaml';
 import { UsageError, isMain, parseArgs, runCli } from '../lib/args.mjs';
-import { AUTHORIZATION_KEY, COVER_TEXT_KEY, EDUCATION_KEY, EEO_PATTERNS, FIELDS_DIR, PROFILE_FIELD_KEYS, SALARY_KEY, SEASON_KEY, SENSITIVE_KEY, SPONSORSHIP_KEY, atsOf, authorizationYesNo, formFieldsFile, legalExtras, legalQuestion, mapField, mapForm, pickEducation, pickLegal, sameLegalQuestion } from '../lib/ats-fields.mjs';
+import { AUTHORIZATION_KEY, COVER_TEXT_KEY, EDUCATION_KEY, EEO_PATTERNS, FIELDS_DIR, PROFILE_FIELD_KEYS, SALARY_KEY, SEASON_KEY, SENSITIVE_KEY, SPONSORSHIP_KEY, atsOf, authorizationYesNo, formFieldsFile, knownLabelKey, legalExtras, legalQuestion, mapField, mapForm, pickEducation, pickLegal, sameLegalQuestion } from '../lib/ats-fields.mjs';
 import { readBatch } from '../lib/batch-file.mjs';
 import { loadStudentConfig } from '../lib/config.mjs';
 import { runHeadless, usageCapStatus } from '../lib/headless.mjs';
@@ -456,6 +456,14 @@ function lookupFor({ paths, plan, answers, config }) {
     sensitive: (field) => isSensitive({ label: field.label, name: field.name, type: field.type, autocomplete: field.autocomplete }),
     // The option a saved answer means on a combobox read with no options, as apply-gate's kept() reads it.
     means: authorizationYesNo,
+    // What a label asks and which saved names answer it, so a saved Yes or No grounds only its own question.
+    knownKey: knownLabelKey,
+    canonicalKey: canonicalQuestionKey,
+    keyNames: (key) => PROFILE_FIELD_KEYS[key] ?? [],
+    sameQuestion: (question, label) => {
+      const legal = legalQuestion({ label });
+      return legal !== null && sameLegalQuestion(legal, question, label);
+    },
   };
 }
 
@@ -498,10 +506,11 @@ function afterUserAnswer({ paths, deps, say }, field, value, plan, asked = []) {
 // takes a saved answer only when that answer is about the same question (the saved US answer for the plain US question, or
 // a saved question asking the same thing), and a picker takes only the option the text plainly says (pickLegal): the
 // shared check reads the text itself, so it would take "No" from "No sponsorship needed, authorized to work in the US".
-// No other question is answered from those two saved keys. A highest education picker is read the same way (pickEducation).
+// No other question is answered from those two saved keys, and the shared check holds every other saved key to its own
+// question. A highest education picker is read the same way (pickEducation).
 function checkAnswer({ paths, config }, plan, field, value, source) {
   const lookup = lookupFor({ paths, plan, answers: readProfileAnswers(paths.root) ?? {}, config });
-  const check = (over = {}) => checkSessionAnswer({ field, value, source, lookup: { ...lookup, ...over }, eeo: eeoOf(field) });
+  const check = (over = {}) => checkSessionAnswer({ field, value, source, lookup: { ...lookup, ...over }, eeo: eeoOf(field), asker: 'the student' });
   const src = parseSource(source);
   const key = field.key ?? mapField(field, { ats: atsOf(plan.url) }).key;
   const legal = legalQuestion({ ...field, key });
@@ -542,7 +551,9 @@ export function answerItem({ paths, flags, config, deps = {}, now = () => new Da
   const field = index >= 0 ? plan.fields[index] : { selector: flags.field, label: flat(flags.label), type: flags.kind ?? 'text' };
   const misfit = savedKeyRefusal(field.label, parseSource(flags.source), 'the student');
   if (misfit) {
-    say(`session-fill: item ${flags.item} (${flat(plan.company)}): ${misfit}`);
+    // The refusal points to no other saved answer: near a work authorization or sponsorship question that one may say the
+    // opposite, and no word list knows every wording of those.
+    say(`session-fill: item ${flags.item} (${flat(plan.company)}): ${misfit.replace(/ or use the saved answer for this question$/, '')}`);
     return EXIT.refused;
   }
   const res = checkAnswer({ paths, config }, plan, field, flags.value, flags.source);
