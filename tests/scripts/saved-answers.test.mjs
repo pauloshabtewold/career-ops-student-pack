@@ -113,6 +113,35 @@ test('answer: a saved authorization backs only what it plainly says, with and wi
   assert.equal(await record({ label: 'Will you need us to sponsor a visa?', type: 'combobox', options: YES_NO }, ['work_authorization: "US citizen"'], 'Yes', from), 3, 'another question is never answered Yes from it');
 });
 
+// Worded answers whose first word reads as a yes or no the rest takes back, or that state no authorization at all.
+const MIXED = ['No sponsorship needed', 'No sponsorship needed; US citizen', 'N/A', 'No longer a permanent resident', 'Not a US citizen, permanent resident', 'No. US citizen', 'Not; US citizen', 'Yes. Not authorized', 'Status under review'];
+
+test('authorization: a mixed or first-word answer never becomes a wrong Yes or No in the plan, the page script, the gate or the answer check', async () => {
+  const options = ['Select...', 'Yes, I am authorized to work in the United States', 'No, I am not authorized to work in the United States'];
+  for (const v of MIXED) {
+    const right = authorizationYesNo('work_authorization', v);
+    for (const opts of [YES_NO, options]) {
+      const got = auth(v, opts).value;
+      assert.ok(got === undefined || (right === 'Yes' && got.startsWith('Yes')), `${v}: filled ${got}`);
+    }
+    assert.equal(kept(combo(v), page('No')), false, `${v}: gate No`);
+    assert.equal(kept(combo(v), page('Yes')), right === 'Yes', `${v}: gate Yes`);
+    const r = sessionRoot({ plan: (dir) => ({ ...PLAN(dir), fields: [{ ...combo(v), type: 'select' }] }) });
+    try {
+      assert.equal(await r.run(['page-script', BATCH, '1']), 0);
+      assert.equal(/"yesNo":\s*"no"/i.test(r.lines.join('\n')), false, `${v}: page script No`);
+      assert.equal(/"yesNo":\s*"yes"/i.test(r.lines.join('\n')), right === 'Yes', `${v}: page script Yes`);
+    } finally {
+      r.cleanup();
+    }
+    for (const field of [{ label: AUTH, key: 'work_authorization', type: 'radio', options: YES_NO }, { label: AUTH, key: 'work_authorization', type: 'combobox' }, { label: AUTH, key: 'work_authorization', type: 'listbox' }]) {
+      const saved = [`work_authorization: "${v}"`];
+      assert.equal(await record(field, saved, 'No', 'saved:work_authorization'), 3, `${v}: recorded No on a ${field.type}`);
+      assert.equal(await record(field, saved, 'Yes', 'saved:work_authorization'), right === 'Yes' ? 0 : 3, `${v}: recorded Yes on a ${field.type}`);
+    }
+  }
+});
+
 test('highest education: the completed degree picks the one option naming it; anything unfinished or ambiguous is asked', () => {
   assert.equal(mapField({ label: `${EDUCATION} *`, type: 'select' }).key, 'highest_education');
   const ask = (answers, options = DEGREES) => resolveOne({ label: EDUCATION, options }, answers);

@@ -1,0 +1,17 @@
+<!-- Standalone ARIA listboxes: label from aria-labelledby, the answer from the
+     aria-selected option or the hidden input the listbox names. Synthetic fixture: chosen, none chosen, chosen only in
+     the hidden input, and a combobox's own menu, which is no field of its own. -->
+<form id="apply">
+  <p id="term-label">Which term would you join? *</p>
+  <ul role="listbox" id="term" tabindex="0" aria-labelledby="term-label" data-input="term-value"><li role="option" aria-selected="true">Summer</li><li role="option" aria-selected="false">Fall</li></ul>
+  <input type="hidden" id="term-value" name="term" value="Summer">
+  <p id="shift-label">Which shift? *</p>
+  <ul role="listbox" id="shift" tabindex="0" aria-labelledby="shift-label" data-input="shift-value"><li role="option" aria-selected="false">Day</li><li role="option" aria-selected="false">Night</li></ul>
+  <input type="hidden" id="shift-value" name="shift" value="">
+  <p id="start-label">Start month *</p>
+  <ul role="listbox" id="start" tabindex="0" aria-labelledby="start-label" data-input="start-value"><li role="option">June</li><li role="option">July</li></ul>
+  <input type="hidden" id="start-value" name="start" value="July">
+  <label for="office">Which office would you prefer? *</label>
+  <input type="text" role="combobox" aria-controls="office-list" id="office" name="office" value="Remote" required>
+  <ul role="listbox" id="office-list" aria-label="Offices"><li role="option" aria-selected="true">Remote</li><li role="option" aria-selected="false">Austin office</li></ul>
+</form>

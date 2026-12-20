@@ -1,0 +1,15 @@
+<!-- Input comboboxes that keep the picked option in their own value (a location typeahead).
+     Synthetic fixture: chosen, empty, typed but never chosen, and chosen with the menu closed. -->
+<form id="apply">
+  <label for="office">Which office would you prefer? *</label>
+  <input type="text" role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls="office-list" id="office" name="office" value="Austin office" required>
+  <ul role="listbox" id="office-list"><li role="option" aria-selected="false">Remote</li><li role="option" aria-selected="true">Austin office</li><li role="option" aria-selected="false">Seattle office</li></ul>
+  <label for="team">Which team? *</label>
+  <input type="text" role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls="team-list" id="team" name="team" value="" required>
+  <ul role="listbox" id="team-list"><li role="option" aria-selected="false">Platform</li><li role="option" aria-selected="false">Tools</li></ul>
+  <label for="city">Preferred city? *</label>
+  <input type="text" role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls="city-list" id="city" name="city" value="Austi" required>
+  <ul role="listbox" id="city-list"><li role="option" aria-selected="false">Austin, Texas</li><li role="option" aria-selected="false">Boston, Massachusetts</li></ul>
+  <label for="where">Location *</label>
+  <input type="text" role="combobox" aria-autocomplete="list" aria-expanded="false" id="where" name="where" value="Testville, Region" required>
+</form>

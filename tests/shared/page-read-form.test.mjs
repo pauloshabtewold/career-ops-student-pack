@@ -218,3 +218,27 @@ test('APPLY-04 the read keeps a question that names passport or bank and marks a
   assert.deepEqual([by.lang.value, by.net.value], ['3', 'Yes'], 'Swift the language and network routing are ordinary questions');
   assert.equal(JSON.stringify(read).includes('FAKE'), false, 'the secret value never leaves the page');
 });
+
+// page-read-pickers.test.mjs runs these fixtures in a fake DOM; this is the same read in a real page.
+test('a typeahead that keeps its answer in the input, a react-select and a standalone listbox read with their chosen option', { skip: !CHROME && 'no Chrome binary found' }, async () => {
+  const answers = async (name) => {
+    const read = await inChrome(fileURLToPath(new URL(`../fixtures/page-read/${name}.html`, import.meta.url)), (run) => run(PAGE_READ_FORM_SCRIPT));
+    return read.fields.map((f) => [f.label, f.type, f.value]);
+  };
+  assert.deepEqual(await answers('pickers-input-combobox'), [
+    ['Which office would you prefer? *', 'combobox', 'Austin office'],
+    ['Which team? *', 'combobox', ''],
+    ['Preferred city? *', 'combobox', ''],
+    ['Location *', 'combobox', 'Testville, Region'],
+  ]);
+  assert.deepEqual(await answers('pickers-react-select'), [
+    ['Which office would you prefer? *', 'combobox', 'Remote'],
+    ['Which team? *', 'combobox', ''],
+  ]);
+  assert.deepEqual((await answers('pickers-listbox')).sort(), [
+    ['Start month *', 'listbox', 'July'],
+    ['Which office would you prefer? *', 'combobox', 'Remote'],
+    ['Which shift? *', 'listbox', ''],
+    ['Which term would you join? *', 'listbox', 'Summer'],
+  ]);
+});
