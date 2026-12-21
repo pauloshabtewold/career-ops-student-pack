@@ -4,7 +4,11 @@
 // ([a], [a=v], [a="v"], [a*=v], [a^=v], [a~=v]). Every element is laid out (getClientRects has one box) unless it is a hidden
 // input, is detached, or it or an ancestor carries hidden or style display:none. click() and showPicker() sit on the
 // prototypes a browser has them on (Node stands for HTMLElement, InputNode for HTMLInputElement); a file input that
-// would open the native picker counts it in pickers instead. Fixtures only; it is no general HTML parser.
+// would open the native picker counts it in pickers instead. Listeners added with addEventListener (on an element or the
+// document) run on dispatchEvent, a bubbling event reaching every ancestor and then the document; a click dispatches a
+// bubbling click event after its state change and onclick, focus a focus event, and blur a blur event then a bubbling
+// focusout. hidden, dataset and a textContent setter work as in a browser, and runRead's getComputedStyle gives a
+// pseudo-element's content from data-fake-before or data-fake-after. Fixtures only; it is no general HTML parser.
 import vm from 'node:vm';
 
 const VOID = new Set(['input', 'br', 'img', 'meta', 'link', 'hr']);
@@ -45,6 +49,10 @@ export class Node {
   get required() { return 'required' in this.attrs; }
   get tabIndex() { return 'tabindex' in this.attrs ? Number(this.attrs.tabindex) : 0; }
   get textContent() { return this.childNodes.map((c) => (typeof c === 'string' ? c : c.textContent)).join(''); }
+  set textContent(v) { for (const c of this.children) c.parentElement = null; this.childNodes = [String(v)]; }
+  get hidden() { return 'hidden' in this.attrs; }
+  set hidden(v) { if (v) this.attrs.hidden = ''; else delete this.attrs.hidden; }
+  get dataset() { return Object.fromEntries(Object.entries(this.attrs).filter(([k]) => k.startsWith('data-')).map(([k, v]) => [k.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase()), v])); }
   get innerText() {
     if (!this.rendered) return this.textContent;
     return this.childNodes.map((c) => (typeof c === 'string' ? c : c.rendered ? c.innerText : '')).join('');
@@ -64,11 +72,18 @@ export class Node {
       this.checked = true;
     }
     if (this.onclick) this.onclick();
+    this.dispatchEvent({ type: 'click', bubbles: true });
   }
-  // The fill script tells the page about each value; no fixture page listens.
-  dispatchEvent() { return true; }
-  focus() {}
-  blur() {}
+  focus() { this.dispatchEvent({ type: 'focus', bubbles: false }); }
+  blur() { this.dispatchEvent({ type: 'blur', bubbles: false }); this.dispatchEvent({ type: 'focusout', bubbles: true }); }
+  addEventListener(type, fn) { (this.listeners ??= {})[type] = [...(this.listeners[type] ?? []), fn]; }
+  dispatchEvent(ev) {
+    if (!ev.target) Object.defineProperty(ev, 'target', { value: this, configurable: true });
+    for (let n = this; n; n = ev.bubbles ? n.parentElement : null) for (const fn of n.listeners?.[ev.type] ?? []) fn.call(n, ev);
+    const doc = this.getRootNode();
+    if (ev.bubbles && !(doc instanceof Node)) for (const fn of doc.listeners?.[ev.type] ?? []) fn.call(doc, ev);
+    return true;
+  }
   scrollIntoView() {}
   getRootNode() { let n = this; while (n.parentElement) n = n.parentElement; return n.doc ?? n; }
   getClientRects() { return !this.rendered || (this.tagName === 'INPUT' && this.attrs.type === 'hidden') ? [] : [{}]; }
@@ -147,13 +162,17 @@ export function parse(html) {
     get body() { return root.querySelector('body'); },
     createElement: (tag) => create(tag.toLowerCase(), {}),
     getElementById: (id) => root.descendants().find((n) => n.id === id) ?? null,
+    addEventListener: (type, fn) => { (doc.listeners ??= {})[type] = [...(doc.listeners[type] ?? []), fn]; },
   };
   root.doc = doc;
   return doc;
 }
 
+// getComputedStyle for the fake page: a pseudo-element's content comes from the element's data-fake-before or
+// data-fake-after attribute (CSS generated content a fixture cannot express otherwise); 'none' when absent.
+export const computedStyle = (el, pseudo) => (pseudo ? { content: (el && el.getAttribute && el.getAttribute(`data-fake-${String(pseudo).replace(/:/g, '')}`)) ?? 'none' } : {});
 /** runRead(script, page) -> what the read script returns on a fixture page (host 127.0.0.1): its HTML, or its parsed document. */
 export function runRead(script, page) {
   const document = typeof page === 'string' ? parse(page) : page;
-  return vm.runInNewContext(script, { document, window: {}, location: { hostname: '127.0.0.1', pathname: '/fixture/form', href: 'http://127.0.0.1/fixture/form' }, getComputedStyle: () => ({}), URL });
+  return vm.runInNewContext(script, { document, window: {}, location: { hostname: '127.0.0.1', pathname: '/fixture/form', href: 'http://127.0.0.1/fixture/form' }, getComputedStyle: computedStyle, URL });
 }

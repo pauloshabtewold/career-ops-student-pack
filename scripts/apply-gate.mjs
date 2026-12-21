@@ -329,6 +329,22 @@ function resumeChoice(plan, fields, tag) {
   return { rows, used, planned };
 }
 
+// The document a file slot asks for, from its label (or a plan field's key, selector and label): 'cover', 'resume' or null.
+const fileDoc = (text) => (/cover/i.test(text) ? 'cover' : /resume|\bcv\b|curriculum/i.test(text) ? 'resume' : null);
+const unstar = (t) => low(String(t ?? '').replace(/[*\u2731]/g, ''));
+// Whether a file-name chip the read lists sits in a planned file field's own slot: its slot id is the plan selector's id
+// or ends in "label-" and that id; or its slot label is the plan's label when uniqueLabel says exactly one chip and one
+// planned file slot carry that label (two "Attach" slots name no slot by label); or both name the same document (a resume
+// or CV, a cover letter).
+function chipInSlot(p, f, uniqueLabel) {
+  const id = /^#([\w-]+)$/.exec(String(p.selector ?? '').replace(/\\(.)/g, '$1'))?.[1];
+  const slot = String(f.slot ?? '');
+  if (id && slot && (slot === id || slot === `label-${id}` || slot.endsWith(`-label-${id}`))) return true;
+  if (unstar(f.label) && unstar(f.label) === unstar(p.label) && uniqueLabel(unstar(p.label))) return true;
+  const want = fileDoc(`${p.key ?? ''} ${p.selector ?? ''} ${p.label ?? ''}`);
+  return want !== null && want === fileDoc(String(f.label ?? ''));
+}
+
 // Compares the session's read with the plan: a planned field is found by selector, else by label. tag is the item's
 // upload tag and place where the student lives. Returns { rows: [{ label, status, plan, page }], ok, empty }.
 export function compareRead(plan, read, { tag = null, place = {} } = {}) {
@@ -367,6 +383,9 @@ export function compareRead(plan, read, { tag = null, place = {} } = {}) {
     fields: (plan.fields ?? []).filter((f) => !resume.planned.includes(f) && f.selector !== UPLOAD_AS_SHOWN),
     uploads: (plan.uploads ?? []).filter((u) => !(settled.has(u.selector) && baseName(u.path) === baseName(plan.resume))),
   };
+  const chips = fields.filter((f) => f.chip === true && kindOf(f) === 'file');
+  const fileSlots = plannedValues(ordinary).filter((p) => low(p.kind) === 'file');
+  const uniqueLabel = (label) => chips.filter((f) => unstar(f.label) === label).length === 1 && fileSlots.filter((p) => unstar(p.label) === label).length === 1;
   for (const p of plannedValues(ordinary)) {
     const kind = low(p.kind);
     let got = null;
@@ -379,7 +398,13 @@ export function compareRead(plan, read, { tag = null, place = {} } = {}) {
       for (const [, i] of members) used.add(i);
       got = members.find(([f]) => f.checked)?.[0] ?? (anchor ? { ...anchor, checked: false } : null);
     } else {
-      got = take((f) => isAt(p, f)) || take((f) => low(f.label) === low(p.label));
+      // A file slot the page swapped for a file-name chip after the upload has lost the input's selector; the chip in the
+      // planned field's own slot (chipInSlot) is that field, whatever file it holds, taken before a label match that could
+      // be another slot's input ("Attach"). A chip in another slot never answers it, so swapped uploads are MISMATCH; the
+      // label match credits a chip only when that label is unique to one chip and one planned file slot.
+      got = take((f) => isAt(p, f))
+        || (kind === 'file' && take((f) => f.chip === true && kindOf(f) === 'file' && chipInSlot(p, f, uniqueLabel)))
+        || take((f) => low(f.label) === low(p.label) && (f.chip !== true || uniqueLabel(unstar(p.label))));
     }
     rows.push(got ? compared(p, got) : { label: rowLabel(p), status: MISSING, plan: planCell(p), page: '' });
   }
@@ -422,8 +447,8 @@ export function compareRead(plan, read, { tag = null, place = {} } = {}) {
   const handoffLabels = new Set([...(plan.handoff ?? []), ...(plan.blocked ?? [])].map(low));
   const isHandoff = (f) => f.secret === true || handoffLabels.has(low(f.label)) || isSensitiveField({ label: f.label, name: f.name, type: kindOf(f) });
   const handoff = [];
-  // The optional fields left blank, each group once by its question and only while none of its boxes is ticked. A file
-  // slot is on the uploads line, and a hand-off field has its own row.
+  // The optional fields left blank, each group once by its question and only while none of its boxes is ticked. An empty
+  // file slot and a hand-off field each have their own row.
   const optional = new Set();
   const boxGroup = (f) => (typeof f.groupRequired === 'boolean' ? JSON.stringify([f.name ?? '', f.frame ?? null, f.shadow ?? null, f.step ?? null, low(f.group)]) : null);
   const tickedGroups = new Set(fields.filter((f) => f.checked).map(boxGroup));
@@ -440,11 +465,15 @@ export function compareRead(plan, read, { tag = null, place = {} } = {}) {
     const value = isFilledLink ? 'filled' : typeof f.matches === 'boolean' ? (f.matches ? 'filled' : '') : pageValue(f);
     const mine = isHandoff(f);
     const blank = f.secret === true ? f.present !== true : !hasValue(value) || (kindOf(f) === 'checkbox' && !f.checked);
-    if (blank && f.required) empty.push(label);
-    if (blank && f.required && mine) handoff.push(label);
+    // A file slot whose shown file name another slot also claims (the read's fileAmbiguous) is asked as required: the
+    // read cannot tell which slot holds the file, so it never passes as optional.
+    const required = Boolean(f.required) || (kindOf(f) === 'file' && f.fileAmbiguous === true);
+    if (blank && required) empty.push(label);
+    if (blank && required && mine) handoff.push(label);
+    const emptySlot = blank && kindOf(f) === 'file' && !required && !mine;
     const filledStatus = () => (mine ? HANDOFF_FILLED : isPlannedConsent(f) ? CONSENT_TICKED : isUnapprovedConsent(f) ? CHECK_CONSENT : 'EXTRA');
-    const status = !blank ? filledStatus() : f.required ? 'required, empty' : HANDOFF_OPEN;
-    if (!blank || f.required || mine) rows.push({ label, status, plan: '', page: blank ? '' : mine ? '(hidden)' : shown(label, kindOf(f), value) });
+    const status = !blank ? filledStatus() : required ? 'required, empty' : emptySlot ? FILE_EMPTY_OPTIONAL : HANDOFF_OPEN;
+    if (!blank || required || mine || emptySlot) rows.push({ label, status, plan: '', page: blank ? '' : mine ? '(hidden)' : shown(label, kindOf(f), value) });
     else if (kindOf(f) !== 'file' && !(boxGroup(f) !== null && (tickedGroups.has(boxGroup(f)) || requiredGroups.has(boxGroup(f))))) optional.add(namesGroup(f) ? squash(f.group) : label);
   });
   // No single box of a "check all that apply" group is required, so the group is listed while none is ticked.
@@ -459,7 +488,10 @@ const CONSENT_TICKED = 'consent, ticked';
 const HANDOFF_FILLED = 'hand-off, filled by you';
 // An optional field only the student fills, left empty: shown so they see it, and no reason to hold the form.
 const HANDOFF_OPEN = 'hand-off: yours to fill, never typed by the session';
-const CLEAN = new Set(['ok', CONSENT_TICKED, HANDOFF_FILLED, HANDOFF_OPEN]);
+// A file slot the page shows with no file, that the read marks optional and no plan field holds: listed so a slot the
+// read misjudged as optional is still seen, and clean, so it never fails a record on its own.
+export const FILE_EMPTY_OPTIONAL = 'file slot, empty: check whether required';
+const CLEAN = new Set(['ok', CONSENT_TICKED, HANDOFF_FILLED, HANDOFF_OPEN, FILE_EMPTY_OPTIONAL]);
 // Whether a plan entry names this box of the page.
 const isSameBox = (p, f) => Boolean((p.selector && p.selector === f.selector) || (p.label && low(p.label) === low(f.label)));
 
