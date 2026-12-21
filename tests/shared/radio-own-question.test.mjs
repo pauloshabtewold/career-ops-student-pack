@@ -231,6 +231,9 @@ test('radio group: a pressed-state group (Ashby yes/no buttons) is never named b
     // An answer wrapper whose editor has a menu of its own: the group is not that editor's menu.
     `<div class="q"><label>How will you share a work sample? *</label><div class="ans"><div class="g">${LC}</div><div class="rte"><div class="menu"><button type="button" aria-pressed="false">Bold</button></div>${CE}</div></div></div>`,
     `<div class="q"><label>How will you share a work sample? *</label><div class="ans"><div class="g">${LC}</div><div class="ed"><div role="toolbar"><button type="button">B</button></div>${CE}</div></div></div>`,
+    // A lone "*" in the buttons' own container marks a question; a widget with a role is no editor counter.
+    `<div class="q"><label>How will you share a work sample?</label><div class="ans"><div class="g">*${LC}</div>${CE}</div></div>`,
+    `<div class="q"><label>How will you share a work sample? *</label><div class="ans"><div class="g">${LC}</div>${CE}<div role="slider" aria-valuenow="0"></div></div></div>`,
     // A visible answer field beside the group and an editor makes the wrapper a form block.
     `<div class="q"><label>How will you share a work sample? *</label><div class="ans"><div class="g">${LC}</div>${CE}<input type="text" name="url"></div></div>`,
   ];
