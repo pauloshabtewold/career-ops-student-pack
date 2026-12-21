@@ -190,6 +190,41 @@ test('radio group: a pressed-state group (Ashby yes/no buttons) is never named b
   // A yes/no group whose block also holds its question and an editor is no editor menu: it is read.
   const block = read(page('<div class="q"><p>Are you a U.S. citizen? *</p><div class="yn"><button type="button" id="cy" aria-pressed="false">Yes</button><button type="button" aria-pressed="false">No</button></div><div contenteditable="true"></div></div>'));
   assert.deepEqual(block.fields.filter((f) => f.widget).map((f) => [f.id, f.required]), [['cy', true]], JSON.stringify(block.fields));
+  // An editor's menu two levels down (button groups), or one level down beside an editable area that also holds a
+  // counter, a hidden input or a placeholder, or with icon buttons named by aria-label, is no answer either.
+  const BI = '<button type="button" aria-pressed="false">Bold</button><button type="button" aria-pressed="true">Italic</button>';
+  const CE = '<div contenteditable="true"></div>';
+  const MENUS = {
+    grouped: `<div class="rte"><div class="menu"><div class="grp">${BI}</div><div class="grp"><button type="button" aria-pressed="false">List</button></div></div>${CE}</div>`,
+    counter: `<div class="rte"><div class="menu">${BI}</div>${CE}<div class="count">0 / 3000</div></div>`,
+    hidden: `<div class="rte"><div class="menu">${BI}</div>${CE}<input type="hidden" name="why"></div>`,
+    placeholder: `<div class="rte"><div class="menu">${BI}</div><div class="wrap"><p class="ph">Write here</p>${CE}</div></div>`,
+    icons: `<div class="rte"><div class="menu"><button type="button" aria-label="Bold" aria-pressed="false"><svg></svg></button><button type="button" aria-label="Bulleted list" aria-pressed="false"><svg></svg></button></div>${CE}</div>`,
+  };
+  for (const [mk, m] of Object.entries(MENUS)) {
+    for (const body of [m, `<div class="q"><label>Why us? *</label>${m}</div>`]) {
+      assert.equal(read(page(body)).fields.some((f) => f.widget), false, `${mk}: ${body}`);
+    }
+  }
+  // An answer group is read wherever an editor sits, even where the layout matches an editor's menu: the group and an
+  // editor in one answer wrapper below the question label, or under a question that is bare text in the block.
+  const opts = (names) => names.map((t, i) => `<button type="button" id="o${i}" aria-pressed="false">${t}</button>`).join('');
+  const EDS = { bare: CE, wrapped: `<div class="ed"><div class="ProseMirror" contenteditable="true"><p></p></div></div>`, menu: `<div class="rte"><div class="menu"><button type="button" aria-pressed="false">B</button></div>${CE}</div>` };
+  const LAYOUTS = {
+    wrapper: (g, e, after) => `<div class="q"><label>Which applies to you? *</label><div class="ans">${after ? `<div class="g">${g}</div>${e}` : `${e}<div class="g">${g}</div>`}</div></div>`,
+    bareText: (g, e, after) => `<div class="q">Which applies to you? *${after ? `<div class="g">${g}</div>${e}` : `${e}<div class="g">${g}</div>`}</div>`,
+  };
+  for (const names of [['Yes', 'No'], ['Yes', 'No', 'Not sure'], ['Remote', 'Hybrid', 'On-site']]) {
+    for (const [lk, L] of Object.entries(LAYOUTS)) {
+      for (const [ek, e] of Object.entries(EDS)) {
+        for (const after of [true, false]) {
+          const at = `${names.join('/')} ${lk} ${ek} ${after ? 'after' : 'before'}`;
+          const g = read(page(L(opts(names), e, after))).fields.filter((f) => f.widget);
+          assert.deepEqual(g.map((f) => [f.id, f.options]), [['o0', names]], `${at}: ${JSON.stringify(g)}`);
+        }
+      }
+    }
+  }
 });
 
 // ---- End to end: import-read, the page-script fill and the apply-gate record.
