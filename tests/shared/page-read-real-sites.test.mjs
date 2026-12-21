@@ -16,6 +16,7 @@ import { join } from 'node:path';
 import vm from 'node:vm';
 import * as gateMod from '../../scripts/apply-gate.mjs';
 import { EXIT, compareRead, main as gateMain } from '../../scripts/apply-gate.mjs';
+import { saveDecision } from '../../lib/shared/answer-rules.mjs';
 import { assembleParts } from '../../lib/shared/page-capture.mjs';
 import { PAGE_READ_FORM_SCRIPT, formReadFromPage, pageFillScript } from '../../lib/shared/page-read-form.mjs';
 import { Node, parse, runRead } from '../helpers/fake-dom.mjs';
@@ -358,7 +359,7 @@ test('a Remove button beside an input that still shows the file adds no second f
   assert.deepEqual(chip.fields.filter((f) => f.type === 'file').map((f) => f.files), [['Sample-Resume.pdf']], 'a chip that shows only the file name still reads');
 });
 
-// ---- Radio and pressed-state groups are read as before.
+// ---- Radio and pressed-state groups keep one identity whatever is checked, and are named only by their own question.
 
 // inner: the title sits beside the options in their own block; outer: it sits one level up, outside that block.
 const GROUP = (checked, title, inner = true) => {
@@ -367,12 +368,16 @@ const GROUP = (checked, title, inner = true) => {
   return page(`<div class="application-form-field-entry">${inner ? '' : head}<div class="_radios">${inner ? head : ''}${options}</div></div>`);
 };
 
-test('a radio group is read as before: the checked radio, else the first, gives its selector, id and name', () => {
-  for (const [title, inner] of [['Preferred interview time', true], ['Preferred interview time', false], [null, true]]) {
+test('a radio group: the checked radio, else the first, gives its selector and id; its name is the same blank and checked', () => {
+  // Its own title names it, inside the options' block or one level up; with no title its question is not read, so it is
+  // named "(radio group NAME, question not read)", never by an option, and asked.
+  for (const [title, inner, name] of [['Preferred interview time', true, 'Preferred interview time'], ['Preferred interview time', false, 'Preferred interview time'], [null, true, '(radio group when-q1, question not read)']]) {
     const before = read(GROUP(null, title, inner)).fields.find((f) => f.name === 'when-q1');
     const after = read(GROUP(1, title, inner)).fields.find((f) => f.name === 'when-q1');
-    assert.deepEqual([before.selector, before.id, before.label], ['#when-0', 'when-0', 'Mornings'], `title ${title}, inner ${inner}`);
-    assert.deepEqual([after.selector, after.id, after.label, after.checked, after.text], ['#when-1', 'when-1', 'Afternoons', true, 'Afternoons'], `title ${title}, inner ${inner}`);
+    assert.deepEqual([before.selector, before.id, before.label], ['#when-0', 'when-0', name], `title ${title}, inner ${inner}`);
+    assert.deepEqual([after.selector, after.id, after.label, after.checked, after.text], ['#when-1', 'when-1', name, true, 'Afternoons'], `title ${title}, inner ${inner}`);
+    assert.deepEqual([before.questionRead, after.questionRead], title ? [undefined, undefined] : [false, false], `title ${title}, inner ${inner}`);
+    assert.deepEqual(before.options, ['Mornings', 'Afternoons', 'Either is fine']);
   }
 });
 
@@ -385,8 +390,9 @@ test('a pressed-state button group is read as before: the pressed button, else t
 });
 
 // A label-like line of another question in the group's block, above its own question: a work authorization line above a
-// veteran question, a sponsorship line above a citizenship question. The group is named by its option, as before, so
-// import-read plans no saved legal answer for it.
+// veteran question, a sponsorship line above a citizenship question. Which line is the group's own cannot be told, so it
+// is named "(radio group NAME, question not read)": import-read plans no saved answer for it, and an answer to it is
+// never saved.
 const SAVED = PROFILE.replace('  work_authorization: "Yes"\n', '  work_authorization: "Yes"\n  requires_sponsorship: "No"\n  relocation: "Yes"\n');
 const bare = (dir) => ({ ...PLAN(dir), location: 'New York, NY', fields: [], unknown: [], uploads: [], resume: undefined, consents: [] });
 const OPTS = (n) => `<span><input type="radio" id="${n}0" name="${n}" value="Yes"><label for="${n}0">Yes</label></span><span><input type="radio" id="${n}1" name="${n}" value="No"><label for="${n}1">No</label></span>`;
@@ -401,7 +407,9 @@ test('import-read plans no saved legal answer for a radio group under another qu
     const s = sessionRoot({ profile: SAVED, plan: bare });
     try {
       const r = read(page(body));
-      assert.deepEqual(r.fields.filter((f) => f.type === 'radio').map((f) => [f.label, f.selector]), [['Yes', `#${g}0`]], name);
+      const radio = r.fields.filter((f) => f.type === 'radio');
+      assert.deepEqual(radio.map((f) => [f.label, f.selector, f.questionRead]), [[`(radio group ${g}, question not read)`, `#${g}0`, false]], name);
+      assert.equal(saveDecision({ label: radio[0].label, type: 'radio', options: radio[0].options, questionRead: false, value: 'Yes' }).action, 'refused', name);
       delete r.host;
       delete r.pathParts;
       const file = join(s.root, 'read.json');
@@ -410,6 +418,7 @@ test('import-read plans no saved legal answer for a radio group under another qu
       const group = s.read().fields.find((x) => x.selector === `#${g}0`);
       assert.ok(group, `${name}: ${JSON.stringify(s.read().fields)}`);
       assert.deepEqual([group.value ?? null, group.key ?? null], [null, null], name);
+      assert.ok(s.read().unknown.includes(group.label), `${name}: asked`);
     } finally {
       s.cleanup();
     }
@@ -420,7 +429,9 @@ test('a required radio group with a lone box between its question and its option
   const body = '<div class="q"><label class="question">Do you have a disability? *</label><div class="nb"><input type="checkbox" id="nb" name="nb"><label for="nb">I certify the above is true</label></div>'
     + '<label><input type="radio" id="g0" name="g" value="Yes"> Yes</label><label><input type="radio" id="g1" name="g" value="No"> No</label></div>';
   const fields = read(page(body)).fields;
-  assert.deepEqual(fields.filter((f) => f.type === 'radio').map((f) => [f.label, f.selector, f.required]), [['Do you have a disability? *', '#g0', true]]);
+  // The box between the question and the options is another field in that block, so the question is not taken as the
+  // group's name; its "*" still marks the group required, and record blocks on it.
+  assert.deepEqual(fields.filter((f) => f.type === 'radio').map((f) => [f.label, f.selector, f.required, f.questionRead]), [['(radio group g, question not read)', '#g0', true, false]]);
   const r = sessionRoot({ plan: (dir) => ({ ...PLAN(dir), fields: [], uploads: [], unknown: [], consents: [], session: undefined }) });
   try {
     const f = join(r.root, 'gate-read.json');
@@ -428,7 +439,8 @@ test('a required radio group with a lone box between its question and its option
     const said = [];
     const code = await gateMain(['record', '--batch-id', BATCH, '--item', '1', '--read', f, '--root', r.root], { env: {}, say: (l) => said.push(String(l)) });
     assert.equal(code, EXIT.needsUser, said.join('\n'));
-    assert.ok(said.some((l) => l.startsWith('| Do you have a disability? * |') && l.includes('required, empty')), said.join('\n'));
+    assert.ok(said.some((l) => l.startsWith('| (radio group g, question not read) |') && l.includes('required, empty')), said.join('\n'));
+    assert.ok(!said.some((l) => l.includes('the tab is ready')), said.join('\n'));
   } finally {
     r.cleanup();
   }

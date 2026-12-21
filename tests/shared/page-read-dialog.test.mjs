@@ -10,7 +10,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
+import { saveDecision } from '../../lib/shared/answer-rules.mjs';
 import { PAGE_READ_FORM_SCRIPT, formReadFromPage, pageFillScript } from '../../lib/shared/page-read-form.mjs';
+import { resolveFields } from '../../scripts/fill-plan.mjs';
 import { InputNode, Node, parse, runRead } from '../helpers/fake-dom.mjs';
 
 const fixture = (name) => readFileSync(new URL(`../fixtures/page-read/${name}`, import.meta.url), 'utf8');
@@ -21,16 +23,43 @@ const labels = (r) => r.fields.map((f) => f.label);
 const EVENINGS = 'Can you work evenings at the harbor site?*';
 const FORKLIFT = 'Do you hold a forklift permit?*';
 const SHIFT = 'Which shift suits you best?*';
+// A group whose own question the read did not find is asked: no saved answer, rule or key fills it, and no answer to it
+// is saved (it holds for that form only).
+const isAsked = (f) => {
+  const answers = { work_authorization: 'Yes', requires_sponsorship: 'No', questions: { yes: 'Yes' } };
+  const { fields, unknown } = resolveFields({ fields: [{ ...f }] }, { answers });
+  return fields[0].value === undefined && unknown.includes(f.label) && saveDecision({ label: f.label, type: f.type, options: f.options, questionRead: f.questionRead, value: 'Yes' }).action === 'refused';
+};
+const unread = (name) => `(radio group ${name}, question not read)`;
+// The questions step with each question in its own block, as the modal groups them: the line before each fieldset then
+// shares its block with nothing but that group, so it names the group.
+const ownBlocks = (html) => html.replace('<p>Can you work evenings', '<div><p>Can you work evenings')
+  .replace('</fieldset>\n   <p>Do you hold', '</fieldset></div>\n   <div><p>Do you hold')
+  .replace('</fieldset>\n   <div><label for="q3">', '</fieldset></div>\n   <div><label for="q3">');
 
 const fill = (document, fields) => plain(vm.runInNewContext(pageFillScript(fields), { document, window: {}, Event: class {}, HTMLInputElement: InputNode, HTMLSelectElement: Node, HTMLTextAreaElement: Node }));
 
 test('dialog read: an open application modal is the form; the page around it is not read and its Easy Apply is no submit', () => {
   const r = read(fixture('easy-apply-questions.html'));
-  assert.deepEqual(labels(r), [EVENINGS, FORKLIFT, SHIFT]);
+  // Both questions and the select share one block, so the line before a fieldset may be another field's: each group is
+  // asked under its question-not-read name, never filled or saved.
+  assert.deepEqual(labels(r), [unread('q1'), unread('q2'), SHIFT]);
+  for (const g of r.fields.slice(0, 2)) {
+    assert.equal(g.questionRead, false, g.label);
+    assert.equal(g.required, true, `${g.label}: its own "*" still marks it required`);
+    assert.ok(isAsked(g), g.label);
+  }
   assert.equal(r.form, '#dlg');
   assert.equal(r.submit, null, 'Back and Review submit nothing');
   const last = read(fixture('easy-apply-questions.html').replace('<span>Review</span>', '<span>Submit application</span>'));
   assert.equal(last.submitText, 'Submit application');
+});
+
+test('dialog read: with each question in its own block, the text before each fieldset names its group as before', () => {
+  const r = read(ownBlocks(fixture('easy-apply-questions.html')));
+  assert.deepEqual(labels(r), [EVENINGS, FORKLIFT, SHIFT]);
+  assert.deepEqual(r.fields.slice(0, 2).map((f) => [f.questionRead, f.required, f.options]), [[undefined, true, ['Yes', 'No']], [undefined, true, ['Yes', 'No']]]);
+  assert.equal(r.form, '#dlg');
 });
 
 test('dialog read: radio options are the text beside each radio, the question is the text before the fieldset', () => {
@@ -43,12 +72,22 @@ test('dialog read: radio options are the text beside each radio, the question is
 
 test('dialog read: a question with no mark, or only the radios\' shared aria-label, never takes another field\'s label', () => {
   const html = fixture('easy-apply-questions.html');
+  // In the shared block no candidate passes (the radios' shared aria-label is no candidate either), so the group is asked
+  // under its question-not-read name: never the select's label after it, never filled or saved.
   const bare = read(html.replaceAll('permit?*</p>', 'permit</p>').replaceAll('permit?"', 'permit"'));
-  assert.equal(bare.fields[1].label, 'Do you hold a forklift permit', 'the shared aria-label');
+  assert.deepEqual([bare.fields[1].label, bare.fields[1].questionRead], [unread('q2'), false], 'no mark');
   const gone = read(html.replace('<p>Do you hold a forklift permit?*</p>', ''));
-  assert.equal(gone.fields[1].label, 'Do you hold a forklift permit?');
+  assert.deepEqual([gone.fields[1].label, gone.fields[1].questionRead], [unread('q2'), false], 'only the shared aria-label');
   const shown = read(html.replace('permit?*</p>', 'permit</p>').replaceAll(' aria-label="Do you hold a forklift permit?"', ''));
-  assert.deepEqual([shown.fields[1].label, shown.fields[1].options], ['Do you hold a forklift permit', ['Yes', 'No']], 'the text before the fieldset, not the label of the select after it');
+  assert.deepEqual([shown.fields[1].label, shown.fields[1].options], [unread('q2'), ['Yes', 'No']], 'not the label of the select after it');
+  for (const r of [bare, gone, shown]) {
+    assert.ok(!labels(r).slice(0, 2).includes(SHIFT));
+    assert.ok(isAsked(r.fields[1]));
+  }
+  // In its own block the text before the fieldset names the group again.
+  const own = ownBlocks(html);
+  assert.equal(read(own.replaceAll('permit?*</p>', 'permit</p>').replaceAll('permit?"', 'permit"')).fields[1].label, 'Do you hold a forklift permit');
+  assert.deepEqual(read(own.replace('permit?*</p>', 'permit</p>').replaceAll(' aria-label="Do you hold a forklift permit?"', '')).fields[1].options, ['Yes', 'No']);
 });
 
 test('dialog fill: the fill picks the radio whose shown option equals the plan value, as the read names it', () => {
@@ -94,8 +133,14 @@ test('radio question: hint text before a labelled group never replaces its label
 <div><label class="q-label">Do you need a parking space?*</label><p>Select one</p><div role="group"><label><input type="radio" name="park" value="Yes">Yes</label><label><input type="radio" name="park" value="No">No</label></div></div>
 <div><p>Can you lift a crate?</p><fieldset><label><input type="radio" name="lift" value="Yes">Yes</label><label><input type="radio" name="lift" value="No">No</label></fieldset><label for="why">Why this harbor?*</label><textarea id="why"></textarea></div>
 </form></body></html>`);
-  assert.deepEqual(labels(r), ['Do you need a parking space?*', 'Can you lift a crate?', 'Why this harbor?*']);
-  assert.equal(r.fields[0].required, true);
+  // The hint between the label and the options could be the group's own question, and the lift question shares its block
+  // with the text box's label: both groups are asked, never named by the hint or the other field's label.
+  assert.deepEqual(labels(r), [unread('park'), unread('lift'), 'Why this harbor?*']);
+  assert.equal(r.fields[0].required, true, 'the label\'s "*" still marks the parking group required');
+  for (const g of r.fields.slice(0, 2)) {
+    assert.equal(g.questionRead, false, g.label);
+    assert.ok(isAsked(g), g.label);
+  }
 });
 
 test('dropdown button: the text before its group never replaces its own aria-label', () => {
@@ -206,7 +251,9 @@ test('field labels: a note about the form is never the question of a field', () 
   const radios = '<fieldset><label><input type="radio" name="a" value="Yes">Yes</label><label><input type="radio" name="a" value="No">No</label></fieldset>';
   for (const note of ['Required fields are marked *', 'Fields marked * are required*', '* indicates a required field', 'Required*', 'Not sure?']) {
     const group = read(`<html><body><form><div><div><label>Do you need sponsorship?</label></div><p>${note}</p>${radios}<input type="text" id="t" aria-label="Detail"></div></form></body></html>`);
-    assert.deepEqual(labels(group), ['Do you need sponsorship?', 'Detail'], note);
+    // The note between the label and the options leaves the group asked: never named by the note, never filled or saved.
+    assert.deepEqual(labels(group), [unread('a'), 'Detail'], note);
+    assert.ok(isAsked(group.fields[0]), note);
     const box = read(`<html><body><form><div><p>${note}</p><input type="text" id="t" placeholder="First name"></div></form></body></html>`);
     assert.deepEqual([labels(box), box.fields[0].required], [['First name'], false], note);
   }

@@ -104,7 +104,7 @@ import { ensureBaseLetter, personalTies, writeCover, writingRules } from './cove
 import { runReview } from './review-app.mjs';
 import { answerContext, namesCompany, planFieldsFromRead, previousLetters, resolveFields, referralFor, sessionDraft } from './fill-plan.mjs';
 
-const { HANDLING_CATEGORIES, RULE_CATEGORIES, handlingCategoryOf, readHandling, readRules, ruleAnswer, ruleCategoryOf, ruleProblems } = answerRules;
+const { HANDLING_CATEGORIES, RULE_CATEGORIES, handlingCategoryOf, questionNotRead, readHandling, readRules, ruleAnswer, ruleCategoryOf, ruleProblems } = answerRules;
 
 export const EXIT = Object.freeze({ ok: 0, missing: 1, usage: 2, refused: 3, held: 4 });
 // The one line shown when the shared answer-rules module exports no saveDecision (the guided-fill thread owns it).
@@ -183,6 +183,7 @@ function slotHoldsLetter(plan, slot) {
 }
 
 function flagOf(field, eeo) {
+  if (questionNotRead(field)) return 'protected: question not read, only you answer it on this form';
   if (eeo || isProtectedQuestion(field.label)) return canReuseProtected(field.label) && !eeo ? 'protected: answer on this form' : 'protected: never reused';
   return questionKind(field) === 'trap' ? 'trap: only you answer it' : null;
 }
@@ -195,7 +196,7 @@ function offerOf(field, flag, { plan, handling, decide }) {
   if (flag?.startsWith('protected') || isSensitive({ label: field.label, name: field.name, type: field.type })) return { offer: 'form-only' };
   if (asksPostingCountry(field) && !usOnlyLocation(answerLocation(plan))) return { offer: 'posting-only' };
   if (!decide) return { offer: 'save-rule-change' };
-  const d = decide({ label: field.label, type: field.type, value: 'answer', company: plan.company, handling });
+  const d = decide({ label: field.label, type: field.type, options: field.options, questionRead: field.questionRead, value: 'answer', company: plan.company, handling });
   return d.action === 'refused' ? { offer: 'form-only' } : { offer: d.action, ...(d.category ? { offerCategory: d.category } : {}) };
 }
 
@@ -501,6 +502,10 @@ function lookupFor({ paths, plan, answers, config }) {
 // (asked records it in the plan, so one form asks it once); one whose handling is saved is for this form only. A
 // protected or sensitive answer is never saved automatically. Returns the category asked about, or null.
 function afterUserAnswer({ paths, deps, say }, field, value, plan, asked = []) {
+  if (questionNotRead(field)) {
+    say("session-fill: next: form only: the read did not find this group's own question, so the answer is for this form only and is never saved");
+    return null;
+  }
   const eeo = eeoOf(field);
   if (eeo || isProtectedQuestion(field.label) || isSensitive({ label: field.label, name: field.name, type: field.type })) {
     say('session-fill: next: form only: a protected or sensitive answer is not saved automatically; save a protected one only if the student asks');
@@ -525,7 +530,7 @@ function afterUserAnswer({ paths, deps, say }, field, value, plan, asked = []) {
     say(`session-fill: ${NO_SAVE_DECISION}`);
     return null;
   }
-  const d = decide({ label: field.label, type: field.type, value, company: plan.company, handling: readHandling(readProfileAnswers(paths.root) ?? {}) });
+  const d = decide({ label: field.label, type: field.type, options: field.options, questionRead: field.questionRead, value, company: plan.company, handling: readHandling(readProfileAnswers(paths.root) ?? {}) });
   if (d.action === 'saved') {
     say(`session-fill: next: saved: ${d.reason}`);
     saveAnswer({ paths, flags: { question: field.label, value }, say, deps, plan });
@@ -630,7 +635,7 @@ export function answerItem({ paths, flags, config, deps = {}, now = () => new Da
   say(`session-fill: item ${flags.item}: ${JSON.stringify(field.label)} recorded from ${source}`);
   // change --save already saved the answer the way the student chose, so nothing more is saved here. A change without --save
   // is for this form only: --save is the opt-in, so the saved answer stays as it was.
-  if (flags.changed && !flags.saved) say('session-fill: next: this-only: this application only; the saved answer is unchanged (add --save exact to change it too)');
+  if (flags.changed && !flags.saved) say(questionNotRead(field) ? 'session-fill: next: this-only: this application only; the read did not find this group\'s own question, so no answer is saved for it' : 'session-fill: next: this-only: this application only; the saved answer is unchanged (add --save exact to change it too)');
   else if (parseSource(source).kind === 'user' && !flags.saved) {
     const asked = afterUserAnswer({ paths, deps, say }, field, res.value, next, next.handlingAsked ?? []);
     if (asked) writePlan(file, { ...next, handlingAsked: [...(next.handlingAsked ?? []), asked] });
@@ -664,6 +669,13 @@ function saveAnswer({ paths, flags, say, deps = {}, plan = null }) {
   const posting = isPostingCountryQuestion(flags.question);
   if (posting && !usOnlyLocation(answerLocation(plan))) {
     say(`session-fill: not saved: ${JSON.stringify(flat(flags.question))} asks about the posting's country; its answer is saved only from a form whose posting is in the US only (answer, or change <batchId> <item> --save exact)`);
+    return EXIT.usage;
+  }
+  // A question the read did not find ("(radio group NAME, question not read)") is no question: an answer saved under
+  // it would fill nothing, so it is refused here rather than written and reported as kept.
+  const unread = questionNotRead({ label: flags.question }) || (plan?.fields ?? []).some((f) => f.label === flags.question && questionNotRead(f));
+  if (unread) {
+    say(`session-fill: not saved: the read did not find the own question of ${JSON.stringify(flat(flags.question))}, so no answer is kept for it; it is answered on each form, and nothing was written to the profile`);
     return EXIT.usage;
   }
   // saveDecision: a stable answer is saved; a per-application one never is (its handling is asked once, or it is for
@@ -1008,7 +1020,9 @@ function planFillScript(plan) {
   // first one over the student's choice.
   const fields = (plan.fields ?? []).filter((f) => f.selector && !empty(f.value) && f.key !== SENSITIVE_KEY && !isResumePick(plan, f) && fillableNow(plan, f) && !(Boolean(f.slot) || String(f.kind ?? f.type ?? '').toLowerCase() === 'file' || /^upload\./.test(String(f.key ?? ''))));
   // A saved authorization ("US citizen") is read as its Yes for a dropdown whose options say yes or no at length.
-  return pageFillScript(fields.map((f) => ({ ...f, key: usKeyOf(f.key), yesNo: authorizationYesNo(usKeyOf(f.key), f.value) ?? undefined })));
+  // Every plan field goes with it as a question (a choice group is clicked only where no other plan question shows),
+  // its posting-country key read as the US key it was answered from.
+  return pageFillScript(fields.map((f) => ({ ...f, key: usKeyOf(f.key), yesNo: authorizationYesNo(usKeyOf(f.key), f.value) ?? undefined })), (plan.fields ?? []).map((f) => ({ ...f, key: usKeyOf(f.key) })));
 }
 
 // A fill with a picker keeps its result on the page under this name and hands it out in parts; any other fill returns
@@ -1131,6 +1145,10 @@ function changeAnswer(ctx) {
   const check = checkAnswer(ctx, got.plan, field, flags.value, 'user');
   if (!check.ok) {
     say(`session-fill: item ${item} (${flat(got.plan.company)}): ${check.reason}; nothing changed or saved`);
+    return EXIT.refused;
+  }
+  if (flags.save !== undefined && questionNotRead(field)) {
+    say(`session-fill: item ${item}: the read did not find the own question of ${JSON.stringify(flat(field.label))}, so no answer is saved for it; rerun without --save to answer it on this form only`);
     return EXIT.refused;
   }
   if (flags.save === 'exact') {
@@ -1296,16 +1314,28 @@ async function dialogStepIntoPlan({ paths, planned, read, item, flags, at, say }
 // The key a plan field is held by: its selector, else its label.
 const fieldKeyOf = (f) => f.selector ?? (f.label ? `label:${f.label}` : null);
 
+// A choice group the plan holds by the same selector is the same group only when both reads found its own question and
+// gave it the same name: a site that reuses ids or paths across steps would otherwise fill a later page's group with
+// the answer given on an earlier page, by its id alone. Two question-not-read names say nothing about the question, so
+// such a group is never carried across reads.
+const sameGroup = (held, f) => held.label === f.label && held.questionRead !== false && f.questionRead !== false;
+const isRadio = (f) => String(f.kind ?? f.type ?? '').toLowerCase() === 'radio';
+
 // A later page of a multi-page form (Workday or iCIMS step 2+) read into a plan that already holds the earlier pages'
 // fields: each field of this read whose selector the plan does not hold is added, answered by code as fill-plan would
 // (saved answers, rules, handling), and its unanswered labels join unknown. The fields the plan already holds keep their
-// values, so nothing answered earlier is changed.
+// values, so nothing answered earlier is changed, except a choice group this read names otherwise (sameGroup): it
+// replaces the held entry with no value and is asked.
 async function laterPageIntoPlan({ paths, planned, read, item, at, say }) {
   const { file, plan } = planned;
   const got = await planFieldsFromRead({ paths, plan, read });
-  const held = new Set((plan.fields ?? []).map(fieldKeyOf).filter(Boolean));
-  const added = got.fields.filter((f) => !held.has(fieldKeyOf(f)));
-  if (!added.length) {
+  const heldBy = new Map((plan.fields ?? []).map((f) => [fieldKeyOf(f), f]).filter(([k]) => k));
+  const added = got.fields.filter((f) => !heldBy.has(fieldKeyOf(f)));
+  const reread = got.fields.filter((f) => {
+    const held = heldBy.get(fieldKeyOf(f));
+    return held && (isRadio(f) || isRadio(held)) && !sameGroup(held, f);
+  }).map(({ value, source, ...f }) => f);
+  if (!added.length && !reread.length) {
     say(`session-fill: item ${item} (${flat(plan.company)}): the plan already holds every field of this read`);
     return;
   }
@@ -1313,15 +1343,20 @@ async function laterPageIntoPlan({ paths, planned, read, item, at, say }) {
   const addedLabels = new Set(added.map((f) => f.label).filter(Boolean));
   const answered = added.filter((f) => !f.slot && !empty(f.value)).map((f) => f.label || f.selector);
   const heldUploads = new Set((plan.uploads ?? []).map((u) => u.selector));
+  const rereadBy = new Map(reread.map((f) => [fieldKeyOf(f), f]));
+  const fields = (plan.fields ?? []).map((f) => rereadBy.get(fieldKeyOf(f)) ?? f);
+  const replaced = (plan.fields ?? []).filter((f) => rereadBy.has(fieldKeyOf(f))).map((f) => f.label);
+  const stillHeld = new Set(fields.map((f) => f.label));
   const next = markSession({
     ...plan,
-    fields: [...(plan.fields ?? []), ...added],
-    unknown: [...new Set([...(plan.unknown ?? []), ...got.unknown.filter((l) => addedLabels.has(l))])],
+    fields: [...fields, ...added],
+    unknown: [...new Set([...(plan.unknown ?? []).filter((l) => !replaced.includes(l) || stillHeld.has(l)), ...got.unknown.filter((l) => addedLabels.has(l)), ...reread.map((f) => f.label).filter(Boolean)])],
     blocked: [...new Set([...(plan.blocked ?? []), ...got.blocked])],
     uploads: [...(plan.uploads ?? []), ...got.uploads.filter((u) => !heldUploads.has(u.selector))],
     notes: [...new Set([...(plan.notes ?? []), ...got.notes])],
   }, answered, at);
   writePlan(file, next);
+  for (const f of reread) say(`session-fill: item ${item}: "${flat(f.label)}" has the selector of a group the plan holds, but this read does not give it the same own question, so the earlier answer is dropped and it is asked`);
   say(`session-fill: item ${item} (${flat(plan.company)}): added the ${added.length} new field(s) of this page to the plan, ${answered.length} answered by code; run leftovers for the rest, then page-script`);
 }
 

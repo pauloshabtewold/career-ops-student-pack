@@ -202,7 +202,10 @@ test('record: a later step\'s questions reach leftovers through import-read, and
   s.lines.length = 0;
   await s.run(['leftovers', '--batch-id', BATCH]);
   const said = s.lines.join('\n');
-  for (const q of ['City you live in', 'Can you work evenings at the harbor site?', 'Which shift suits you best?']) assert.ok(said.includes(q), `${q} is asked:\n${said}`);
+  for (const q of ['City you live in', 'Which shift suits you best?']) assert.ok(said.includes(q), `${q} is asked:\n${said}`);
+  // The fixture's radio questions share one block with the select, so their own questions are not read: each group is
+  // asked under its question-not-read name, for this form only.
+  for (const g of ['q1', 'q2']) assert.match(said, new RegExp(`"\\(radio group ${g}, question not read\\)" \\[#${g}-[ab]\\]: radio, required; .*protected: question not read`), said);
   const before = s.text();
   assert.notEqual(await s.imp(s.save('x.json', { ...bare('easy-apply-questions'), url: TAB.replace('4001001001', '4001001002') })), 0);
   assert.equal(s.text(), before);

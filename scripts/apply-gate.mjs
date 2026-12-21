@@ -66,7 +66,7 @@ import { isLinkedinJob } from '../lib/shared/fast-lane.mjs';
 import { attestsFact, comboPickFits, commitsTo, isProtectedQuestion, plainYesNo } from '../lib/shared/form-answers.mjs';
 import { FIELDS_DIR, camelApart, formFieldsFile, legalQuestion, pickLegal } from '../lib/ats-fields.mjs';
 import { formUrlOf, otherPostingForm } from '../lib/shared/form-url.mjs';
-import { bareLink, linkDigest, openRequiredGroups, readAddress } from '../lib/shared/page-read-form.mjs';
+import { bareLink, linkDigest, openRequiredGroups, questionDigestOf, readAddress } from '../lib/shared/page-read-form.mjs';
 import { submitApprovalRefusal } from '../lib/shared/submit-words.mjs';
 
 export const EXIT = Object.freeze({ ok: 0, usage: 2, refused: 3, wait: 4, needsUser: 5 });
@@ -264,7 +264,8 @@ export function kept(planned, got, place = {}) {
 
 // The planned values: every field with a value, plus the uploads no field names (the package resume and cover).
 export function plannedValues(plan) {
-  const fields = (plan.fields ?? []).filter((f) => hasValue(f.value)).map((f) => ({ label: f.label || f.selector, selector: f.selector ?? null, kind: f.kind ?? f.type ?? 'text', value: f.value, key: f.key ?? null, ...(f.step === undefined ? {} : { step: f.step }), ...(f.group ? { group: f.group } : {}), ...(Array.isArray(f.options) ? { options: f.options } : {}) }));
+  const fields = (plan.fields ?? []).filter((f) => hasValue(f.value)).map((f) => ({ label: f.label || f.selector, selector: f.selector ?? null, kind: f.kind ?? f.type ?? 'text', value: f.value, key: f.key ?? null, ...(f.step === undefined ? {} : { step: f.step }), ...(f.group ? { group: f.group } : {}), ...(Array.isArray(f.options) ? { options: f.options } : {}),
+    ...(typeof f.questionDigest === 'string' ? { questionDigest: f.questionDigest } : {}) }));
   for (const up of plan.uploads ?? []) {
     if (up.path && !fields.some((f) => f.selector && f.selector === up.selector)) fields.push({ label: up.label || `upload ${baseName(up.path)}`, selector: up.selector ?? null, kind: 'file', value: up.path });
   }
@@ -332,6 +333,16 @@ function resumeChoice(plan, fields, tag) {
 // The document a file slot asks for, from its label (or a plan field's key, selector and label): 'cover', 'resume' or null.
 const fileDoc = (text) => (/cover/i.test(text) ? 'cover' : /resume|\bcv\b|curriculum/i.test(text) ? 'resume' : null);
 const unstar = (t) => low(String(t ?? '').replace(/[*\u2731]/g, ''));
+// Whether a read field names a planned choice group by the plan's question (a "*" aside), with its question read on
+// both sides or on neither (page-read-form names a group with no question of its own "(radio group NAME, question not
+// read)" and sets questionRead: false).
+const questionUnread = (f) => f.questionRead === false || /^\(radio group .*, question not read\)$/.test(squash(f.label));
+// A read that names each radio by its own option ("Yes", an older read's shape) shows no question at all, so it never
+// contradicts the plan's.
+const optionNamed = (f) => [f.text, f.value, ...(Array.isArray(f.options) ? f.options : [])].some((o) => unstar(o) !== '' && unstar(o) === unstar(f.label));
+// A question longer than the plan keeps (the plan carries questionDigest) is compared whole, by that digest.
+const sameQuestion = (f, p) => (p.questionDigest ? questionDigestOf(f.label) === p.questionDigest : unstar(f.label) === unstar(p.label))
+  && questionUnread(f) === questionUnread(p);
 // Whether a file-name chip the read lists sits in a planned file field's own slot: its slot id is the plan selector's id
 // or ends in "label-" and that id; or its slot label is the plan's label when uniqueLabel says exactly one chip and one
 // planned file slot carry that label (two "Attach" slots name no slot by label); or both name the same document (a resume
@@ -392,8 +403,19 @@ export function compareRead(plan, read, { tag = null, place = {} } = {}) {
     if (kind === 'radio') {
       // The plan names one option of the group; the page's answer is whichever option of that group (by name) is checked.
       // One question may stand on two pages of the read: a group an earlier plan field settled is not this one's.
+      // The group is the plan's only while the read names it by the plan's question: a page that renumbers its groups
+      // between the read and the record puts another question at the plan's selector, so the group is then looked up by
+      // its question, and with none on the page the row is a MISMATCH that names the question found there.
       const isNamed = (f) => low(f.label) === low(p.label);
-      const anchor = fields.find((f) => isAt(p, f)) ?? fields.find((f, i) => !used.has(i) && isNamed(f)) ?? fields.find(isNamed);
+      const isAsked = (f) => kindOf(f) === 'radio' && sameQuestion(f, p);
+      const bySelector = fields.find((f) => isAt(p, f));
+      const anchor = (bySelector && (sameQuestion(bySelector, p) || optionNamed(bySelector)) ? bySelector : null)
+        ?? fields.find((f, i) => !used.has(i) && isAsked(f)) ?? fields.find(isAsked)
+        ?? (bySelector ? null : fields.find((f, i) => !used.has(i) && isNamed(f)) ?? fields.find(isNamed));
+      if (!anchor && bySelector) {
+        rows.push({ label: rowLabel(p), status: 'MISMATCH', plan: planCell(p), page: cell(`another question at this selector: ${squash(bySelector.label)}`) });
+        continue;
+      }
       const members = fields.map((f, i) => [f, i]).filter(([f]) => f === anchor || (anchor?.name && kindOf(f) === 'radio' && f.name === anchor.name));
       for (const [, i] of members) used.add(i);
       got = members.find(([f]) => f.checked)?.[0] ?? (anchor ? { ...anchor, checked: false } : null);
