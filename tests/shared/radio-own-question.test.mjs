@@ -200,6 +200,9 @@ test('radio group: a pressed-state group (Ashby yes/no buttons) is never named b
     hidden: `<div class="rte"><div class="menu">${BI}</div>${CE}<input type="hidden" name="why"></div>`,
     placeholder: `<div class="rte"><div class="menu">${BI}</div><div class="wrap"><p class="ph">Write here</p>${CE}</div></div>`,
     icons: `<div class="rte"><div class="menu"><button type="button" aria-label="Bold" aria-pressed="false"><svg></svg></button><button type="button" aria-label="Bulleted list" aria-pressed="false"><svg></svg></button></div>${CE}</div>`,
+    countOf: `<div class="rte"><div class="menu">${BI}</div>${CE}<div class="count">0 of 3000</div></div>`,
+    countLabel: `<div class="rte"><div class="menu">${BI}</div>${CE}<div class="count">Characters remaining: 3000</div></div>`,
+    countLive: `<div class="rte"><div class="menu">${BI}</div>${CE}<span role="status" aria-live="polite">3000</span></div>`,
   };
   for (const [mk, m] of Object.entries(MENUS)) {
     for (const body of [m, `<div class="q"><label>Why us? *</label>${m}</div>`]) {
@@ -212,10 +215,28 @@ test('radio group: a pressed-state group (Ashby yes/no buttons) is never named b
   const LINK_CODE = [
     `<div class="q"><p>How will you share a work sample? *</p><div class="opts">${LC}</div></div><div class="q"><p>Tell us more</p><div class="rte"><div class="menu"><button type="button" aria-pressed="false">Bold</button></div>${CE}</div></div>`,
     `<div class="q"><div>How will you share a work sample? *</div><div class="opts">${LC}</div>${CE}</div>`,
+    // The question in the buttons' own container (label, legend or heading), beside an editor.
+    `<div class="ans"><div class="g"><label>How will you share a work sample? *</label>${LC}</div>${CE}</div>`,
+    `<div class="ans"><fieldset><legend>How will you share a work sample? *</legend>${LC}</fieldset>${CE}</div>`,
+    `<div class="ans"><div class="g"><h4>How will you share a work sample? *</h4>${LC}</div>${CE}</div>`,
   ];
   for (const body of LINK_CODE) {
     const g = read(page(body)).fields.filter((f) => f.widget);
     assert.deepEqual(g.map((f) => [f.id, f.options, f.required]), [['lk', ['Link', 'Code'], true]], `${body}: ${JSON.stringify(g)}`);
+  }
+  // Read, though its "*" is not yet (an open item: bare question text, a shared answer wrapper).
+  const LINK_CODE_READ = [
+    // Bare question text in the buttons' own container, beside an editor.
+    `<div class="ans"><div class="g">How will you share a work sample? *${LC}</div>${CE}</div>`,
+    // An answer wrapper whose editor has a menu of its own: the group is not that editor's menu.
+    `<div class="q"><label>How will you share a work sample? *</label><div class="ans"><div class="g">${LC}</div><div class="rte"><div class="menu"><button type="button" aria-pressed="false">Bold</button></div>${CE}</div></div></div>`,
+    `<div class="q"><label>How will you share a work sample? *</label><div class="ans"><div class="g">${LC}</div><div class="ed"><div role="toolbar"><button type="button">B</button></div>${CE}</div></div></div>`,
+    // A visible answer field beside the group and an editor makes the wrapper a form block.
+    `<div class="q"><label>How will you share a work sample? *</label><div class="ans"><div class="g">${LC}</div>${CE}<input type="text" name="url"></div></div>`,
+  ];
+  for (const body of LINK_CODE_READ) {
+    const g = read(page(body)).fields.filter((f) => f.widget);
+    assert.deepEqual(g.map((f) => [f.id, f.options]), [['lk', ['Link', 'Code']]], `${body}: ${JSON.stringify(g)}`);
   }
   // An answer group is read wherever an editor sits, even where the layout matches an editor's menu: the group and an
   // editor in one answer wrapper below the question label, or under a question that is bare text in the block.
