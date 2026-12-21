@@ -206,6 +206,17 @@ test('radio group: a pressed-state group (Ashby yes/no buttons) is never named b
       assert.equal(read(page(body)).fields.some((f) => f.widget), false, `${mk}: ${body}`);
     }
   }
+  // An answer group named with formatting words (Link / Code) is read: beside the next question's editor, and in its own
+  // block with an editor under a question in a plain div.
+  const LC = '<button type="button" id="lk" aria-pressed="false">Link</button><button type="button" aria-pressed="false">Code</button>';
+  const LINK_CODE = [
+    `<div class="q"><p>How will you share a work sample? *</p><div class="opts">${LC}</div></div><div class="q"><p>Tell us more</p><div class="rte"><div class="menu"><button type="button" aria-pressed="false">Bold</button></div>${CE}</div></div>`,
+    `<div class="q"><div>How will you share a work sample? *</div><div class="opts">${LC}</div>${CE}</div>`,
+  ];
+  for (const body of LINK_CODE) {
+    const g = read(page(body)).fields.filter((f) => f.widget);
+    assert.deepEqual(g.map((f) => [f.id, f.options, f.required]), [['lk', ['Link', 'Code'], true]], `${body}: ${JSON.stringify(g)}`);
+  }
   // An answer group is read wherever an editor sits, even where the layout matches an editor's menu: the group and an
   // editor in one answer wrapper below the question label, or under a question that is bare text in the block.
   const opts = (names) => names.map((t, i) => `<button type="button" id="o${i}" aria-pressed="false">${t}</button>`).join('');
