@@ -9,7 +9,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -258,15 +258,30 @@ test('a typeahead that keeps its answer in the input, a react-select and a stand
 test('an application modal with no form reads and fills in a real browser as in the fake DOM', { skip: !CHROME && 'no Chrome binary found' }, async () => {
   const [questions, resume, step1] = DIALOG_FIXTURES;
   const evenings = 'Can you work evenings at the harbor site?*';
-  const { before, filled, after } = await inChrome(questions, async (run) => ({
-    before: await run(PAGE_READ_FORM_SCRIPT),
-    filled: await runFill(run, pageFillScript([{ label: evenings, selector: '#q1-a', kind: 'radio', value: 'No' }])),
-    after: await run(PAGE_READ_FORM_SCRIPT),
-  }));
-  assert.deepEqual(before.fields.map((f) => [f.label, f.options, f.text]), [[evenings, ['Yes', 'No'], ''], ['Do you hold a forklift permit?*', ['Yes', 'No'], 'No'], ['Which shift suits you best?*', ['Day', 'Night'], '']]);
-  assert.deepEqual([before.form, before.submit], ['#dlg', null]);
-  assert.deepEqual(filled, { filled: [evenings], skipped: [] });
-  assert.equal(after.fields[0].text, 'No');
+  // Both questions and the select share one block, so the line before a fieldset may be another field's: Chrome, like the
+  // fake DOM, reads each group under its question-not-read name, required by its own "*".
+  const shared = await inChrome(questions, (run) => run(PAGE_READ_FORM_SCRIPT));
+  assert.deepEqual(shared.fields.map((f) => [f.label, f.questionRead, f.required]), [['(radio group q1, question not read)', false, true], ['(radio group q2, question not read)', false, true], ['Which shift suits you best?*', undefined, true]]);
+  // With each question in its own block (as page-read-dialog's ownBlocks), the line before each fieldset names its group,
+  // and the read, the fill and the read again match the fake DOM.
+  const dir = mkdtempSync(join(tmpdir(), 'pack-page-read-dialog-'));
+  try {
+    const own = join(dir, 'easy-apply-questions-own.html');
+    writeFileSync(own, readFileSync(questions, 'utf8').replace('<p>Can you work evenings', '<div><p>Can you work evenings')
+      .replace('</fieldset>\n   <p>Do you hold', '</fieldset></div>\n   <div><p>Do you hold')
+      .replace('</fieldset>\n   <div><label for="q3">', '</fieldset></div>\n   <div><label for="q3">'));
+    const { before, filled, after } = await inChrome(own, async (run) => ({
+      before: await run(PAGE_READ_FORM_SCRIPT),
+      filled: await runFill(run, pageFillScript([{ label: evenings, selector: '#q1-a', kind: 'radio', value: 'No' }])),
+      after: await run(PAGE_READ_FORM_SCRIPT),
+    }));
+    assert.deepEqual(before.fields.map((f) => [f.label, f.options, f.text]), [[evenings, ['Yes', 'No'], ''], ['Do you hold a forklift permit?*', ['Yes', 'No'], 'No'], ['Which shift suits you best?*', ['Day', 'Night'], '']]);
+    assert.deepEqual([before.form, before.submit], ['#dlg', null]);
+    assert.deepEqual(filled, { filled: [evenings], skipped: [] });
+    assert.equal(after.fields[0].text, 'No');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
   const upload = await inChrome(resume, (run) => run(PAGE_READ_FORM_SCRIPT));
   assert.deepEqual(upload.fields.map((f) => [f.type, f.text, f.parked]), [['radio', 'robin-sample-harbor.pdf', undefined], ['file', '', 'batch-a#1']]);
   const contact = await inChrome(step1, (run) => run(PAGE_READ_FORM_SCRIPT));
