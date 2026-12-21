@@ -76,7 +76,7 @@ import { effectiveLimits, releasedPending } from './budget.mjs';
 import { applyTriageFile, parseResults } from './apply-triage.mjs';
 import { dailyCap, referredContact } from './rank-queue.mjs';
 import { keyOfFromConfig } from '../lib/job-prefs.mjs';
-import { handlingAnswer, readHandling, readRules, ruleAnswer, ruleCategoryOf, ruleProblems } from '../lib/shared/answer-rules.mjs';
+import { handlingAnswer, questionNotRead, readHandling, readRules, ruleAnswer, ruleCategoryOf, ruleProblems } from '../lib/shared/answer-rules.mjs';
 import { savedProtectedAnswer } from '../lib/shared/protected-answer.mjs';
 import { EXIT_WAIT, buildResume, discardResume, promoteResume, renderLetter, resumeOrder } from './build-resume.mjs';
 import { reflowWraps, sourceContacts, sourceWords, textLayerProblems } from './check-resume.mjs';
@@ -220,6 +220,13 @@ export function resolveFields(form, ctx) {
     if (f.key === SENSITIVE_KEY) {
       blocked.push(f.label || f.name);
       return { ...f, value: undefined };
+    }
+    // A group whose own question the read did not find carries no question: no key, saved answer, rule or handling
+    // answers it, whatever its name or options say.
+    if (questionNotRead(f)) {
+      notes.push(`"${f.label}": the read did not find this question, so nothing saved answers it; asked`);
+      if (f.label) unknown.push(f.label);
+      return { ...f, key: null, value: undefined };
     }
     const eeo = String(f.key ?? '').startsWith('eeo.') ? f.key : null;
     const guarded = !f.key && isProtectedQuestion(f.label);
@@ -979,7 +986,7 @@ export function formNeeds(fields, { answers = {}, jobText = '' } = {}) {
   const traps = [];
   const unmatched = [];
   for (const f of fields) {
-    if (f.slot || f.value !== undefined || !f.label || f.key === SENSITIVE_KEY || String(f.key ?? '').startsWith('eeo.') || f === coverField) continue;
+    if (f.slot || f.value !== undefined || !f.label || f.key === SENSITIVE_KEY || String(f.key ?? '').startsWith('eeo.') || f === coverField || questionNotRead(f)) continue;
     const kind = questionKind(f);
     if (kind === 'trap') traps.push(f.label);
     else if (kind === 'why-us' || kind === 'open') questions.push({ id: `q${questions.length + 1}`, label: f.label, kind, shape: answerShape(readLimit(f)), selector: f.selector });

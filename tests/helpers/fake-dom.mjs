@@ -2,7 +2,8 @@
 // parser for simple, well-formed fixture HTML and the element and document members the read script touches. Selectors
 // cover what the script and fixtures use: comma lists, descendant compounds of a tag, #id, .class and attribute tests
 // ([a], [a=v], [a="v"], [a*=v], [a^=v], [a~=v]). Every element is laid out (getClientRects has one box) unless it is a hidden
-// input, is detached, or it or an ancestor carries hidden or style display:none. click() and showPicker() sit on the
+// input, is detached, or it or an ancestor carries hidden or style display:none; an element whose own style says
+// display:contents has no box of its own (as in Chromium), its children keep theirs. click() and showPicker() sit on the
 // prototypes a browser has them on (Node stands for HTMLElement, InputNode for HTMLInputElement); a file input that
 // would open the native picker counts it in pickers instead. Listeners added with addEventListener (on an element or the
 // document) run on dispatchEvent, a bubbling event reaching every ancestor and then the document; a click dispatches a
@@ -86,7 +87,7 @@ export class Node {
   }
   scrollIntoView() {}
   getRootNode() { let n = this; while (n.parentElement) n = n.parentElement; return n.doc ?? n; }
-  getClientRects() { return !this.rendered || (this.tagName === 'INPUT' && this.attrs.type === 'hidden') ? [] : [{}]; }
+  getClientRects() { return !this.rendered || /display\s*:\s*contents/i.test(this.attrs.style ?? '') || (this.tagName === 'INPUT' && this.attrs.type === 'hidden') ? [] : [{}]; }
   getBoundingClientRect() { return { width: 100, height: 20 }; }
   contains(n) { for (let x = n; x; x = x.parentElement) if (x === this) return true; return false; }
   matches(sel) { return parseList(sel).some((chain) => matchChain(this, chain)); }
@@ -169,8 +170,10 @@ export function parse(html) {
 }
 
 // getComputedStyle for the fake page: a pseudo-element's content comes from the element's data-fake-before or
-// data-fake-after attribute (CSS generated content a fixture cannot express otherwise); 'none' when absent.
-export const computedStyle = (el, pseudo) => (pseudo ? { content: (el && el.getAttribute && el.getAttribute(`data-fake-${String(pseudo).replace(/:/g, '')}`)) ?? 'none' } : {});
+// data-fake-after attribute (CSS generated content a fixture cannot express otherwise); 'none' when absent. The element
+// itself reports display only when its style attribute sets it.
+const styleDisplay = (el) => /display\s*:\s*([a-z-]+)/i.exec((el && el.getAttribute && el.getAttribute('style')) || '')?.[1]?.toLowerCase();
+export const computedStyle = (el, pseudo) => (pseudo ? { content: (el && el.getAttribute && el.getAttribute(`data-fake-${String(pseudo).replace(/:/g, '')}`)) ?? 'none' } : styleDisplay(el) ? { display: styleDisplay(el) } : {});
 /** runRead(script, page) -> what the read script returns on a fixture page (host 127.0.0.1): its HTML, or its parsed document. */
 export function runRead(script, page) {
   const document = typeof page === 'string' ? parse(page) : page;
