@@ -182,6 +182,14 @@ test('radio group: a pressed-state group (Ashby yes/no buttons) is never named b
   // A text editor's own formatting buttons are still no answer.
   const editor = read(page('<div class="editor"><button type="button" aria-pressed="false">B</button><button type="button" aria-pressed="false">I</button><div contenteditable="true"></div></div>'));
   assert.equal(editor.fields.some((f) => f.widget), false, JSON.stringify(editor.fields));
+  // Nor are they one level down, in the editor's own menu beside its editable area (the widgets-editor fixture's shape).
+  const menu = read(page('<div class="rte"><div class="menu"><button type="button" aria-pressed="false">List</button><button type="button" aria-pressed="false">Quote</button></div><div contenteditable="true"></div></div>'));
+  assert.equal(menu.fields.some((f) => f.widget), false, JSON.stringify(menu.fields));
+  const fixture = read(readFileSync(new URL('../fixtures/page-read/widgets-editor.html', import.meta.url), 'utf8'));
+  assert.deepEqual(fixture.fields.filter((f) => f.widget).map((f) => f.id), ['sp_yes'], JSON.stringify(fixture.fields));
+  // A yes/no group whose block also holds its question and an editor is no editor menu: it is read.
+  const block = read(page('<div class="q"><p>Are you a U.S. citizen? *</p><div class="yn"><button type="button" id="cy" aria-pressed="false">Yes</button><button type="button" aria-pressed="false">No</button></div><div contenteditable="true"></div></div>'));
+  assert.deepEqual(block.fields.filter((f) => f.widget).map((f) => [f.id, f.required]), [['cy', true]], JSON.stringify(block.fields));
 });
 
 // ---- End to end: import-read, the page-script fill and the apply-gate record.
