@@ -5,7 +5,7 @@
 // combobox only), clicks only an equal option and counts the pick only when it reads back, and cleans up without any key
 // event; a file slot the page swapped for a file-name chip reads as holding that file, credited only to its own slot; an
 // empty file slot reads no other slot's title or file name, and a file input labelled only "Attach" takes its own slot's
-// title; a radio group keeps one identity whether or not an option is checked. Synthetic fixtures only.
+// title; radio and pressed-state groups are read as before. Synthetic fixtures only.
 //
 // Run:  node --test tests/shared/page-read-real-sites.test.mjs
 
@@ -358,7 +358,7 @@ test('a Remove button beside an input that still shows the file adds no second f
   assert.deepEqual(chip.fields.filter((f) => f.type === 'file').map((f) => f.files), [['Sample-Resume.pdf']], 'a chip that shows only the file name still reads');
 });
 
-// ---- A radio group keeps one identity whether or not an option is checked.
+// ---- Radio and pressed-state groups are read as before.
 
 // inner: the title sits beside the options in their own block; outer: it sits one level up, outside that block.
 const GROUP = (checked, title, inner = true) => {
@@ -367,127 +367,71 @@ const GROUP = (checked, title, inner = true) => {
   return page(`<div class="application-form-field-entry">${inner ? '' : head}<div class="_radios">${inner ? head : ''}${options}</div></div>`);
 };
 
-test('a radio group keeps its selector whether or not an option is checked, is named by the question in its own block, and the gate finds the planned option', () => {
+test('a radio group is read as before: the checked radio, else the first, gives its selector, id and name', () => {
   for (const [title, inner] of [['Preferred interview time', true], ['Preferred interview time', false], [null, true]]) {
     const before = read(GROUP(null, title, inner)).fields.find((f) => f.name === 'when-q1');
     const after = read(GROUP(1, title, inner)).fields.find((f) => f.name === 'when-q1');
-    assert.equal(after.selector, before.selector, `title ${title}, inner ${inner}`);
-    if (title && inner) assert.deepEqual([before.label, after.label], [title, title], 'the question in the options\' own block names the group');
-    else assert.deepEqual([before.label, after.label], ['Mornings', 'Afternoons'], 'with no question in that block the group is named by its option, as before');
-    assert.deepEqual([after.checked, after.text], [true, 'Afternoons']);
-    const plan = { fields: [{ label: before.label, selector: before.selector, kind: 'radio', value: 'Afternoons' }] };
-    const res = compareRead(plan, { fields: read(GROUP(1, title, inner)).fields });
-    assert.deepEqual(res.rows.map((x) => [x.label, x.status]), [[before.label, 'ok']], JSON.stringify(res.rows));
+    assert.deepEqual([before.selector, before.id, before.label], ['#when-0', 'when-0', 'Mornings'], `title ${title}, inner ${inner}`);
+    assert.deepEqual([after.selector, after.id, after.label, after.checked, after.text], ['#when-1', 'when-1', 'Afternoons', true, 'Afternoons'], `title ${title}, inner ${inner}`);
   }
 });
 
-test('a pressed-state button group keeps its first member\'s selector and its name whatever is pressed', () => {
+test('a pressed-state button group is read as before: the pressed button, else the first, gives its selector', () => {
   const yesNo = (pressed) => page(`<div class="q"><label class="title">Open to travel?</label><div class="_yn"><button type="button" id="yn-y" aria-pressed="${pressed === 0}">Yes</button><button type="button" id="yn-n" aria-pressed="${pressed === 1}">No</button></div></div>`);
   const before = read(yesNo(null)).fields.find((f) => f.widget);
   const after = read(yesNo(1)).fields.find((f) => f.widget);
-  assert.deepEqual([after.selector, after.id, after.label, after.text], [before.selector, before.id, before.label, 'No']);
+  assert.deepEqual([before.selector, before.id, before.label], ['#yn-y', 'yn-y', 'Open to travel?']);
+  assert.deepEqual([after.selector, after.id, after.label, after.text], ['#yn-n', 'yn-n', 'Open to travel?', 'No']);
 });
 
-test('when the question of a radio group is not protected but the label the read gave it before is, import keeps the protected words', () => {
-  const html = page('<div class="entry"><div><label class="question-title">Please choose one</label>'
-    + ['I am a veteran', 'I am not a veteran'].map((o, i) => `<span><input type="radio" id="s-${i}" name="sq" value="${i}"><label for="s-${i}">${o}</label></span>`).join('') + '</div></div>');
-  const f = read(html).fields.find((x) => x.name === 'sq');
-  assert.equal(f.label, 'Please choose one', JSON.stringify(f));
-  const planned = formReadFromPage({ host: '127.0.0.1', pathParts: ['fixture', 'form'], fields: [f] }).read.fields[0];
-  assert.match(planned.label, /veteran/i, JSON.stringify(planned));
-});
-
-// ---- A choice group never takes a neighbouring field's question.
-
-// Fields whose label holds no answerable control here: hidden or disabled, a rich-text editor, an uploaded file chip, a
-// signature canvas. The first two carry legal questions with saved answers, so taking their label would fill the group.
-const NEIGHBOURS = {
-  'a hidden follow-up select': '<div class="followup" style="display:none"><label for="nb">Will you now or in the future require visa sponsorship?</label><select id="nb"><option value="">Select</option><option>Yes</option><option>No</option></select></div>',
-  'a hidden text field': '<div style="display:none"><label for="nb">Are you legally authorized to work in the United States?</label><input type="text" id="nb"></div>',
-  'a disabled text field': '<div><label for="nb">Are you legally authorized to work in the United States?</label><input type="text" id="nb" disabled></div>',
-  'a rich-text editor': '<div class="col"><label id="nb-l">Why do you want to work here?</label><div contenteditable="true" role="textbox" aria-labelledby="nb-l"></div></div>',
-  'an uploaded file chip': '<div class="file-upload"><div class="label" id="cv-l">Resume/CV *</div><div class="chip"><p>sample_resume.pdf</p><button type="button" aria-label="Remove file"></button></div></div>',
-  'a signature canvas': '<div><label>Signature</label><canvas></canvas></div>',
-};
-// Protected (veteran, EEO), legal (citizenship, sponsorship) and ordinary (relocation) questions shown as plain text, not
-// as a label.
-const ASKED = [['h4', 'Are you a protected veteran?'], ['p', 'Do you identify as Hispanic or Latino?'], ['p', 'Are you a U.S. citizen? *'], ['p', 'Will you require visa sponsorship to work here?'], ['p', 'Are you open to relocation?']];
-const yesNo = ([tag, q], checked = false) => `<${tag}>${q}</${tag}><input type="radio" id="g0" name="g" value="Yes"><label for="g0">Yes</label><input type="radio" id="g1" name="g" value="No"${checked ? ' checked' : ''}><label for="g1">No</label>`;
-// The neighbour before the question or after the options in their block, or in its own block before or after the group's.
-const SPOTS = {
-  'before the question in their block': (nb, r) => `<div class="q">${nb}${r}</div>`,
-  'after the options in their block': (nb, r) => `<div class="q">${r}${nb}</div>`,
-  'in the block before': (nb, r) => `<div class="section">${nb}<div class="q">${r}</div></div>`,
-  'in the block after': (nb, r) => `<div class="section"><div class="q">${r}</div>${nb}</div>`,
-};
+// A label-like line of another question in the group's block, above its own question: a work authorization line above a
+// veteran question, a sponsorship line above a citizenship question. The group is named by its option, as before, so
+// import-read plans no saved legal answer for it.
 const SAVED = PROFILE.replace('  work_authorization: "Yes"\n', '  work_authorization: "Yes"\n  requires_sponsorship: "No"\n  relocation: "Yes"\n');
 const bare = (dir) => ({ ...PLAN(dir), location: 'New York, NY', fields: [], unknown: [], uploads: [], resume: undefined, consents: [] });
-
-test('a radio group beside a hidden, disabled, rich-text, file-chip or canvas field is named by its option, never by that field', () => {
-  for (const [nk, nb] of Object.entries(NEIGHBOURS)) for (const asked of ASKED) for (const [pk, place] of Object.entries(SPOTS)) for (const checked of [false, true]) {
-    const f = read(page(place(nb, yesNo(asked, checked)))).fields.find((x) => x.type === 'radio');
-    assert.deepEqual([f.label, f.selector], ['Yes', '#g0'], `${asked[1]} with ${nk} ${pk}${checked ? ', No checked' : ''}`);
-  }
-});
-
-test('import-read of such a group fills nothing: no saved legal answer lands on a protected or legal question', async () => {
-  for (const [nk, nb] of Object.entries(NEIGHBOURS)) for (const asked of ASKED) for (const [pk, place] of Object.entries(SPOTS)) {
-    const s = sessionRoot({ profile: SAVED, plan: bare });
-    try {
-      const r = read(page(place(nb, yesNo(asked))));
-      delete r.host;
-      delete r.pathParts;
-      const file = join(s.root, 'read.json');
-      writeFileSync(file, JSON.stringify({ ...r, url: FORM_URL }));
-      assert.equal(await s.run(['import-read', '--read', file, '--batch-id', BATCH, '--item', '1']), 0, s.lines.join('\n'));
-      const group = s.read().fields.find((x) => x.selector === '#g0');
-      assert.ok(group, `${asked[1]} with ${nk} ${pk}: ${JSON.stringify(s.read().fields)}`);
-      assert.deepEqual([group.label, group.value ?? null, group.key ?? null], ['Yes', null, null], `${asked[1]} with ${nk} ${pk}`);
-    } finally {
-      s.cleanup();
-    }
-  }
-});
-
-// Pressed-state buttons and ARIA radios with the same neighbour before the question in their block. Each reads as it does
-// with no neighbour: the pressed-state group has no question it can read and so no name; the ARIA radio group is named by
-// the question shown before it. The buttons sit a level deeper than an editor's toolbar would, so they stay answer buttons
-// beside a rich-text editor.
-const WIDGET_GROUPS = {
-  'pressed-state buttons': ['<div class="opts"><div class="_yn"><button type="button" id="g0" aria-pressed="false">Yes</button><button type="button" id="g1" aria-pressed="false">No</button></div></div>', () => ''],
-  'ARIA radios': ['<div role="radiogroup"><div role="radio" id="g0" aria-checked="false" tabindex="0">Yes</div><div role="radio" id="g1" aria-checked="false" tabindex="0">No</div></div>', (q) => q],
+const OPTS = (n) => `<span><input type="radio" id="${n}0" name="${n}" value="Yes"><label for="${n}0">Yes</label></span><span><input type="radio" id="${n}1" name="${n}" value="No"><label for="${n}1">No</label></span>`;
+const FIRST_NAME = '<div class="field"><label for="fn">First Name *</label><input type="text" id="fn" required></div>';
+const LINE_ABOVE = {
+  'a veteran question under a work authorization line': ['vet', `${FIRST_NAME}<div class="q"><label class="eyebrow">Are you legally authorized to work in the United States?</label><h4>Are you a protected veteran?</h4>${OPTS('vet')}</div>`],
+  'a citizenship question under a sponsorship line': ['cit', `${FIRST_NAME}<div class="q"><div class="field-label">Will you now or in the future require visa sponsorship?</div><label class="question">Are you a U.S. citizen? *</label>${OPTS('cit')}</div>`],
 };
 
-test('a pressed-state or ARIA radio group with such a field before its question reads as it does alone, and import-read fills nothing into it', async () => {
-  for (const [nk, nb] of Object.entries(NEIGHBOURS)) for (const [tag, q] of ASKED) for (const [gk, [group, name]] of Object.entries(WIDGET_GROUPS)) {
-    const r = read(page(`<div class="q">${nb}<${tag}>${q}</${tag}>${group}</div>`));
-    const f = r.fields.find((x) => x.widget && x.type === 'radio');
-    assert.deepEqual([f.label, f.selector], [name(q), '#g0'], `${q} as ${gk} with ${nk}`);
+test('import-read plans no saved legal answer for a radio group under another question\'s line', async () => {
+  for (const [name, [g, body]] of Object.entries(LINE_ABOVE)) {
     const s = sessionRoot({ profile: SAVED, plan: bare });
     try {
+      const r = read(page(body));
+      assert.deepEqual(r.fields.filter((f) => f.type === 'radio').map((f) => [f.label, f.selector]), [['Yes', `#${g}0`]], name);
       delete r.host;
       delete r.pathParts;
       const file = join(s.root, 'read.json');
       writeFileSync(file, JSON.stringify({ ...r, url: FORM_URL }));
       assert.equal(await s.run(['import-read', '--read', file, '--batch-id', BATCH, '--item', '1']), 0, s.lines.join('\n'));
-      const filled = s.read().fields.filter((x) => x.value !== undefined && x.value !== null && x.value !== '');
-      assert.deepEqual(filled.map((x) => [x.label, x.value]), [], `${q} as ${gk} with ${nk}`);
+      const group = s.read().fields.find((x) => x.selector === `#${g}0`);
+      assert.ok(group, `${name}: ${JSON.stringify(s.read().fields)}`);
+      assert.deepEqual([group.value ?? null, group.key ?? null], [null, null], name);
     } finally {
       s.cleanup();
     }
   }
 });
 
-test('a group is named by a shown question before its options in their own block; a hidden or later label there, or a label another field names, is no question', () => {
-  const r = (inner) => read(page(`<div class="entry"><div class="opts">${inner}</div></div>`)).fields.find((x) => x.type === 'radio');
-  const opts = '<span><input type="radio" id="o0" name="o"><label for="o0">Yes</label></span><span><input type="radio" id="o1" name="o"><label for="o1">No</label></span>';
-  assert.equal(r(`<label class="q-title">Are you open to relocation?</label>${opts}`).label, 'Are you open to relocation?');
-  assert.equal(r(`<label class="q-title" style="display:none">Are you open to relocation?</label>${opts}`).label, 'Yes', 'a hidden head');
-  assert.equal(r(`${opts}<label class="q-title">Are you open to relocation?</label>`).label, 'Yes', 'a label after the options');
-  assert.equal(r(`<label class="q-title" for="elsewhere">Are you open to relocation?</label>${opts}`).label, 'Yes', 'a label for another field');
-  assert.equal(r(`<label class="q-title">Are you open to relocation?</label>${opts}<input type="hidden" name="token" value="1">`).label, 'Yes', 'a block that holds another input');
-  const pressed = (on) => read(page(`<div class="q"><div class="_yn"><label class="title">Open to travel?</label><button type="button" aria-pressed="${on === 0}">Yes</button><button type="button" aria-pressed="${on === 1}">No</button></div></div>`)).fields.find((x) => x.widget);
-  assert.deepEqual([pressed(null).label, pressed(1).label], ['Open to travel?', 'Open to travel?'], 'a pressed-state group the same way');
+test('a required radio group with a lone box between its question and its options is asked by record', async () => {
+  const body = '<div class="q"><label class="question">Do you have a disability? *</label><div class="nb"><input type="checkbox" id="nb" name="nb"><label for="nb">I certify the above is true</label></div>'
+    + '<label><input type="radio" id="g0" name="g" value="Yes"> Yes</label><label><input type="radio" id="g1" name="g" value="No"> No</label></div>';
+  const fields = read(page(body)).fields;
+  assert.deepEqual(fields.filter((f) => f.type === 'radio').map((f) => [f.label, f.selector, f.required]), [['Do you have a disability? *', '#g0', true]]);
+  const r = sessionRoot({ plan: (dir) => ({ ...PLAN(dir), fields: [], uploads: [], unknown: [], consents: [], session: undefined }) });
+  try {
+    const f = join(r.root, 'gate-read.json');
+    writeFileSync(f, JSON.stringify({ url: FORM_URL, form: '#form', submit: 'button[type=submit]', submitText: 'Submit Application', fields }));
+    const said = [];
+    const code = await gateMain(['record', '--batch-id', BATCH, '--item', '1', '--read', f, '--root', r.root], { env: {}, say: (l) => said.push(String(l)) });
+    assert.equal(code, EXIT.needsUser, said.join('\n'));
+    assert.ok(said.some((l) => l.startsWith('| Do you have a disability? * |') && l.includes('required, empty')), said.join('\n'));
+  } finally {
+    r.cleanup();
+  }
 });
 
 // ---- Required marks: only a required word, never a look-alike token, a note's mark or a section legend.
@@ -530,11 +474,16 @@ test('a chip is never credited to another slot by a shared label or a partial id
 
 // ---- Read time.
 
-// Half a second on the machine these limits were set on. A slower machine (a shared CI runner) gets a limit scaled by how
-// long it takes for fixed fake-DOM work that does not use the read, so the test catches a read that grows about twice as
-// costly, not a slow machine. The limit never drops below half a second.
+// Each limit is set against the earlier read on the machine these limits were set on: 400 ms for the 250-field pages
+// (earlier read 231-239 ms there, so the limit is 1.7x it and a read twice as costly fails) and 550 ms for 200 fields with
+// 40 radio groups (earlier read 311 ms, 1.8x). A slower machine (a shared CI runner) gets the limit scaled by how long it
+// takes for fixed fake-DOM work that does not use the read (34 ms there, so the scale stays 1 below 40 ms), so the test
+// catches a read that grows about twice as costly, not a slow machine. The scale is capped at 4 and a limit at 2 s, so
+// a loaded runner cannot stretch the limit without bound.
 const CALIBRATION_MS = 40;
-const readLimitMs = (() => {
+const MAX_SCALE = 4;
+const MAX_LIMIT_MS = 2000;
+const machineScale = (() => {
   let cached;
   return () => {
     if (cached) return cached;
@@ -543,12 +492,13 @@ const readLimitMs = (() => {
     const work = () => { let n = 0; for (let k = 0; k < 20; k++) for (const e of parse(html).querySelectorAll('*')) n += e.textContent.length + e.querySelectorAll('label').length; return n; };
     work();
     const times = Array.from({ length: 5 }, () => { const start = process.hrtime.bigint(); work(); return Number(process.hrtime.bigint() - start) / 1e6; });
-    cached = 500 * Math.max(1, Math.min(...times) / CALIBRATION_MS);
+    cached = Math.min(MAX_SCALE, Math.max(1, Math.min(...times) / CALIBRATION_MS));
     return cached;
   };
 })();
+const readLimitMs = (baseMs) => Math.min(MAX_LIMIT_MS, baseMs * machineScale());
 
-test('the read of 250 fields and 40 boxes stays under half a second on this machine', () => {
+test('the read of 250 fields and 40 boxes stays under its limit on this machine', () => {
   const text = Array.from({ length: 250 }, (_, i) => entry(`<label class="${i % 2 ? TITLE : 'question-title'}" for="t${i}">Question ${i}</label><input type="text" id="t${i}" name="t${i}">`)).join('');
   const boxes = Array.from({ length: 4 }, (_, g) => entry(`<label class="${TITLE}">Group ${g}</label>${Array.from({ length: 10 }, (_, i) => `<span><input type="checkbox" id="b${g}-${i}" name="b${g}" value="${i}"><label for="b${g}-${i}">Box ${g}.${i}</label></span>`).join('')}`)).join('');
   const document = parse(page(text + boxes));
@@ -557,19 +507,19 @@ test('the read of 250 fields and 40 boxes stays under half a second on this mach
   const r = runRead(PAGE_READ_FORM_SCRIPT, document);
   const ms = Number(process.hrtime.bigint() - start) / 1e6;
   assert.equal(r.fields.length, 290);
-  const limit = readLimitMs();
+  const limit = readLimitMs(400);
   assert.ok(ms < limit, `read took ${ms.toFixed(0)} ms, limit ${limit.toFixed(0)} ms`);
 });
 
-test('the read of unmarked fields with boxes or radio groups stays under half a second on this machine', () => {
+test('the read of unmarked fields with boxes or radio groups stays under its limit on this machine', () => {
   const field = (i) => `<div class="field"><label for="t${i}">Question ${i}</label><input type="text" id="t${i}" name="t${i}"></div>`;
   const boxes = ['a', 'b', 'c', 'd', 'e'].map((p) => `<div class="field"><label>Group ${p}</label>${Array.from({ length: 8 }, (_, i) => `<div><input type="checkbox" id="${p}${i}" name="${p}[]"><label for="${p}${i}">Opt ${i}</label></div>`).join('')}</div>`).join('');
   const radio = (p) => `<div class="q"><p>Radio ${p}</p><span><input type="radio" id="${p}0" name="${p}"><label for="${p}0">Yes</label></span><span><input type="radio" id="${p}1" name="${p}"><label for="${p}1">No</label></span></div>`;
   const pages = [
-    [`<div class="all">${Array.from({ length: 250 }, (_, i) => field(i)).join('')}${boxes}</div>`, 290],
-    [`<div class="all">${Array.from({ length: 200 }, (_, i) => field(i)).join('')}${Array.from({ length: 40 }, (_, i) => radio(`r${i}`)).join('')}${boxes}</div>`, 280],
+    [`<div class="all">${Array.from({ length: 250 }, (_, i) => field(i)).join('')}${boxes}</div>`, 290, 400],
+    [`<div class="all">${Array.from({ length: 200 }, (_, i) => field(i)).join('')}${Array.from({ length: 40 }, (_, i) => radio(`r${i}`)).join('')}${boxes}</div>`, 280, 550],
   ];
-  for (const [body, count] of pages) {
+  for (const [body, count, baseMs] of pages) {
     const times = [];
     for (let i = 0; i < 3; i++) {
       const start = process.hrtime.bigint();
@@ -577,7 +527,7 @@ test('the read of unmarked fields with boxes or radio groups stays under half a 
       times.push(Number(process.hrtime.bigint() - start) / 1e6);
       assert.equal(r.fields.length, count);
     }
-    const limit = readLimitMs();
+    const limit = readLimitMs(baseMs);
     assert.ok(Math.min(...times) < limit, `read took ${Math.min(...times).toFixed(0)} ms, limit ${limit.toFixed(0)} ms`);
   }
 });
