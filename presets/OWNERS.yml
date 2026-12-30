@@ -2,19 +2,19 @@
 # Each preset stays on one line in the form <id>: {owner: <role>, last_reviewed: "YYYY-MM-DD"}.
 # owner "" means unmaintained: mark-unmaintained.yml sets it, and a maintainer restores the role and
 # last_reviewed after a review.
-software-cs: {owner: pack-maintainer, last_reviewed: "2026-10-27"}
-mis-business-analytics: {owner: pack-maintainer, last_reviewed: "2026-10-27"}
-finance-economics: {owner: pack-maintainer, last_reviewed: "2026-10-27"}
-accounting: {owner: pack-maintainer, last_reviewed: "2026-10-27"}
-engineering-mech-elec: {owner: pack-maintainer, last_reviewed: "2026-10-27"}
-policy-government: {owner: pack-maintainer, last_reviewed: "2026-10-27"}
-supply-chain-operations: {owner: pack-maintainer, last_reviewed: "2026-10-29"}
-statistics-math-actuarial: {owner: pack-maintainer, last_reviewed: "2026-10-29"}
-marketing-business: {owner: pack-maintainer, last_reviewed: "2026-10-29"}
-consulting: {owner: pack-maintainer, last_reviewed: "2026-10-29"}
-cybersecurity: {owner: pack-maintainer, last_reviewed: "2026-10-29"}
-byo-employer-list: {owner: pack-maintainer, last_reviewed: "2026-10-27"}
-nursing: {owner: pack-maintainer, last_reviewed: "2026-10-30"}
+software-cs: {owner: "", last_reviewed: "2026-10-27"}
+mis-business-analytics: {owner: "", last_reviewed: "2026-10-27"}
+finance-economics: {owner: "", last_reviewed: "2026-10-27"}
+accounting: {owner: "", last_reviewed: "2026-10-27"}
+engineering-mech-elec: {owner: "", last_reviewed: "2026-10-27"}
+policy-government: {owner: "", last_reviewed: "2026-10-27"}
+supply-chain-operations: {owner: "", last_reviewed: "2026-10-29"}
+statistics-math-actuarial: {owner: "", last_reviewed: "2026-10-29"}
+marketing-business: {owner: "", last_reviewed: "2026-10-29"}
+consulting: {owner: "", last_reviewed: "2026-10-29"}
+cybersecurity: {owner: "", last_reviewed: "2026-10-29"}
+byo-employer-list: {owner: "", last_reviewed: "2026-10-27"}
+nursing: {owner: "", last_reviewed: "2026-10-30"}
 education: {owner: pack-maintainer, last_reviewed: "2026-12-08"}
 healthcare: {owner: pack-maintainer, last_reviewed: "2026-12-08"}
 trades-operations: {owner: pack-maintainer, last_reviewed: "2026-12-08"}
